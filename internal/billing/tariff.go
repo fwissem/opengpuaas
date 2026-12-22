@@ -19,7 +19,7 @@ type Tariff struct {
 func NewTariff(applied []v1alpha1.AppliedPriceWeight) *Tariff {
 	t := &Tariff{prices: make([]Weights, 0, len(applied))}
 	for _, a := range applied {
-		t.prices = append(t.prices, Weights{From: toSecond(a.EffectiveFrom.Time),
+		t.prices = append(t.prices, Weights{From: toSecond(a.EffectiveFrom.Time), Currency: a.Currency,
 			PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)})
 	}
 	slices.SortStableFunc(t.prices, func(a, b Weights) int { return a.From.Compare(b.From) })

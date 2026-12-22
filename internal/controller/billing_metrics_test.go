@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -519,5 +520,49 @@ func TestBillingNotChargedMetric(t *testing.T) {
 	}
 	if got[metricBillingNotCharged] != 1 || got[metricBillingReservedGBHours] != 0 || got[metricBillingCostUnits] != 0 || got[metricBillingNamespaceGBHours] != 0 {
 		t.Errorf("figures of the month %v, want one interval not charged and nothing reserved", got)
+	}
+}
+
+// TestBillingCollectorCurrencies: a team that held two sizes in a month,
+// priced in cost units, EUR and USD, has one series of each figure and one
+// amount per currency. The cost units hold no money, and hours priced in a
+// currency are not unpriced.
+func TestBillingCollectorCurrencies(t *testing.T) {
+	ledger := &billing.Ledger{}
+	if err := ledger.Rebuild(context.Background(), &billing.Memory{}, billTestNow); err != nil {
+		t.Fatal(err)
+	}
+	one := billing.Weight(1_000_000)
+	start := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	for i, currency := range []string{"", "EUR", "EUR", "USD"} {
+		ledger.Set(billing.Record{
+			UID: types.UID(fmt.Sprint("rec-", i)), Namespace: "bill-red", Name: fmt.Sprint("r", i), Pool: billTestPoolA, Model: "SIM-A",
+			Memory: int64(10*(1+i)) << 30, EndReason: v1alpha1.UsageEndDeleted,
+			Intervals: []billing.Interval{{
+				Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed, Weights: billing.Weights{PerGBHour: &one, From: start, Currency: currency}},
+				Start: start, End: start.Add(time.Hour), CloseReason: v1alpha1.UsageCloseReleased,
+			}},
+		})
+	}
+	src := billTestSource(ledger, false)
+	src.measuresUsage = false
+	labels := "kind=Timed,model=SIM-A,month=2026-12,pool=" + billTestPoolA + ",team=red"
+	var got []string
+	for _, s := range billingSeries(t, billingRegistry(t, src, billTestNow)) {
+		if strings.Contains(s, "month=2026-12") && !strings.Contains(s, "not_charged") {
+			got = append(got, s)
+		}
+	}
+	want := []string{
+		"opengpuaas_billing_amount{currency=EUR," + labels + "}=50",
+		"opengpuaas_billing_amount{currency=USD," + labels + "}=40",
+		"opengpuaas_billing_cost_units{" + labels + "}=10",
+		"opengpuaas_billing_namespace_cost_units{month=2026-12,namespace=bill-red,pool=" + billTestPoolA + "}=10",
+		"opengpuaas_billing_namespace_reserved_gb_hours{month=2026-12,namespace=bill-red,pool=" + billTestPoolA + "}=100",
+		"opengpuaas_billing_reserved_gb_hours{" + labels + "}=100",
+		"opengpuaas_billing_unpriced_gb_hours{" + labels + "}=0",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("series:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

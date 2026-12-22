@@ -361,7 +361,13 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 	if taken.After(now) {
 		now = taken
 	}
-	applyPricing(obj, &want, now)
+	currency := func() (string, bool) { return "", true }
+	if p.currency != nil {
+		currency = func() (string, bool) { return p.currency(ctx) }
+	}
+	if waits := applyPricing(obj, &want, now, currency); waits > 0 {
+		logf.FromContext(ctx).Info("new prices wait until the currency is read from the policy parameters", "pool", obj.Name, "prices", waits)
+	}
 	err := p.writePoolStatus(ctx, obj, want)
 	if err != nil && !refused(err) && !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
 		if p.unsettled == nil {
@@ -417,7 +423,12 @@ func (t *pricesTaken) last(pool string) time.Time {
 // longer in the spec go, the oldest first; an entry still in the spec is
 // never dropped, so it never comes back as a first sighting. Dates are
 // compared to the second, as the status stores them.
-func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time) {
+//
+// An entry gets the currency of the site when it is first seen, and again
+// when it is edited before it is in force: another currency later never
+// renames a number. While currency does not know it, a new or edited entry is
+// not applied; waits counts them.
+func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, currency func() (string, bool)) (waits int) {
 	now = toSecond(now)
 	inSpec := func(a v1alpha1.AppliedPriceWeight) int {
 		return slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return toSecond(p.From.Time).Equal(toSecond(a.From.Time)) })
@@ -444,7 +455,7 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	superseded := func(a v1alpha1.AppliedPriceWeight) bool { return inSpec(a) < 0 && byTime(a, inForce) < 0 }
 	for _, a := range out {
 		if j := inSpec(a); j >= 0 {
-			ignored = ignored || obj.Spec.Pricing[j].CostPerGBHour != a.CostPerGBHour || obj.Spec.Pricing[j].CostPerCardHour != a.CostPerCardHour
+			ignored = ignored || !samePrice(obj.Spec.Pricing[j], a.PriceWeight)
 		} else {
 			ignored = ignored || !superseded(a)
 		}
@@ -458,7 +469,18 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		if eff.Before(first) {
 			eff = first
 		}
-		out = append(out, v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: metav1.NewTime(eff)})
+		a := v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: metav1.NewTime(eff)}
+		if i := slices.IndexFunc(obj.Status.AppliedPricing, func(s v1alpha1.AppliedPriceWeight) bool {
+			return toSecond(s.From.Time).Equal(p.From.Time) && samePrice(s.PriceWeight, p)
+		}); i >= 0 {
+			a.Currency = obj.Status.AppliedPricing[i].Currency
+		} else if c, known := currency(); known {
+			a.Currency = c
+		} else {
+			waits++
+			continue
+		}
+		out = append(out, a)
 	}
 	slices.SortStableFunc(out, byTime)
 	excess := len(out) - maxAppliedPricing
@@ -470,7 +492,7 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		return drop
 	})
 	if len(out) == 0 && len(obj.Spec.Pricing) == 0 {
-		return
+		return waits
 	}
 	c := poolCondition(v1alpha1.PoolConditionPricingApplied, !ignored, v1alpha1.PoolReasonPricingApplied,
 		v1alpha1.PoolReasonAppliedWeightChanged,
@@ -483,6 +505,12 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	}
 	meta.SetStatusCondition(&conds, c)
 	st.Conditions = conds
+	return waits
+}
+
+// samePrice tells whether two entries of one date price the same.
+func samePrice(a, b v1alpha1.PriceWeight) bool {
+	return a.CostPerGBHour == b.CostPerGBHour && a.CostPerCardHour == b.CostPerCardHour
 }
 
 // maxAppliedPricing bounds status.appliedPricing (the CRD's MaxItems).

@@ -19,10 +19,11 @@ import (
 const MaxIntervals = v1alpha1.MaxUsageIntervals
 
 // Weights are the weights of an interval; From is when they took effect.
-// A nil weight is not set.
+// A nil weight is not set. Currency is their unit; "": cost units.
 type Weights struct {
 	PerGBHour, PerCardHour *Weight
 	From                   time.Time
+	Currency               string
 }
 
 // Attrs are what an interval is billed as; a change of any of them splits it.

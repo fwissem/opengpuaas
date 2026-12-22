@@ -2,6 +2,7 @@ package billing
 
 import (
 	"fmt"
+	"maps"
 	"math/big"
 	"math/rand/v2"
 	"reflect"
@@ -273,7 +274,7 @@ func randomPriceWorld(rng *rand.Rand) priceWorld {
 	w := priceWorld{end: 24}
 	at := -4 + rng.IntN(8) // hours before the first price are unpriced
 	for range 1 + rng.IntN(6) {
-		w.prices = append(w.prices, applied(fmt.Sprint(1+rng.IntN(9)), w.hour(at)))
+		w.prices = append(w.prices, in([]string{"", "EUR", "USD"}[rng.IntN(3)], fmt.Sprint(1+rng.IntN(9)), w.hour(at)))
 		at += 1 + rng.IntN(7)
 	}
 	for range w.end {
@@ -333,25 +334,52 @@ func (w priceWorld) record(t *testing.T) Record {
 	return r
 }
 
-// cost is the cost by definition, and the held hours without a price.
-func (w priceWorld) cost() (sum *big.Rat, unpriced time.Duration) {
-	sum = new(big.Rat)
+// cost is the cost by definition, by currency, and the held hours without a
+// price.
+func (w priceWorld) cost() (sums map[string]*big.Rat, unpriced time.Duration) {
+	sums = map[string]*big.Rat{}
 	for _, h := range w.holds {
 		for x := h[0]; x < h[1]; x++ {
 			var gb *Weight
+			currency := ""
 			for _, p := range w.prices { // in time order
 				if !p.EffectiveFrom.After(w.hour(x)) {
-					gb = parsedWeight(p.CostPerGBHour)
+					gb, currency = parsedWeight(p.CostPerGBHour), p.Currency
 				}
 			}
 			if gb == nil {
 				unpriced += time.Hour
 				continue
 			}
-			sum.Add(sum, new(big.Rat).SetFrac64(20*int64(*gb), weightScale))
+			if sums[currency] == nil {
+				sums[currency] = new(big.Rat)
+			}
+			sums[currency].Add(sums[currency], new(big.Rat).SetFrac64(20*int64(*gb), weightScale))
 		}
 	}
-	return sum, unpriced
+	return sums, unpriced
+}
+
+// reported is what the reports of r say: its amounts by currency, and its
+// hours without a price.
+func reported(r Record, now time.Time) (sums map[string]*big.Rat, unpriced time.Duration) {
+	l := NewLine(Key{})
+	for m := MonthOf(r.Intervals[0].Start); m.Start().Before(now); m = MonthOf(m.End()) {
+		for _, x := range Figures([]Record{r}, m, now, nil) {
+			l.Add(x)
+		}
+	}
+	sums = map[string]*big.Rat{}
+	maps.Copy(sums, l.Amounts)
+	if l.Cost != nil {
+		sums[""] = l.Cost
+	}
+	secs := new(big.Int).Quo(l.UnpricedByteSeconds, big.NewInt(r.Memory))
+	return sums, time.Duration(secs.Int64()) * time.Second
+}
+
+func sameAmounts(a, b map[string]*big.Rat) bool {
+	return maps.EqualFunc(a, b, func(x, y *big.Rat) bool { return x.Cmp(y) == 0 })
 }
 
 // TestNextPricesRandomWorlds: whatever the holds, the prices and the hours
@@ -362,10 +390,9 @@ func TestNextPricesRandomWorlds(t *testing.T) {
 	for seed := range uint64(3000) {
 		w := randomPriceWorld(rand.New(rand.NewPCG(seed, 1))) //nolint:gosec // G404: a reproducible test world, no secret
 		r := w.record(t)
-		got, unpriced := totalCost(r)
-		if want, free := w.cost(); got.Cmp(want) != 0 || unpriced != free || !r.Ended() {
-			t.Fatalf("seed %d: cost %s with %s unpriced, want %s with %s: %+v\n%+v", seed, got.FloatString(2), unpriced,
-				want.FloatString(2), free, w, r.Intervals)
+		got, unpriced := reported(r, w.hour(w.end))
+		if want, free := w.cost(); !sameAmounts(got, want) || unpriced != free || !r.Ended() {
+			t.Fatalf("seed %d: cost %v with %s unpriced, want %v with %s: %+v\n%+v", seed, got, unpriced, want, free, w, r.Intervals)
 		}
 	}
 }

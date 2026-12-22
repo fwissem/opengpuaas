@@ -96,6 +96,9 @@ type SizesPublisher struct {
 	unsettled map[string]string
 	took      pricesTaken
 	lastPrice func(pool string) time.Time
+	// currency gives the currency a price seen now gets (the TeamPublisher's);
+	// known false: not read yet, and a new price waits. Nil: cost units.
+	currency func(context.Context) (currency string, known bool)
 	// history receives the cards and the pool figures of each publish (the
 	// usage histories, decision 38); nil: none.
 	history *historyWriter

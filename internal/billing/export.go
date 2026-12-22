@@ -4,7 +4,9 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"io"
+	"maps"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,28 +17,84 @@ import (
 // ({"month", "generatedAt", "rows"}). Numbers have 6 decimals, rounded half
 // to even; times are RFC 3339 UTC. Without the organisation key no
 // organisation column or field is written.
+//
+// The columns of the money (currency, amount) are written when the site has
+// a currency or something in the file has one: a site without prices in a
+// currency keeps the file it had. A report line with amounts in several
+// currencies is one row for each, and its other figures are on the first
+// only, so that every column can be added up.
 type Export struct {
 	Month            Month
 	GeneratedAt      time.Time // JSON only
 	WithOrganisation bool
+	// Currency tells that the site has a currency.
+	Currency bool
 }
 
 // WriteCSV writes the interval rows as CSV.
 func (e Export) WriteCSV(w io.Writer, rows []Row) error {
+	e = e.forRows(rows)
 	return writeCSV(w, e.rowCells(Row{}), e.rowCells, rows)
 }
 
 // WriteJSON writes the interval rows as JSON.
-func (e Export) WriteJSON(w io.Writer, rows []Row) error { return writeJSON(w, e, e.rowCells, rows) }
+func (e Export) WriteJSON(w io.Writer, rows []Row) error {
+	e = e.forRows(rows)
+	return writeJSON(w, e, e.rowCells, rows)
+}
 
 // WriteLinesCSV writes the report lines as CSV.
 func (e Export) WriteLinesCSV(w io.Writer, lines []Line) error {
+	e, lines = e.forLines(lines)
 	return writeCSV(w, e.lineCells(NewLine(Key{})), e.lineCells, lines)
 }
 
 // WriteLinesJSON writes the report lines as JSON.
 func (e Export) WriteLinesJSON(w io.Writer, lines []Line) error {
+	e, lines = e.forLines(lines)
 	return writeJSON(w, e, e.lineCells, lines)
+}
+
+// forRows is e with the columns that rows need.
+func (e Export) forRows(rows []Row) Export {
+	e.Currency = e.Currency || slices.ContainsFunc(rows, func(r Row) bool { return r.Weights.Currency != "" })
+	return e
+}
+
+// forLines is e with the columns that lines need, and lines with at most one
+// currency each.
+func (e Export) forLines(lines []Line) (Export, []Line) {
+	out := make([]Line, 0, len(lines))
+	for _, l := range lines {
+		currencies := slices.Sorted(maps.Keys(l.Amounts))
+		if len(currencies) == 0 {
+			out = append(out, l)
+			continue
+		}
+		e.Currency = true
+		for i, c := range currencies {
+			one := l
+			if i > 0 {
+				one = NewLine(l.Key)
+				one.UsedMeasured = l.UsedMeasured
+			}
+			one.Amounts = map[string]*big.Rat{c: l.Amounts[c]}
+			out = append(out, one)
+		}
+	}
+	return e, out
+}
+
+// money are the last cells of a row or line: an amount and its currency,
+// empty without one.
+func (e Export) money(currency string, amount *big.Rat) []cell {
+	if !e.Currency {
+		return nil
+	}
+	if amount == nil {
+		currency = ""
+	}
+	return []cell{{"currency", currency, textCell}, {"amount", decimal(amount), numberCell}}
 }
 
 type cellKind int
@@ -72,7 +130,7 @@ func (e Export) rowCells(r Row) []cell {
 	case r.NotChecked:
 		flag = FlagNotChecked
 	}
-	return e.withoutOrganisation([]cell{
+	return e.withoutOrganisation(append([]cell{
 		{"month", e.Month.String(), textCell},
 		{"namespace", r.Namespace, textCell},
 		{"reservation", r.Reservation, textCell},
@@ -103,7 +161,7 @@ func (e Export) rowCells(r Row) []cell {
 		{"flag", flag, textCell},
 		{"recorded_hours", decimal(recorded), numberCell},
 		{"possible_hours", decimal(possible), numberCell},
-	})
+	}, e.money(r.Weights.Currency, r.Amount)...))
 }
 
 // The values of the flag column: more hours than the reservation can have
@@ -118,7 +176,12 @@ func (e Export) lineCells(l Line) []cell {
 	if l.UsedMeasured {
 		used = new(big.Rat).SetFrac64(l.UsedGPUSeconds, 3600)
 	}
-	return e.withoutOrganisation([]cell{
+	var currency string
+	var amount *big.Rat
+	for c, a := range l.Amounts { // one at most (forLines)
+		currency, amount = c, a
+	}
+	return e.withoutOrganisation(append([]cell{
 		{"month", e.Month.String(), textCell},
 		{"team", l.Team, textCell},
 		{"organisation", l.Organisation, textCell},
@@ -135,7 +198,7 @@ func (e Export) lineCells(l Line) []cell {
 		{"used_measured", strconv.FormatBool(l.UsedMeasured), flagCell},
 		{"not_charged_gb_hours", decimal(l.NotChargedGBHours()), numberCell},
 		{"not_charged_card_hours", decimal(new(big.Rat).SetFrac(l.NotChargedCardSeconds, secondsPerH)), numberCell},
-	})
+	}, e.money(currency, amount)...))
 }
 
 func (e Export) withoutOrganisation(cells []cell) []cell {
@@ -226,21 +289,30 @@ func weightCell(w *Weight) string {
 // even (N4); "" for nil.
 func Decimal(r *big.Rat) string { return decimal(r) }
 
+// Cents writes an amount of money for a page: 2 decimals, rounded half to
+// even from the exact amount; "" for nil.
+func Cents(r *big.Rat) string { return decimals(r, 2) }
+
 // decimal writes r with 6 decimals, rounded half to even; "" for nil.
-func decimal(r *big.Rat) string {
+func decimal(r *big.Rat) string { return decimals(r, 6) }
+
+// decimals writes r with n decimals, at least one, rounded half to even; ""
+// for nil.
+func decimals(r *big.Rat, n int) string {
 	if r == nil {
 		return ""
 	}
-	q, m := new(big.Int).QuoRem(new(big.Int).Mul(r.Num(), weightDenom), r.Denom(), new(big.Int))
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+	q, m := new(big.Int).QuoRem(new(big.Int).Mul(r.Num(), scale), r.Denom(), new(big.Int))
 	twice := new(big.Int).Lsh(new(big.Int).Abs(m), 1)
 	if c := twice.Cmp(r.Denom()); c > 0 || c == 0 && q.Bit(0) == 1 {
 		q.Add(q, big.NewInt(int64(r.Sign())))
 	}
 	digits := new(big.Int).Abs(q).String()
-	if len(digits) < 7 {
-		digits = strings.Repeat("0", 7-len(digits)) + digits
+	if len(digits) <= n {
+		digits = strings.Repeat("0", n+1-len(digits)) + digits
 	}
-	s := digits[:len(digits)-6] + "." + digits[len(digits)-6:]
+	s := digits[:len(digits)-n] + "." + digits[len(digits)-n:]
 	if q.Sign() < 0 {
 		s = "-" + s
 	}

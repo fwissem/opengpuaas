@@ -95,11 +95,12 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_pool_nodes_with_device_plugin_gpus` | Nodes with a ResourceSlice of a pool's driver that also advertise device-plugin GPUs (`nvidia.com/gpu`, `nvidia.com/gpu.shared`, `nvidia.com/mig-*`), by driver. Above 0 (alert `OpenGPUaaSDevicePluginGPUsOnPoolNode`): a pod of a namespace with no team can take a card there outside any reservation; switch the device plugin off on the node named by the Warning event `DevicePluginGPUs`. |
 | `opengpuaas_billing_reserved_gb_hours` | GiB-hours reserved in the month, by team, pool, model, kind and month (the series carry `organisation` when the organisation key is set). Month-to-date: read by value, never with `rate()`. |
 | `opengpuaas_billing_reserved_card_hours` | Card-hours of whole-card reservations in the month. |
-| `opengpuaas_billing_cost_units` | Cost units of the month (never money), over the intervals that had a price weight. |
-| `opengpuaas_billing_unpriced_gb_hours` | GiB-hours of the month that had no price weight. |
+| `opengpuaas_billing_cost_units` | Cost units of the month (never money), over the intervals that had a price without a currency. |
+| `opengpuaas_billing_amount` | Money of the month, in the currency of the label `currency`, over the intervals that had a price in it. Never add two currencies. No series while no price has a currency. |
+| `opengpuaas_billing_unpriced_gb_hours` | GiB-hours of the month that had no price. |
 | `opengpuaas_billing_used_gpu_hours` | GPU-hours of activity of the month's closed intervals, best effort; only with an activity source. |
 | `opengpuaas_billing_namespace_reserved_gb_hours` | GiB-hours of the month by namespace (a namespace that has a team now). |
-| `opengpuaas_billing_namespace_cost_units` | Cost units of the month by namespace. |
+| `opengpuaas_billing_namespace_cost_units` | Cost units of the month by namespace. Prices in a currency have no series by namespace: this one ends when they replace the cost units; the report has the amounts. |
 | `opengpuaas_billing_open_intervals` | Billing records with an open interval, per pool. |
 | `opengpuaas_billing_not_charged_intervals` | Billed intervals of the month with more hours than the reservation can have held: not charged, in no other figure. The alert `OpenGPUaaSBillNotCharged` fires for a day after each new one; see "A bill with more hours than possible". |
 | `opengpuaas_billing_clock_difference_seconds` | How far the controller's clock was ahead of the API server's at the last write of a billing record (negative: behind). The alert `OpenGPUaaSBillingClockWrong` fires above 60 either way; from 300 bills are set aside. No series before the first write. |

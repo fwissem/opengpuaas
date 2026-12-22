@@ -7,9 +7,21 @@ import (
 	"strings"
 )
 
-// Weight is a price in cost units with 6 decimals, counted in millionths.
-// Never money.
+// Weight is a price with 6 decimals, counted in millionths. Its unit is told
+// apart (Weights.Currency).
 type Weight int64
+
+// currencyPattern is the pattern of the CRDs' currency.
+var currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// ParseCurrency reads the code of a currency, three capitals; "" is cost
+// units, which is what the parameter billingCurrency says when it is empty.
+func ParseCurrency(s string) (string, error) {
+	if s != "" && !currencyPattern.MatchString(s) {
+		return "", fmt.Errorf("currency %q is not a code of three capital letters", s)
+	}
+	return s, nil
+}
 
 const weightScale = 1_000_000
 

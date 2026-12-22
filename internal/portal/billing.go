@@ -5,12 +5,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -325,6 +327,18 @@ func retentionOf(params map[string]string) (months int, problem string) {
 	return n, ""
 }
 
+// billingExport is the writer of the files of m, with the columns of the money
+// when the site has a currency (parameters that cannot be read: when the file
+// holds an amount).
+func (s *Server) billingExport(ctx context.Context, m billing.Month, withOrg bool) billing.Export {
+	params, err := s.readParams(ctx)
+	if err != nil {
+		s.log.Warn("the policy parameters cannot be read: the currency of the site is not known", "error", err)
+	}
+	currency, err := billing.ParseCurrency(params[billing.ParamCurrency])
+	return billing.Export{Month: m, WithOrganisation: withOrg, Currency: err == nil && currency != ""}
+}
+
 // billingMonths are the current month and the oldest within retention: the
 // keeper deletes the records whose last interval ended before the oldest.
 func (s *Server) billingMonths(ctx context.Context) (cur, oldest billing.Month) {
@@ -425,7 +439,7 @@ func (s *Server) handleBillingTeam(f billingFile) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		e := billing.Export{Month: m, WithOrganisation: c.admin && c.org}
+		e := s.billingExport(r.Context(), m, c.admin && c.org)
 		file := "opengpuaas-billing-" + m.String() + "-" + team
 		if f.intervals {
 			var allowed map[string]bool
@@ -490,7 +504,8 @@ func (s *Server) handleBillingOrganisations(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	lines, at := s.billingFigures(m, rs, s.now(), grouping{group: groupOrganisation})
-	e := billing.Export{Month: m, GeneratedAt: at, WithOrganisation: true}
+	e := s.billingExport(r.Context(), m, true)
+	e.GeneratedAt = at
 	s.sendBilling(w, r, len(lines), "", func(out io.Writer) error { return e.WriteLinesJSON(out, lines) })
 }
 
@@ -503,7 +518,8 @@ func (s *Server) handleBillingIntervals(ext string) http.HandlerFunc {
 			return
 		}
 		rows, at := s.billingRows(m, rs, s.now())
-		e := billing.Export{Month: m, GeneratedAt: at, WithOrganisation: c.org}
+		e := s.billingExport(r.Context(), m, c.org)
+		e.GeneratedAt = at
 		s.sendBilling(w, r, len(rows), "opengpuaas-billing-"+m.String()+"-intervals."+ext, func(out io.Writer) error {
 			if ext == "csv" {
 				return e.WriteCSV(out, rows)
@@ -545,17 +561,30 @@ type billingLine struct {
 
 func lineView(l billing.Line, key string) billingLine {
 	v := billingLine{Key: key, Organisation: l.Organisation, Team: l.Team,
-		GBHours: billing.Decimal(l.GBHours()), Cost: billing.Decimal(l.Cost)}
+		GBHours: billing.Decimal(l.GBHours()), Cost: costText(l)}
 	if l.CardSeconds.Sign() > 0 {
 		v.CardHours = billing.Decimal(l.CardHours())
 	}
 	if l.UsedMeasured {
 		v.Used = billing.Decimal(new(big.Rat).SetFrac64(l.UsedGPUSeconds, 3600))
 	}
-	if l.Cost != nil && l.UnpricedByteSeconds.Sign() > 0 {
+	if v.Cost != "" && l.UnpricedByteSeconds.Sign() > 0 {
 		v.Unpriced = billing.Decimal(l.UnpricedGBHours())
 	}
 	return v
+}
+
+// costText is what l costs: its cost units, then each amount of money with
+// its currency, never added up; "" when nothing of it had a price.
+func costText(l billing.Line) string {
+	var parts []string
+	if l.Cost != nil {
+		parts = append(parts, billing.Decimal(l.Cost))
+	}
+	for _, c := range slices.Sorted(maps.Keys(l.Amounts)) {
+		parts = append(parts, billing.Cents(l.Amounts[c])+" "+c)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // billingPage is the data of the report page, a user's (one team) or the

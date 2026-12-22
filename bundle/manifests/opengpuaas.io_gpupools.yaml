@@ -208,19 +208,20 @@ spec:
                   at the weight in force at that hour; see status.appliedPricing.
                 items:
                   description: |-
-                    PriceWeight prices an hour of the pool from From, in cost units: the
-                    product never handles money. At least one of the two costs is set. On a
-                    whole-card pool the card weight applies when set, else the GB weight.
+                    PriceWeight prices an hour of the pool from From, in the currency of
+                    status.appliedPricing, in cost units without one. At least one of the two
+                    costs is set. On a whole-card pool the card weight applies when set, else
+                    the GB weight.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
@@ -242,6 +243,9 @@ spec:
                 x-kubernetes-list-map-keys:
                 - from
                 x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
               strictOrder:
                 description: |-
                   StrictOrder serves the waiting list of a WholeCard pool in strict
@@ -312,16 +316,25 @@ spec:
                     it.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    currency:
+                      description: |-
+                        Currency is the currency of the costs: the one set
+                        (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                        the entry, or its last edit. A later change of the setting never
+                        changes it. Absent: cost units.
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
                       type: string
                     effectiveFrom:
                       description: |-

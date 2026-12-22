@@ -195,6 +195,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		usage.ParamIdleRelease:       "On",
 		usage.ParamIdleReleaseDelay:  "48h", // usage.DefaultReleaseDelay
 		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
+		billing.ParamCurrency:        "",    // cost units
 		// The churn limit (decision 32): reservation.DefaultCreationsPerHour.
 		reservation.ParamCreationsPerHour: "30",
 		// Decision 85: both off, today's behaviour.

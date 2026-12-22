@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math/big"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,11 +29,14 @@ import (
 // set, pools those the reservations of the two months held (--pools), the
 // model the driver's product name, kind Timed or Lifetime, month two values.
 // The level is in the record and the report only, not a label. With the
-// organisation key off no series carries an organisation label at all.
+// organisation key off no series carries an organisation label at all. The
+// amounts in money have a series of their own with the currency as a label:
+// those the prices of the two months had, so few.
 const (
 	metricBillingReservedGBHours   = "opengpuaas_billing_reserved_gb_hours"
 	metricBillingReservedCardHours = "opengpuaas_billing_reserved_card_hours"
 	metricBillingCostUnits         = "opengpuaas_billing_cost_units"
+	metricBillingAmount            = "opengpuaas_billing_amount"
 	metricBillingUnpricedGBHours   = "opengpuaas_billing_unpriced_gb_hours"
 	metricBillingUsedGPUHours      = "opengpuaas_billing_used_gpu_hours"
 	metricBillingNamespaceGBHours  = "opengpuaas_billing_namespace_reserved_gb_hours"
@@ -57,7 +61,7 @@ const (
 )
 
 // billingTeamDescs are the descriptors of the series by team.
-type billingTeamDescs struct{ gbHours, cardHours, cost, unpriced, used *prometheus.Desc }
+type billingTeamDescs struct{ gbHours, cardHours, cost, amount, unpriced, used *prometheus.Desc }
 
 func newBillingTeamDescs(org bool) billingTeamDescs {
 	labels := []string{"team", "pool", "model", "kind", "month"}
@@ -73,7 +77,10 @@ func newBillingTeamDescs(org bool) billingTeamDescs {
 		cardHours: d(metricBillingReservedCardHours,
 			"Whole cards reserved in the month, in card-hours, from the billing record. Whole-card reservations only."),
 		cost: d(metricBillingCostUnits,
-			"Cost units of the month (never money), over the intervals that had a price weight. No series while none had."),
+			"Cost units of the month (never money), over the intervals that had a price without a currency. No series while none had."),
+		amount: prometheus.NewDesc(metricBillingAmount,
+			"Money of the month, in the currency of the label, over the intervals priced in it. No series while none was. Never add two currencies."+figureNote,
+			append(slices.Clone(labels), "currency"), nil),
 		unpriced: d(metricBillingUnpricedGBHours,
 			"The GiB-hours of the month that had no price weight: counted here, never as a cost of 0."),
 		used: d(metricBillingUsedGPUHours,
@@ -91,7 +98,7 @@ var (
 		"GPU memory reserved in the month by a namespace that has a team now, in GiB-hours, from the billing record. A namespace without a team has no series; the report keeps its figures."+figureNote,
 		[]string{"namespace", "pool", "month"}, nil)
 	billingNamespaceCostDesc = prometheus.NewDesc(metricBillingNamespaceCost,
-		"Cost units of the month of a namespace that has a team now, over the intervals that had a price weight."+figureNote,
+		"Cost units of the month (never money) of a namespace that has a team now, over the intervals that had a price without a currency. Prices in a currency have no series by namespace: read "+metricBillingAmount+", or the report."+figureNote,
 		[]string{"namespace", "pool", "month"}, nil)
 	billingOpenIntervalsDesc = prometheus.NewDesc(metricBillingOpenIntervals,
 		"Billing records with an open interval, by pool: reservations holding GPU memory or cards now.",
@@ -154,7 +161,7 @@ func (c *billingCollector) setSource(src *billingSource) {
 // Describe implements prometheus.Collector.
 func (c *billingCollector) Describe(ch chan<- *prometheus.Desc) {
 	d := billingWithOrg
-	for _, desc := range []*prometheus.Desc{d.gbHours, d.cardHours, d.cost, d.unpriced, d.used,
+	for _, desc := range []*prometheus.Desc{d.gbHours, d.cardHours, d.cost, d.amount, d.unpriced, d.used,
 		billingNamespaceGBHoursDesc, billingNamespaceCostDesc, billingOpenIntervalsDesc, billingRecordsDesc, billingNotChargedDesc} {
 		ch <- desc
 	}
@@ -268,6 +275,9 @@ func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch c
 			}
 			if l.Cost != nil {
 				gauge(d.cost, l.Cost, labels...)
+			}
+			for currency, amount := range l.Amounts {
+				gauge(d.amount, amount, append(slices.Clone(labels), currency)...)
 			}
 			if src.measuresUsage {
 				gauge(d.used, big.NewRat(l.UsedGPUSeconds, 3600), labels...)
