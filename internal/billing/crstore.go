@@ -314,6 +314,12 @@ func toInterval(iv Interval) v1alpha1.UsageInterval {
 		out.CostPerGBHour, out.CostPerCardHour = weightString(w.PerGBHour), weightString(w.PerCardHour)
 		out.PriceFrom, out.Currency, out.LevelFactor = &metav1.Time{Time: w.From}, w.Currency, weightString(w.Factor)
 	}
+	if d := iv.Weights.Discount; d != nil {
+		out.DiscountPercent = d.String()
+	}
+	if at := iv.Weights.DiscountFrom; !at.IsZero() {
+		out.DiscountFrom = &metav1.Time{Time: at}
+	}
 	return out
 }
 
@@ -356,11 +362,18 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 		iv.Weights.PerGBHour, errs = parseOptional(in.CostPerGBHour, errs)
 		iv.Weights.PerCardHour, errs = parseOptional(in.CostPerCardHour, errs)
 		iv.Weights.Factor, errs = parseOptional(in.LevelFactor, errs)
+		if in.DiscountPercent != "" {
+			p, err := ParsePercent(in.DiscountPercent)
+			iv.Weights.Discount, errs = &p, append(errs, err)
+		}
 		if err := errors.Join(errs...); err != nil {
 			return Record{}, fmt.Errorf("billing record %s: %w", obj.Name, err)
 		}
 		if in.PriceFrom != nil {
 			iv.Weights.From = in.PriceFrom.UTC()
+		}
+		if in.DiscountFrom != nil {
+			iv.Weights.DiscountFrom = in.DiscountFrom.UTC()
 		}
 		r.Intervals = append(r.Intervals, iv)
 	}

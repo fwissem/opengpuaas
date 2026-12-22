@@ -61,7 +61,9 @@ func TestStoredRecordKeepsItsRate(t *testing.T) {
 	// A line of defence against a rate the store would lose: every field set.
 	full := r
 	full.Intervals = []Interval{{Attrs: redAttrs(), Start: t0}}
-	full.Intervals[0].Weights = Weights{PerGBHour: weight(t, "1"), PerCardHour: weight(t, "2"), From: t0, Currency: "EUR", Factor: weight(t, "1.5")}
+	percent := Percent(1205)
+	full.Intervals[0].Weights = Weights{PerGBHour: weight(t, "1"), PerCardHour: weight(t, "2"), From: t0, Currency: "EUR", Factor: weight(t, "1.5"),
+		Discount: &percent, DiscountFrom: t0.Add(-time.Hour)}
 	for i, v := 0, reflect.ValueOf(full.Intervals[0].Weights); i < v.NumField(); i++ {
 		if v.Field(i).IsZero() {
 			t.Errorf("the test does not set %s of the rate", v.Type().Field(i).Name)

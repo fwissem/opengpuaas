@@ -47,7 +47,7 @@ var policySettings = map[string][]string{
 	"gpureservation-orphan-delete":        nil,
 	"gpureservation-ended-claim":          nil,
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
-	"gputeam-write-protection":            {"portalServiceAccount"},
+	"gputeam-write-protection":            {"portalServiceAccount", "controllerServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
 	"gpuusagehistory-write-protection":    {"controllerServiceAccount", "applicationNamespace"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},

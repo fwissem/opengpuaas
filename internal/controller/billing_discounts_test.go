@@ -1,0 +1,391 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
+)
+
+// teamServer holds GPUTeams as the API server does: a status patch lands on
+// the version it was based on, or on any when it does not lock.
+type teamServer struct {
+	client.Client // only what is below is used
+	teams         map[string]*v1alpha1.GPUTeam
+	// answer is what the status patches get, without landing; nil: they land.
+	answer error
+	// onPatch is called before a status patch.
+	onPatch func(locked bool)
+	patches int
+}
+
+func newTeamServer(teams ...*v1alpha1.GPUTeam) *teamServer {
+	s := &teamServer{teams: map[string]*v1alpha1.GPUTeam{}}
+	for _, gt := range teams {
+		gt.ResourceVersion = "1"
+		s.teams[gt.Name] = gt
+	}
+	return s
+}
+
+func (s *teamServer) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	switch o := obj.(type) {
+	case *v1alpha1.GPUTeam:
+		gt, ok := s.teams[key.Name]
+		if !ok {
+			return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gputeams").GroupResource(), key.Name)
+		}
+		gt.DeepCopyInto(o)
+	case *v1alpha1.GPUPool:
+		return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gpupools").GroupResource(), key.Name)
+	default:
+		return fmt.Errorf("unexpected Get of a %T", obj)
+	}
+	return nil
+}
+
+func (s *teamServer) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	l, ok := list.(*v1alpha1.GPUTeamList)
+	if !ok {
+		return fmt.Errorf("unexpected List of a %T", list)
+	}
+	for _, gt := range s.teams {
+		l.Items = append(l.Items, *gt.DeepCopy())
+	}
+	return nil
+}
+
+func (s *teamServer) Status() client.SubResourceWriter { return teamServerStatus{s: s} }
+
+type teamServerStatus struct {
+	client.SubResourceWriter
+	s *teamServer
+}
+
+func (w teamServerStatus) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
+	sent, ok := obj.(*v1alpha1.GPUTeam)
+	if !ok {
+		return errors.New("not a GPUTeam")
+	}
+	raw, err := patch.Data(obj)
+	if err != nil {
+		return err
+	}
+	locked := strings.Contains(string(raw), "resourceVersion")
+	if w.s.onPatch != nil {
+		w.s.onPatch(locked)
+	}
+	w.s.patches++
+	if w.s.answer != nil {
+		return w.s.answer
+	}
+	cur := w.s.teams[sent.Name]
+	if locked && sent.ResourceVersion != cur.ResourceVersion {
+		return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("gputeams").GroupResource(), sent.Name, errors.New("changed"))
+	}
+	stored := sent.DeepCopy()
+	stored.ResourceVersion = cur.ResourceVersion + "+"
+	// Times in whole seconds, as the API server keeps them.
+	raw, err = json.Marshal(stored)
+	if err != nil {
+		return err
+	}
+	back := &v1alpha1.GPUTeam{}
+	if err := json.Unmarshal(raw, back); err != nil {
+		return err
+	}
+	w.s.teams[sent.Name] = back
+	return nil
+}
+
+func discountedTeam(name string, discounts ...v1alpha1.TeamDiscount) *v1alpha1.GPUTeam {
+	return &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: name, Generation: 1}, Spec: v1alpha1.GPUTeamSpec{Team: name, Enabled: true, Discounts: discounts}}
+}
+
+func percentFrom(percent string, from time.Time) v1alpha1.TeamDiscount {
+	return v1alpha1.TeamDiscount{From: metav1.NewTime(from), Percent: percent}
+}
+
+// passOf is one pass of a publisher at now over the team as the server has
+// it, or as cached shows it.
+func passOf(s *teamServer, p *TeamPublisher, cached *v1alpha1.GPUTeam) error {
+	return p.writeTeamStatus(context.Background(), cached.DeepCopy(), *cached.Status.DeepCopy())
+}
+
+func discountPublisher(s *teamServer, now *time.Time) *TeamPublisher {
+	p := NewTeamPublisher(nil, s, policyParamsKey)
+	p.prices = &SizesPublisher{now: func() time.Time { return *now }}
+	return p
+}
+
+// appliedText is the applied discounts as "percent@hours from t0".
+func appliedText(gt *v1alpha1.GPUTeam, t0 time.Time) []string {
+	var out []string
+	for _, a := range gt.Status.AppliedDiscounts {
+		out = append(out, fmt.Sprintf("%s@%g", a.Percent, a.EffectiveFrom.Sub(t0).Hours()))
+	}
+	return out
+}
+
+// TestAppliedDiscounts: a discount is applied from the later of its date and
+// its first sighting, follows the spec until then and is frozen after; an
+// edit then is ignored and said. A pass that sees nothing new writes nothing.
+func TestAppliedDiscounts(t *testing.T) {
+	t0 := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	hour := func(n float64) time.Time { return t0.Add(time.Duration(n * float64(time.Hour))) }
+	now := t0
+	s := newTeamServer(discountedTeam("red", percentFrom("10", hour(-5)), percentFrom("20", hour(2))))
+	p := discountPublisher(s, &now)
+	for _, step := range []struct {
+		name   string
+		at     float64
+		spec   []v1alpha1.TeamDiscount // nil: unchanged
+		want   []string
+		reason string
+	}{
+		{"first seen", 0, nil, []string{"10@0", "20@2"}, v1alpha1.ReasonDiscountsApplied},
+		{"the one to come edited, with a fraction of a second", 1, []v1alpha1.TeamDiscount{percentFrom("10", hour(-5)), percentFrom("25", hour(2).Add(300*time.Millisecond))},
+			[]string{"10@0", "25@2"}, v1alpha1.ReasonDiscountsApplied},
+		{"edited once in force", 3, []v1alpha1.TeamDiscount{percentFrom("10", hour(-5)), percentFrom("90", hour(2))},
+			[]string{"10@0", "25@2"}, v1alpha1.ReasonAppliedDiscountChanged},
+		{"removed once in force", 4, []v1alpha1.TeamDiscount{percentFrom("10", hour(-5))}, []string{"10@0", "25@2"}, v1alpha1.ReasonAppliedDiscountChanged},
+		{"ended by 0", 5, []v1alpha1.TeamDiscount{percentFrom("25", hour(2)), percentFrom("0", hour(4.5))}, []string{"10@0", "25@2", "0@5"}, v1alpha1.ReasonDiscountsApplied},
+		{"the old ones removed", 6, []v1alpha1.TeamDiscount{percentFrom("0", hour(4.5))}, []string{"10@0", "25@2", "0@5"}, v1alpha1.ReasonDiscountsApplied},
+	} {
+		now = hour(step.at)
+		if step.spec != nil {
+			s.teams["red"].Spec.Discounts = step.spec
+		}
+		if err := passOf(s, p, s.teams["red"]); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		gt := s.teams["red"]
+		if got := appliedText(gt, t0); !slices.Equal(got, step.want) {
+			t.Errorf("%s: %q, want %q", step.name, got, step.want)
+		}
+		if c := meta.FindStatusCondition(gt.Status.Conditions, v1alpha1.GPUTeamDiscountsApplied); c == nil || c.Reason != step.reason ||
+			strings.ContainsAny(c.Message, "%") {
+			t.Errorf("%s: condition %+v, want %s", step.name, c, step.reason)
+		}
+		patches := s.patches
+		now = now.Add(time.Minute)
+		if err := passOf(s, p, gt); err != nil || s.patches != patches {
+			t.Errorf("%s: the next pass writes again (err %v)", step.name, err)
+		}
+	}
+	plain := newTeamServer(discountedTeam("blue"))
+	if err := passOf(plain, discountPublisher(plain, &now), plain.teams["blue"]); err != nil || plain.patches != 0 {
+		t.Errorf("a team without a discount: %d writes, %v", plain.patches, err)
+	}
+}
+
+// TestDiscountWritesShareThePriceLock: a first sighting is dated and written
+// under the lock of the live reads and the optimistic lock, so a stale cache
+// dates nothing again; a change of anything else takes neither.
+func TestDiscountWritesShareThePriceLock(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	s := newTeamServer(discountedTeam("red", percentFrom("10", now.Add(-time.Hour))))
+	p := discountPublisher(s, &now)
+	free := func() bool {
+		if !p.prices.pricing.TryRLock() {
+			return false
+		}
+		p.prices.pricing.RUnlock()
+		return true
+	}
+	stale := s.teams["red"].DeepCopy()
+	s.onPatch = func(locked bool) {
+		if !locked || free() {
+			t.Errorf("a discount is written with the optimistic lock %v, and a live read could run %v", locked, free())
+		}
+	}
+	if err := passOf(s, p, stale); err != nil || !free() {
+		t.Fatalf("err %v, lock free %v", err, free())
+	}
+	first := s.teams["red"].Status.AppliedDiscounts[0].EffectiveFrom
+	now = now.Add(time.Hour)
+	if err := passOf(s, p, stale); !apierrors.IsConflict(err) {
+		t.Errorf("a pass from a stale cache: %v, want a conflict", err)
+	}
+	if got := s.teams["red"].Status.AppliedDiscounts[0].EffectiveFrom; !got.Equal(&first) {
+		t.Errorf("first sighting moved from %s to %s", first, got)
+	}
+	s.onPatch = func(locked bool) {
+		if locked || !free() {
+			t.Errorf("a change of use is written with the optimistic lock %v, and holds the releases back %v", locked, !free())
+		}
+	}
+	gt := s.teams["red"].DeepCopy()
+	want := *gt.Status.DeepCopy()
+	want.NamespaceCount = 7
+	if err := p.writeTeamStatus(context.Background(), gt, want); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestDiscountDatesNeverGoBack: a discount to come that a record took before
+// the clock was set back is in force: an edit no longer changes it, whether
+// this process or the ledger knows it.
+func TestDiscountDatesNeverGoBack(t *testing.T) {
+	date := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	for _, known := range []string{"read by this process", "in the ledger", ""} {
+		now := date.Add(-time.Hour)
+		s := newTeamServer(discountedTeam("red", percentFrom("10", date)))
+		p := discountPublisher(s, &now)
+		if err := passOf(s, p, s.teams["red"]); err != nil {
+			t.Fatal(err)
+		}
+		switch known {
+		case "read by this process":
+			if err := p.prices.readDiscounts(context.Background(), s, &billing.Tariff{}, date, true, "red"); err != nil {
+				t.Fatal(err)
+			}
+		case "in the ledger":
+			ledger := &billing.Ledger{}
+			ledger.Set(billing.Record{UID: "u", Pool: "red", Intervals: []billing.Interval{{Attrs: billing.Attrs{Team: "red", Weights: billing.Weights{DiscountFrom: date}}, Start: date}}})
+			p.prices.lastPrice = lastTaken(ledger)
+		}
+		now = date.Add(-time.Second)
+		s.teams["red"].Spec.Discounts[0].Percent = "90"
+		if err := passOf(s, p, s.teams["red"]); err != nil {
+			t.Fatal(err)
+		}
+		want := "10"
+		if known == "" {
+			want = "90" // no record took it: it follows the spec until its date
+		}
+		if got := s.teams["red"].Status.AppliedDiscounts[0].Percent; got != want {
+			t.Errorf("%q: %s, want %s", known, got, want)
+		}
+	}
+}
+
+// TestReadDiscounts: what a billing record waits for before it takes the
+// discounts of a team, and what it takes.
+func TestReadDiscounts(t *testing.T) {
+	t0 := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	hour := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
+	applied := func(percent string, from time.Time) v1alpha1.AppliedTeamDiscount {
+		return v1alpha1.AppliedTeamDiscount{TeamDiscount: percentFrom(percent, from), EffectiveFrom: metav1.NewTime(from)}
+	}
+	unique := func(gt *v1alpha1.GPUTeam, status metav1.ConditionStatus, since time.Time) *v1alpha1.GPUTeam {
+		gt.Status.Conditions = []metav1.Condition{{Type: v1alpha1.GPUTeamUnique, Status: status, LastTransitionTime: metav1.NewTime(since)}}
+		return gt
+	}
+	named := func(name, team string, ds ...v1alpha1.AppliedTeamDiscount) *v1alpha1.GPUTeam {
+		gt := discountedTeam(team)
+		gt.Name, gt.Status.AppliedDiscounts = name, ds
+		return gt
+	}
+	for _, tc := range []struct {
+		name  string
+		teams []*v1alpha1.GPUTeam
+		team  string
+		want  string // "percent since" at hour 5; "" for nothing off; "wait"
+	}{
+		{"no GPUTeam", nil, "red", ""},
+		{"a valid name needs no condition and nothing is cut", []*v1alpha1.GPUTeam{unique(named("red", "red", applied("10", hour(-9))), metav1.ConditionTrue, hour(3))}, "red", "10 -9"},
+		{"another value, alone", []*v1alpha1.GPUTeam{unique(named("a.x", "Team_A", applied("10", hour(-9))), metav1.ConditionTrue, hour(3)), named("red", "red")}, "Team_A", "10 3"},
+		{"another value, not judged yet", []*v1alpha1.GPUTeam{named("a.x", "Team_A", applied("10", hour(-9)))}, "Team_A", "wait"},
+		{"another value, the second one gone but not judged yet", []*v1alpha1.GPUTeam{unique(named("a.x", "Team_A", applied("10", hour(-9))), metav1.ConditionFalse, hour(3))}, "Team_A", "wait"},
+		{"two, the smaller percent since the later judgement", []*v1alpha1.GPUTeam{
+			unique(named("a.x", "Team_A", applied("10", hour(-9))), metav1.ConditionFalse, hour(3)),
+			unique(named("b.x", "Team_A", applied("30", hour(-9))), metav1.ConditionFalse, hour(4))}, "Team_A", "10 4"},
+		{"two, one without a discount", []*v1alpha1.GPUTeam{
+			unique(named("a.x", "Team_A", applied("10", hour(-9))), metav1.ConditionFalse, hour(3)),
+			unique(named("b.x", "Team_A"), metav1.ConditionFalse, hour(4))}, "Team_A", "0 4"},
+		{"two, one not judged yet", []*v1alpha1.GPUTeam{
+			unique(named("a.x", "Team_A", applied("10", hour(-9))), metav1.ConditionFalse, hour(3)), named("b.x", "Team_A")}, "Team_A", "wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tariff := &billing.Tariff{}
+			err := (&SizesPublisher{}).readDiscounts(context.Background(), newTeamServer(tc.teams...), tariff, hour(5), false, "", tc.team)
+			got := ""
+			if w, _ := tariff.At(hour(5), billing.Attrs{Team: tc.team}); errors.Is(err, errPricesUnread) {
+				got = "wait"
+			} else if !w.DiscountFrom.IsZero() {
+				got = fmt.Sprintf("0 %g", w.DiscountFrom.Sub(t0).Hours())
+				if w.Discount != nil {
+					got = fmt.Sprintf("%s %g", w.Discount, w.DiscountFrom.Sub(t0).Hours())
+				}
+			}
+			if got != tc.want {
+				t.Errorf("%q (err %v), want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestLiveDiscountsWaitForAnUncertainWrite: while a write of a discount that
+// got no answer may still land, a billing record waits; a refusal is an
+// answer, and another version of the GPUTeam ends the wait.
+func TestLiveDiscountsWaitForAnUncertainWrite(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		answer error
+		waits  bool
+	}{
+		"no answer": {errors.New("connection reset"), true},
+		"refused":   {apierrors.NewForbidden(v1alpha1.GroupVersion.WithResource("gputeams").GroupResource(), "red", errors.New("no")), false},
+	} {
+		s := newTeamServer(discountedTeam("red", percentFrom("10", now.Add(-time.Hour))))
+		p := discountPublisher(s, &now)
+		r := &GPUReservationReconciler{sizesPublisher: p.prices, apiReader: s}
+		s.answer = tc.answer
+		if err := passOf(s, p, s.teams["red"]); err == nil {
+			t.Fatalf("%s: the write succeeded", name)
+		}
+		if _, err := r.livePrices(context.Background(), "pool-x", now, "red"); errors.Is(err, errPricesUnread) != tc.waits {
+			t.Errorf("%s: %v, want a wait %v", name, err, tc.waits)
+		}
+		s.teams["red"].ResourceVersion = "2"
+		if _, err := r.livePrices(context.Background(), "pool-x", now, "red"); err != nil {
+			t.Errorf("%s: another version still waits: %v", name, err)
+		}
+	}
+}
+
+// TestDiscountsChangedPredicate: the records wake for a discount, for a
+// GPUTeam that becomes or stops being the only one of its team, and for one
+// deleted; not for a change of use.
+func TestDiscountsChangedPredicate(t *testing.T) {
+	base := discountedTeam("red")
+	change := func(f func(*v1alpha1.GPUTeam)) *v1alpha1.GPUTeam {
+		gt := base.DeepCopy()
+		f(gt)
+		return gt
+	}
+	p := discountsChangedPredicate()
+	for name, tc := range map[string]struct {
+		to   *v1alpha1.GPUTeam
+		want bool
+	}{
+		"use": {change(func(gt *v1alpha1.GPUTeam) { gt.Status.NamespaceCount = 3 }), false},
+		"discount": {change(func(gt *v1alpha1.GPUTeam) {
+			gt.Status.AppliedDiscounts = []v1alpha1.AppliedTeamDiscount{{TeamDiscount: percentFrom("1", time.Now())}}
+		}), true},
+		"unique": {change(func(gt *v1alpha1.GPUTeam) {
+			gt.Status.Conditions = []metav1.Condition{{Type: v1alpha1.GPUTeamUnique, LastTransitionTime: metav1.Now()}}
+		}), true},
+	} {
+		if got := p.Update(event.UpdateEvent{ObjectOld: base, ObjectNew: tc.to}); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+	if !p.Delete(event.DeleteEvent{Object: base}) || p.Create(event.CreateEvent{Object: base}) {
+		t.Error("want a deletion passed and a creation not")
+	}
+}

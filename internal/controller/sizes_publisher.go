@@ -92,11 +92,12 @@ type SizesPublisher struct {
 	// by pool the version on which a write of prices without an answer may
 	// still land. took and lastPrice are when the latest price that a billing
 	// record of the pool took came into force: read by this process, and in
-	// the ledger (nil: no billing).
+	// the ledger (nil: no billing). All of it serves the discounts of the
+	// teams too, by teamPriceKey (writeTeamStatus, readDiscounts).
 	pricing   sync.RWMutex
 	unsettled map[string]string
 	took      pricesTaken
-	lastPrice func(pool string) time.Time
+	lastPrice func(key string) time.Time
 	// currency gives the currency a price seen now gets (the TeamPublisher's);
 	// known false: not read yet, and a new price waits. Nil: cost units.
 	currency func(context.Context) (currency string, known bool)

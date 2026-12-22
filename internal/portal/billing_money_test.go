@@ -15,7 +15,7 @@ import (
 func TestBillingMoney(t *testing.T) {
 	t.Parallel()
 	files := []string{"/teams/team-b/report.csv", "/teams/team-b/intervals.csv", "/intervals.csv"}
-	// header is the first line of a file, without the administrators' column.
+	// header is the first line of a file, without the administrators' columns.
 	header := func(s testServer, file string) string {
 		t.Helper()
 		rec := s.do("GET", "/api/v1/billing/2026-01"+file, "root")
@@ -23,7 +23,7 @@ func TestBillingMoney(t *testing.T) {
 			t.Fatalf("%s: %d", file, rec.Code)
 		}
 		line, _, _ := strings.Cut(rec.Body.String(), "\r\n")
-		return strings.TrimSuffix(line, ",level_factor")
+		return strings.TrimSuffix(line, ",level_factor,discount_percent,discount_from")
 	}
 
 	s, _ := newBillingServer(t)
@@ -72,13 +72,15 @@ func TestBillingMoney(t *testing.T) {
 }
 
 // TestBillingEffectivePrice: a user's file has what an hour costs him; the
-// list price and the factor that changes it are for administrators.
+// list price, the factor and the discount are for administrators, and
+// nothing a user can open names the percent.
 func TestBillingEffectivePrice(t *testing.T) {
 	t.Parallel()
 	s, mem := newBillingServer(t)
-	tenth, half := billing.Weight(100_000), billing.Weight(500_000)
-	r := billed("f1", "team-b", "team-b", 20, time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC), 1, &tenth)
-	r.Intervals[0].Weights.Factor = &half
+	price, half := billing.Weight(160_000), billing.Weight(500_000)
+	r := billed("f1", "team-b", "team-b", 20, time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC), 1, &price)
+	percent := billing.Percent(3750)
+	r.Intervals[0].Weights.Factor, r.Intervals[0].Weights.Discount, r.Intervals[0].Weights.DiscountFrom = &half, &percent, r.Intervals[0].Start
 	if _, err := mem.Put(t.Context(), r); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +99,14 @@ func TestBillingEffectivePrice(t *testing.T) {
 	if _, told := alice["level_factor"]; told || alice["cost_per_gb_hour"] != 0.05 || alice["cost_units"] != 1.0 {
 		t.Errorf("alice's row %v, want the price with its factor, and no factor", alice)
 	}
-	if root["level_factor"] != 0.5 || root["cost_per_gb_hour"] != 0.1 || root["cost_units"] != 1.0 {
-		t.Errorf("the administrator's row %v, want the list price and the factor", root)
+	if root["level_factor"] != 0.5 || root["discount_percent"] != 37.5 || root["cost_per_gb_hour"] != 0.16 || root["cost_units"] != 1.0 {
+		t.Errorf("the administrator's row %v, want the list price, the factor and the discount", root)
+	}
+	for _, p := range []string{path, "/api/v1/billing/2026-01/teams/team-b", "/api/v1/billing/2026-01/teams/team-b/report.csv",
+		"/api/v1/billing/2026-01/teams/team-b/intervals.csv", "/billing?month=2026-01&team=team-b"} {
+		rec := s.do("GET", p, "alice")
+		if body := rec.Body.String(); rec.Code != http.StatusOK || strings.Contains(body, "37.5") || strings.Contains(body, "discount") || strings.Contains(body, "0.16") {
+			t.Errorf("%s (%d) tells alice of the discount or the list price", p, rec.Code)
+		}
 	}
 }

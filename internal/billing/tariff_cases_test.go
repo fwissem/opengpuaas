@@ -47,6 +47,14 @@ type timeCase struct {
 		At    time.Time
 		Level string
 	}
+	Teams []struct {
+		At   time.Time
+		Team string
+	}
+	Discounts []struct {
+		Team, Percent string
+		From          time.Time
+	}
 	Now             *time.Time
 	NoWritesBetween []time.Time
 	Month           string
@@ -66,9 +74,10 @@ type timeCase struct {
 type segmentCase struct {
 	ID       string
 	Segments []struct {
-		Hours, Quantity  string
-		Weight, Currency *string
-		State            string
+		Hours, Quantity         string
+		Weight, Currency        *string
+		State                   string
+		Factor, DiscountPercent string
 	}
 	Expected struct {
 		Exact, Unit, Screen, Export, UnpricedGBHours string
@@ -124,6 +133,18 @@ func (c timeCase) observe(at time.Time) Observation {
 			o.Attrs.Level = l.Level
 		}
 	}
+	for _, m := range c.Teams {
+		if !m.At.After(at) {
+			o.Attrs.Team = m.Team
+		}
+		var applied []v1alpha1.AppliedTeamDiscount
+		for _, d := range c.Discounts {
+			if d.Team == m.Team {
+				applied = append(applied, off(d.Percent, d.From))
+			}
+		}
+		o.Tariff.SetDiscounts(m.Team, time.Time{}, applied)
+	}
 	for _, h := range c.Holds {
 		if h.Start.After(at) {
 			break
@@ -153,6 +174,12 @@ func (c timeCase) record(t *testing.T) (r Record, last time.Time) {
 	}
 	for _, l := range c.Levels {
 		at = append(at, l.At)
+	}
+	for _, m := range c.Teams {
+		at = append(at, m.At)
+	}
+	for _, d := range c.Discounts {
+		at = append(at, d.From)
 	}
 	if c.Now != nil {
 		at = append(at, *c.Now)
@@ -244,7 +271,10 @@ func TestPriceSegments(t *testing.T) {
 				}
 				a := redAttrs()
 				if s.Weight != nil {
-					a.Weights = Weights{PerGBHour: weight(t, *s.Weight), From: t0, Currency: orEmpty(s.Currency)}
+					p := in(orEmpty(s.Currency), *s.Weight, t0)
+					tariff := NewTariff([]v1alpha1.AppliedPriceWeight{withFactor(p, a.Level, s.Factor)})
+					tariff.SetDiscounts(a.Team, time.Time{}, []v1alpha1.AppliedTeamDiscount{off(s.DiscountPercent, t0)})
+					a.Weights, _ = tariff.At(t0, a)
 				}
 				hours, err := time.ParseDuration(s.Hours + "h")
 				if err != nil {
@@ -294,6 +324,7 @@ func TestPriceInputs(t *testing.T) {
 		"price":    func(s string) error { _, err := ParseWeight(s); return err },
 		"currency": func(s string) error { _, err := ParseCurrency(s); return err },
 		"factor":   func(s string) error { _, err := ParseFactor(s); return err },
+		"discount": func(s string) error { _, err := ParsePercent(s); return err },
 	}
 	for _, c := range readCases(t).Inputs {
 		if err := parse[c.Field](c.Value); (err == nil) != c.Valid {

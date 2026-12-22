@@ -352,16 +352,7 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 	defer p.pricing.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, pricingTimeout)
 	defer cancel()
-	now := p.now()
-	taken := p.took.last(obj.Name)
-	if p.lastPrice != nil {
-		if at := p.lastPrice(obj.Name); at.After(taken) {
-			taken = at
-		}
-	}
-	if taken.After(now) {
-		now = taken
-	}
+	now := p.datingTime(obj.Name)
 	var site pricingSite
 	if p.currency != nil {
 		site.currency = func() (string, bool) { return p.currency(ctx) }
@@ -374,12 +365,44 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 	}
 	err := p.writePoolStatus(ctx, obj, want)
 	if err != nil && !refused(err) && !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
-		if p.unsettled == nil {
-			p.unsettled = map[string]string{}
-		}
-		p.unsettled[obj.Name] = obj.ResourceVersion // never removed: the pool does not come back to that version
+		p.uncertain(obj.Name, obj.ResourceVersion)
 	}
 	return err
+}
+
+// datingTime is the time a first sighting of a price, or of a discount, gets
+// now: this clock's, or a later one at which a billing record took one of key
+// (a pool, or a team: teamPriceKey), which is in force whatever the clock
+// says.
+func (p *SizesPublisher) datingTime(key string) time.Time {
+	now := p.now()
+	taken := p.took.last(key)
+	if p.lastPrice != nil {
+		if at := p.lastPrice(key); at.After(taken) {
+			taken = at
+		}
+	}
+	if taken.After(now) {
+		return taken
+	}
+	return now
+}
+
+// uncertain keeps the version of key on which a write without an answer may
+// still land; the caller holds the lock. It is never removed: the object
+// does not come back to that version.
+func (p *SizesPublisher) uncertain(key, version string) {
+	if p.unsettled == nil {
+		p.unsettled = map[string]string{}
+	}
+	p.unsettled[key] = version
+}
+
+// mayStillLand tells whether a write on that version of key may still land;
+// the caller holds the lock.
+func (p *SizesPublisher) mayStillLand(key, version string) bool {
+	v, ok := p.unsettled[key]
+	return ok && v == version
 }
 
 // refused tells whether err is the API server's answer that it did not do
@@ -390,8 +413,8 @@ func refused(err error) bool {
 	return errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500
 }
 
-// pricesTaken is, by pool, when the latest price read for a billing record
-// came into force. Its zero value is ready.
+// pricesTaken is, by pool or team (teamPriceKey), when the latest price or
+// discount read for a billing record came into force. Its zero value is ready.
 type pricesTaken struct {
 	mu sync.Mutex
 	at map[string]time.Time
@@ -424,89 +447,40 @@ type pricingSite struct {
 }
 
 // applyPricing sets st.appliedPricing from obj's spec.pricing and the stored
-// applied entries, seen at now, and the PricingApplied condition (only for a
-// pool that has or had pricing). An entry is effective from the later of its
-// date and the time it is first seen here, so that a change never rewrites
-// the past, and always after the last price applied, whatever this clock
-// says. Until then a spec edit or removal applies to it; from then on it is
-// frozen: a spec edit is ignored and the condition is False, as is the
-// removal of the entry in force. An entry superseded since stays too: an
-// hour of its time may still be written late (an outage of the controller or
-// of the billing store). When the status is full the superseded entries no
-// longer in the spec go, the oldest first; an entry still in the spec is
-// never dropped, so it never comes back as a first sighting. Dates are
-// compared to the second, as the status stores them.
+// applied entries, seen at now (applyDated), and the PricingApplied condition
+// (only for a pool that has or had pricing), False when an edit of a price in
+// force is ignored.
 //
 // An entry gets the currency of the site when it is first seen, and again
 // when it is edited before it is in force: another currency later never
 // renames a number. While the site's currency is not known, a new or edited
 // entry is not applied; waits counts them. A factor for a level the site does
 // not have prices nothing: the condition says so.
-func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, site pricingSite) (waits int) {
-	now = toSecond(now)
-	inSpec := func(a v1alpha1.AppliedPriceWeight) int {
-		return slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return toSecond(p.From.Time).Equal(toSecond(a.From.Time)) })
-	}
-	byTime := func(a, b v1alpha1.AppliedPriceWeight) int {
-		return cmp.Or(a.EffectiveFrom.Compare(b.EffectiveFrom.Time), a.From.Compare(b.From.Time))
-	}
-	var out []v1alpha1.AppliedPriceWeight
-	for _, a := range obj.Status.AppliedPricing {
-		// Effective later than its date: a first sighting, which happened
-		// even if this clock is behind the one that stored it.
-		if !a.EffectiveFrom.After(now) || a.EffectiveFrom.After(toSecond(a.From.Time)) {
-			out = append(out, a)
-		} // else not in force yet: it follows the spec below
-	}
-	first, ignored := now, false // first: the earliest a price seen now takes effect
-	var inForce v1alpha1.AppliedPriceWeight
-	if len(out) > 0 {
-		inForce = slices.MaxFunc(out, byTime)
-		if after := inForce.EffectiveFrom.Add(time.Second).UTC(); after.After(first) {
-			first = after
-		}
-	}
-	superseded := func(a v1alpha1.AppliedPriceWeight) bool { return inSpec(a) < 0 && byTime(a, inForce) < 0 }
-	for _, a := range out {
-		if j := inSpec(a); j >= 0 {
-			ignored = ignored || !samePrice(obj.Spec.Pricing[j], a.PriceWeight)
-		} else {
-			ignored = ignored || !superseded(a)
-		}
-	}
+func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, site pricingSite) int {
+	spec := make([]dated[v1alpha1.AppliedPriceWeight], 0, len(obj.Spec.Pricing))
 	for _, p := range obj.Spec.Pricing {
-		p.From = metav1.NewTime(toSecond(p.From.Time))
-		if slices.ContainsFunc(out, func(a v1alpha1.AppliedPriceWeight) bool { return toSecond(a.From.Time).Equal(p.From.Time) }) {
-			continue
-		}
-		eff := p.From.Time
-		if eff.Before(first) {
-			eff = first
-		}
-		a := v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: metav1.NewTime(eff)}
-		if i := slices.IndexFunc(obj.Status.AppliedPricing, func(s v1alpha1.AppliedPriceWeight) bool {
-			return toSecond(s.From.Time).Equal(p.From.Time) && samePrice(s.PriceWeight, p)
-		}); i >= 0 {
-			a.Currency = obj.Status.AppliedPricing[i].Currency
-		} else if site.currency != nil {
-			c, known := site.currency()
-			if !known {
-				waits++
-				continue
-			}
-			a.Currency = c
-		}
-		out = append(out, a)
+		spec = append(spec, dated[v1alpha1.AppliedPriceWeight]{from: p.From.Time, value: v1alpha1.AppliedPriceWeight{PriceWeight: p}})
 	}
-	slices.SortStableFunc(out, byTime)
-	excess := len(out) - maxAppliedPricing
-	st.AppliedPricing = slices.DeleteFunc(out, func(a v1alpha1.AppliedPriceWeight) bool {
-		drop := excess > 0 && superseded(a)
-		if drop {
-			excess--
-		}
-		return drop
-	})
+	stored := make([]dated[v1alpha1.AppliedPriceWeight], 0, len(obj.Status.AppliedPricing))
+	for _, a := range obj.Status.AppliedPricing {
+		stored = append(stored, dated[v1alpha1.AppliedPriceWeight]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a})
+	}
+	out, ignored, waits := applyDated(spec, stored, now,
+		func(a, b v1alpha1.AppliedPriceWeight) bool { return samePrice(a.PriceWeight, b.PriceWeight) },
+		func(p v1alpha1.AppliedPriceWeight, seen *v1alpha1.AppliedPriceWeight) (v1alpha1.AppliedPriceWeight, bool) {
+			known := true
+			if seen != nil {
+				p.Currency = seen.Currency
+			} else if site.currency != nil {
+				p.Currency, known = site.currency()
+			}
+			return p, known
+		})
+	st.AppliedPricing = nil
+	for _, d := range out {
+		d.value.From, d.value.EffectiveFrom = metav1.NewTime(d.from), metav1.NewTime(d.effective)
+		st.AppliedPricing = append(st.AppliedPricing, d.value)
+	}
 	if len(out) == 0 && len(obj.Spec.Pricing) == 0 {
 		return waits
 	}
@@ -556,9 +530,6 @@ func unknownLevel(pricing []v1alpha1.PriceWeight, levels teams.Levels) string {
 	}
 	return ""
 }
-
-// maxAppliedPricing bounds status.appliedPricing (the CRD's MaxItems).
-const maxAppliedPricing = 64
 
 // maxUnmanagedNodes bounds status.unmanagedNodes (the CRD's MaxItems).
 const maxUnmanagedNodes = 256

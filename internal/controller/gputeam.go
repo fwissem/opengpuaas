@@ -91,6 +91,9 @@ type TeamPublisher struct {
 	// badCurrency, under readMu, the last invalid one logged.
 	currency    atomic.Pointer[string]
 	badCurrency string
+	// prices is the publisher of the pools' prices, whose lock and guards the
+	// applied discounts share (writeTeamStatus).
+	prices *SizesPublisher
 	// settingChanged, when set, is called after a change of a setting the
 	// sizes publisher reads is stored: the MIG setting (it rewrites the
 	// GPUPool conditions) and the GPU stack switch (decision 90).
@@ -186,6 +189,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		retryMax: sizesRetryMax,
 		trigger:  make(chan struct{}, 1),
 		presence: paramsPresence{gauge: policyParamsPresent},
+		prices:   &SizesPublisher{now: time.Now}, // the controller's own replaces it (SetupWithManager)
 
 		keysChanged: make(chan event.GenericEvent, 1),
 		ready:       make(chan struct{}),
@@ -745,13 +749,7 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 	}
 	for i := range objs.Items {
 		gt := &objs.Items[i]
-		want := p.status(gt, resolved, objs.Items, u)
-		if equality.Semantic.DeepEqual(gt.Status, want) {
-			continue
-		}
-		before := gt.DeepCopy()
-		gt.Status = want
-		if err := p.writer.Status().Patch(ctx, gt, client.MergeFrom(before)); err != nil && !apierrors.IsNotFound(err) {
+		if err := p.writeTeamStatus(ctx, gt, p.status(gt, resolved, objs.Items, u)); err != nil && !apierrors.IsNotFound(err) {
 			errs = append(errs, fmt.Errorf("write the status of GPUTeam %s: %w", gt.Name, err))
 		}
 	}

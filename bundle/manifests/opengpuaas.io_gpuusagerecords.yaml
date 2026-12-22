@@ -133,6 +133,17 @@ spec:
                       maxLength: 3
                       pattern: ^[A-Z]{3}$
                       type: string
+                    discountFrom:
+                      format: date-time
+                      type: string
+                    discountPercent:
+                      description: |-
+                        DiscountPercent is what Team has off (from the GPUTeam's
+                        status.appliedDiscounts); absent: nothing. DiscountFrom is since when,
+                        also when it is nothing again; absent: the team never had a discount.
+                      maxLength: 6
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
                     end:
                       description: End is absent while the interval is open.
                       format: date-time

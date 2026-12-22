@@ -70,6 +70,41 @@ spec:
               settings for one team, which is every namespace that carries the team label
               with the value spec.team.
             properties:
+              discounts:
+                description: |-
+                  Discounts are what the team has off every price, each from its date.
+                  An hour is billed with the discount in force at that hour; see
+                  status.appliedDiscounts. To end one, add 0 from a date.
+                items:
+                  description: TeamDiscount is what a team has off the prices from
+                    a date.
+                  properties:
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - from
+                  - percent
+                  type: object
+                maxItems: 12
+                type: array
+                x-kubernetes-list-map-keys:
+                - from
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
               enabled:
                 default: true
                 description: |-
@@ -193,9 +228,46 @@ spec:
             description: GPUTeamStatus is the observed state of a GPUTeam, written
               by the controller.
             properties:
+              appliedDiscounts:
+                description: |-
+                  AppliedDiscounts are the discounts of spec.discounts as the controller
+                  applied them; an entry is frozen once effective, and a superseded one
+                  stays, since an hour of its time may still be billed late.
+                items:
+                  description: AppliedTeamDiscount is a discount as the controller
+                    applied it.
+                  properties:
+                    effectiveFrom:
+                      description: |-
+                        EffectiveFrom is the later of from and the time the controller first
+                        saw the entry, so that a change never rewrites the past.
+                      format: date-time
+                      type: string
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - effectiveFrom
+                  - from
+                  - percent
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: 'Conditions: NamespacesFound, Unique, NamespacesTruncated,
-                  OrganisationsTruncated.'
+                  OrganisationsTruncated, DiscountsApplied.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
