@@ -66,6 +66,10 @@ const (
 	// release waits for the lock at most about that long. Not shorter: a write
 	// given up on may still land (livePrices).
 	pricingTimeout = 10 * time.Second
+	// unsettledFor is how long a write of prices without an answer is taken
+	// for one that may still land: well past the API server's own limit for a
+	// request (a minute by default).
+	unsettledFor = 5 * time.Minute
 )
 
 // The values of the reason label of metricBillingHoldNotRecorded: why a
@@ -161,12 +165,13 @@ var errPricesUnread = errors.New("the prices cannot be read")
 // the read before or after a whole pass of the publisher over the prices,
 // never between the time it gives a first sighting and its write: every
 // price it does not show takes effect at the second of the read or later,
-// after now, when the caller observed. While a write of the publisher that
-// got no answer may still land it is an error: the publisher's next write, or
-// any other change of the pool, ends that. The price in force at now is noted
+// after what the caller observed. While a write of the publisher that got no
+// answer may still land it is an error: the publisher's next write, any other
+// change of the pool or unsettledFor ends that. The price in force at latest,
+// the latest time the record can take one (Observation.Latest), is noted
 // before the lock goes, so that no pass takes it back while the record is
 // written, nor when the answer of that write is lost.
-func (r *GPUReservationReconciler) livePrices(ctx context.Context, name string, now time.Time) (*billing.Tariff, error) {
+func (r *GPUReservationReconciler) livePrices(ctx context.Context, name string, latest time.Time) (*billing.Tariff, error) {
 	p := r.sizesPublisher
 	p.pricing.RLock()
 	defer p.pricing.RUnlock()
@@ -176,11 +181,11 @@ func (r *GPUReservationReconciler) livePrices(ctx context.Context, name string, 
 	if err != nil {
 		return nil, err
 	}
-	if version, ok := p.unsettled[name]; ok && version == pool.ResourceVersion {
+	if w, ok := p.unsettled[name]; ok && w.version == pool.ResourceVersion && time.Since(w.at) < unsettledFor {
 		return nil, fmt.Errorf("%w: pool %s: their last write got no answer and may still arrive", errPricesUnread, name)
 	}
 	tariff := billing.NewTariff(pool.Status.AppliedPricing)
-	inForce, _ := tariff.At(now)
+	inForce, _ := tariff.At(latest)
 	p.took.note(name, inForce.From)
 	return tariff, nil
 }
@@ -621,7 +626,7 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billingBackend, ga *v1alpha1.GPUReservation,
 	rec billing.Record, o billing.Observation) (billing.Record, error) {
 	if _, changed := billing.Next(rec, o); changed {
-		live, err := r.livePrices(ctx, rec.Pool, o.Now)
+		live, err := r.livePrices(ctx, rec.Pool, o.Latest())
 		if err != nil {
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 		}

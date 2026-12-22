@@ -365,11 +365,18 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 	err := p.writePoolStatus(ctx, obj, want)
 	if err != nil && !refused(err) && !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
 		if p.unsettled == nil {
-			p.unsettled = map[string]string{}
+			p.unsettled = map[string]unsettledWrite{}
 		}
-		p.unsettled[obj.Name] = obj.ResourceVersion // never removed: the pool does not come back to that version
+		p.unsettled[obj.Name] = unsettledWrite{version: obj.ResourceVersion, at: time.Now()}
 	}
 	return err
+}
+
+// unsettledWrite is a write of a pool's prices that got no answer at at: it
+// may still land on version. The pool never comes back to a version it left.
+type unsettledWrite struct {
+	version string
+	at      time.Time // this process's clock, which a clock set back does not move
 }
 
 // refused tells whether err is the API server's answer that it did not do

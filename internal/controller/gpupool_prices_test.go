@@ -3,15 +3,19 @@ package controller
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // Unit tests of the order between the publisher's write of a price and the
@@ -187,21 +191,41 @@ func (s *hookedStore) Put(ctx context.Context, r billing.Record) (billing.Record
 // price B, in force; while it is being written the clock is set back before
 // B's date and an administrator edits, or removes, B. The publisher's pass
 // keeps B, during the write and after it, also when the write was stored but
-// its answer was lost, so that the ledger never saw it.
+// its answer was lost, so that the ledger never saw it. So too when the clock
+// was set back before the look at the reservation, and only the stored end of
+// the hold is after B's date: the close took B.
 func TestScheduledPriceStaysOnceReadForARecord(t *testing.T) {
 	ctx := context.Background()
 	date := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
 	older := v1alpha1.PriceWeight{From: metav1.NewTime(date.Add(-time.Hour)), CostPerGBHour: "1"}
 	scheduled := v1alpha1.PriceWeight{From: metav1.NewTime(date), CostPerGBHour: "2"}
 	edited := v1alpha1.PriceWeight{From: metav1.NewTime(date), CostPerGBHour: "9"}
-	for name, spec := range map[string][]v1alpha1.PriceWeight{"edited": {older, edited}, "removed": {older}} {
+	start, end := date.Add(-time.Minute), date.Add(time.Minute)
+	running := billing.Observation{Now: date.Add(time.Second), Holding: true, HeldSince: start}
+	ended := billing.Observation{Now: date.Add(-30 * time.Second), HeldSince: end, HoldEndedAt: end, Released: true}
+	pending := billing.Observation{Now: date.Add(-30 * time.Second),
+		PendingCloses: []billing.Hold{{Start: start, End: end, Reason: v1alpha1.UsageCloseReleased}}}
+	for _, tc := range []struct {
+		name string
+		spec []v1alpha1.PriceWeight
+		o    billing.Observation
+	}{
+		{"edited, held", []v1alpha1.PriceWeight{older, edited}, running},
+		{"removed, held", []v1alpha1.PriceWeight{older}, running},
+		{"removed, ended after the date", []v1alpha1.PriceWeight{older}, ended},
+		{"removed, a pending end after the date", []v1alpha1.PriceWeight{older}, pending},
+	} {
+		name, spec, o := tc.name, tc.spec, tc.o
 		for _, lost := range []bool{false, true} {
 			s := &poolServer{pool: gpuPool("pool-x", "", 3)}
 			s.pool.ResourceVersion, s.pool.Spec.Pricing = "7", spec
 			s.pool.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{
 				{PriceWeight: older, EffectiveFrom: older.From}, {PriceWeight: scheduled, EffectiveFrom: scheduled.From}}
-			o := billing.Observation{Now: date.Add(time.Second), Holding: true, HeldSince: date.Add(-time.Minute), AttrsKnown: true,
-				Tariff: billing.NewTariff(s.pool.Status.AppliedPricing), Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}}
+			o.AttrsKnown, o.Attrs, o.Tariff = true, billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, billing.NewTariff(s.pool.Status.AppliedPricing)
+			before := billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30}
+			if !o.Holding { // its hold is open in the record since before the date
+				before, _ = billing.Next(before, billing.Observation{Now: start, Holding: true, HeldSince: start, AttrsKnown: true, Attrs: o.Attrs, Tariff: o.Tariff})
+			}
 			ledger := &billing.Ledger{}
 			p := &SizesPublisher{now: func() time.Time { return date.Add(-time.Second) }, lastPrice: ledger.LastPrice, writer: s}
 			passes := 0
@@ -220,12 +244,154 @@ func TestScheduledPriceStaysOnceReadForARecord(t *testing.T) {
 			}
 			buf := &eventBuffer{}
 			r := &GPUReservationReconciler{sizesPublisher: p, apiReader: &poolView{get: s.get}, recorder: buf, events: buf}
-			rec, err := r.applyBilling(ctx, &billingBackend{store: store, ledger: ledger}, &v1alpha1.GPUReservation{},
-				billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30}, o)
+			rec, err := r.applyBilling(ctx, &billingBackend{store: store, ledger: ledger}, &v1alpha1.GPUReservation{}, before, o)
 			if lost != (err != nil) || !lost && len(rec.Intervals) != 2 {
 				t.Fatalf("%s, answer lost %v: record %+v, %v", name, lost, rec.Intervals, err)
 			}
 			pass()
 		}
+	}
+}
+
+// TestFuturePriceFollowsTheSpecAfterARead: a record written before the date
+// of a scheduled price does not freeze it: it can still be edited or removed.
+func TestFuturePriceFollowsTheSpecAfterARead(t *testing.T) {
+	date := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	now := date.Add(-time.Hour)
+	older := v1alpha1.PriceWeight{From: metav1.NewTime(date.Add(-2 * time.Hour)), CostPerGBHour: "1"}
+	scheduled := v1alpha1.PriceWeight{From: metav1.NewTime(date), CostPerGBHour: "2"}
+	edited := v1alpha1.PriceWeight{From: metav1.NewTime(date), CostPerGBHour: "9"}
+	for want, spec := range map[string][]v1alpha1.PriceWeight{"9": {older, edited}, "1": {older}} {
+		s := &poolServer{pool: gpuPool("pool-x", "", 3)}
+		s.pool.ResourceVersion, s.pool.Spec.Pricing = "7", spec
+		s.pool.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{
+			{PriceWeight: older, EffectiveFrom: older.From}, {PriceWeight: scheduled, EffectiveFrom: scheduled.From}}
+		p := &SizesPublisher{now: func() time.Time { return now }, writer: s}
+		r := &GPUReservationReconciler{sizesPublisher: p, apiReader: &poolView{get: s.get}}
+		if _, err := r.livePrices(context.Background(), "pool-x", now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.pass(p); err != nil {
+			t.Fatal(err)
+		}
+		if w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(date); w.PerGBHour == nil || w.PerGBHour.String() != want {
+			t.Errorf("price at the date %v, want %s as the spec says", w.PerGBHour, want)
+		}
+	}
+}
+
+// TestRepairAfterAClockAhead (decision 99, known limit (b)): a price first
+// seen while the clock was ahead, and read for a record then, is dated in the
+// future. A cluster administrator sets its effectiveFrom to the right time in
+// the pool's status: the price is in force from then on, and later passes
+// keep it.
+func TestRepairAfterAClockAhead(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	clock := now.AddDate(0, 6, 0)
+	s := &poolServer{pool: gpuPool("pool-x", "", 3)}
+	s.pool.ResourceVersion = "7"
+	s.pool.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(now.Add(-time.Hour)), CostPerGBHour: "3"}}
+	p := &SizesPublisher{now: func() time.Time { return clock }, writer: s}
+	r := &GPUReservationReconciler{sizesPublisher: p, apiReader: &poolView{get: s.get}}
+	pass := func() {
+		if err := s.pass(p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.livePrices(context.Background(), "pool-x", clock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	price := func() string {
+		w, _ := billing.NewTariff(s.pool.Status.AppliedPricing).At(clock)
+		if w.PerGBHour == nil {
+			return "none"
+		}
+		return w.PerGBHour.String()
+	}
+	pass()
+	clock = now.Add(time.Minute) // the clock is corrected
+	pass()
+	if got := price(); got != "none" {
+		t.Fatalf("price %s before the repair: the case is not the one of the limit", got)
+	}
+	s.pool.Status.AppliedPricing[0].EffectiveFrom = metav1.NewTime(clock)
+	s.pool.ResourceVersion = "repaired"
+	for range 2 {
+		pass()
+		if got := price(); got != "3" {
+			t.Errorf("price %s after the repair, want 3", got)
+		}
+	}
+}
+
+// TestUncertainPriceWriteIsNotWaitedForForEver: with no further pass of the
+// publisher the mark of a write without an answer ends by itself, long after
+// the API server stopped working on it.
+func TestUncertainPriceWriteIsNotWaitedForForEver(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &poolServer{pool: gpuPool("pool-x", "", 3), answer: context.DeadlineExceeded}
+		s.pool.ResourceVersion = "7"
+		s.pool.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "3"}}
+		p := &SizesPublisher{now: time.Now, writer: s}
+		r := &GPUReservationReconciler{sizesPublisher: p, apiReader: &poolView{get: s.get}}
+		if err := s.pass(p); err == nil {
+			t.Fatal("written")
+		}
+		time.Sleep(2 * time.Minute) // past the API server's limit for a request
+		if _, err := r.livePrices(t.Context(), "pool-x", time.Now()); err == nil {
+			t.Error("not waited for after 2 minutes")
+		}
+		time.Sleep(4 * time.Minute)
+		if _, err := r.livePrices(t.Context(), "pool-x", time.Now()); err != nil {
+			t.Errorf("after 6 minutes: %v", err)
+		}
+	})
+}
+
+// namespaceReader is a client.Client that reads one namespace.
+type namespaceReader struct {
+	client.Client
+	ns *corev1.Namespace
+}
+
+func (c namespaceReader) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	ns, ok := obj.(*corev1.Namespace)
+	if !ok {
+		return errors.New("only the namespace is read")
+	}
+	c.ns.DeepCopyInto(ns)
+	return nil
+}
+
+// TestReleaseDoesNotWaitForUnreadPrices: the reservation has a record that
+// does not show this hold yet, and only the live prices cannot be read: the
+// end is published at once (it is kept in status.pendingCloses), so no GPU is
+// held for its billing.
+func TestReleaseDoesNotWaitForUnreadPrices(t *testing.T) {
+	ctx := context.Background()
+	start := time.Now().Add(-time.Hour)
+	store := &billing.Memory{}
+	if _, err := store.Put(ctx, billing.Record{UID: "u", Pool: "pool-x", Memory: 20 << 30, Intervals: []billing.Interval{{
+		Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Start: start.Add(-2 * time.Hour), End: start.Add(-time.Hour),
+		CloseReason: v1alpha1.UsageCloseAllocationLost}}}); err != nil {
+		t.Fatal(err)
+	}
+	keys := &TeamPublisher{}
+	settings := keys.Settings()
+	settings.Keys = teams.Keys{Team: "team"}
+	keys.settings.Store(&settings)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{"team": "red"}}}
+	buf := &eventBuffer{}
+	r := &GPUReservationReconciler{client: &poolView{Client: namespaceReader{ns: ns}, get: pricedPool()}, apiReader: &poolView{get: unreadPool},
+		sizesPublisher: &SizesPublisher{}, teamPublisher: keys, recorder: buf, events: buf, billing: &atomic.Pointer[billingBackend]{}}
+	r.billing.Store(&billingBackend{store: store, ledger: &billing.Ledger{}})
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns", UID: "u"},
+		Spec: v1alpha1.GPUReservationSpec{Pool: "pool-x", Memory: sliceOf("20Gi")}}
+	ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(start)}}
+	if _, err := r.bill(ctx, ga, ns); !errors.Is(err, errPricesUnread) {
+		t.Fatalf("bill: %v, want the prices unread", err)
+	}
+	if wait := r.billBeforeRelease(ctx, ga); wait != 0 {
+		t.Errorf("the release waits %s", wait)
 	}
 }

@@ -131,6 +131,16 @@ type Observation struct {
 	Unhealthy bool
 }
 
+// Latest is the latest time o knows of: when it was seen, or a stored time of
+// a hold when the clock was set back since. Next takes no price later.
+func (o Observation) Latest() time.Time {
+	times := []time.Time{o.Now, o.HeldSince, o.HoldEndedAt}
+	for _, h := range o.PendingCloses {
+		times = append(times, h.Start, h.End)
+	}
+	return slices.MaxFunc(times, time.Time.Compare)
+}
+
 // Hold is a hold that ended, [Start, End), from status.pendingCloses. One the
 // record never opened is written with the attributes observed when it is
 // written and the prices of its own hours.
