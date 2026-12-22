@@ -22,6 +22,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
@@ -451,7 +452,7 @@ func containsDevice(devs []resourcev1.Device, name string) bool {
 
 // TestPoolHistoryWritten: every listed pool gets a GPUPoolHistory owned by
 // its GPUPool, with an hour of capacity (twelve 30 s steps: 6 minutes in
-// the development component).
+// the development component) and its unmeasured memory.
 func TestPoolHistoryWritten(t *testing.T) {
 	t.Parallel()
 	requireHistoryStep(t)
@@ -461,17 +462,29 @@ func TestPoolHistoryWritten(t *testing.T) {
 		t.Fatalf("read GPUPool %s: %v", pool, err)
 	}
 	ph := &v1alpha1.GPUPoolHistory{}
-	poll(t, 9*time.Minute, "the pool's history with a capacity", func(ctx context.Context) (bool, string) {
+	poll(t, 9*time.Minute, "the pool's history with a capacity and the unmeasured memory of its newest hour", func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: pool}, ph); err != nil {
 			return false, err.Error()
 		}
 		h := ph.Spec.Hourly
-		return h != nil && slices.ContainsFunc(h.CapacityMiB, func(v int32) bool { return v > 0 }), fmt.Sprintf("%+v", h)
+		// The newest hour may be of an earlier image, without the figure.
+		got := history.UnmeasuredHours(h)
+		return len(got) > 0 && got[len(got)-1] != v1alpha1.NoReading &&
+			slices.ContainsFunc(h.CapacityMiB, func(v int32) bool { return v > 0 }), fmt.Sprintf("%+v, unmeasured %v", h, got)
 	})
 	if ref := metav1.GetControllerOf(ph); ref == nil || ref.Kind != "GPUPool" || ref.UID != gp.UID {
 		t.Errorf("pool history owners %+v, want the GPUPool %s", ph.OwnerReferences, gp.UID)
 	}
 	if ph.Spec.Hourly.StepSeconds != 360 {
 		t.Errorf("hourly step %d s, want 360 (twelve 30 s steps)", ph.Spec.Hourly.StepSeconds)
+	}
+	// The newest hour says how much held memory was not measured (0 when all
+	// was), never more than was held: each mean is rounded alone, by 1 MiB.
+	// That it is above 0 in an outage needs a reservation older than the
+	// longest activity interval (10 minutes): the controller's tests cover it.
+	h := ph.Spec.Hourly
+	got := history.UnmeasuredHours(h)
+	if last := len(got) - 1; got[last] > h.HeldMiB[last]+1 {
+		t.Errorf("the newest hour has %d MiB unmeasured of %d MiB held", got[last], h.HeldMiB[last])
 	}
 }

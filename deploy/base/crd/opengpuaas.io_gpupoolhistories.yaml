@@ -31,7 +31,7 @@ spec:
       openAPIV3Schema:
         description: |-
           GPUPoolHistory is the bounded history of one pool (decision 38): its
-          capacity, held, idle and unavailable memory by the hour over 30 days, and
+          capacity, held, idle, unavailable and unmeasured memory by the hour over 30 days, and
           its refusals and waits by day. Named like the pool, owned by its GPUPool,
           written only by the controller.
         properties:
@@ -174,6 +174,30 @@ spec:
                     maxItems: 720
                     type: array
                     x-kubernetes-list-type: atomic
+                  unmeasured:
+                    description: |-
+                      Unmeasured is the part of HeldMiB whose use was not measured; absent in
+                      a history written before it was kept.
+                    properties:
+                      end:
+                        description: End is the start of the newest slot of MemoryMiB,
+                          UTC.
+                        format: date-time
+                        type: string
+                      memoryMiB:
+                        description: MemoryMiB is the time-weighted mean of the hour.
+                        items:
+                          format: int32
+                          maximum: 268435455
+                          minimum: -1
+                          type: integer
+                        maxItems: 720
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    required:
+                    - end
+                    - memoryMiB
+                    type: object
                 required:
                 - capacityMiB
                 - end

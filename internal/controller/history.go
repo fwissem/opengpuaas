@@ -106,6 +106,7 @@ type historyWriter struct {
 	pools        []string
 	step         time.Duration
 	interval     time.Duration // the activity interval: the wake waits for its poll
+	hasSource    bool          // an activity source is configured
 	now          func() time.Time
 
 	reservations *history.Accumulator[reservationKey]
@@ -142,7 +143,7 @@ type eccCounter struct {
 func newHistoryWriter(c client.Client, reader client.Reader, cfg Config) *historyWriter {
 	return &historyWriter{
 		client: c, reader: reader, appNamespace: cfg.PolicyParams.Namespace, pools: cfg.Pools, step: cfg.HistoryStep,
-		interval: cfg.Activity.Interval, now: time.Now,
+		interval: cfg.Activity.Interval, hasSource: cfg.Activity.Source != ActivityNone, now: time.Now,
 		reservations: history.NewAccumulator[reservationKey](cfg.HistoryStep, MaxActivityInterval),
 		cards:        history.NewAccumulator[cardKey](cfg.HistoryStep, MaxActivityInterval),
 		poolSamples:  history.NewPoolSampler(poolHistorySlots * cfg.HistoryStep),
@@ -521,7 +522,7 @@ func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, 
 	if reservations {
 		for _, name := range w.pools {
 			if p := pools[name]; p != nil {
-				w.poolSamples.Sample(name, now, poolValues(p, items))
+				w.poolSamples.Sample(name, now, poolValues(p, items, now, w.hasSource))
 			}
 		}
 	}
@@ -722,9 +723,10 @@ func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Read
 }
 
 // poolValues are a pool's capacity (its cards' memory), the memory its
-// reservations hold, the part of it idle, and the free memory of its
-// unhealthy and withdrawn cards, in MiB (Rule 2: from the inventory).
-func poolValues(p *inventory.Pool, items []v1alpha1.GPUReservation) history.PoolValues {
+// reservations hold, the part of it idle, the free memory of its unhealthy
+// and withdrawn cards, and the part of the held memory not measured at now,
+// in MiB (Rule 2: from the inventory).
+func poolValues(p *inventory.Pool, items []v1alpha1.GPUReservation, now time.Time, hasSource bool) history.PoolValues {
 	var v history.PoolValues
 	for i := range p.Cards {
 		c := &p.Cards[i]
@@ -755,6 +757,19 @@ func poolValues(p *inventory.Pool, items []v1alpha1.GPUReservation) history.Pool
 		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdle) {
 			v[2] += held
 		}
+		if unmeasured(ga, now, hasSource) {
+			v[4] += held
+		}
 	}
 	return v
+}
+
+// unmeasured tells that a reading the controller should have had for a
+// reservation holding a device is missing: nothing found it active or idle. A
+// reservation just made may not have been polled yet, unless there is no source
+// to poll, and one being released is no longer measured: neither is an outage.
+func unmeasured(ga *v1alpha1.GPUReservation, now time.Time, hasSource bool) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle)
+	return (c == nil || c.Status == metav1.ConditionUnknown) && measured(ga) &&
+		(!hasSource || now.Sub(reservedAt(ga)) > MaxActivityInterval)
 }
