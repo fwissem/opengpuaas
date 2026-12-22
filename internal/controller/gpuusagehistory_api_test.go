@@ -67,6 +67,17 @@ func TestGPUUsageHistoryCreate(t *testing.T) {
 		{"a memory below -1", func(h *v1alpha1.GPUUsageHistory) { h.Spec.Fine.MemoryMiB[0] = -2 }, "should be greater than or equal to -1"},
 		{"unequal lengths", func(h *v1alpha1.GPUUsageHistory) { h.Spec.Fine.UtilizationPercent = []int32{1} }, "same length"},
 		{"a power array of another length", func(h *v1alpha1.GPUUsageHistory) { h.Spec.Fine.PowerWatts = []int32{1} }, "same length"},
+		{"a card's history with errors, at the bounds", func(h *v1alpha1.GPUUsageHistory) {
+			h.Spec.Reservation, h.Spec.Card = nil, &v1alpha1.HistoryCardRef{ID: "node-a/gpu-0", Node: "node-a"}
+			h.Spec.Fine.XidCode = []int32{-1, 0, v1alpha1.MaxHistoryXidCode}
+			h.Spec.Fine.ECCUncorrected = []int32{-1, 0, v1alpha1.MaxHistoryECCErrors}
+		}, ""},
+		{"an Xid array of another length", func(h *v1alpha1.GPUUsageHistory) { h.Spec.Fine.XidCode = []int32{79} }, "same length"},
+		{"an ECC array of another length", func(h *v1alpha1.GPUUsageHistory) { h.Spec.Fine.ECCUncorrected = []int32{1} }, "same length"},
+		{"an Xid code above the bound", func(h *v1alpha1.GPUUsageHistory) {
+			h.Spec.Fine.XidCode = []int32{1, 1, v1alpha1.MaxHistoryXidCode + 1}
+		}, "should be less than or equal to 9999"},
+		{"an ECC count below -1", func(h *v1alpha1.GPUUsageHistory) { h.Spec.Fine.ECCUncorrected = []int32{0, 0, -2} }, "should be greater than or equal to -1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newUsageHistory("h-" + randomSuffix(t))

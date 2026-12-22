@@ -53,7 +53,7 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 	switch cm.Data["unlisted"] {
 	case "", "unknown":
 	case "idle":
-		out[Device{}] = Reading{At: now, PowerWatts: math.NaN(), TemperatureC: math.NaN()}
+		out[Device{}] = Reading{At: now, PowerWatts: math.NaN(), TemperatureC: math.NaN(), XidCode: math.NaN(), ECCUncorrected: math.NaN()}
 	default:
 		return nil, fmt.Errorf("the simulated activity %s: unlisted is %q, want unknown or idle", s.key, cm.Data["unlisted"])
 	}
@@ -63,12 +63,13 @@ func (s *Simulated) Read(ctx context.Context, _ time.Duration) (map[Device]Readi
 // parseSeries reads DCGM series in Prometheus text format. A device has a
 // reading when it has an activity series: the engine activity (a ratio, as a
 // percent), else the GPU utilisation; its memory is the framebuffer used
-// (bytes, or MiB under the older name), 0 when absent; its power and
-// temperature those of its card (by UUID, any instance label ignored), none
+// (bytes, or MiB under the older name), 0 when absent; its power,
+// temperature, last Xid code and ECC counter those of its card (by UUID, any instance label ignored), none
 // when absent; its profiles those of its GPU_I_PROFILE labels. Of a device
 // given under both a dcgm-exporter 4.9 name and the older one, the 4.9
 // series counts, as in the Prometheus source's queries. Other series are
-// ignored; of a series given twice, the last value counts.
+// ignored; of a series given twice, the last value counts, but of a card's
+// error series the highest.
 func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	// The parser needs a final newline, which --from-literal does not write.
 	if text != "" && !strings.HasSuffix(text, "\n") {
@@ -82,7 +83,7 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 	values := map[string]map[Device]float64{}
 	profiles := map[Device]map[string]bool{}
 	for _, name := range []string{metricEngineRatio, metricEngineActive, metricGPUUtil, metricFBUsedBytes, metricFBUsed,
-		metricPowerWatts, metricPower, metricTempCelsius, metricTemp} {
+		metricPowerWatts, metricPower, metricTempCelsius, metricTemp, metricXid, metricXidOld, metricECC} {
 		f, ok := families[name]
 		if !ok {
 			continue
@@ -105,8 +106,13 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 					profile = l.GetValue()
 				}
 			}
-			if name == metricPowerWatts || name == metricPower || name == metricTempCelsius || name == metricTemp {
-				d.Instance, profile = "", ""
+			switch name {
+			case metricPowerWatts, metricPower, metricTempCelsius, metricTemp, metricXid, metricXidOld, metricECC:
+				d.Instance, profile = "", "" // the card's
+			}
+			switch name {
+			case metricXid, metricXidOld, metricECC:
+				v = max(v, values[name][d]) // the highest of the card, as the query reads it
 			}
 			if d.UUID != "" {
 				values[name][d] = v
@@ -139,7 +145,7 @@ func parseSeries(text string, at time.Time) (map[Device]Reading, error) {
 		maps.Copy(out, values[newName])
 		return out
 	}
-	return toReadings(activity, activity, fbMiB, newer(metricPowerWatts, metricPower), newer(metricTempCelsius, metricTemp), profiles, at), nil
+	return toReadings(activity, activity, fbMiB, newer(metricPowerWatts, metricPower), newer(metricTempCelsius, metricTemp), values, profiles, at), nil
 }
 
 // value is the sample of a gauge, counter or untyped series.

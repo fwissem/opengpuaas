@@ -48,7 +48,12 @@ const (
 	wantPowerQuery = `max by (UUID) (avg_over_time(DCGM_FI_DEV_BOARD_POWER_WATTS{namespace="nvidia-gpu-operator"}[120s]))` +
 		` or max by (UUID) (avg_over_time(DCGM_FI_DEV_POWER_USAGE{namespace="nvidia-gpu-operator"}[120s]))`
 	wantTempQuery = `max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP_CELSIUS{namespace="nvidia-gpu-operator"}[120s]))` +
-		` or max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP{namespace="nvidia-gpu-operator"}[120s]))`
+		` or max by (UUID) (max_over_time(DCGM_FI_DEV_GPU_TEMP{namespace="nvidia-gpu-operator"}[120s]))` +
+		// The card's errors ride on the same query. The or compares labels
+		// without the metric name, so the name is copied into a label:
+		// without it the temperature of a card would hide its errors.
+		` or label_replace(max by (UUID, __name__) ({__name__=~"DCGM_FI_DEV_XID_ERROR|DCGM_FI_DEV_XID_ERRORS|DCGM_FI_DEV_ECC_DBE_AGG_TOTAL",` +
+		`namespace="nvidia-gpu-operator"}), "series", "$1", "__name__", "(.+)")`
 )
 
 // querier is a fake Thanos querier: it answers each query text with a
@@ -145,6 +150,90 @@ func TestPrometheusPowerAndTemperature(t *testing.T) {
 	}
 	if b := got[Device{UUID: "GPU-B"}]; !math.IsNaN(b.PowerWatts) || !math.IsNaN(b.TemperatureC) {
 		t.Errorf("GPU-B = %+v; want no power and no temperature (NaN)", b)
+	}
+}
+
+// TestPrometheusCardErrors: the last Xid code (both names of the exporter, the
+// 4.9 one first) and the counter of uncorrected ECC errors come with the
+// temperature, still five queries, are the card's on every slice, and never
+// pass for a temperature; absent is NaN, 0 stays 0.
+func TestPrometheusCardErrors(t *testing.T) {
+	activity := vectorBody(sample(`{"UUID":"GPU-A","GPU_I_ID":"2"}`, "35"), sample(`{"UUID":"GPU-A","GPU_I_ID":"3"}`, "0"),
+		sample(`{"UUID":"GPU-OLD"}`, "50"), sample(`{"UUID":"GPU-NONE"}`, "50"), sample(`{"UUID":"GPU-ZERO"}`, "50"))
+	series := func(uuid, name, value string) string {
+		return sample(fmt.Sprintf(`{"UUID":%q,"__name__":%q,"series":%q}`, uuid, name, name), value)
+	}
+	q := allQueries(activity, activity, vectorBody())
+	q.bodies[wantTempQuery] = vectorBody(
+		sample(`{"UUID":"GPU-A"}`, "61"),
+		series("GPU-A", "DCGM_FI_DEV_XID_ERRORS", "13"),
+		series("GPU-A", "DCGM_FI_DEV_XID_ERROR", "79"),
+		series("GPU-A", "DCGM_FI_DEV_ECC_DBE_AGG_TOTAL", "300"),
+		series("GPU-OLD", "DCGM_FI_DEV_XID_ERRORS", "31"),
+		series("GPU-ZERO", "DCGM_FI_DEV_XID_ERROR", "0"),
+		series("GPU-ZERO", "DCGM_FI_DEV_ECC_DBE_AGG_TOTAL", "0"),
+	)
+	p, _ := newTestPrometheus(t, q)
+	got, err := p.Read(t.Context(), 89500*time.Millisecond)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if len(q.queries) != 5 {
+		t.Errorf("%d queries, want five: the errors add none", len(q.queries))
+	}
+	nan := math.NaN()
+	same := func(a, b float64) bool { return a == b || (math.IsNaN(a) && math.IsNaN(b)) }
+	for d, want := range map[Device][3]float64{ // temperature, Xid, ECC
+		{UUID: "GPU-A", Instance: "2"}: {61, 79, 300},
+		{UUID: "GPU-A", Instance: "3"}: {61, 79, 300},
+		{UUID: "GPU-OLD"}:              {nan, 31, nan},
+		{UUID: "GPU-NONE"}:             {nan, nan, nan},
+		{UUID: "GPU-ZERO"}:             {nan, 0, 0},
+	} {
+		r, ok := got[d]
+		if !ok || !same(r.TemperatureC, want[0]) || !same(r.XidCode, want[1]) || !same(r.ECCUncorrected, want[2]) {
+			t.Errorf("%+v = %+v, %v; want temperature, Xid and ECC %v", d, r, ok, want)
+		}
+	}
+	if len(got) != 5 {
+		t.Errorf("%d readings, want the five devices", len(got))
+	}
+}
+
+// TestPrometheusCardErrorsAlone: a card that shows an error but no activity (a
+// GPU fallen off the bus) keeps its error, in a reading without activity: a
+// reservation of the card stays unknown, never idle. A card whose slice has
+// activity gets no such reading beside it.
+func TestPrometheusCardErrorsAlone(t *testing.T) {
+	slice := vectorBody(sample(`{"UUID":"GPU-M","GPU_I_ID":"1"}`, "5"))
+	q := allQueries(slice, slice, vectorBody())
+	q.bodies[wantTempQuery] = vectorBody(
+		sample(`{"UUID":"GPU-A"}`, "60"), // a temperature alone still makes no reading
+		sample(`{"UUID":"GPU-X","series":"DCGM_FI_DEV_XID_ERRORS"}`, "79"),
+		sample(`{"UUID":"GPU-E","series":"DCGM_FI_DEV_ECC_DBE_AGG_TOTAL"}`, "3"),
+		sample(`{"UUID":"GPU-M","series":"DCGM_FI_DEV_XID_ERROR"}`, "31"),
+	)
+	p, _ := newTestPrometheus(t, q)
+	got, err := p.Read(t.Context(), 90*time.Second)
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	x, e := got[Device{UUID: "GPU-X"}], got[Device{UUID: "GPU-E"}]
+	if len(got) != 3 || x.XidCode != 79 || e.ECCUncorrected != 3 || got[Device{UUID: "GPU-M", Instance: "1"}].XidCode != 31 {
+		t.Errorf("readings %+v; want GPU-X with 79, GPU-E with 3 and the slice of GPU-M with 31, nothing else", got)
+	}
+	for _, uuid := range []string{"GPU-X", "GPU-E"} {
+		if got[Device{UUID: uuid}].HasActivity() {
+			t.Errorf("%s has an activity, want none", uuid)
+		}
+		if rs, ok := Lookup(got, []Device{{UUID: uuid}}); ok {
+			t.Errorf("Lookup of %s = %+v; want unknown", uuid, rs)
+		}
+	}
+	// "unlisted: idle" still stands for a card without activity.
+	got[Device{}] = reading(0, 0, 0)
+	if rs, ok := Lookup(got, []Device{{UUID: "GPU-X"}}); !ok || !rs[0].HasActivity() {
+		t.Errorf("Lookup with a reading for every other device = %+v, %v; want that one", rs, ok)
 	}
 }
 

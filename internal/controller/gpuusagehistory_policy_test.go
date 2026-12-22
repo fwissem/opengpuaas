@@ -99,6 +99,9 @@ func TestPolicyGPUUsageHistoryWrites(t *testing.T) {
 	edited := stored.DeepCopy()
 	edited.Spec.Fine.MemoryMiB[0] = 99
 	wantDeniedWith(t, "an editor updates a history", hugo.Update(ctx, edited, dry), historyWriterDenial)
+	forged := stored.DeepCopy()
+	forged.Spec.Fine.XidCode, forged.Spec.Fine.ECCUncorrected = []int32{79, 79, 79}, []int32{1, 1, 1}
+	wantDeniedWith(t, "an editor adds GPU errors to a history", hugo.Update(ctx, forged, dry), historyWriterDenial)
 	wantDeniedWith(t, "an editor deletes a history", hugo.Delete(ctx, stored.DeepCopy(), dry), historyWriterDenial)
 
 	// The controller: a reservation's history only owned by it.
