@@ -563,7 +563,8 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings) error {
 
 // foreignWebhook says that a webhook configuration with the option's name
 // calls a service of the namespace, by any of its webhooks, and is not the
-// operator's to delete; "" when there is none. It is asked before anything
+// operator's to delete: it lacks its label, or has a webhook that calls
+// something else, too; "" when there is none. It is asked before anything
 // is removed: with its service gone, it could fail every write it asks for.
 // Configurations of other names are not looked for, which would take a right
 // to list them all.
@@ -578,15 +579,24 @@ func (r *Reconciler) foreignWebhook(ctx context.Context, namespace string) (stri
 		return "", fmt.Errorf("read the webhook configuration %s: %w", OpenShiftAIName, err)
 	}
 	hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
-	if IsManaged(u.GetLabels()) || !slices.ContainsFunc(hooks, func(h any) bool {
+	here, elsewhere := false, false
+	for _, h := range hooks {
 		m, _ := h.(map[string]any)
-		ns, _, _ := unstructured.NestedString(m, "clientConfig", "service", "namespace")
-		return ns == namespace
-	}) {
-		return "", nil
+		if ns, _, _ := unstructured.NestedString(m, "clientConfig", "service", "namespace"); ns == namespace {
+			here = true
+		} else {
+			elsewhere = true
+		}
 	}
-	return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and does not carry the operator's label (" + ManagedByLabel +
-		"): check who made it, then delete it; until then nothing that it may call is removed", nil
+	const until = "; until then nothing that it may call is removed"
+	switch managed := IsManaged(u.GetLabels()); {
+	case here && !managed:
+		return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and does not carry the operator's label (" + ManagedByLabel +
+			"): check who made it, then delete it" + until, nil
+	case here && elsewhere:
+		return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and also something else: check who added the other webhook, then take it out" + until, nil
+	}
+	return "", nil
 }
 
 const dataScienceClusterGroup = "datasciencecluster.opendatahub.io"

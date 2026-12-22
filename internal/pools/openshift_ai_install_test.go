@@ -93,11 +93,22 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 			"none", nil, true, "without the product's labels",
 		},
 		"its second webhook serves this namespace": {
-			exampleOverlay(t), ours(optionPolicy, "") + liveOption(optionHook, "", "", "", "other opengpuaas "), "none", nil, true, "without the product's labels",
+			exampleOverlay(t), ours(optionPolicy, "") + liveOption(optionHook, "", "", "", "other opengpuaas "), "none", nil, true, optionHook + " (other opengpuaas)",
 		},
 		// The option is another install's, and somebody's webhook calls us.
 		"another namespace's, and a webhook on this one": {
-			exampleOverlay(t), ours(optionGrant, "gpu-x") + liveOption(optionHook, "", "", "", "opengpuaas"), "none", nil, true, "without the product's labels",
+			exampleOverlay(t), ours(optionGrant, "gpu-x") + liveOption(optionHook, "", "", "", "opengpuaas"), "none", nil, true, optionHook + " (opengpuaas)",
+		},
+		// The labels say whose product it is, not whose install: neither
+		// namespace may lose what the other's objects depend on.
+		"labelled, for two namespaces": {
+			exampleOverlay(t), ours(optionGrant, "opengpuaas") + ours(optionHook, "opengpuaas gpu-x "), "none", nil, true, optionHook + " (opengpuaas gpu-x)",
+		},
+		"labelled, a binding for two namespaces": {
+			exampleOverlay(t), ours(optionGrant, "gpu-x opengpuaas ") + ours(optionHook, "opengpuaas "), "none", nil, true, optionGrant + " (gpu-x opengpuaas)",
+		},
+		"labelled, one for each namespace": {
+			exampleOverlay(t), ours(optionGrant, "gpu-x ") + ours(optionHook, "opengpuaas "), "none", nil, true, optionGrant + " (gpu-x)",
 		},
 		"the webhook does not go": {exampleOverlay(t), installed, optionHook, []string{optionHook}, true, "was not touched"},
 		"a binding does not go":   {exampleOverlay(t), installed, optionBinding, []string{optionHook, optionBinding}, true, "was not touched"},
@@ -243,6 +254,7 @@ func TestInstallOpenShiftAI(t *testing.T) {
 		"somebody else's policy": liveOption(optionPolicy, "", "", "", ""),
 		"the operator's option":  liveOption(optionHook, "opengpuaas", "openshift-ai", "opengpuaas-operator", "opengpuaas"),
 		"another namespace's":    liveOption(optionHook, "opengpuaas", "openshift-ai", "", "gpu-y"),
+		"another's and ours":     liveOption(optionHook, "opengpuaas", "openshift-ai", "", "opengpuaas gpu-y "),
 	} {
 		t.Setenv("STUB_LIVE", live)
 		if r := runInstall(t, optionStub, "--no-preflight", testOverlay(t, "openshift-ai")); r.code == 0 || len(r.applies) > 0 || !strings.Contains(r.stderr, "are taken") {

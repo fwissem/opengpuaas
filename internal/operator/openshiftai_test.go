@@ -541,20 +541,26 @@ func secondWebhook(t *testing.T, u *unstructured.Unstructured) {
 func TestOpenShiftAIOffKeepsWhatAWebhookCalls(t *testing.T) {
 	all := kindsServed(notebookGVK, isvcGVK, dscGVK)
 	for name, tc := range map[string]struct {
-		on     bool
-		kinds  Discovery
-		second bool
-		reason string // once it is deleted
+		on       bool
+		kinds    Discovery
+		second   bool
+		labelled bool
+		reason   string // once it is deleted
 	}{
-		"off":                {false, all, false, ""},
-		"off, a second hook": {false, all, true, ""},
-		"no OpenShift AI":    {true, kindsServed(), false, ReasonOpenShiftAINotFound},
+		"off":                {false, all, false, false, ""},
+		"off, a second hook": {false, all, true, false, ""},
+		"no OpenShift AI":    {true, kindsServed(), false, false, ReasonOpenShiftAINotFound},
+		// Ours, and somebody added a webhook of theirs: deleted, theirs goes
+		// too; left, ours calls what is gone.
+		"off, ours with a hook of another": {false, all, true, true, ""},
 	} {
 		k := newAIKube()
 		r, cr := aiReconciler(k, all), readyCR()
 		runOption(t, r, cr, true)
 		hook := k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName]
-		hook.SetLabels(nil)
+		if !tc.labelled {
+			hook.SetLabels(nil)
+		}
 		if tc.second {
 			secondWebhook(t, hook)
 		}

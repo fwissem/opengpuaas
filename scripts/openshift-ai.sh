@@ -69,8 +69,7 @@ oa_docs() {
 oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.labels}}{{index . "app.kubernetes.io/part-of"}}|{{index . "app.kubernetes.io/component"}}|{{index . "app.kubernetes.io/managed-by"}}{{else}}||{{end}}|{{range .webhooks}}{{with .clientConfig.service}}{{.namespace}} {{end}}{{end}}{{range .subjects}}{{with .namespace}}{{.}} {{end}}{{end}}{{"\n"}}{{end}}'
 
 # oa_look NAMESPACE: the live objects with the option's names into oa_live,
-# as oa_template prints them, but for one namespace: NAMESPACE when the object
-# serves it at all, else the first it serves.
+# as oa_template prints them, every namespace they serve included.
 oa_look() {
   oa_args="$(printf '%s\n' "$oa_objects" | grep -v '^ServiceMonitor/')"
   # shellcheck disable=SC2086 # a list of kind/name, split on purpose
@@ -89,9 +88,7 @@ $oa_found"
       *) echo "could not look for the ServiceMonitor of the OpenShift AI option: ${oa_error:-try again}" >&2; return 1 ;;
     esac
   fi
-  oa_live="$(printf '%s\n' "$oa_live" | tr -d '\r' | awk -F'|' -v ns="$1" '
-    !/\// {next}
-    {n = split($5, s, " "); serves = s[1]; for (i = 1; i <= n; i++) if (s[i] == ns) serves = ns; print $1 "|" $2 "|" $3 "|" $4 "|" serves}')"
+  oa_live="$(printf '%s\n' "$oa_live" | tr -d '\r' | sed -n '/\//{ s/ *$//; p; }')"
 }
 
 # oa_taken NAMESPACE: after oa_look, the objects that an install of the
@@ -100,27 +97,43 @@ $oa_found"
 oa_taken() {
   printf '%s\n' "$oa_live" | awk -F'|' -v ns="$1" '
     $1 == "" {next}
-    {serves = $5}
-    $4 == "opengpuaas-operator" {print $1 " (the operator installed it: OpenGPUaaS, spec.openshiftAI.enabled)"; next}
+    {n = split($5, s, " "); elsewhere = 0; for (i = 1; i <= n; i++) if (s[i] != ns) elsewhere = 1}
+    $4 =="opengpuaas-operator" {print $1 " (the operator installed it: OpenGPUaaS, spec.openshiftAI.enabled)"; next}
     $2 != "opengpuaas" || $3 != "openshift-ai" {print $1 " (without the labels of the option)"; next}
-    serves != "" && serves != ns {print $1 " (of the install in the namespace " serves ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
+    elsewhere {print $1 " (it serves the namespace " $5 ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
 }
 
 # oa_find NAMESPACE: what oa_remove may delete, into oa_ours: only what is
 # there, carries the product's labels, is not the operator's, and serves this
 # namespace; the rest is named and left in place, so a cluster that never had
 # the option loses nothing. It fails when an object that serves this namespace
-# is not ours to delete: install.sh asks before its first write.
+# is not ours to delete, and, whatever the labels, when the objects serve this
+# namespace and another one, together or one by one: to delete them would break
+# the other, to leave them would break with this one. install.sh asks before
+# its first write.
 oa_find() {
   oa_ns="$1" oa_ours=""
   oa_look "$oa_ns" || return 1
   [ -n "$oa_live" ] || { echo "The OpenShift AI option is not installed."; return 0; }
-  # Another namespace's install: only what serves this one all the same counts.
-  oa_other="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '$2 == "opengpuaas" && $5 != "" && $5 != ns {print $5; exit}')"
+  oa_mixed="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '
+    {n = split($5, s, " "); h = 0; e = 0; for (i = 1; i <= n; i++) if (s[i] == ns) h = 1; else e = 1}
+    h {here = 1}
+    e && (h || $2 == "opengpuaas") {elsewhere = 1}
+    h || e {list = list (list == "" ? "" : ", ") $1 " (" $5 ")"}
+    END {if (here && elsewhere) print list}')"
+  if [ -n "$oa_mixed" ]; then
+    echo "ERROR: objects of the OpenShift AI option serve the namespace $oa_ns and another one: $oa_mixed. Check who made them, then delete, or correct, what is not of this install; nothing of the OpenShift AI option was removed" >&2
+    return 1
+  fi
+  # From here on an object serves this namespace alone, others, or none.
+  oa_other="$(printf '%s\n' "$oa_live" | awk -F'|' -v ns="$oa_ns" '$2 == "opengpuaas" && $5 != "" && $5 != ns {split($5, s, " "); print s[1]; exit}')"
+  if [ -n "$oa_other" ]; then
+    echo "WARNING: the OpenShift AI option on this cluster serves the namespace $oa_other, not $oa_ns: left in place" >&2
+    return 0
+  fi
   oa_stop=0
   while IFS='|' read -r oa_o oa_part oa_component oa_manager oa_serves; do
     printf '%s\n' "$oa_objects" | grep -qxF "$oa_o" || continue
-    [ -z "$oa_other" ] || [ "$oa_serves" = "$oa_ns" ] || continue
     if [ "$oa_manager" = opengpuaas-operator ]; then
       echo "ERROR: $oa_o was installed by the operator: turn the option off there (OpenGPUaaS, spec.openshiftAI.enabled)" >&2
       oa_stop=1
@@ -138,10 +151,6 @@ EOO
   # Left in place, these would go on calling, or granting rights to, what
   # oa_remove deletes.
   [ "$oa_stop" -eq 0 ] || { echo "nothing of the OpenShift AI option was removed" >&2; return 1; }
-  if [ -n "$oa_other" ]; then
-    echo "WARNING: the OpenShift AI option on this cluster serves the namespace $oa_other, not $oa_ns: left in place" >&2
-    oa_ours=""
-  fi
 }
 
 # oa_remove NAMESPACE: delete what an install of the option left (oa_find),
