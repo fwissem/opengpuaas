@@ -171,6 +171,15 @@ func idleShare(held, idle, unmeasured int64, unsaid bool) string {
 	return shareText(float64(idle), float64(held))
 }
 
+// rangeWords says what of a range of idleShare was found: what had no data was
+// not.
+func rangeWords(held, idle int64, share string) string {
+	if strings.HasPrefix(share, "about ") {
+		return "a little of it had no data"
+	}
+	return shareText(float64(idle), float64(held)) + " was found idle, the rest of the range had no data"
+}
+
 // noDataShare is the part of the memory held that has no data: the least it was
 // over hours that do not say (unsaid).
 func noDataShare(held, unmeasured int64, unsaid bool) string {
@@ -400,7 +409,8 @@ func (s hourSums) noData() string {
 // poolTiles are the figures of a pool's window: the memory held and not found
 // idle, of the capacity, and the idle share, of the memory held, over the hours
 // recorded alone, and how many those are. why says that the history cannot be
-// read. Memory without data makes both a range, and no figure when it is over
+// read. Memory without data makes both a range, called an estimate and never
+// all found idle, and no figure when it is over
 // half of what was held. Over hours that do not say (hourSums.unsaid) the first
 // is the most it can be and the second the least.
 func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
@@ -450,7 +460,13 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 		case s.unsaid > 0:
 			out[0].Figure = "at most " + most
 		case s.unmeasured > 0:
+			out[0].Label += " (estimate)"
 			out[0].Figure = shareRange(notIdle-s.unmeasured, notIdle, s.capacity)
+			if strings.HasPrefix(out[0].Figure, "about ") {
+				out[0].Note += ": a little of it had no data"
+			} else {
+				out[0].Note += ": the low end leaves out what had no data"
+			}
 		default:
 			out[0].Figure = most
 		}
@@ -462,6 +478,10 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 		out[1].Note = "older hours do not say if the GPU was measured"
 	default:
 		out[1].Figure, out[1].Note = idleShare(s.held, s.idle, s.unmeasured, s.unsaid > 0), "of the memory held in the "+hours
+		if s.unsaid == 0 && s.unmeasured > 0 {
+			out[1].Label = "Idle share (estimate)"
+			out[1].Note += ": " + rangeWords(s.held, s.idle, out[1].Figure)
+		}
 	}
 	return out
 }

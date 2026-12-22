@@ -1,7 +1,9 @@
 package portal
 
 import (
+	"io/fs"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
 // TestCardOverTimeHourlyBackfill: where the last 24 hours are filled from the
@@ -144,21 +147,49 @@ func TestOlderHoursOnBothPages(t *testing.T) {
 func TestLastDayWithGaps(t *testing.T) {
 	t.Parallel()
 	now := billingNow
+	const half = 30 * time.Minute // into the hour still open
 	for _, tt := range []struct {
 		name string
 		h    *v1alpha1.PoolHourly
+		late time.Duration
 		want string
 	}{
-		{"nothing held", poolHours(now, 2, 81920, 0, 0), "Nothing was held in the 2 h recorded of the last 24."},
-		{"held", poolHours(now, 2, 81920, 40960, 10240), "25 % of the memory held in the 2 h recorded of the last 24 was found idle."},
-		{"no data", withUnmeasured(oldPoolHours(now, 2, 81920, 40960, 0), 2, 2, 40960), "100 % of the memory held in the 2 h recorded of the last 24 has no data."},
-		{"older, never idle", oldPoolHours(now, 2, 81920, 40960, 0), "No idle memory was found in the 2 h recorded of the last 24."},
-		{"all but the open hour", poolHours(now, 23, 81920, 0, 0), "Nothing was held in the last 24 hours."},
-		{"one more missing", poolHours(now, 22, 81920, 0, 0), "Nothing was held in the 22 h recorded of the last 24."},
+		{"nothing held", poolHours(now, 2, 81920, 0, 0), 0, "Nothing was held in the 2 h recorded of the last 24."},
+		{"held", poolHours(now, 2, 81920, 40960, 10240), 0, "25 % of the memory held in the 2 h recorded of the last 24 was found idle."},
+		{"no data", withUnmeasured(oldPoolHours(now, 2, 81920, 40960, 0), 2, 2, 40960), 0, "100 % of the memory held in the 2 h recorded of the last 24 has no data."},
+		{"older, never idle", oldPoolHours(now, 2, 81920, 40960, 0), 0, "No idle memory was found in the 2 h recorded of the last 24."},
+		{"on the hour, all", poolHours(now, 24, 81920, 0, 0), 0, "Nothing was held in the last 24 hours."},
+		{"on the hour, one missing", poolHours(now, 23, 81920, 0, 0), 0, "Nothing was held in the 23 h recorded of the last 24."},
+		{"in an hour, all that closed", poolHours(now, 23, 81920, 0, 0), half, "Nothing was held in the last 24 hours."},
+		{"in an hour, one missing", poolHours(now, 22, 81920, 0, 0), half, "Nothing was held in the 22 h recorded of the last 24."},
 	} {
-		if _, _, got := capacityCharts("0", "p", tt.h, now); got != tt.want {
+		if _, _, got := capacityCharts("0", "p", tt.h, now.Add(tt.late)); got != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
 		}
+	}
+}
+
+// TestIdleShareRangeIsAnEstimate: what had no data is never said to have been
+// found idle: a range is called an estimate, with the part that was found.
+func TestIdleShareRangeIsAnEstimate(t *testing.T) {
+	t.Parallel()
+	now := newFakeClock().Now()
+	for _, tt := range []struct {
+		name              string
+		without           int32
+		label, note, last string
+	}{
+		{"a range", 10240, "Idle share (estimate)", "of the memory held in the 24 h recorded: 20 % was found idle, the rest of the range had no data",
+			"The idle share of the memory held in the last 24 hours is estimated at 20 % to 45 %: 20 % was found idle, the rest of the range had no data."},
+		{"hardly one", 100, "Idle share (estimate)", "of the memory held in the 24 h recorded: a little of it had no data",
+			"The idle share of the memory held in the last 24 hours is estimated at about 20 %: a little of it had no data."},
+		{"all measured", 0, "Found idle", "of the memory held in the 24 h recorded", "20 % of the memory held in the last 24 hours was found idle."},
+	} {
+		pages, _ := bothPages(t, withUnmeasured(oldPoolHours(now, 24, 81920, 40960, 8192), 24, 24, tt.without))
+		for page, text := range pages {
+			containsAll(t, tt.name+", "+page, text, tt.last)
+		}
+		containsAll(t, tt.name, pages["Over time"], tt.label, tt.note)
 	}
 }
 
@@ -194,6 +225,30 @@ func TestHeldInWithoutASource(t *testing.T) {
 	for off, want := range map[bool]heldNow{true: {Total: 1}, false: {}} {
 		if got := heldIn("pool-a", []v1alpha1.GPUReservation{a}, off, billingNow); got != want {
 			t.Errorf("off %v: %+v, want %+v", off, got, want)
+		}
+	}
+}
+
+// TestGuideIdleShare: in both copies of the guide a measured zero is told from
+// missing data, and the chart's bands have the names the page gives them.
+func TestGuideIdleShare(t *testing.T) {
+	t.Parallel()
+	for _, dir := range []fs.FS{os.DirFS("../../docs"), ui.Docs()} {
+		for name, wants := range map[string][]string{
+			"admin/settings.md":   {"**0 % is a measurement**", "**no data**"},
+			"admin/operations.md": {"held, not found idle", "held, no data"},
+			"admin-guide.md":      {"**0 % is a measurement**", "held, not found idle"},
+		} {
+			raw, err := fs.ReadFile(dir, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			containsAll(t, name, string(raw), wants...)
+			for _, bad := range []string{"held and active", "a zero idle share"} {
+				if strings.Contains(string(raw), bad) {
+					t.Errorf("%s still says %q", name, bad)
+				}
+			}
 		}
 	}
 }

@@ -309,9 +309,13 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		idle.Chart = line.HTML()
 		idle.Table = charts.Table{Label: "idle share of " + title, Start: first, Step: day, From: first, To: end, Time: localTime, Columns: cols, Note: withLocalTimes(note)}.HTML()
 	}
-	// The hour still open is not one that is missing.
+	// The last 24 hours hold 24 closed hours on the hour, and 23 within one.
+	closed := 24 * time.Hour
+	if now.Sub(start)%step != 0 {
+		closed -= step
+	}
 	lastDay := "the last 24 hours"
-	if last.counted < 24*time.Hour-step {
+	if last.counted < closed {
 		lastDay = "the " + spanText(last.counted) + map[bool]string{true: " counted", false: " recorded"}[last.over] + " of the last 24"
 	}
 	switch share := strings.ReplaceAll(idleShare(last.held, last.idle, last.unmeasured, last.unsaid), nbsp, " "); {
@@ -325,6 +329,9 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		today = strings.ReplaceAll(noDataShare(last.held, last.unmeasured, last.unsaid), nbsp, " ") + " of the memory held in " + lastDay + " has no data."
 	case last.unsaid && last.idle == 0:
 		today = "No idle memory was found in " + lastDay + "."
+	case !last.unsaid && last.unmeasured > 0:
+		today = "The idle share of the memory held in " + lastDay + " is estimated at " + share + ": " +
+			strings.ReplaceAll(rangeWords(last.held, last.idle, share), nbsp, " ") + "."
 	default:
 		today = strings.ToUpper(share[:1]) + share[1:] + " of the memory held in " + lastDay + " was found idle."
 	}

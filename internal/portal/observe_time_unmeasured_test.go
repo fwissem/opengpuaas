@@ -135,6 +135,14 @@ func TestPoolTiles(t *testing.T) {
 			got := poolTiles(tt.h, tt.why, now)
 			want := []tile{{Label: "Held, not found idle", Figure: tt.use, Note: tt.useNote}, {Label: "Found idle", Figure: tt.idle, Note: tt.idleNote},
 				{Label: "Hours recorded", Figure: tt.span, Note: tt.spanNote}}
+			// A range is an estimate, and says what of it was found.
+			if low, _, ok := strings.Cut(tt.idle, " to "); ok {
+				want[0].Label, want[0].Note = "Held, not found idle (estimate)", tt.useNote+": the low end leaves out what had no data"
+				want[1].Label, want[1].Note = "Idle share (estimate)", tt.idleNote+": "+low+" was found idle, the rest of the range had no data"
+			} else if strings.HasPrefix(tt.idle, "about ") {
+				want[0].Label, want[0].Note = "Held, not found idle (estimate)", tt.useNote+": a little of it had no data"
+				want[1].Label, want[1].Note = "Idle share (estimate)", tt.idleNote+": a little of it had no data"
+			}
 			if g, w := strings.ReplaceAll(fmt.Sprintf("%+v", got), nbsp, " "), fmt.Sprintf("%+v", want); g != w {
 				t.Errorf("got  %s\nwant %s", g, w)
 			}
@@ -228,7 +236,11 @@ func TestPoolTilesRepeatedOutages(t *testing.T) {
 		s := observeServer(t)
 		putPoolHours(s, outages(s.clk.Now(), tt.period))
 		body := observe(t, s, routeObserveTime)
-		wantTiles(t, section(t, body, "pool-0"), map[string]string{"Held, not found idle": tt.notIdle, "Found idle": tt.idle})
+		held, idle := "Held, not found idle", "Found idle"
+		if tt.without != "" {
+			held, idle = held+" (estimate)", "Idle share (estimate)"
+		}
+		wantTiles(t, section(t, body, "pool-0"), map[string]string{held: tt.notIdle, idle: tt.idle})
 		first := timeSection(t, body, "pool-0")
 		usage := section(t, s.do(http.MethodGet, routeAdminUsage, "root").Body.String(), "capacity")
 		containsAll(t, "Over time", textOf(body), always)
@@ -280,11 +292,11 @@ func TestObserveTimeUnmeasured(t *testing.T) {
 		wants []string
 		bad   []string
 	}{
-		{"during an outage", lost, withUnmeasured(halfIdle(now), 48, 24, 40960), map[string]string{"Held, not found idle": "0 % to 25 %", "Found idle": "50 % to 100 %"},
+		{"during an outage", lost, withUnmeasured(halfIdle(now), 48, 24, 40960), map[string]string{"Held, not found idle (estimate)": "0 % to 25 %", "Idle share (estimate)": "50 % to 100 %"},
 			[]string{"50 % of the memory held in these hours has no data.", "2 of 2 reservations held here now are not measured.",
 				"100 % of the memory held in the last 24 hours has no data.", "Held, no data"}, []string{before, "at most", "at least", "of the memory held in the last 24 hours was found idle"}},
-		{"after an outage", observeServer(t), withUnmeasured(halfIdle(now), 48, 12, 10240), map[string]string{"Held, not found idle": "22 % to 25 %", "Found idle": "50 % to 56 %"},
-			[]string{"6 % of the memory held in these hours has no data.", "0 % to 13 % of the memory held in the last 24 hours was found idle."}, []string{before, "at most", "not measured."}},
+		{"after an outage", observeServer(t), withUnmeasured(halfIdle(now), 48, 12, 10240), map[string]string{"Held, not found idle (estimate)": "22 % to 25 %", "Idle share (estimate)": "50 % to 56 %"},
+			[]string{"6 % of the memory held in these hours has no data.", "The idle share of the memory held in the last 24 hours is estimated at 0 % to 13 %: 0 % was found idle, the rest of the range had no data."}, []string{before, "at most", "not measured."}},
 		{"all measured", observeServer(t), poolHours(now, 696, 81920, 40960, 10240), map[string]string{"Held, not found idle": "38 %", "Found idle": "25 %"},
 			[]string{"25 % of the memory held in the last 24 hours was found idle."}, []string{before, "At least", "has no data"}},
 		{"before the column", observeServer(t), oldPoolHours(now, 696, 81920, 40960, 10240), map[string]string{"Held, not found idle": "at most 38 %", "Found idle": "at least 25 %"},
