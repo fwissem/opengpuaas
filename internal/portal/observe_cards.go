@@ -30,8 +30,10 @@ const (
 	// maxCardHolders bounds the reservations whose history and events one
 	// card's page reads: a card has at most seven MIG slices.
 	maxCardHolders = 8
-	// maxCardEvents bounds the events a card's page shows.
-	maxCardEvents = 20
+	// maxCardEvents bounds the events a card's page shows; cardEventLimit those
+	// it reads of one reservation, whose messages have no bound of their own.
+	maxCardEvents  = 20
+	cardEventLimit = 100
 	// maxRowHolders bounds the reservations named in a row.
 	maxRowHolders = 4
 )
@@ -90,26 +92,30 @@ func (s *Server) cardHistory(ctx context.Context, pool, id string) (*v1alpha1.GP
 // cardHistoryFetchers at a time; cards holds observeCardsPerPage at most.
 func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []cardRow {
 	rows, now := make([]cardRow, len(cards)), s.now()
+	errs := make([]error, len(cards))
 	sem := make(chan struct{}, cardHistoryFetchers)
 	var wg sync.WaitGroup
 	for i := range cards {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			spec, err := s.cardHistory(ctx, cards[i].Pool, cards[i].card.ID)
-			if err != nil && !errors.Is(err, errNoAppNamespace) {
-				s.log.Warn("reading a card's usage history failed; its figures are not shown", "history", cards[i].Key, "error", err)
-			}
-			rows[i] = cardRowOf(cards[i], spec, err, off, now)
+			var spec *v1alpha1.GPUUsageHistorySpec
+			spec, errs[i] = s.cardHistory(ctx, cards[i].Pool, cards[i].card.ID)
+			rows[i] = cardRowOf(cards[i], spec, errs[i], off, now)
 		})
 	}
 	wg.Wait()
+	// One line for the page, not one a card.
+	errs = slices.DeleteFunc(errs, func(err error) bool { return err == nil || errors.Is(err, errNoAppNamespace) })
+	if len(errs) > 0 {
+		s.log.Warn("reading the cards' usage histories failed; their figures are not shown", "cards", len(errs), "error", errs[0])
+	}
 	return rows
 }
 
 // cardRowOf is the row of c from its history spec (nil: none), read with err.
 func cardRowOf(c fleetCard, spec *v1alpha1.GPUUsageHistorySpec, err error, off bool, now time.Time) cardRow {
-	r := cardRow{fleetCard: c, Sliced: !c.card.Whole()}
+	r := cardRow{fleetCard: c, Sliced: c.sliced()}
 	r.Bar = newCardBar(c.Number, c.card, c.mode, sliceBar(c.card, c.mode, func(rp, device string) (string, string) {
 		for _, d := range c.slices {
 			if d.by != nil && d.device.Pool == rp && d.device.Name == device {
@@ -133,7 +139,7 @@ func cardRowOf(c fleetCard, spec *v1alpha1.GPUUsageHistorySpec, err error, off b
 		r.Figures.Why, r.Errors.Xid.Why, r.Errors.ECC.Why, r.Changed.Why = why, why, why, why
 		return r
 	}
-	r.Figures, r.Changed = readingsOf(spec, off, now), cardChange(spec, now)
+	r.Figures, r.Changed = readingsOf(spec, off, now), cardChange(spec, c.state(), now)
 	if r.Figures.Why != "" { // nothing current: an old code is not today's
 		r.Errors.Xid.Why, r.Errors.ECC.Why = r.Figures.Why, r.Figures.Why
 		return r
@@ -156,10 +162,23 @@ func (c *fleetCard) holders() []*v1alpha1.GPUReservation {
 	return out
 }
 
+// state is the card's state now, in the bits of its history.
+func (c *fleetCard) state() int32 {
+	bits := v1alpha1.CardStateOK
+	if c.Health != "" {
+		bits |= v1alpha1.CardStateUnhealthy
+	}
+	if c.card.Withdrawn {
+		bits |= v1alpha1.CardStateMaintenance
+	}
+	return bits
+}
+
 // cardChange says when the state in a card's history (healthy, unhealthy, in
 // maintenance) last changed: over the 24 hours of fine slots, then the 14
-// days of hourly ones.
-func cardChange(spec *v1alpha1.GPUUsageHistorySpec, now time.Time) reading {
+// days of hourly ones. A card whose state is another one live changed since
+// the newest slot; a history that stopped says nothing.
+func cardChange(spec *v1alpha1.GPUUsageHistorySpec, live int32, now time.Time) reading {
 	if spec == nil {
 		return reading{Why: whyNotYet}
 	}
@@ -174,7 +193,14 @@ func cardChange(spec *v1alpha1.GPUUsageHistorySpec, now time.Time) reading {
 			if series.State[i] == v1alpha1.NoReading || (!since.IsZero() && at.Add(step).After(since)) {
 				continue // nothing known, or an hour the fine slots say better
 			}
-			if state != v1alpha1.NoReading && series.State[i] != state {
+			if state == v1alpha1.NoReading {
+				switch closed := at.Add(step); {
+				case series.State[i] != live:
+					return reading{Value: "changed in the last " + spanText(max(now.Sub(closed), time.Minute))}
+				case now.Sub(closed) > staleAfter(series):
+					return reading{Why: "last read " + agoText(now, closed)}
+				}
+			} else if series.State[i] != state {
 				return reading{Value: "changed " + agoText(now, since)}
 			}
 			state, since = series.State[i], at
@@ -243,7 +269,8 @@ type cardDetail struct {
 // sliceRow is a slice of a card, or the card itself, and who holds it.
 type sliceRow struct {
 	Size string
-	// State is Free, Held back, Not available, or how its reservation uses it.
+	// State is Free, Not available, or how its reservation uses it,
+	// Expired and Being released before that.
 	State, Team, Namespace, Name string
 	Figures                      figures
 }
@@ -354,14 +381,18 @@ func (s *Server) sliceRows(ctx context.Context, r *cardRow, holders []*v1alpha1.
 		case d.by != nil:
 			row.State, row.Team, row.Namespace, row.Name = useOf(d.by), d.by.Status.Team, d.by.Namespace, d.by.Name
 			row.Figures = figuresOf(d.by)
+			switch d.by.Status.Phase {
+			case v1alpha1.PhaseExpired:
+				row.State = "Expired"
+			case v1alpha1.PhaseReleasing:
+				row.State = "Being released"
+			}
 		case d.held:
 			row.State, row.Figures.Why = useUnknown, "its reservation does not name this card"
 		case r.onDemand():
 			continue // a size the card can still be cut to, not a slice
 		case r.Health != "" || r.card.Withdrawn:
 			row.State = "Not available"
-		case r.FullCardOnly && !r.card.IsFullSize(d.device.Memory):
-			row.State = "Held back for a whole card"
 		}
 		out = append(out, row)
 	}
@@ -372,30 +403,39 @@ func (s *Server) sliceRows(ctx context.Context, r *cardRow, holders []*v1alpha1.
 // list each in its namespace; capped tells that the cluster holds more. An
 // event of an earlier reservation of the same name is left out.
 func (s *Server) cardEvents(ctx context.Context, holders []*v1alpha1.GPUReservation) (out []eventView, capped bool, err error) {
-	lists := make([]corev1.EventList, len(holders))
+	// Each list becomes its newest few views at once, their messages cut
+	// (eventViewOf), so the lists are never all held.
+	views, more := make([][]eventView, len(holders)), make([]bool, len(holders))
 	var g errgroup.Group
 	g.SetLimit(cardHistoryFetchers)
 	for i, a := range holders {
 		g.Go(func() error {
-			return s.kube.List(ctx, &lists[i], client.InNamespace(a.Namespace), client.Limit(eventPageSize),
+			var list corev1.EventList
+			err := s.kube.List(ctx, &list, client.InNamespace(a.Namespace), client.Limit(cardEventLimit),
 				client.MatchingFields{"involvedObject.kind": kindGPUReservation, "involvedObject.name": a.Name})
+			more[i] = list.Continue != ""
+			for j := range list.Items {
+				e := &list.Items[j]
+				if e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
+					continue
+				}
+				if v, ok := eventViewOf(e, kindGPUReservation); ok {
+					views[i] = append(views[i], v)
+				}
+			}
+			views[i] = newestEvents(views[i])
+			return err
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return nil, false, err
 	}
-	for i, a := range holders {
-		capped = capped || lists[i].Continue != ""
-		for j := range lists[i].Items {
-			e := &lists[i].Items[j]
-			if e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
-				continue
-			}
-			if v, ok := eventViewOf(e, kindGPUReservation); ok {
-				out = append(out, v)
-			}
-		}
-	}
-	slices.SortStableFunc(out, func(a, b eventView) int { return b.When.Compare(a.When) })
-	return out[:min(len(out), maxCardEvents)], capped, nil
+	return newestEvents(slices.Concat(views...)), slices.Contains(more, true), nil
+}
+
+// newestEvents are the maxCardEvents newest of events, newest first, in a
+// slice of their own.
+func newestEvents(events []eventView) []eventView {
+	slices.SortStableFunc(events, func(a, b eventView) int { return b.When.Compare(a.When) })
+	return slices.Clone(events[:min(len(events), maxCardEvents)])
 }

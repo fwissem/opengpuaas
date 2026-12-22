@@ -21,6 +21,7 @@
     </tbody>
   </table>
   </div>
+  {{else if and .Form.Chosen .Outside}}{{template "emptystate" (emptyState 3 "No card of a pool matches the filters" "The matching nodes outside OpenGPUaaS are below." "/admin/observe" "Clear the filters")}}
   {{else if .Form.Chosen}}{{template "emptystate" (emptyState 3 "No card matches the filters" "Choose another node, model, pool or team." "/admin/observe" "Clear the filters")}}
   {{else}}{{template "emptystate" (emptyState 3 "No card yet" "Cards appear when the driver publishes them for a pool." "/admin/pools" "Open pools and cards")}}{{end}}
 </section>

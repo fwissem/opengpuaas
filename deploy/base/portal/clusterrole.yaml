@@ -74,8 +74,10 @@ rules:
   # access review lets him list the reservations), at most 32 per page; and
   # (Admin view, Pools page, after the fresh administrator check) the
   # history of each card of the listed pools, in the application namespace,
-  # at most 64 per page. Get only: no list or watch, no write (the controller
-  # alone writes).
+  # at most 64 per page; and (Admin view, Observe, after the same check) those
+  # of the cards of a page, and on one card's page those of the reservations on
+  # it, at most 8. Get only: no list or watch, no write (the controller alone
+  # writes).
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpuusagehistories"]
     verbs: ["get"]
@@ -88,7 +90,8 @@ rules:
   # Admin view, /admin (assignments, pools, teams and history): list the
   # events of GPUReservations in every namespace, and those of GPUPools and
   # GPUTeams (in the default namespace, where events of cluster-scoped objects
-  # live), for the history, and create the Normal events that record an
+  # live), for the history, and on the Observe page of one card those of the
+  # reservations on it; and create the Normal events that record an
   # administrator's write on the object written. Core events only; no update
   # or delete.
   - apiGroups: [""]
