@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -584,6 +586,11 @@ func TestOpenShiftAIFenceIsAlwaysThere(t *testing.T) {
 	}
 }
 
+// service is the clientConfig of a webhook that calls a namespace.
+func service(namespace string) map[string]any {
+	return map[string]any{"service": map[string]any{"name": "s", "namespace": namespace}}
+}
+
 // secondWebhook gives the configuration a first webhook that calls another
 // service: what calls ours may be any of them.
 func secondWebhook(t *testing.T, u *unstructured.Unstructured) {
@@ -648,6 +655,43 @@ func TestOpenShiftAIOffKeepsWhatAWebhookCalls(t *testing.T) {
 		}
 	}
 
+	// Every webhook counts, and one that names no namespace may call ours: a
+	// URL can hold the helper's address.
+	for name, tc := range map[string]struct {
+		labelled bool
+		client   []map[string]any // clientConfig of each webhook
+		left     bool
+	}{
+		"ours, two of this namespace":         {true, []map[string]any{service("gpu-apps"), service("gpu-apps")}, false},
+		"not ours, two of this namespace":     {false, []map[string]any{service("gpu-apps"), service("gpu-apps")}, true},
+		"ours, and a URL":                     {true, []map[string]any{service("gpu-apps"), {"url": "https://x.example.com/"}}, true},
+		"ours, a URL alone":                   {true, []map[string]any{{"url": "https://x.example.com/"}}, true},
+		"not ours, a URL alone":               {false, []map[string]any{{"url": "https://x.example.com/"}}, true},
+		"not ours, a service of no namespace": {false, []map[string]any{{"service": map[string]any{"name": "s"}}}, true},
+	} {
+		k := newAIKube()
+		r, cr := aiReconciler(k, all), readyCR()
+		runOption(t, r, cr, true)
+		hook := k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName]
+		if !tc.labelled {
+			hook.SetLabels(nil)
+		}
+		hooks, _, _ := unstructured.NestedSlice(hook.Object, "webhooks")
+		var changed []any
+		for _, c := range tc.client {
+			h := runtime.DeepCopyJSONValue(hooks[0]).(map[string]any)
+			h["clientConfig"] = c
+			changed = append(changed, h)
+		}
+		if err := unstructured.SetNestedSlice(hook.Object, changed, "webhooks"); err != nil {
+			t.Fatal(err)
+		}
+		_, c := runOption(t, r, cr, false)
+		if left := c != nil && c.Reason == ReasonWebhookLeft; left != tc.left || (len(k.optional()) == 15) != tc.left {
+			t.Errorf("%s: condition %+v, %d objects; want everything kept: %v", name, c, len(k.optional()), tc.left)
+		}
+	}
+
 	// One that calls another namespace is somebody else's business.
 	k := newAIKube()
 	r, cr := aiReconciler(k, all), readyCR()
@@ -677,6 +721,26 @@ func TestUninstallKeepsWhatAWebhookCalls(t *testing.T) {
 	kube.webhookCalls = []string{"elsewhere"}
 	if _, err := r.uninstall(context.Background(), deletingCR()); err != nil && !errors.Is(err, errFinalizerRemoved) || len(kube.deleted) == 0 {
 		t.Errorf("a webhook of another namespace: %v, deleted %v", err, kube.deleted)
+	}
+
+	// The namespace gone, or going, before the question: nothing is left to
+	// keep, so the uninstall ends and names it.
+	for _, terminating := range []bool{false, true} {
+		kube := &fakeKube{objects: map[string]bool{"MutatingWebhookConfiguration/" + OpenShiftAIName: false}, webhookCalls: []string{"gpu-apps"}}
+		if terminating {
+			kube.objects["Namespace/gpu-apps"], kube.terminating = true, map[string]bool{"gpu-apps": true}
+		}
+		var logged strings.Builder
+		ctx := logr.NewContext(context.Background(), logr.FromSlogHandler(slog.NewTextHandler(&logged, nil)))
+		cr := deletingCR()
+		_, err := (&Reconciler{Client: &crClient{}, Kube: kube}).uninstall(ctx, cr)
+		c := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
+		if ended := errors.Is(err, errFinalizerRemoved); ended == terminating || (err != nil && !ended) || (c != nil && c.Reason == ReasonWebhookLeft) {
+			t.Errorf("terminating %v: it waits for the webhook: %v, condition %+v", terminating, err, c)
+		}
+		if !strings.Contains(logged.String(), "webhook configuration "+OpenShiftAIName+" calls the namespace gpu-apps") {
+			t.Errorf("terminating %v: the webhook is not named:\n%s", terminating, logged.String())
+		}
 	}
 }
 

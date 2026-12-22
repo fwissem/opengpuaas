@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -61,16 +64,20 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	remove := func(ns string) string {
-		t.Helper()
+	try := func(ns string) (string, error) {
 		cmd := exec.CommandContext(ctx, bash, "-c", `set -u; . "$1"; oa_load && oa_remove "$2"`, "remove", filepath.ToSlash(script), ns)
 		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"KUBECTL="+filepath.ToSlash(kubectl), "KUBECONFIG="+filepath.Join(dir, "kubeconfig"))
 		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	remove := func(ns string) string {
+		t.Helper()
+		out, err := try(ns)
 		if err != nil {
 			t.Fatalf("remove: %v\n%s", err, out)
 		}
-		return string(out)
+		return out
 	}
 
 	if err := namespace(ctx, "opengpuaas", false); err != nil {
@@ -164,6 +171,42 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 		}
 		during <- "the switch never went off"
 	}()
+
+	// Every target of an object is asked for, as the cluster stores it. A
+	// second one that is a URL, or a group, stops before anything goes, the
+	// profiles too; a second one of this namespace changes nothing.
+	hook, grant := &admissionregistrationv1.MutatingWebhookConfiguration{}, &rbacv1.ClusterRoleBinding{}
+	for _, o := range []client.Object{hook, grant} {
+		if err := kube.Get(ctx, client.ObjectKey{Name: "opengpuaas-openshift-ai"}, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update := func(o client.Object) {
+		t.Helper()
+		if err := kube.Update(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stops := func(what, says string) {
+		t.Helper()
+		if out, err := try("opengpuaas"); err == nil || !strings.Contains(out, says) || len(left()) != 18 {
+			t.Errorf("%s: %v, %d objects left, want a stop with %q and all 18\n%s", what, err, len(left()), says, out)
+		}
+	}
+	second := *hook.Webhooks[0].DeepCopy()
+	second.Name = "second.example.com"
+	second.ClientConfig = admissionregistrationv1.WebhookClientConfig{URL: ptr.To("https://second.example.com/")}
+	hook.Webhooks = append(hook.Webhooks, second)
+	update(hook)
+	stops("a second webhook with a URL", "MutatingWebhookConfiguration/opengpuaas-openshift-ai (opengpuaas (url))")
+	hook.Webhooks[1].ClientConfig = hook.Webhooks[0].ClientConfig
+	update(hook)
+	grant.Subjects = append(grant.Subjects, rbacv1.Subject{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "somebody"})
+	update(grant)
+	stops("a binding for a group too", "ClusterRoleBinding/opengpuaas-openshift-ai (opengpuaas (Group))")
+	grant.Subjects[1] = rbacv1.Subject{Kind: "ServiceAccount", Name: "second", Namespace: "opengpuaas"}
+	update(grant)
+
 	out := remove("opengpuaas")
 	if got := <-during; got != "webhook <nil>, status <nil>" {
 		t.Errorf("while a profile was offered: %s", got)
@@ -177,8 +220,8 @@ func TestScriptsRemoveOnlyOurs(t *testing.T) {
 	if !strings.Contains(out, "Service/opengpuaas-openshift-ai has a name of the OpenShift AI option but not its labels") {
 		t.Errorf("the Service that stays is not named:\n%s", out)
 	}
-	hook, right, binding := strings.Index(out, "delete MutatingWebhookConfiguration/"), strings.Index(out, "delete ClusterRoleBinding/opengpuaas-controller-openshift-ai"), strings.Index(out, "delete ValidatingAdmissionPolicyBinding/")
-	if hook < 0 || right < hook || binding < right {
+	webhook, right, binding := strings.Index(out, "delete MutatingWebhookConfiguration/"), strings.Index(out, "delete ClusterRoleBinding/opengpuaas-controller-openshift-ai"), strings.Index(out, "delete ValidatingAdmissionPolicyBinding/")
+	if webhook < 0 || right < webhook || binding < right {
 		t.Errorf("want the webhook configuration, the controller's right, then the policies' bindings:\n%s", out)
 	}
 	if err := kube.Delete(ctx, objs[indexOf(objs, "Service")].DeepCopy()); err != nil {

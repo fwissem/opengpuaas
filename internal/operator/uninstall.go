@@ -149,10 +149,16 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 			return ctrl.Result{}, err
 		}
 		if left != "" {
-			setCondition(cr, ConditionDeleting, false, ReasonWebhookLeft, left)
-			notReady(cr, ReasonWebhookLeft, left)
+			setCondition(cr, ConditionDeleting, false, ReasonWebhookLeft, left+webhookWaits)
+			notReady(cr, ReasonWebhookLeft, left+webhookWaits)
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
 		}
+	} else if left, err := r.foreignWebhook(ctx, ns); err != nil {
+		// The namespace is gone or going: nothing is left to keep for a
+		// foreign webhook, so it is named and not waited for.
+		log.Error(err, "cannot tell whether a webhook configuration of somebody else still calls the namespace", "namespace", ns)
+	} else if left != "" {
+		log.Info("the namespace of its service is gone, or going: "+left, "namespace", ns)
 	}
 
 	// 1. The webhook configuration, then the policy bindings and the

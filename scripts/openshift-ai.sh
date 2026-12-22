@@ -69,14 +69,17 @@ oa_docs() {
     END {flush()}'
 }
 
-# Live objects as "Kind/name|part-of|component|managed-by|namespaces", the
-# last for the two cluster-scoped kinds that say which install they serve: the
-# service of each webhook, or each subject.
+# Live objects as "Kind/name|part-of|component|managed-by|targets", the last
+# for the two cluster-scoped kinds that say which install they serve: the
+# namespace of each webhook's service, or of each subject. A target that names
+# no namespace is there too, in brackets, which no namespace can have: (url),
+# without the address, (no-namespace), or the kind of a subject, (Group).
 # shellcheck disable=SC2016 # a Go template, no shell variable
-oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.labels}}{{index . "app.kubernetes.io/part-of"}}|{{index . "app.kubernetes.io/component"}}|{{index . "app.kubernetes.io/managed-by"}}{{else}}||{{end}}|{{range .webhooks}}{{with .clientConfig.service}}{{.namespace}} {{end}}{{end}}{{range .subjects}}{{with .namespace}}{{.}} {{end}}{{end}}{{"\n"}}{{end}}'
+oa_template='{{range .items}}{{.kind}}/{{.metadata.name}}|{{with .metadata.labels}}{{index . "app.kubernetes.io/part-of"}}|{{index . "app.kubernetes.io/component"}}|{{index . "app.kubernetes.io/managed-by"}}{{else}}||{{end}}|{{range .webhooks}}{{with .clientConfig.service}}{{if .namespace}}{{.namespace}}{{else}}(no-namespace){{end}}{{else}}(url){{end}} {{end}}{{range .subjects}}{{if .namespace}}{{.namespace}}{{else}}({{.kind}}){{end}} {{end}}{{"\n"}}{{end}}'
 
 # oa_look NAMESPACE: the live objects with the option's names into oa_live,
-# as oa_template prints them, every namespace they serve included.
+# as oa_template prints them, each target once: an object with two webhooks,
+# or two subjects, of one namespace serves that namespace.
 oa_look() {
   oa_args="$(printf '%s\n' "$oa_objects" | grep -v '^ServiceMonitor/')"
   # shellcheck disable=SC2086 # a list of kind/name, split on purpose
@@ -95,7 +98,10 @@ $oa_found"
       *) echo "could not look for the ServiceMonitor of the OpenShift AI option: ${oa_error:-try again}" >&2; return 1 ;;
     esac
   fi
-  oa_live="$(printf '%s\n' "$oa_live" | tr -d '\r' | sed -n '/\//{ s/ *$//; p; }')"
+  oa_live="$(printf '%s\n' "$oa_live" | tr -d '\r' | awk -F'|' '
+    !/\// {next}
+    {n = split($5, s, " "); t = ""; for (i = 1; i <= n; i++) if (index(" " t " ", " " s[i] " ") == 0) t = t (t == "" ? "" : " ") s[i]
+     print $1 "|" $2 "|" $3 "|" $4 "|" t}')"
 }
 
 # oa_taken NAMESPACE: after oa_look, the objects that an install of the
@@ -107,7 +113,7 @@ oa_taken() {
     {n = split($5, s, " "); elsewhere = 0; for (i = 1; i <= n; i++) if (s[i] != ns) elsewhere = 1}
     $4 =="opengpuaas-operator" {print $1 " (the operator installed it: OpenGPUaaS, spec.openshiftAI.enabled)"; next}
     $2 != "opengpuaas" || $3 != "openshift-ai" {print $1 " (without the labels of the option)"; next}
-    elsewhere {print $1 " (it serves the namespace " $5 ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
+    elsewhere {print $1 " (it serves " $5 ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
 }
 
 # oa_withdraw NAMESPACE: switch the reservations' hardware profiles off and
@@ -141,8 +147,9 @@ oa_withdraw() {
 # the option loses nothing. It fails when an object that serves this namespace
 # is not ours to delete, and, whatever the labels, when the objects serve this
 # namespace and another one, together or one by one: to delete them would break
-# the other, to leave them would break with this one. install.sh asks before
-# its first write.
+# the other, to leave them would break with this one. It also fails when a
+# target names no namespace, a URL for one: that may be this install's helper,
+# and nobody can tell. install.sh asks before its first write.
 oa_find() {
   oa_ns="$1" oa_ours=""
   oa_look "$oa_ns" || return 1
@@ -154,7 +161,12 @@ oa_find() {
     h || e {list = list (list == "" ? "" : ", ") $1 " (" $5 ")"}
     END {if (here && elsewhere) print list}')"
   if [ -n "$oa_mixed" ]; then
-    echo "ERROR: objects of the OpenShift AI option serve the namespace $oa_ns and another one: $oa_mixed. Check who made them, then delete, or correct, what is not of this install; nothing of the OpenShift AI option was removed" >&2
+    echo "ERROR: objects of the OpenShift AI option serve the namespace $oa_ns and something else: $oa_mixed. Check who made them, then delete, or correct, what is not of this install; nothing of the OpenShift AI option was removed" >&2
+    return 1
+  fi
+  oa_unclear="$(printf '%s\n' "$oa_live" | awk -F'|' '$5 ~ /\(/ {list = list (list == "" ? "" : ", ") $1 " " $5} END {print list}')"
+  if [ -n "$oa_unclear" ]; then
+    echo "ERROR: it cannot be told whose these objects with names of the OpenShift AI option are, and whether they call or serve the namespace $oa_ns: $oa_unclear. Check who made them, then delete, or correct, them; nothing of the OpenShift AI option was removed" >&2
     return 1
   fi
   # From here on an object serves this namespace alone, others, or none.

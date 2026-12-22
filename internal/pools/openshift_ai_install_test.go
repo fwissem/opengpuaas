@@ -118,6 +118,27 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 		"labelled, one for each namespace": {
 			exampleOverlay(t), ours(optionGrant, "gpu-x ") + ours(optionHook, "opengpuaas "), "none", nil, true, optionGrant + " (gpu-x)",
 		},
+		// Two webhooks, or two subjects, of this namespace are not another's.
+		"labelled, this namespace twice": {
+			exampleOverlay(t), ours(optionPolicy, "") + ours(optionGrant, "opengpuaas opengpuaas ") + ours(optionBinding, "") + ours(optionHook, "opengpuaas opengpuaas "),
+			"none", all, false, "",
+		},
+		"not labelled, this namespace twice": {
+			exampleOverlay(t), ours(optionPolicy, "") + liveOption(optionHook, "", "", "", "opengpuaas opengpuaas "), "none", nil, true, "without the product's labels",
+		},
+		"another namespace, twice": {exampleOverlay(t), ours(optionGrant, "gpu-x gpu-x ") + ours(optionHook, "gpu-x gpu-x "), "none", nil, false, "serves the namespace gpu-x,"},
+		// What names no namespace may be a call to this one: nobody can tell.
+		"labelled, a URL beside this namespace": {
+			exampleOverlay(t), ours(optionGrant, "opengpuaas") + ours(optionHook, "opengpuaas (url) "), "none", nil, true, optionHook + " (opengpuaas (url))",
+		},
+		"labelled, a URL alone": {exampleOverlay(t), ours(optionPolicy, "") + ours(optionHook, "(url) "), "none", nil, true, "cannot be told"},
+		"not labelled, a URL": {
+			exampleOverlay(t), ours(optionPolicy, "") + liveOption(optionHook, "", "", "", "(url) "), "none", nil, true, "cannot be told",
+		},
+		"labelled, a service without a namespace": {exampleOverlay(t), ours(optionHook, "(no-namespace) "), "none", nil, true, "cannot be told"},
+		"labelled, a binding for a group too": {
+			exampleOverlay(t), ours(optionGrant, "opengpuaas (Group) ") + ours(optionHook, "opengpuaas"), "none", nil, true, optionGrant + " (opengpuaas (Group))",
+		},
 		"the webhook does not go": {exampleOverlay(t), installed, optionHook, []string{optionHook}, true, "was not touched"},
 		"a binding does not go":   {exampleOverlay(t), installed, optionBinding, []string{optionHook, optionGrant, optionRight, optionBinding}, true, "was not touched"},
 		// A profile still offered starts workloads without a GPU once the

@@ -287,7 +287,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		if left, err := r.foreignWebhook(ctx, s.Namespace); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", msg+"; nothing was removed", err)
 		} else if left != "" {
-			return report(metav1.ConditionFalse, ReasonWebhookLeft, msg+"; "+left, nil)
+			return report(metav1.ConditionFalse, ReasonWebhookLeft, msg+"; "+left+webhookWaits, nil)
 		}
 		offered, err := r.withdrawProfiles(ctx, s)
 		if err != nil {
@@ -363,7 +363,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		if left, err := r.foreignWebhook(ctx, s.Namespace); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but nothing was removed", err)
 		} else if left != "" {
-			return report(metav1.ConditionFalse, ReasonWebhookLeft, "the option is off, but "+left, nil)
+			return report(metav1.ConditionFalse, ReasonWebhookLeft, "the option is off, but "+left+webhookWaits, nil)
 		}
 		offered, err := r.withdrawProfiles(ctx, s)
 		if err != nil {
@@ -686,10 +686,14 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, keepRigh
 	return r.deleteLive(ctx, live)
 }
 
+// webhookWaits ends what foreignWebhook says, where it holds a removal.
+const webhookWaits = "; until then nothing that it may call is removed"
+
 // foreignWebhook says that a webhook configuration with the option's name
 // calls a service of the namespace, by any of its webhooks, and is not the
 // operator's to delete: it lacks its label, or has a webhook that calls
-// something else, too; "" when there is none. It is asked before anything
+// something else, too; or that it cannot be told; "" when there is none. It
+// is asked before anything
 // is removed: with its service gone, it could fail every write it asks for.
 // Configurations of other names are not looked for, which would take a right
 // to list them all.
@@ -704,22 +708,27 @@ func (r *Reconciler) foreignWebhook(ctx context.Context, namespace string) (stri
 		return "", fmt.Errorf("read the webhook configuration %s: %w", OpenShiftAIName, err)
 	}
 	hooks, _, _ := unstructured.NestedSlice(u.Object, "webhooks")
-	here, elsewhere := false, false
+	here, elsewhere, unclear := false, false, false
 	for _, h := range hooks {
 		m, _ := h.(map[string]any)
-		if ns, _, _ := unstructured.NestedString(m, "clientConfig", "service", "namespace"); ns == namespace {
+		switch ns, _, _ := unstructured.NestedString(m, "clientConfig", "service", "namespace"); ns {
+		case namespace:
 			here = true
-		} else {
+		case "": // a URL, which can hold the helper's address
+			unclear = true
+		default:
 			elsewhere = true
 		}
 	}
-	const until = "; until then nothing that it may call is removed"
 	switch managed := IsManaged(u.GetLabels()); {
 	case here && !managed:
 		return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and does not carry the operator's label (" + ManagedByLabel +
-			"): check who made it, then delete it" + until, nil
+			"): check who made it, then delete it", nil
+	case unclear:
+		return "the webhook configuration " + OpenShiftAIName + " has a webhook with a URL, or a service without a namespace, so it cannot be told whether it calls the namespace " + namespace +
+			": check who made it, then delete or correct it", nil
 	case here && elsewhere:
-		return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and also something else: check who added the other webhook, then take it out" + until, nil
+		return "the webhook configuration " + OpenShiftAIName + " calls the namespace " + namespace + " and also something else: check who added the other webhook, then take it out", nil
 	}
 	return "", nil
 }
