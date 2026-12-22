@@ -629,7 +629,9 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 		}
 		o.Tariff = live
-		o.ClaimCreated = r.claimCreated(ctx, ga)
+		if o.Holding {
+			o.ClaimCreated = r.claimCreated(ctx, ga)
+		}
 	}
 	out, err := billing.Apply(ctx, be.store, rec, o)
 	if errors.Is(err, billing.ErrGone) {

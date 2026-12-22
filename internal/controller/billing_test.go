@@ -1854,7 +1854,7 @@ func billingKeeperRun(t *testing.T, m billing.Store) {
 		}
 		ledger.Set(stored)
 	}
-	k :=&billingKeeper{r: testReconciler, now: func() time.Time { return now }}
+	k := &billingKeeper{r: testReconciler, now: func() time.Time { return now }}
 	k.run(ctx)
 
 	if _, found, _ := m.Get(ctx, id("past")); found {
