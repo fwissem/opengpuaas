@@ -94,34 +94,21 @@ func waitForProfile(t *testing.T, ga *v1alpha1.GPUReservation, what, reason, pro
 	})
 }
 
-// openPool opens the suite's first pool to OpenShift AI, or takes it out, as an
-// administrator does, and waits until admission has seen it.
-func openPool(t *testing.T, ns string, open bool) {
-	t.Helper()
-	patchPoolSpec(t, testDeviceClass, map[string]any{"openshiftAI": open})
-	eventually(t, waitTimeout, fmt.Sprintf("a mark judged with the pool open %v", open), func(ctx context.Context) (bool, string) {
-		probe := plainAssignment(ns, "probe", time.Hour)
-		probe.Spec.OpenShiftAI = true
-		err := adminClient.Create(ctx, probe, client.DryRunAll)
-		return (err == nil) == open && (open || apierrors.IsForbidden(err)), fmt.Sprint(err)
-	})
-}
-
 // TestOpenShiftAIProfile: the running controller, with its own identity,
 // follows the mark, the option's switch, the pool, the project and the
 // reservation's end. The kind appears after the controller started, as when
-// OpenShift AI is installed on a running system.
+// OpenShift AI is installed on a running system. The policy that refuses a mark
+// in a pool that is not open does not judge this namespace (policyTestLabel):
+// the controller is alone, as for a mark the policy could not see.
 func TestOpenShiftAIProfile(t *testing.T) {
 	waitPoolSizes(t)
 	ns := newNamespace(t, true)
 	marked := func(g *v1alpha1.GPUReservation) { g.Spec.OpenShiftAI = true }
-	// The pool as the controller made it takes no mark.
-	probe := plainAssignment(ns, "probe", time.Hour)
-	marked(probe)
-	wantPoolPolicyDenial(t, "a mark in a pool nobody opened", adminClient.Create(testCtx(t), probe, client.DryRunAll),
-		"pool "+testDeviceClass+" is not open to OpenShift AI: ask your administrator, or leave spec.openshiftAI out")
 	t.Cleanup(func() { patchPoolSpec(t, testDeviceClass, map[string]any{"openshiftAI": nil}) })
-	openPool(t, ns, true)
+	openPool := func(open bool) {
+		t.Helper()
+		patchPoolSpec(t, testDeviceClass, map[string]any{"openshiftAI": open})
+	}
 	ga := createAssignment(t, ns, "notebook", time.Hour, marked)
 	plain := createAssignment(t, ns, "plain", time.Hour)
 	mark := func(on bool) {
@@ -144,6 +131,8 @@ func TestOpenShiftAIProfile(t *testing.T) {
 
 	installProfiles(t)
 	setParamKey(t, hwprofile.ParamProfiles, "true")
+	waitForProfile(t, ga, "a pool nobody opened", v1alpha1.ReasonProfilePoolNotOpen, "", false)
+	openPool(true)
 	waitForProfile(t, ga, "the profile by itself", v1alpha1.ReasonProfileReady, name, true)
 	waitForProfile(t, plain, "a reservation without the mark", "", "", false)
 
@@ -158,9 +147,9 @@ func TestOpenShiftAIProfile(t *testing.T) {
 	waitForProfile(t, ga, "the option on", v1alpha1.ReasonProfileReady, name, true)
 
 	// The pool taken out and opened again; the reservation keeps its GPU.
-	openPool(t, ns, false)
+	openPool(false)
 	waitForProfile(t, ga, "the pool taken out", v1alpha1.ReasonProfilePoolNotOpen, "", false)
-	openPool(t, ns, true)
+	openPool(true)
 	waitForProfile(t, ga, "the pool opened again", v1alpha1.ReasonProfileReady, name, true)
 	// Deleted, and made again by the controller, which opens no pool.
 	if err := adminClient.Delete(testCtx(t), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testDeviceClass}}); err != nil {
@@ -169,7 +158,7 @@ func TestOpenShiftAIProfile(t *testing.T) {
 	waitForProfile(t, ga, "the pool's object deleted", v1alpha1.ReasonProfilePoolNotOpen, "", false)
 	waitPoolSizes(t)
 	waitForProfile(t, ga, "the pool made again", v1alpha1.ReasonProfilePoolNotOpen, "", false)
-	openPool(t, ns, true)
+	openPool(true)
 	waitForProfile(t, ga, "that pool opened", v1alpha1.ReasonProfileReady, name, true)
 
 	// Kueue takes the project over, and leaves it.

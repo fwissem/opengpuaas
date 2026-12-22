@@ -687,7 +687,7 @@ func TestOpenShiftAIOffKeepsWhatAWebhookCalls(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, c := runOption(t, r, cr, false)
-		if left := c != nil && c.Reason == ReasonWebhookLeft; left != tc.left || (len(k.optional()) == 15) != tc.left {
+		if left := c != nil && c.Reason == ReasonWebhookLeft; left != tc.left || (len(k.optional()) == optionObjects) != tc.left || k.profilesOn() != tc.left {
 			t.Errorf("%s: condition %+v, %d objects; want everything kept: %v", name, c, len(k.optional()), tc.left)
 		}
 	}
