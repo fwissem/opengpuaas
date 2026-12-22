@@ -57,7 +57,7 @@ make generate  # regenerate deepcopy code from the API types
 make manifests # regenerate the CRD in deploy/base/crd
 make guides    # copy the user and administrator guides into the portal
 make fast      # the quick checks first: gofmt, generated files, vet, scripts, consistency tests, lint
-make verify    # make fast, then govulncheck, unit tests, envtest (prints each check's duration)
+make verify    # make fast, then govulncheck, unit tests, envtest (all three run even if one fails; prints each check's duration)
 make build     # build bin/controller and bin/portal
 make build-operator # build bin/operator
 make e2e       # end-to-end tests against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e)

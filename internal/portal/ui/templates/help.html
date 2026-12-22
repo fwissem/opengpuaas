@@ -5,6 +5,25 @@
   <p class="muted">How to get a GPU for your namespace, use it, and give it back.</p>
   {{if .Admin}}<p><a href="/admin/guide">Administrator guide</a></p>{{end}}
 </div>
+<form role="search" action="/help" method="get" class="card">
+  <label for="guide-search">Search the user guide</label>
+  <input id="guide-search" name="q" type="search" value="{{.Help.Query}}">
+  <button type="submit" class="btn btn-primary">Search</button>
+</form>
+{{if .Help.Query}}
+<section class="card guide">
+  <h2>Results for &ldquo;{{.Help.Query}}&rdquo;</h2>
+  {{if .Help.Matches}}
+  <ul>
+    {{range .Help.Matches}}<li><a href="{{.Topic.Path}}">{{.Topic.Title}}</a> &mdash; {{.Line}}</li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p>No matching lines. Try a different word.</p>
+  {{end}}
+  <p><a href="/help">Read the complete guide</a></p>
+</section>
+{{else}}
 <div class="guide-layout">
 {{template "guide-topics" .Guide}}
 <div>
@@ -15,4 +34,5 @@
 {{template "guide-links" .Guide}}
 </div>
 </div>
+{{end}}
 {{end}}

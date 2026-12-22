@@ -246,6 +246,12 @@ export const journeys = [
       await w.click(page.getByRole('button', { name: 'Show report' }), 'Show report');
       await w.act('Export CSV', () => page.getByRole('link', { name: 'Export CSV' }).click(), { scan: false });
       await w.act('Export JSON', () => page.getByRole('link', { name: 'Export JSON' }).click(), { scan: false });
+      // The Observe pages have no menu entry yet: by their address, then from page to page.
+      await w.goto('/admin/observe', { label: 'open the Fleet overview' });
+      await w.see(h1(w), 'Fleet overview', 'the page heading');
+      await w.click(page.getByRole('navigation', { name: 'Observe' }).getByRole('link', { name: 'Cards' }), 'open the Cards');
+      await w.click(page.locator('#cards th a').first(), 'open the first card');
+      await w.see(h1(w), /^Card \d+, /, 'the heading of the card');
     },
   },
 
@@ -295,6 +301,18 @@ export const journeys = [
       await w.click(page.getByRole('link', { name: 'Administrator guide' }), 'open the administrator guide');
       w.must(new URL(page.url()).pathname === '/admin/guide', 'the link did not open /admin/guide');
       w.check(((await h1(w).innerText()) ?? '').trim().length > 0, 'the administrator guide has no heading');
+      const field = page.locator('main input[name="q"]');
+      const query = 'which GPUs who gets';
+      await field.fill(query);
+      await w.click(page.locator('main form[role="search"]').getByRole('button', { name: 'Search', exact: true }), 'search the administrator guide');
+      const result = new URL(page.url());
+      w.must(result.pathname === '/admin/guide' && result.searchParams.get('q') === query, 'administrator search lost the query');
+      const row = page.getByRole('listitem').filter({ hasText: 'who gets which GPUs' });
+      const topic = row.locator('a[href="/admin/guide/operations"]');
+      w.must((await topic.count()) === 1, 'administrator search did not return the matching topic');
+      await w.click(topic, 'open the matching administrator topic');
+      w.must(new URL(page.url()).pathname === '/admin/guide/operations', 'the search opened the wrong topic');
+      await w.goto('/admin/guide', { label: 'return to the administrator guide' });
       await w.click(page.locator('nav[aria-label="Guide topics"] a[href="/admin/guide/pools-and-sizes"]'), 'open the first guide topic');
       w.must(new URL(page.url()).pathname === '/admin/guide/pools-and-sizes', 'the first topic did not open');
       await w.click(page.locator('a[rel="next"]'), 'read the next topic');

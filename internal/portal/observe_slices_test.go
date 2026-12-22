@@ -190,6 +190,28 @@ func crowdedCard(t *testing.T, n, events int) testServer {
 	return s
 }
 
+// TestObserveCardEventsCutShort: when the events read of a card's reservation
+// are all an earlier one's and there were more, the page says some may be
+// missing, not that there is none.
+func TestObserveCardEventsCutShort(t *testing.T) {
+	t.Parallel()
+	s := crowdedCard(t, 1, 150)
+	for i := range s.kube.events {
+		s.kube.events[i].InvolvedObject.UID = "an-earlier-one"
+	}
+	path := cardPath(t, s, "pool-a", 0)
+	events := section(t, s.do(http.MethodGet, path, "root").Body.String(), "events")
+	containsAll(t, "the events", events, "Some events may be missing", "None of the events read is of these reservations.")
+	if strings.Contains(events, "No event. The cluster") {
+		t.Error("a list cut short reads as no event")
+	}
+	s.kube.events = nil
+	events = section(t, s.do(http.MethodGet, path, "root").Body.String(), "events")
+	if !strings.Contains(events, "No event. The cluster") || strings.Contains(events, "may be missing") {
+		t.Error("a complete empty list does not read as no event")
+	}
+}
+
 // TestObserveCardReadsBounded: the bounds of the reads themselves: the
 // histories four at a time, at most eight holders on a card's page, each
 // event list limited, and the newest twenty events shown, in order.

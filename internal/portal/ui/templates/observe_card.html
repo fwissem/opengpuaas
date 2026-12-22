@@ -45,9 +45,9 @@
 </section>
 <section class="card" id="events">
   <div class="card-title"><h2>Recent events</h2><span class="muted">of the reservations on this card, newest first</span></div>
+  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing: only the first 100 of each reservation are read.</div>{{end}}
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>
   {{else if .Events}}
-  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing: only the first 100 of each reservation are read.</div>{{end}}
   <div class="table-scroll">
   <table class="table table-compact observe-cards">
     <thead><tr><th scope="col">When</th><th scope="col">Reservation</th><th scope="col">What</th><th scope="col">Details</th></tr></thead>
@@ -59,6 +59,7 @@
   </table>
   </div>
   <p class="muted table-note">Events expire. Whoever may create events in a namespace can write one.</p>
+  {{else if .EventsCapped}}<p class="muted">None of the events read is of these reservations.</p>
   {{else}}<p class="muted">No event. The cluster keeps events for a limited time.</p>{{end}}
 </section>
 {{end}}

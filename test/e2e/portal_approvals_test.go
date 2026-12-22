@@ -116,6 +116,8 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
 
 	approve := "/admin/approvals/" + ns + "/" + wanted.Name + "/approve"
+	// Let status writes settle before opening each form. A stale POST must still fail.
+	waitUnchanged(t, wanted)
 	f, _ := approvalsForm(t, admin, host, approve)
 	if code, loc, resp, err := portalPost(admin, host, approve, f.fields); err != nil || code != http.StatusSeeOther || loc != "/admin/approvals" {
 		t.Fatalf("POST %s: %d Location %q (%v); body %.500s", approve, code, loc, err, resp)
@@ -141,6 +143,7 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	})
 
 	refuse := "/admin/approvals/" + ns + "/" + refused.Name + "/refuse"
+	waitUnchanged(t, refused)
 	f, _ = approvalsForm(t, admin, host, refuse)
 	f.fields.Set("reason", "no room this quarter")
 	if code, _, resp, err := portalPost(admin, host, refuse, f.fields); err != nil || code != http.StatusSeeOther {
