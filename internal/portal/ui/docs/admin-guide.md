@@ -680,22 +680,29 @@ NVIDIA's driver and GPU Operator have open issues that touch static MIG; each ha
 
 Each `GPUUsageRecord` object in the application namespace holds the times, the size, the team and the price of one reservation. These records alone give the same bills again. The files of **Usage and billing** are for your billing system: they cannot be restored. A backup of the cluster's etcd holds the records too, but restoring it takes the whole cluster back to that moment.
 
-The commands need `oc` and bash. They use the application namespace `opengpuaas`.
+The commands need `oc` and bash. They use the application namespace `opengpuaas`. Run all commands of a part in the same folder.
 
 ### Save the records every day
 
 What is not saved is lost: a daily backup loses at most a day of bills.
 
-1. Use a new folder that only administrators can read: the files name teams, namespaces and reservations. They hold no password. As a portal administrator (`opengpuaas-admin`) or a cluster administrator:
+1. Make a new folder that only you can read. The files name teams, namespaces and reservations. They hold no password.
 
    ```sh
-   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o yaml > billing-records.yaml && date -u +%Y-%m-%dT%H:%M:%SZ > backup-time.txt
-   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels}{"\t"}{.spec}{"\n"}{end}' > billing-records.txt
-   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t{\"spec\":"}{.spec}{"}\n"}{end}' > pools.txt
-   oc get gputeams.opengpuaas.io -o yaml > teams.yaml
+   umask 077 && mkdir billing-backup && cd billing-backup
    ```
 
-2. Check that no command printed an error, and count the records: `grep -c . billing-records.txt`.
+2. As a portal administrator (`opengpuaas-admin`) or a cluster administrator, save the time, by the cluster's clock, then the records, the pools and the teams. Go on only when it says "SAVED", with the number of records you expect.
+
+   ```sh
+   oc auth whoami -o jsonpath='{.metadata.creationTimestamp}' > backup-time.txt && grep -q 'Z$' backup-time.txt &&
+   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o yaml > billing-records.yaml &&
+   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t{\"spec\":"}{.spec}{"}\n"}{end}' > pools.txt &&
+   oc get gputeams.opengpuaas.io -o yaml > teams.yaml &&
+   sha256sum backup-time.txt billing-records.yaml pools.txt teams.yaml > checksums.txt &&
+   echo "SAVED: $(grep -c '^  kind: GPUUsageRecord$' billing-records.yaml) records"
+   ```
+
 3. As a cluster administrator, and again after each change of a setting or a namespace label:
 
    ```sh
@@ -704,81 +711,128 @@ What is not saved is lost: a daily backup loses at most a day of bills.
    ```
 
    Keep your overlay or your `OpenGPUaaS` object too: the installation needs it.
-4. Copy the folder off the cluster, and keep a checksum of the files in another place. Whoever changes a file changes the bills.
+4. Copy the folder off the cluster, and keep `checksums.txt` in another place too. Whoever changes a file changes the bills.
 5. Each month, export the month that ended from **Usage and billing** and keep the file: it proves a restore.
 
 ### Restore them
 
-Only a cluster administrator can. A record that is still in the cluster is never changed by these steps. Finish them before users come back.
+Only a cluster administrator can. These steps only add records that are missing. They never change, close or delete a record that is in the cluster, so you can repeat them. When a step does not say what is written here, stop and find out why.
 
-1. On a new cluster, install the same version, in the same namespace, with the saved settings. In every case check the retention, in months. It must be at least the saved one: the controller deletes older records 10 minutes after it starts, then every day.
+1. On a new cluster, install the same version, in the same namespace, with the saved settings. **Do not set the team labels of the namespaces yet:** without them nobody can reserve a GPU while you restore.
+2. Compare `checksums.txt` with the copy you keep in the other place. Then, in the folder of the backup, check that this is the right cluster, that the files are the saved ones and that the records file holds billing records only. It must say "FILE OK", with the number of records of the backup.
 
    ```sh
-   oc get configmap opengpuaas-policy-params -n opengpuaas -o jsonpath='{.data.billingRetentionMonths}'
+   oc whoami --show-server
+   sha256sum -c checksums.txt &&
+   oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.kind} {.metadata.namespace}{"\n"}' > kinds.txt && [ "$(sort -u kinds.txt)" = "GPUUsageRecord opengpuaas" ] && echo "FILE OK: $(grep -c . kinds.txt) records"
    ```
 
-2. Check that the file holds billing records only. This must print nothing:
+3. Compare the retention with the oldest month in the backup. No number before "months" means 13. The controller deletes a record that ended before the retention, counted from today: 10 minutes after it starts, then every day. If you still need older months, set a longer retention first.
 
    ```sh
-   oc create --dry-run=client -o name -f billing-records.yaml | grep -v '^gpuusagerecord.opengpuaas.io/'
+   oc get configmap opengpuaas-policy-params -n opengpuaas -o jsonpath='{.data.billingRetentionMonths}{" months\n"}'
+   oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.metadata.labels.billing\.opengpuaas\.io/end-month}{"\n"}' | sort | head -n 1
    ```
 
-3. When the pools and teams are lost too: the controller has made the pools again, open to every team and without a price. Put their settings back, then the teams, then the team, level and organisation labels of the namespaces. A price counts again only from this moment.
+4. Only when the pools and teams are lost too: the controller has made the pools again, without their price and quota. Put their settings back, then the teams. A price counts again only from this moment.
 
    ```sh
-   while IFS=$'\t' read -r name spec; do oc patch gpupools.opengpuaas.io "$name" --type=merge -p "$spec" < /dev/null; done < pools.txt
+   while IFS=$'\t' read -r name spec; do oc patch gpupools.opengpuaas.io "$name" --type=merge -p "$spec" < /dev/null || break; done < pools.txt
    oc create --validate=strict -f teams.yaml
    ```
 
-4. Create the records that had ended, then the others. "AlreadyExists" means that the record is still there and was kept. At any other error, stop and correct it. Never leave out `--validate=strict`: without it, what this version does not know is lost without a word.
+5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
 
    ```sh
-   oc create --validate=strict -f billing-records.yaml -l 'billing.opengpuaas.io/end-month!=open'
-   oc create --validate=strict -f billing-records.yaml -l 'billing.opengpuaas.io/end-month=open'
+   oc create --validate=strict -f billing-records.yaml -l 'billing.opengpuaas.io/end-month!=open' > created.txt 2> refused.txt
+   added=$(grep -c created created.txt) kept=$(grep -c AlreadyExists refused.txt) all=$(grep -vc '/end-month: open$' <(grep '/end-month: ' billing-records.yaml))
+   grep -v AlreadyExists refused.txt
+   if [ $((added + kept)) = "$all" ]; then echo "DONE: $added added, $kept kept"; else echo "STOPPED: $added added, $kept kept, of $all"; fi
    ```
 
-5. At once, close the records whose reservation no longer exists: until then they are billed. `END` is the time of the backup; put a later time there if you know when the reservations ended. A closed record is final, so check `END` first. The report marks these ends as estimated.
+6. Add the records that had not ended. First write this file, once:
 
    ```sh
-   NS=opengpuaas END=$(cat backup-time.txt) R=gpuusagerecords.opengpuaas.io
-   oc get $R -n "$NS" -l billing.opengpuaas.io/end-month=open -o go-template='{{range .items}}{{$end := "open"}}{{range .spec.intervals}}{{if .end}}{{$end = .end}}{{else}}{{$end = "open"}}{{end}}{{end}}{{.metadata.name}} {{.spec.reservation.namespace}} {{.spec.reservation.name}} {{len .spec.intervals}} {{$end}}{{"\n"}}{{end}}' > open.txt
-   while read -r uid rns name n last; do
-     live=$(oc get gpureservations.opengpuaas.io "$name" -n "$rns" --ignore-not-found -o jsonpath='{.metadata.uid}' < /dev/null) || { echo "cannot read $rns/$name: stopped"; break; }
-     if [ "$live" = "$uid" ]; then echo "$rns/$name still exists: kept open"; continue; fi
-     i=$((n - 1)); close=""; month=${last:0:7}
-     if [ "$last" = open ]; then
-       month=${END:0:7}
-       close="{\"op\":\"add\",\"path\":\"/spec/intervals/$i/end\",\"value\":\"$END\"},{\"op\":\"add\",\"path\":\"/spec/intervals/$i/closeReason\",\"value\":\"Orphaned\"},"
+   cat > restore-open.sh <<'EOF'
+   set -euo pipefail
+   R=gpuusagerecords.opengpuaas.io END=$(cat backup-time.txt) NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}')
+   if [[ ! "$END" =~ ^20[0-9-]{8}T[0-9:]{8}Z$ || "$END" > "$NOW" ]]; then echo "STOPPED: the time of the backup, '$END', is wrong or later than now, $NOW"; exit 1; fi
+   INTERVALS='{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}}{{"\n"}}{{end}}'
+   by_hand() {
+     echo "BY HAND  $rns/$rname: $1"
+     { echo "$rns/$rname"; oc create --dry-run=client -f one.json -o go-template='{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{"\n"}}{{end}}'; } >> by-hand.txt
+   }
+   : > by-hand.txt
+   oc create --dry-run=client -f billing-records.yaml -l billing.opengpuaas.io/end-month=open -o jsonpath='{@}{"\n"}' > open.txt
+   while read -r record; do
+     printf '%s\n' "$record" > one.json
+     row=$(oc create --dry-run=client -f one.json -o go-template='{{.metadata.name}} {{.spec.reservation.namespace}} {{.spec.reservation.name}} {{len .spec.intervals}}{{range .spec.intervals}} {{.start}} {{if .end}}{{.end}}{{else}}open{{end}}{{end}}')
+     read -r name rns rname n rest <<< "$row"
+     start=$(echo "$rest" | awk '{print $(NF-1)}') last=$(echo "$rest" | awk '{print $NF}')
+     # A record of this reservation is in the cluster: it is never touched.
+     oc get $R "$name" -n opengpuaas --ignore-not-found -o go-template="$INTERVALS" < /dev/null > now.txt
+     if [ -s now.txt ]; then
+       oc create --dry-run=client -f one.json -o go-template="$INTERVALS" > saved.txt
+       if grep -vxFf now.txt saved.txt > /dev/null; then by_hand "its record was written again and lacks hours of the backup"; else echo "kept     $rns/$rname"; fi
+       continue
      fi
-     oc patch $R "$uid" -n "$NS" --type=json -p "[$close{\"op\":\"add\",\"path\":\"/spec/endReason\",\"value\":\"Orphaned\"},{\"op\":\"replace\",\"path\":\"/metadata/labels/billing.opengpuaas.io~1end-month\",\"value\":\"$month\"}]" < /dev/null
+     row=$(oc get gpureservations.opengpuaas.io "$rname" -n "$rns" --ignore-not-found -o go-template='{{.metadata.uid}}{{range .status.conditions}}{{if eq .type "Reserved"}} {{.status}} {{.lastTransitionTime}}{{end}}{{end}}' < /dev/null)
+     read -r uid held since <<< "$row" || true
+     if [ "$uid" != "$name" ]; then
+       # The reservation is gone: the record is added already closed, at the time of the backup.
+       i=$((n - 1)) close="" end=$last
+       if [ "$last" = open ]; then
+         end=$END; if [[ "$end" < "$start" ]]; then end=$start; fi
+         close="{\"op\":\"add\",\"path\":\"/spec/intervals/$i/end\",\"value\":\"$end\"},{\"op\":\"add\",\"path\":\"/spec/intervals/$i/closeReason\",\"value\":\"Orphaned\"},"
+       fi
+       oc patch --local -f one.json --type=json -o json -p "[$close{\"op\":\"add\",\"path\":\"/spec/endReason\",\"value\":\"Orphaned\"},{\"op\":\"replace\",\"path\":\"/metadata/labels/billing.opengpuaas.io~1end-month\",\"value\":\"${end:0:7}\"}]" > closed.json
+       oc create --validate=strict -f closed.json > /dev/null
+       echo "closed   $rns/$rname at $end, record $name"
+     elif [ "$last" = open ] && { [ "$held" != True ] || [[ "$since" > "$END" ]]; }; then
+       by_hand "it lost its GPU after the backup"
+     else
+       oc create --validate=strict -f one.json > /dev/null
+       echo "added    $rns/$rname, record $name"
+     fi
    done < open.txt
+   echo "DONE"
+   EOF
    ```
 
-6. When the second command of step 4 said "AlreadyExists" for a reservation that still exists, the controller has written its record again, without its past. Put the saved one back, one at a time. `<record>` is the name in that message. If the second command is refused again for it, repeat both.
+   Then run it. It must end with "DONE". If it stops before, correct the error it shows and run it again: what is done is kept.
 
    ```sh
-   oc delete gpuusagerecords.opengpuaas.io <record> -n opengpuaas
-   oc create --validate=strict -f billing-records.yaml -l 'billing.opengpuaas.io/end-month=open'
+   bash restore-open.sh
    ```
 
-7. Restart the controller, so that the metrics count the records:
+   Keep what it shows. If you find later that you used the wrong backup, only the records it "added" or "closed" may be taken back: `oc delete gpuusagerecords.opengpuaas.io <record> -n opengpuaas` for each, then run the script again with the right files. A closed record cannot be corrected in another way.
+7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their hours up to the backup, with team and price. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price.
+8. Restart the controller, so that the metrics count the records:
 
    ```sh
    oc rollout restart deployment/opengpuaas-controller -n opengpuaas
    ```
 
-8. Check that every record that had ended is there, unchanged. The last command must print nothing:
+9. Check the result. The first commands compare every ended record of the backup with the cluster and must say "ALL THERE". The last one must show only "kept" and "BY HAND" lines, then "DONE".
 
    ```sh
-   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.labels}{"\t"}{.spec}{"\n"}{end}' | sort > after.txt
-   grep '"endReason"' billing-records.txt | sort | comm -23 - after.txt
+   FIELDS='{.metadata.name}{"\t"}{.metadata.labels}{"\t"}{.spec}{"\n"}'
+   oc create --dry-run=client -f billing-records.yaml -l 'billing.opengpuaas.io/end-month!=open' -o jsonpath="$FIELDS" > saved-ended.txt &&
+   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o jsonpath="{range .items[*]}$FIELDS{end}" > cluster.txt &&
+   sort saved-ended.txt > a.txt && sort cluster.txt > b.txt && [ -z "$(comm -23 a.txt b.txt)" ] && echo "ALL THERE"
+   bash restore-open.sh
    ```
 
-9. Export the last closed month from **Usage and billing** and compare it with the file you kept: the two are the same, except for reservations closed in step 5.
+10. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup.
+11. On a new cluster, set the team, level and organisation labels of the namespaces now. Users can reserve again.
 
-A large file takes time: about 1,000 records in 13 seconds on our test machine.
+A large file takes time: about 1,000 ended records in 13 seconds on our test machine, and a few seconds for each record that had not ended.
 
-**Not restored:** the hours after the last backup, the reservations (users reserve again), and the usage charts.
+**Not restored:**
+
+- the hours after the last backup of a reservation that is gone: its record is closed at the time of the backup, and the report marks this end as estimated;
+- a change of team or price between the backup and the restore: for a reservation that still exists, it counts from the restore;
+- the reservations (users reserve again) and the usage charts.
 
 ### The policy parameters
 

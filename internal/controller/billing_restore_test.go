@@ -13,9 +13,11 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -25,11 +27,11 @@ import (
 )
 
 // Envtest tests of docs/admin/backup-and-restore.md: the billing records
-// saved with `oc get -o yaml` and created again with `oc create
-// --validate=strict` give the same bills. They send the requests oc sends,
-// on the raw objects: a field added to the record later is saved and
-// restored with the others, and TestBillingRestoreFullLoss fails until one
-// of its records has it.
+// saved with oc and created again give the same bills, and a record that is
+// in the cluster is never changed. They send the requests of the page, on
+// the raw objects: a field added to the record later is saved and restored
+// with the others, and TestBillingRestoreFullLoss fails until one of its
+// records has it.
 
 // restoredRecords are the saved records of a test, by name, as JSON.
 type restoredRecords map[string][]byte
@@ -85,6 +87,90 @@ func (s restoredRecords) restore(t *testing.T) {
 			t.Fatalf("restore record %s: %v", name, err)
 		}
 	}
+}
+
+// typed is the saved record name as the product reads it.
+func (s restoredRecords) typed(t *testing.T, name string) v1alpha1.GPUUsageRecord {
+	t.Helper()
+	var r v1alpha1.GPUUsageRecord
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(s.object(t, name).Object, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// What the page's restore-open.sh does with a record that had not ended.
+const (
+	restoreKept   = "kept"
+	restoreByHand = "by hand"
+	restoreClosed = "closed"
+	restoreAdded  = "added"
+)
+
+// restoreOpen restores the saved record name, which had not ended at the
+// backup, by the rules of restore-open.sh: a record in the cluster is left
+// alone; without its reservation the record is created already closed at
+// the backup; one whose reservation got its GPU after it is not created.
+func (s restoredRecords) restoreOpen(t *testing.T, name string, backup time.Time) string {
+	t.Helper()
+	ctx := testCtx(t)
+	was := s.typed(t, name)
+	var now v1alpha1.GPUUsageRecord
+	err := adminClient.Get(ctx, client.ObjectKey{Namespace: "opengpuaas", Name: name}, &now)
+	if err == nil {
+		for _, iv := range was.Spec.Intervals {
+			if !slices.ContainsFunc(now.Spec.Intervals, func(n v1alpha1.UsageInterval) bool {
+				return n.Start.Equal(&iv.Start) && n.Team == iv.Team && n.Organisation == iv.Organisation && n.Level == iv.Level &&
+					n.Kind == iv.Kind && n.CostPerGBHour == iv.CostPerGBHour && n.CostPerCardHour == iv.CostPerCardHour
+			}) {
+				return restoreByHand
+			}
+		}
+		return restoreKept
+	}
+	if !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+	last := was.Spec.Intervals[len(was.Spec.Intervals)-1]
+	var ga v1alpha1.GPUReservation
+	err = adminClient.Get(ctx, client.ObjectKey{Namespace: was.Spec.Reservation.Namespace, Name: was.Spec.Reservation.Name}, &ga)
+	if client.IgnoreNotFound(err) != nil {
+		t.Fatal(err)
+	}
+	obj, done := s.object(t, name), restoreAdded
+	if err != nil || string(ga.UID) != name {
+		done = restoreClosed
+		end := backup
+		if last.End != nil {
+			end = last.End.Time
+		} else {
+			if end.Before(last.Start.Time) {
+				end = last.Start.Time
+			}
+			ivs, _, _ := unstructured.NestedSlice(obj.Object, "spec", "intervals")
+			iv, ok := ivs[len(ivs)-1].(map[string]any)
+			if !ok {
+				t.Fatalf("intervals of record %s: %v", name, ivs)
+			}
+			iv["end"], iv["closeReason"] = end.UTC().Format(time.RFC3339), string(v1alpha1.UsageCloseOrphaned)
+			if err := unstructured.SetNestedSlice(obj.Object, ivs, "spec", "intervals"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := unstructured.SetNestedField(obj.Object, string(v1alpha1.UsageEndOrphaned), "spec", "endReason"); err != nil {
+			t.Fatal(err)
+		}
+		labels := obj.GetLabels()
+		labels[billing.LabelEndMonth] = billing.MonthOf(end).String()
+		obj.SetLabels(labels)
+	} else if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); last.End == nil &&
+		(c == nil || c.Status != metav1.ConditionTrue || c.LastTransitionTime.After(backup)) {
+		return restoreByHand
+	}
+	if err := client.WithFieldValidation(adminClient, metav1.FieldValidationStrict).Create(ctx, obj); err != nil {
+		t.Fatalf("restore record %s: %v", name, err)
+	}
+	return done
 }
 
 // lose deletes every saved record from the cluster.
@@ -247,38 +333,34 @@ func TestBillingRestoreFullLoss(t *testing.T) {
 }
 
 // TestBillingRestoreOpenRecord: a record that was open at the backup and
-// whose reservation is gone. Closed by hand with the guide's patch it bills
-// up to the backup and is final; left open, it is billed until the
-// controller finds it.
+// whose reservation is gone is created already closed at the backup, so the
+// controller never bills it further, whenever it looks. One created open
+// would be billed until the controller finds it.
 func TestBillingRestoreOpenRecord(t *testing.T) {
 	store := crStore(t)
 	backup := time.Now().UTC().Truncate(time.Second)
 	start := backup.Add(-9 * time.Hour)
-	open := func(name string) types.UID {
-		return billedRecord(t, store, name, 0, "", billedInterval("red", start, backup.Add(-5*time.Hour), v1alpha1.UsageClosePriceChanged),
-			billedInterval("red", backup.Add(-5*time.Hour), time.Time{}, ""))
-	}
-	closed, left := open("closed"), open("left")
+	closed := billedRecord(t, store, "closed", 0, "", billedInterval("red", start, backup.Add(-5*time.Hour), v1alpha1.UsageClosePriceChanged),
+		billedInterval("red", backup.Add(-5*time.Hour), time.Time{}, ""))
 	// Not ended, but nothing held since its card was lost.
 	idle := billedRecord(t, store, "idle", 0, "", billedInterval("red", start, start.Add(time.Hour), v1alpha1.UsageCloseAllocationLost))
-	saved := saveRecords(t, closed, left, idle)
+	// Opened between the time of the backup and its list.
+	late := billedRecord(t, store, "late", 0, "", billedInterval("red", backup.Add(time.Second), time.Time{}, ""))
+	open := billedRecord(t, store, "left-open", 0, "", billedInterval("red", start, time.Time{}, ""))
+	saved := saveRecords(t, closed, idle, late, open)
 	saved.lose(t)
-	saved.restore(t)
-
-	end, reason := `{"op":"add","path":"/spec/intervals/1/end","value":"`+backup.Format(time.RFC3339)+`"},`+
-		`{"op":"add","path":"/spec/intervals/1/closeReason","value":"Orphaned"},`, `{"op":"add","path":"/spec/endReason","value":"Orphaned"}`
-	month := func(at time.Time) string {
-		return `,{"op":"replace","path":"/metadata/labels/billing.opengpuaas.io~1end-month","value":"` + at.Format("2006-01") + `"}`
-	}
-	for uid, patch := range map[types.UID]string{closed: end + reason + month(backup), idle: reason + month(start.Add(time.Hour))} {
-		if err := adminClient.Patch(testCtx(t), readRecord(t, string(uid)), client.RawPatch(types.JSONPatchType, []byte("["+patch+"]"))); err != nil {
-			t.Fatalf("close record %s: %v", uid, err)
+	for _, uid := range []types.UID{closed, idle, late} {
+		if got := saved.restoreOpen(t, string(uid), backup); got != restoreClosed {
+			t.Errorf("record %s: %s, want %s", uid, got, restoreClosed)
 		}
+	}
+	if err := saved.create(t, adminClient, string(open)); err != nil {
+		t.Fatal(err)
 	}
 	found := backup.Add(30 * time.Minute)
 	(&billingKeeper{r: testReconciler, now: func() time.Time { return found }}).run(testCtx(t))
 
-	for uid, want := range map[types.UID]time.Time{closed: backup, left: found, idle: start.Add(time.Hour)} {
+	for uid, want := range map[types.UID]time.Time{closed: backup, idle: start.Add(time.Hour), late: backup.Add(time.Second), open: found} {
 		r, ok, err := store.Get(testCtx(t), uid)
 		if err != nil || !ok {
 			t.Fatalf("record %s: found %v, err %v", uid, ok, err)
@@ -287,68 +369,189 @@ func TestBillingRestoreOpenRecord(t *testing.T) {
 		if r.EndReason != v1alpha1.UsageEndOrphaned || !last.End.Equal(want) {
 			t.Errorf("record %s: ended %q at %s, want Orphaned at %s", uid, r.EndReason, last.End, want)
 		}
-		if got := readRecord(t, string(uid)).GetLabels()[billing.LabelEndMonth]; got != want.Format("2006-01") {
-			t.Errorf("record %s: end month %q, want %q", uid, got, want.Format("2006-01"))
+		if got := readRecord(t, string(uid)).GetLabels()[billing.LabelEndMonth]; got != billing.MonthOf(want).String() {
+			t.Errorf("record %s: end month %q, want %s", uid, got, billing.MonthOf(want))
 		}
-		m := billing.MonthOf(want)
-		if _, totals := reports(t, store, m, found, uid); len(totals) != 1 {
-			t.Errorf("record %s is not in the report of %s", uid, m)
-		}
-	}
-	again := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"endReason":"Deleted"}}`))
-	if err := adminClient.Patch(testCtx(t), readRecord(t, string(closed)), again); err == nil || !strings.Contains(err.Error(), "an ended record is final") {
-		t.Errorf("a second correction of a closed record: %v, want refused", err)
 	}
 }
 
-// TestBillingRestoreLiveRecord: the records are lost while a reservation
-// holds its GPU. The controller writes a new record, without what came
-// before; the saved one, put in its place, is the one the controller goes
-// on with and closes at the release.
-func TestBillingRestoreLiveRecord(t *testing.T) {
+// TestBillingRestoreWrongEnd: a record closed at a wrong time bills hours
+// nobody held and cannot be corrected. Deleted, it is restored from the
+// backup at the right time: why the page refuses a time later than now, and
+// how it is undone.
+func TestBillingRestoreWrongEnd(t *testing.T) {
+	store := crStore(t)
+	backup := time.Now().UTC().Truncate(time.Second)
+	uid := billedRecord(t, store, "wrong", 0, "", billedInterval("red", backup.Add(-5*time.Hour), time.Time{}, ""))
+	saved := saveRecords(t, uid)
+	end := func() time.Time {
+		r, found, err := store.Get(testCtx(t), uid)
+		if err != nil || !found {
+			t.Fatalf("found %v, err %v", found, err)
+		}
+		return r.Intervals[0].End
+	}
+	saved.lose(t)
+	wrong := backup.Add(48 * time.Hour)
+	if got := saved.restoreOpen(t, string(uid), wrong); got != restoreClosed || !end().Equal(wrong) {
+		t.Fatalf("closed at a time to come: %s, end %s: the API server is not expected to refuse it", got, end())
+	}
+	if got := saved.restoreOpen(t, string(uid), backup); got != restoreKept || !end().Equal(wrong) {
+		t.Errorf("a second restore: %s, end %s, want the record kept", got, end())
+	}
+	right := client.RawPatch(types.JSONPatchType, []byte(`[{"op":"replace","path":"/spec/intervals/0/end","value":"`+backup.Format(time.RFC3339)+`"}]`))
+	if err := adminClient.Patch(testCtx(t), readRecord(t, string(uid)), right); err == nil || !strings.Contains(err.Error(), "final") {
+		t.Errorf("a correction of the closed record: %v, want refused as final", err)
+	}
+	saved.lose(t)
+	if got := saved.restoreOpen(t, string(uid), backup); got != restoreClosed || !end().Equal(backup) {
+		t.Errorf("restored again: %s, end %s, want closed at %s", got, end(), backup)
+	}
+}
+
+// TestBillingRestorePartialLoss: some records are lost, others are in the
+// cluster, one of them with hours the backup does not have. The restore
+// adds the lost ones and changes no other, also when it is repeated; the
+// controller goes on with the record of a reservation that still exists.
+func TestBillingRestorePartialLoss(t *testing.T) {
+	store := crStore(t)
+	hold := func(name string) (*v1alpha1.GPUReservation, string) {
+		ns := newNamespace(t, true)
+		ga := reserve(t, createAssignment(t, ns, name, time.Hour))
+		waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+		return ga, ns
+	}
+	lostLive, _ := hold("lost")
+	newer, newerNS := hold("newer")
+	nextSecond()
+	backup := time.Now().UTC().Truncate(time.Second)
+	lostOpen := billedRecord(t, store, "lost-open", 0, "", billedInterval("red", backup.Add(-time.Hour), time.Time{}, ""))
+	lostEnded := billedRecord(t, store, "lost-ended", 0, v1alpha1.UsageEndDeleted,
+		billedInterval("red", backup.Add(-3*time.Hour), backup.Add(-2*time.Hour), v1alpha1.UsageCloseReleased))
+	lost := saveRecords(t, lostLive.UID, lostOpen, lostEnded)
+	survivor := saveRecords(t, newer.UID)
+
+	// After the backup: one reservation moves to another team, and an open
+	// record appears that the backup does not know.
+	nextSecond()
+	labelNamespace(t, newerNS, map[string]string{testTeamLabel: "moved-" + randomSuffix(t), testLevelLabel: testLevel})
+	waitForRecord(t, store, newer, "two intervals, the second open", intervals(2, true))
+	unknown := billedRecord(t, store, "unknown", 0, "", billedInterval("red", backup.Add(-time.Hour), time.Time{}, ""))
+	before := saveRecords(t, newer.UID, unknown)
+	lost.lose(t)
+
+	restore := func() map[types.UID]string {
+		if err := lost.create(t, adminClient, string(lostEnded)); client.IgnoreAlreadyExists(err) != nil {
+			t.Fatal(err)
+		}
+		return map[types.UID]string{
+			lostLive.UID: lost.restoreOpen(t, string(lostLive.UID), backup),
+			lostOpen:     lost.restoreOpen(t, string(lostOpen), backup),
+			newer.UID:    survivor.restoreOpen(t, string(newer.UID), backup),
+		}
+	}
+	if got, want := restore(), (map[types.UID]string{lostLive.UID: restoreAdded, lostOpen: restoreClosed, newer.UID: restoreKept}); !maps.Equal(got, want) {
+		t.Errorf("restore: %v, want %v", got, want)
+	}
+	first := saveRecords(t, lostLive.UID, lostOpen, lostEnded)
+	if got, want := restore(), (map[types.UID]string{lostLive.UID: restoreKept, lostOpen: restoreKept, newer.UID: restoreKept}); !maps.Equal(got, want) {
+		t.Errorf("a second restore: %v, want %v", got, want)
+	}
+	for _, records := range []restoredRecords{before, first} {
+		for name, raw := range records {
+			if again := saveRecords(t, types.UID(name)); !bytes.Equal(again[name], raw) {
+				t.Errorf("the restore changed record %s:\n%s\nwas\n%s", name, again[name], raw)
+			}
+		}
+	}
+
+	was := lost.typed(t, string(lostLive.UID))
+	if err := k8sClient.Delete(testCtx(t), lostLive); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignmentGone(t, lostLive)
+	after, _, err := store.Get(testCtx(t), lostLive.UID)
+	if err != nil || len(after.Intervals) != 1 || !after.Ended() || !after.Intervals[0].Start.Equal(was.Spec.Intervals[0].Start.Time) ||
+		!after.Intervals[0].End.After(backup) {
+		t.Errorf("the restored record after the release: %+v (err %v), want its one interval, ended now", after, err)
+	}
+}
+
+// TestBillingRestoreRewrittenRecord: the controller has written the record
+// of a live reservation again after the loss, at today's team, from the
+// start of the hold. It is not replaced. The hours of the backup up to its
+// time, and those of the cluster after it, are the hold once.
+func TestBillingRestoreRewrittenRecord(t *testing.T) {
 	store := crStore(t)
 	ns := newNamespace(t, true)
 	ga := reserve(t, createAssignment(t, ns, "live", time.Hour))
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
 	nextSecond()
 	labelNamespace(t, ns, map[string]string{testTeamLabel: "moved-" + randomSuffix(t), testLevelLabel: testLevel})
-	before := waitForRecord(t, store, ga, "two intervals, the second open", intervals(2, true))
+	was := waitForRecord(t, store, ga, "two intervals, the second open", intervals(2, true))
+	nextSecond()
+	backup := time.Now().UTC().Truncate(time.Second)
 	saved := saveRecords(t, ga.UID)
 	saved.lose(t)
-	// The controller starts after the loss, as on a new cluster or after a
-	// disaster, and reconciles the reservation.
+	// The controller starts after the loss and reconciles the reservation.
 	restartManager(t)
 	store = crStore(t)
 	if err := k8sClient.Patch(testCtx(t), ga.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"duration":"2h"}}`))); err != nil {
 		t.Fatalf("extend: %v", err)
 	}
-	waitForRecord(t, store, ga, "a new record without the past", intervals(1, true))
+	again := waitForRecord(t, store, ga, "a new record without the past", intervals(1, true))
+	if got := saved.restoreOpen(t, string(ga.UID), backup); got != restoreByHand {
+		t.Errorf("a record written again: %s, want %s", got, restoreByHand)
+	}
+	if now, _, err := store.Get(testCtx(t), ga.UID); err != nil || !reflect.DeepEqual(now, again) {
+		t.Errorf("the restore changed the record: %+v (err %v), want %+v", now, err, again)
+	}
+	end := backup.Add(time.Hour)
+	held := func(r billing.Record, from, to time.Time) (sum time.Duration) {
+		for _, iv := range r.Intervals {
+			a, b := iv.Start, iv.End
+			if b.IsZero() || b.After(to) {
+				b = to
+			}
+			if a.Before(from) {
+				a = from
+			}
+			sum += max(0, b.Sub(a))
+		}
+		return sum
+	}
+	start := was.Intervals[0].Start
+	if got, want := held(was, start, backup)+held(again, backup, end), end.Sub(start); got != want {
+		t.Errorf("the hours of the backup before its time and of the cluster after it: %s, want the hold once, %s", got, want)
+	}
+}
 
-	if err := saved.create(t, adminClient, string(ga.UID)); !apierrors.IsAlreadyExists(err) {
-		t.Fatalf("restore over the controller's record: %v, want AlreadyExists", err)
+// TestBillingRestoreHeldAgain: a reservation loses its GPU after the backup
+// and gets another. Its saved record, still open, would bill the time in
+// between: it is not created, and nothing in the cluster covers an hour of
+// the backup.
+func TestBillingRestoreHeldAgain(t *testing.T) {
+	store := crStore(t)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "again", time.Hour))
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+	nextSecond()
+	backup := time.Now().UTC().Truncate(time.Second)
+	saved := saveRecords(t, ga.UID)
+	nextSecond()
+	_, placed := loseAndPlaceAgain(t, ga)
+	waitForRecord(t, store, ga, "the second hold open", func(r billing.Record) bool {
+		n := len(r.Intervals)
+		return r.Intervals[n-1].Open() && r.Intervals[n-1].Start.Equal(placed)
+	})
+	saveRecords(t, ga.UID).lose(t)
+	if got := saved.restoreOpen(t, string(ga.UID), backup); got != restoreByHand {
+		t.Errorf("a reservation held again since the backup: %s, want %s", got, restoreByHand)
 	}
-	for deadline := time.Now().Add(waitTimeout); ; {
-		saved.lose(t)
-		err := saved.create(t, adminClient, string(ga.UID))
-		if err == nil {
-			break
-		}
-		// The controller can write its record again in between.
-		if !apierrors.IsAlreadyExists(err) || time.Now().After(deadline) {
-			t.Fatalf("put the saved record in place of the controller's: %v", err)
-		}
+	if _, found, err := store.Get(testCtx(t), ga.UID); err != nil || found {
+		t.Errorf("a record was created: found %v, err %v", found, err)
 	}
-	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
-		t.Fatal(err)
-	}
-	waitForAssignmentGone(t, ga)
-	after, _, err := store.Get(testCtx(t), ga.UID)
-	if err != nil || len(after.Intervals) != 2 || !after.Ended() {
-		t.Fatalf("record after the release: %+v (err %v), want its two intervals, ended", after, err)
-	}
-	if !reflect.DeepEqual(after.Intervals[0], before.Intervals[0]) || !after.Intervals[1].Start.Equal(before.Intervals[1].Start) ||
-		after.Intervals[1].Team != before.Intervals[1].Team {
-		t.Errorf("intervals after the release %+v, want those of the backup, the second closed: %+v", after.Intervals, before.Intervals)
+	if !placed.After(backup) {
+		t.Errorf("held again at %s, want after the backup %s", placed, backup)
 	}
 }
 
