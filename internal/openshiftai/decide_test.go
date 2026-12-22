@@ -807,43 +807,50 @@ func policyRefuses(create bool, o, old view) bool {
 	return false
 }
 
+// policyCase is a write judged by the policy alone, as with the helper down.
+type policyCase struct {
+	name string
+	new  workloadSpec
+	old  *workloadSpec
+	want bool
+}
+
+var (
+	completeWorkload = workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}}
+	bareWorkload     = workloadSpec{profile: "gpur-x", containers: []string{"wb:"}}
+)
+
+var policyCases = []policyCase{
+	{name: "another profile", new: workloadSpec{profile: "small-cpu", containers: []string{"wb:"}}},
+	{name: "no profile", new: workloadSpec{containers: []string{"wb:"}}},
+	{name: "create with ours", new: bareWorkload, want: true},
+	{name: "unused claim, ours", new: workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb:"}}, want: true},
+	{name: "stop a running workbench", new: completeWorkload, old: &completeWorkload},
+	{name: "dashboard edit", new: workloadSpec{profile: "gpur-x", claims: completeWorkload.claims, containers: []string{"wb:"}}, old: &completeWorkload, want: true},
+	{name: "leave with our entry", new: workloadSpec{profile: "small-cpu", claims: completeWorkload.claims, containers: completeWorkload.containers}, old: &completeWorkload, want: true},
+	{name: "annotation removed with our entry", new: workloadSpec{claims: completeWorkload.claims, containers: completeWorkload.containers}, old: &completeWorkload, want: true},
+	{
+		name: "leave with a hand-made entry", new: workloadSpec{profile: "small-cpu", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
+		old: &workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
+	},
+	{name: "incomplete before", new: bareWorkload, old: &bareWorkload},
+	{name: "being deleted", new: workloadSpec{profile: "gpur-x", edit: set("2026-12-22T00:00:00Z", "metadata", "deletionTimestamp")}, old: &completeWorkload},
+	{name: "create an LLMInferenceService", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}}, want: true},
+	{
+		name: "LLMInferenceService without a change", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
+		old: &workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
+	},
+	{
+		name: "from x to y, as Decide leaves it", new: workloadSpec{profile: "gpur-y", claims: []string{"opengpuaas=gpur-y"}, containers: []string{"wb: opengpuaas"}},
+		old: &completeWorkload,
+	},
+}
+
 // TestPolicyModel holds the policy's model to the cases with the helper down,
 // so that checkProperties compares Decide with the right thing.
 func TestPolicyModel(t *testing.T) {
 	t.Parallel()
-	complete := workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}}
-	bare := workloadSpec{profile: "gpur-x", containers: []string{"wb:"}}
-	tests := []struct {
-		name string
-		new  workloadSpec
-		old  *workloadSpec
-		want bool
-	}{
-		{name: "another profile", new: workloadSpec{profile: "small-cpu", containers: []string{"wb:"}}},
-		{name: "no profile", new: workloadSpec{containers: []string{"wb:"}}},
-		{name: "create with ours", new: bare, want: true},
-		{name: "unused claim, ours", new: workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb:"}}, want: true},
-		{name: "stop a running workbench", new: complete, old: &complete},
-		{name: "dashboard edit", new: workloadSpec{profile: "gpur-x", claims: complete.claims, containers: []string{"wb:"}}, old: &complete, want: true},
-		{name: "leave with our entry", new: workloadSpec{profile: "small-cpu", claims: complete.claims, containers: complete.containers}, old: &complete, want: true},
-		{name: "annotation removed with our entry", new: workloadSpec{claims: complete.claims, containers: complete.containers}, old: &complete, want: true},
-		{
-			name: "leave with a hand-made entry", new: workloadSpec{profile: "small-cpu", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
-			old: &workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
-		},
-		{name: "incomplete before", new: bare, old: &bare},
-		{name: "being deleted", new: workloadSpec{profile: "gpur-x", edit: set("2026-12-22T00:00:00Z", "metadata", "deletionTimestamp")}, old: &complete},
-		{name: "create an LLMInferenceService", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}}, want: true},
-		{
-			name: "LLMInferenceService without a change", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
-			old: &workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
-		},
-		{
-			name: "from x to y, as Decide leaves it", new: workloadSpec{profile: "gpur-y", claims: []string{"opengpuaas=gpur-y"}, containers: []string{"wb: opengpuaas"}},
-			old: &complete,
-		},
-	}
-	for _, tt := range tests {
+	for _, tt := range policyCases {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			o, _ := read(tt.new.object())

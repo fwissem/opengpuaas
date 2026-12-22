@@ -1,0 +1,165 @@
+# The admission policies of the OpenShift AI option (docs/architecture.md,
+# decision 101). The helper (helper.yaml, webhook.yaml) completes a workload
+# whose hardware profile is a reservation's; these policies refuse one that
+# is not complete, so that a helper that is down, slow or gone never leaves a
+# workbench running without its GPU in silence. They run after every mutating
+# webhook, on the object as it would be stored.
+#
+# They answer as openshiftai.Decide (internal/openshiftai) does: a test runs
+# the same cases through both on a real API server.
+#
+# A profile is a reservation's when its name starts with gpur- (the name of
+# the reservation's claim) and it is in the workload's own namespace. Refused:
+#  1. a create, or a change of profile, that names such a profile of another
+#     namespace: the workload would start without a GPU;
+#  2. a workload that names one of its own namespace and whose container does
+#     not use the claim of that name. An update that leaves the profile alone
+#     is refused only when it breaks a complete workload: one that was
+#     incomplete before can still be stopped, edited and cleaned up;
+#  3. a workload that leaves such a profile and keeps our entry (opengpuaas)
+#     of another claim: OpenShift AI keeps claims it does not know, so the
+#     workload would hold the GPU under a profile without one. The claim of
+#     the new profile is no leftover: the helper has just put it there.
+# Whether the reservation exists, is marked or has ended is not judged here:
+# the policies read nothing but the request, so nothing can be missing.
+#
+# Who is judged: the match conditions let through, before anything else, an
+# object being deleted and one that names no gpur- profile, now or before. The
+# bindings select the namespaces with a team (the label teamLabel, set, not
+# empty): elsewhere a profile may have any name. No pod is ever matched.
+# failurePolicy is Fail: with every optional field read behind has(), an
+# error can only come from a workload of ours too large to be judged.
+#
+# One policy per kind: the API server type-checks an expression against every
+# kind the policy matches, and these have different specs. The kinds are
+# OpenShift AI's; the operator applies the policies after everything else, so
+# that a schema of a later version that no longer fits turns this option off
+# and stops nothing else.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openshift-ai-workbenches
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["kubeflow.org"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["notebooks"]
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+    - name: names-a-reservation-profile
+      expression: >-
+        (has(object.metadata.annotations) && "opendatahub.io/hardware-profile-name" in object.metadata.annotations &&
+          object.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-")) ||
+        (oldObject != null && has(oldObject.metadata.annotations) && "opendatahub.io/hardware-profile-name" in oldObject.metadata.annotations &&
+          oldObject.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-"))
+  variables:
+    - name: isUpdate
+      expression: request.operation == "UPDATE"
+    - name: annotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldAnnotations
+      expression: "variables.isUpdate && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: profile
+      expression: >-
+        "opendatahub.io/hardware-profile-name" in variables.annotations ?
+        variables.annotations["opendatahub.io/hardware-profile-name"] : ""
+    - name: oldProfile
+      expression: >-
+        "opendatahub.io/hardware-profile-name" in variables.oldAnnotations ?
+        variables.oldAnnotations["opendatahub.io/hardware-profile-name"] : ""
+    # Without the annotation, or with an empty one, the profile is in the
+    # workload's own namespace.
+    - name: profileNamespace
+      expression: >-
+        "opendatahub.io/hardware-profile-namespace" in variables.annotations &&
+        variables.annotations["opendatahub.io/hardware-profile-namespace"] != "" ?
+        variables.annotations["opendatahub.io/hardware-profile-namespace"] : request.namespace
+    - name: oldProfileNamespace
+      expression: >-
+        "opendatahub.io/hardware-profile-namespace" in variables.oldAnnotations &&
+        variables.oldAnnotations["opendatahub.io/hardware-profile-namespace"] != "" ?
+        variables.oldAnnotations["opendatahub.io/hardware-profile-namespace"] : request.namespace
+    - name: changed
+      expression: >-
+        !variables.isUpdate || variables.profile != variables.oldProfile ||
+        variables.profileNamespace != variables.oldProfileNamespace
+    - name: ours
+      expression: variables.profile.startsWith("gpur-") && variables.profileNamespace == request.namespace
+    - name: oldOurs
+      expression: variables.oldProfile.startsWith("gpur-") && variables.oldProfileNamespace == request.namespace
+    # The pod template of the workbench.
+    - name: claims
+      expression: >-
+        has(object.spec) && has(object.spec.template) && has(object.spec.template.spec) &&
+        has(object.spec.template.spec.resourceClaims) ? object.spec.template.spec.resourceClaims : []
+    - name: containers
+      expression: >-
+        has(object.spec) && has(object.spec.template) && has(object.spec.template.spec) &&
+        has(object.spec.template.spec.containers) ? object.spec.template.spec.containers : []
+    - name: oldClaims
+      expression: >-
+        variables.isUpdate && has(oldObject.spec) && has(oldObject.spec.template) && has(oldObject.spec.template.spec) &&
+        has(oldObject.spec.template.spec.resourceClaims) ? oldObject.spec.template.spec.resourceClaims : []
+    - name: oldContainers
+      expression: >-
+        variables.isUpdate && has(oldObject.spec) && has(oldObject.spec.template) && has(oldObject.spec.template.spec) &&
+        has(oldObject.spec.template.spec.containers) ? oldObject.spec.template.spec.containers : []
+    # The container that needs the GPU: the only one, else the one with the
+    # workbench's name.
+    - name: complete
+      expression: >-
+        variables.claims.exists(e, has(e.resourceClaimName) && e.resourceClaimName == variables.profile &&
+          variables.containers.exists(c,
+            (size(variables.containers) == 1 || (has(object.metadata.name) && c.name == object.metadata.name)) &&
+            has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name)))
+    - name: wasComplete
+      expression: >-
+        variables.oldClaims.exists(e, has(e.resourceClaimName) && e.resourceClaimName == variables.oldProfile &&
+          variables.oldContainers.exists(c,
+            (size(variables.oldContainers) == 1 || c.name == oldObject.metadata.name) &&
+            has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name)))
+  validations:
+    - expression: >-
+        !(variables.changed && variables.profile.startsWith("gpur-") && !variables.ours)
+      message: "this hardware profile belongs to another project: choose a hardware profile of this project"
+      reason: Forbidden
+    - expression: >-
+        !variables.ours || variables.complete || (!variables.changed && !variables.wasComplete)
+      message: >-
+        the GPU of this hardware profile could not be attached: try again in a minute; if it goes on, ask your
+        administrator, or choose another hardware profile
+      reason: Forbidden
+    - expression: >-
+        !(variables.isUpdate && variables.changed && variables.oldOurs && variables.claims.exists(e,
+          e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
+          !(variables.ours && e.resourceClaimName == variables.profile)))
+      message: >-
+        the GPU of the former hardware profile could not be removed: try again in a minute; if it goes on, ask your
+        administrator
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openshift-ai-workbenches
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  policyName: openshift-ai-workbenches
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - {key: opengpuaas.io/team, operator: Exists}
+        - {key: opengpuaas.io/team, operator: NotIn, values: [""]}
