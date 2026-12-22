@@ -307,9 +307,98 @@ func TestPoolValues(t *testing.T) {
 	other.Spec.Pool = testPoolB
 	pending := held("pending", "40Gi", false)
 	pending.Status.Phase, pending.Status.Device = v1alpha1.PhasePending, ""
-	v := poolValues(p, []v1alpha1.GPUReservation{held("a", "20Gi", false), held("b", "20Gi", true), other, pending})
-	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024}); v != want {
-		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable in MiB)", v, want)
+	active := held("a", "20Gi", false)
+	active.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionFalse}}
+	v := poolValues(p, []v1alpha1.GPUReservation{active, held("b", "20Gi", true), other, pending}, time.Now(), true)
+	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024, 0}); v != want {
+		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable, unmeasured in MiB)", v, want)
+	}
+}
+
+// TestPoolValuesUnmeasured: held memory counts as unmeasured only when a
+// reading is missing that the controller should have had: not for a
+// reservation it may not have polled yet, nor for one being released, which it
+// stops measuring. All stay held, and none is idle as well.
+func TestPoolValuesUnmeasured(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	const size = 20 * 1024
+	idle := func(s metav1.ConditionStatus) *metav1.Condition {
+		return &metav1.Condition{Type: v1alpha1.ConditionIdle, Status: s}
+	}
+	deleted := metav1.NewTime(now)
+	for _, tc := range []struct {
+		name            string
+		phase           v1alpha1.GPUReservationPhase
+		since           time.Duration // reserved for
+		idle            *metav1.Condition
+		deleted         *metav1.Time
+		noDevice        bool
+		noSource        bool // the controller has no activity source
+		held, idleMiB   float64
+		unmeasuredValue float64
+	}{
+		{name: "active", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionFalse), held: size},
+		{name: "idle", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionTrue), held: size, idleMiB: size},
+		{name: "readings lost", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionUnknown), held: size, unmeasuredValue: size},
+		{name: "never measured", phase: v1alpha1.PhaseReserved, since: time.Hour, held: size, unmeasuredValue: size},
+		{name: "expired, readings lost", phase: v1alpha1.PhaseExpired, since: time.Hour, idle: idle(metav1.ConditionUnknown), held: size, unmeasuredValue: size},
+		{name: "just started, not polled yet", phase: v1alpha1.PhaseReserved, since: time.Minute, held: size},
+		{name: "just started, no reading yet", phase: v1alpha1.PhaseReserved, since: MaxActivityInterval, idle: idle(metav1.ConditionUnknown), held: size},
+		{name: "just past the longest interval", phase: v1alpha1.PhaseReserved, since: MaxActivityInterval + time.Second, held: size, unmeasuredValue: size},
+		{name: "just started, without a source", phase: v1alpha1.PhaseReserved, since: time.Second, noSource: true, held: size, unmeasuredValue: size},
+		{name: "found idle, the source just removed", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionTrue), noSource: true, held: size, idleMiB: size},
+		{name: "being released", phase: v1alpha1.PhaseReleasing, since: time.Hour, held: size},
+		{name: "being deleted", phase: v1alpha1.PhaseReserved, since: time.Hour, deleted: &deleted, held: size},
+		{name: "waiting without a device", phase: v1alpha1.PhasePending, since: time.Hour, noDevice: true},
+		{name: "reserved without a device yet", phase: v1alpha1.PhaseReserved, since: time.Hour, noDevice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := v1alpha1.GPUReservation{
+				// Created long before: the time since it was reserved counts.
+				ObjectMeta: metav1.ObjectMeta{Name: "r", CreationTimestamp: metav1.NewTime(now.Add(-24 * time.Hour)), DeletionTimestamp: tc.deleted},
+				Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: ptr.To(resource.MustParse("20Gi"))},
+				Status: v1alpha1.GPUReservationStatus{Phase: tc.phase, Device: "d", Conditions: []metav1.Condition{
+					{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-tc.since))}}},
+			}
+			if tc.noDevice {
+				ga.Status.Device = ""
+			}
+			if tc.idle != nil {
+				ga.Status.Conditions = append(ga.Status.Conditions, *tc.idle)
+			}
+			v := poolValues(&inventory.Pool{Name: testDeviceClass}, []v1alpha1.GPUReservation{ga}, now, !tc.noSource)
+			if want := (history.PoolValues{0, tc.held, tc.idleMiB, 0, tc.unmeasuredValue}); v != want {
+				t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable, unmeasured in MiB)", v, want)
+			}
+		})
+	}
+}
+
+// TestPoolSampleUnmeasured: the hour a pool closes with has the unmeasured
+// memory of all its reservations, by the clock and the source of the writer: a
+// reservation just made counts only without a source, where no reading can come.
+func TestPoolSampleUnmeasured(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	reserved := func(name string, since time.Duration) v1alpha1.GPUReservation {
+		return v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: ptr.To(resource.MustParse("20Gi"))},
+			Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved, Device: "d", Conditions: []metav1.Condition{
+				{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-since))}}}}
+	}
+	items := []v1alpha1.GPUReservation{reserved("a", time.Hour), reserved("b", 2*time.Hour), reserved("new", time.Minute)}
+	for _, tc := range []struct {
+		source string
+		want   int32
+	}{{ActivityPrometheus, 40 * 1024}, {ActivityNone, 60 * 1024}} {
+		t.Run(tc.source, func(t *testing.T) {
+			w := newHistoryWriter(nil, nil, Config{Pools: []string{testDeviceClass}, HistoryStep: v1alpha1.HistoryFineStep, Activity: ActivityConfig{Source: tc.source}})
+			w.sample(now, map[string]*inventory.Pool{testDeviceClass: {Name: testDeviceClass}}, items, true)
+			w.poolSamples.Close(now.Add(time.Hour))
+			got := w.poolSamples.Take()[testDeviceClass]
+			if want := [5]int32{0, 60 * 1024, 0, 0, tc.want}; len(got) != 1 || got[0].Values != want {
+				t.Errorf("hours %+v, want one of %v (capacity, held, idle, unavailable, unmeasured in MiB)", got, want)
+			}
+		})
 	}
 }
 

@@ -1,12 +1,15 @@
 # Alerts for the platform Prometheus (decisions 61 and 67): those the
-# administrator guide names, as one PrometheusRule. An overlay includes it
+# administrator guide names, as two PrometheusRules (the alert on the login
+# proxy reads the platform's series, so it is apart). An overlay includes it
 # after deploy/base:
 #   components:
 #     - ../../components/alerts    (the path from your overlay)
 # It stays out of deploy/base on purpose: a site that scrapes with another
 # stack, or sets its own alerts, does not want it, and a cluster without the
 # PrometheusRule CRD would refuse the whole base. The operator does not
-# render it: apply the overlay, or this file alone with oc apply -f.
+# render it: apply the overlay, or the two rule files alone with oc apply -f.
+# An overlay that renames the namespace also includes alerts-namespace.yaml of
+# the example overlay: the last alerts watch their own namespace only.
 #
 # Thresholds. Prometheus rules take no parameters, so each threshold is
 # written once in prometheus-rule.yaml (a number in "expr", a duration in
@@ -25,3 +28,4 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 resources:
   - prometheus-rule.yaml
+  - prometheus-rule-login.yaml

@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,11 +25,13 @@ var (
 		"opengpuaas_waiting_list_oldest_seconds":        {"pool", "size"},
 		"opengpuaas_cards_unhealthy":                    {"pool", "reason"},
 		"opengpuaas_pool_nodes_with_device_plugin_gpus": {"driver"},
+		"up": {"namespace", "job"}, // written by Prometheus for each target it scrapes
 	}
 	// alertLabelValues are keyed by metric and label.
 	alertLabelValues = map[string]map[string][]string{
 		"opengpuaas_usage_history_writes_total":    {"result": {"written", "skipped", "conflict", "failed", "dropped", "capped"}},
 		"opengpuaas_portal_signouts_refused_total": {"reason": {"user", "list", "other"}},
+		"up": {"namespace": {appNamespace}, "job": scrapeJobs},
 	}
 	alertSelector = regexp.MustCompile(`([A-Za-z_:][A-Za-z0-9_:]*)\{([^}]*)\}`)
 	alertMatcher  = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)\s*(?:=~|!~|!=|=)\s*"([^"]*)"`)
@@ -72,10 +75,12 @@ func checkAlertLabels(t *testing.T, alert, expr string, names []string) {
 // no alert watches a name that never exists. The component lists the file and
 // the alerts are the five the administrator guide names, one for a fence nobody reports,
 // two for the parameter ConfigMap (decision 67): missing, and nobody reports it,
-// and one for a pool node that advertises device-plugin GPUs (decision 69).
+// one for a pool node that advertises device-plugin GPUs (decision 69), and one
+// each for a stopped controller and a stopped portal, which read up, the series
+// Prometheus itself writes for the project's two scrape jobs.
 func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	// serial: gathers the package counters
-	allowed := registeredNames(t)
+	allowed := append(registeredNames(t), "up")
 	dir := filepath.Join("..", "..", "deploy", "components", "alerts")
 	data, err := os.ReadFile(filepath.Join(dir, "prometheus-rule.yaml"))
 	if err != nil {
@@ -115,7 +120,8 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 		}
 	}
 	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown",
-		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown", "OpenGPUaaSDevicePluginGPUsOnPoolNode"}
+		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown", "OpenGPUaaSDevicePluginGPUsOnPoolNode",
+		"OpenGPUaaSControllerDown", "OpenGPUaaSPortalDown"}
 	if !slices.Equal(alerts, want) {
 		t.Errorf("alerts = %v, want %v, in this order (the kustomization's patch example counts on it)", alerts, want)
 	}
@@ -126,8 +132,99 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	var k struct {
 		Resources []string `json:"resources"`
 	}
-	if err := yaml.Unmarshal(kust, &k); err != nil || !slices.Equal(k.Resources, []string{"prometheus-rule.yaml"}) {
-		t.Errorf("component resources = %v (%v), want the rule file", k.Resources, err)
+	if err := yaml.Unmarshal(kust, &k); err != nil || !slices.Equal(k.Resources, []string{"prometheus-rule.yaml", "prometheus-rule-login.yaml"}) {
+		t.Errorf("component resources = %v (%v), want the two rule files", k.Resources, err)
+	}
+}
+
+// renamedAlertsOverlay is the example overlay with the alerts in another
+// namespace. It holds a copy of the example's alerts-namespace.yaml, since
+// Kustomize reads no file outside an overlay's own folder.
+var renamedAlertsOverlay = filepath.Join("..", "pools", "testdata", "overlay-renamed-alerts")
+
+// TestStoppedAlerts pins the alerts on a stopped controller, portal and login
+// proxy, as each monitoring mode and a renamed namespace render them. The
+// first half of an expression is true while nothing of the component answers
+// (stopped, scaled to 0, refused, never started); the second keeps the alert
+// up while a crash loop answers now and then, and waits for enough samples, so
+// a slow first start stays quiet. Each selector names the namespace of the
+// install: a healthy namesake elsewhere must not hide a stopped component. The
+// numbers come from evaluating the expressions with the Prometheus engine on
+// synthetic series of each case (the engine is no dependency of this module):
+// evaluate them again before changing them.
+func TestStoppedAlerts(t *testing.T) {
+	t.Parallel()
+	const evaluator = "openshift.io/prometheus-rule-evaluation-scope"
+	shipped, err := os.ReadFile(filepath.Join("..", "..", "deploy", "overlays", "example", "alerts-namespace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tested, err := os.ReadFile(filepath.Join(renamedAlertsOverlay, "alerts-namespace.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(shipped, tested) {
+		t.Errorf("%s/alerts-namespace.yaml differs from the example overlay's: copy it again", renamedAlertsOverlay)
+	}
+	scraped := func(ns, component string) string {
+		// Without a jobLabel the job is the name of the metrics Service.
+		s := `up{namespace="` + ns + `",job="opengpuaas-` + component + `-metrics"}`
+		return `absent(` + s + ` == 1) or (max(avg_over_time(` + s + `[10m])) < 0.5 and max(count_over_time(` + s + `[10m])) >= 15)`
+	}
+	// The proxy serves no metrics: kube-state-metrics counts its ready pods.
+	available := func(ns, component string) string {
+		s := `kube_deployment_status_replicas_available{namespace="` + ns + `",deployment="opengpuaas-` + component + `"}`
+		return `max(` + s + `) < 1 or (max(avg_over_time((` + s + ` > bool 0)[10m:1m])) < 0.5 and max(count_over_time(` + s + `[10m:1m])) >= 8)`
+	}
+	for _, overlay := range []struct {
+		name, dir, namespace string
+		evaluators           map[string]any // by PrometheusRule
+	}{
+		// The platform's series are not in the user-workload Prometheus, so
+		// the rule that reads them must not be pinned to it.
+		{"user workload monitoring", userWorkloadOverlay, appNamespace, map[string]any{"opengpuaas": "leaf-prometheus", "opengpuaas-login": nil}},
+		{"platform monitoring, renamed namespace", renamedAlertsOverlay, "gpu-app", map[string]any{"opengpuaas": nil, "opengpuaas-login": nil}},
+	} {
+		t.Run(overlay.name, func(t *testing.T) {
+			t.Parallel()
+			rules := map[string]map[string]any{}
+			for _, o := range renderOverlay(t, overlay.dir) {
+				if o["kind"] != "PrometheusRule" {
+					continue
+				}
+				name, _ := nested(o, "metadata", "name").(string)
+				want, known := overlay.evaluators[name]
+				if got := nested(o, "metadata", "labels", evaluator); !known || got != want {
+					t.Errorf("PrometheusRule %s: %s = %v, want %v", name, evaluator, got, want)
+				}
+				if ns := nested(o, "metadata", "namespace"); ns != overlay.namespace {
+					t.Errorf("PrometheusRule %s is in %v, want %s", name, ns, overlay.namespace)
+				}
+				groups, _ := nested(o, "spec", "groups").([]any)
+				for _, g := range groups {
+					rs, _ := nested(g.(map[string]any), "rules").([]any)
+					for _, r := range rs {
+						r := r.(map[string]any)
+						alert, _ := r["alert"].(string)
+						rules[alert] = r
+					}
+				}
+			}
+			for _, w := range []struct{ alert, component, expr string }{
+				{"OpenGPUaaSControllerDown", "controller", scraped(overlay.namespace, "controller")},
+				{"OpenGPUaaSPortalDown", "portal", scraped(overlay.namespace, "portal")},
+				{"OpenGPUaaSLoginDown", "proxy", available(overlay.namespace, "proxy")},
+			} {
+				r := rules[w.alert]
+				if r["expr"] != w.expr || r["for"] != "5m" || nested(r, "labels", "severity") != "critical" {
+					t.Errorf("%s: expr %v for %v severity %v, want %q for 5m, critical", w.alert, r["expr"], r["for"], nested(r, "labels", "severity"), w.expr)
+				}
+				description, _ := nested(r, "annotations", "description").(string)
+				if first := "get pods -l app.kubernetes.io/component=" + w.component; !strings.Contains(description, first) {
+					t.Errorf("%s: the description %q does not give the first step %q", w.alert, description, first)
+				}
+			}
+		})
 	}
 }
 
