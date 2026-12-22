@@ -323,7 +323,7 @@ func TestObservePagesShowNoClassName(t *testing.T) {
 	s := observeServer(t)
 	s.kube.events = append(s.kube.events, assignmentEvent("team-a", "train", "Reserved", "reserved in pool-a", s.clk.Now()))
 	tags := regexp.MustCompile(`<[^>]*>`)
-	for _, p := range []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0)} {
+	for _, p := range []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0), problemsPath} {
 		body := observe(t, s, p)
 		if text := tags.ReplaceAllString(body, " "); strings.Contains(text, "pool-a") || strings.Contains(text, "pool-b") {
 			t.Errorf("%s shows a class name", p)

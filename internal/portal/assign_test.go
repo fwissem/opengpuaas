@@ -23,6 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -117,6 +118,20 @@ type fakeKube struct {
 	poolHistoryGets []string
 	// nodeLabels are the nodes a list of node metadata returns, by name.
 	nodeLabels map[string]map[string]string
+	// nodes are the whole nodes a list of nodes returns, in pages of o.Limit.
+	nodes []corev1.Node
+}
+
+// pageOf are the start and end of the page o asks of n objects, and the token
+// of the next, the index it starts at.
+func pageOf(o *client.ListOptions, n int) (start, end int, next string) {
+	start, _ = strconv.Atoi(o.Continue)
+	end = n
+	if o.Limit > 0 && int64(end-start) > o.Limit {
+		end = start + int(o.Limit)
+		next = strconv.Itoa(end)
+	}
+	return start, end, next
 }
 
 // getHistory is Get for a usage history: the pause outside the lock (the
@@ -353,11 +368,6 @@ func (k *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...cli
 		if k.eventsErr != nil {
 			return k.eventsErr
 		}
-		// Pages of o.Limit events; Continue is the index of the next.
-		start := 0
-		if o.Continue != "" {
-			start, _ = strconv.Atoi(o.Continue)
-		}
 		events := k.events
 		if o.Namespace != "" {
 			events = nil
@@ -367,14 +377,26 @@ func (k *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...cli
 				}
 			}
 		}
-		end := len(events)
-		if o.Limit > 0 && int64(end-start) > o.Limit {
-			end = start + int(o.Limit)
-			l.Continue = strconv.Itoa(end)
+		// A list by source is selected as the API server does; the others get
+		// every event, so that their handlers show what they leave out.
+		if sel := o.FieldSelector; sel != nil {
+			if _, bySource := sel.RequiresExactMatch("source"); bySource {
+				events = slices.DeleteFunc(slices.Clone(events), func(e corev1.Event) bool {
+					return !sel.Matches(fields.Set{"involvedObject.kind": e.InvolvedObject.Kind, "type": e.Type, "source": e.Source.Component})
+				})
+			}
 		}
+		start, end, next := pageOf(o, len(events))
+		l.Continue = next
 		l.Items = nil
 		for _, e := range events[start:end] {
 			l.Items = append(l.Items, *e.DeepCopy())
+		}
+	case *corev1.NodeList:
+		start, end, next := pageOf(o, len(k.nodes))
+		l.Continue, l.Items = next, nil
+		for i := range k.nodes[start:end] {
+			l.Items = append(l.Items, *k.nodes[start+i].DeepCopy())
 		}
 	case *v1alpha1.GPUUsageRecordList:
 		// No billing record: the billing tests use billing.Memory.

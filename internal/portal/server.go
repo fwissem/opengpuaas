@@ -232,7 +232,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminOverview:        redirectTo(routeAdminUsage + "#capacity"),
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
 		routeAdminReclaim:         s.handleAdminReclaimConfirm,
-		routeAdminFragmentation:   redirectTo(routeAdminPools),
+		routeAdminFragmentation:   redirectTo(routeObserveCards),
 		routeAdminPools:           s.handleAdminPoolsPage,
 		routeAdminTeams:           redirectTo(routeAdminTeamsNamespaces + "#teams"),
 		routeAdminTeamsNamespaces: s.handleAdminTeamsNamespacesPage,
@@ -247,10 +247,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeAdminGuide:           s.handleAdminGuidePage,
 		// Past reservations, from the billing records (admin_past.go).
 		routeAdminPast: s.handleAdminPastPage,
-		// Observe (F3): the fleet, its cards and one card, read only.
-		routeObserve:      s.handleObservePage,
-		routeObserveCards: s.handleObserveCardsPage,
-		routeObserveCard:  s.handleObserveCardPage,
+		// Observe (F3): the fleet, its cards, one card and the problems, read only.
+		routeObserve:         s.handleObservePage,
+		routeObserveCards:    s.handleObserveCardsPage,
+		routeObserveCard:     s.handleObserveCardPage,
+		routeObserveProblems: s.handleObserveProblemsPage,
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,

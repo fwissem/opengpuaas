@@ -4,9 +4,10 @@
 {{with .Observe}}{{$tiles := .Tiles}}{{$read := .Read}}
 <div class="page-header">
   {{with .Card}}<h1>Card {{.Number}}, {{.Title}}</h1>
-  <p class="muted">{{with .NodeName}}On node {{.}}{{else}}On no single node{{end}}. {{.Model}}. <a href="/admin/observe/cards">All cards</a></p>{{end}}
+  <p class="muted">{{with .NodeName}}On node {{.}}{{else}}On no single node{{end}}. {{.Model}}.</p>{{end}}
   {{template "observehead" .}}
 </div>
+{{template "observetabs" .}}
 {{with .Card}}
 {{if .Health}}<div class="alert alert-danger" role="status">The driver reports this card unhealthy: {{.Health}}. It takes no new reservation.</div>{{end}}
 <div class="observe-tiles">{{template "tiles" $tiles}}</div>

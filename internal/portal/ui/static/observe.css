@@ -17,6 +17,9 @@
 .observe-cards td:has(.slicebar) { min-width: 18rem; }
 .observe-cards .label { white-space: normal; }
 #cards th[scope="row"] { min-width: 8.5rem; }
+/* A problem is a sentence, not a name: it wraps. */
+#problems th[scope="row"] { min-width: 16rem; white-space: normal; }
+#problems td[data-label="Where"] { min-width: 11rem; }
 .observe-cards .muted { font-size: var(--gp-fs-label); font-weight: var(--pf-t--global--font--weight--body--default); }
 .observe-holders { display: flex; flex-wrap: wrap; gap: 0 var(--gp-s3); margin: var(--gp-s1) 0 0; }
 .observe-cards td[data-label="Read"] { white-space: nowrap; }
@@ -32,7 +35,7 @@
   .observe-cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .observe-cards tr { padding-block: var(--gp-s3); border-block-end: 1px solid var(--gp-line-strong); }
   .observe-cards th[scope="row"], .observe-cards td { min-width: 0; padding: var(--gp-s1) 0; border: 0; }
-  .observe-cards td:has(.slicebar) { min-width: 0; }
+  .observe-cards td:has(.slicebar), #problems :is(th[scope="row"], td[data-label="Where"]) { min-width: 0; }
   .observe-cards td[data-label]:not(:has(.slicebar))::before { content: attr(data-label) ": "; color: var(--gp-subtle); }
   .observe-cards td.num { text-align: start; }
   #models td:last-child:not(:first-child) { padding-inline-start: 0; }

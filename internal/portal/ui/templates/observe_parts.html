@@ -2,6 +2,7 @@
 {{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
 {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
 {{end}}{{end}}
+{{define "observetabs"}}<nav class="observe-tabs" aria-label="Observe">{{range .Tabs}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Text}}</a>{{end}}</nav>{{end}}
 {{define "observefilters"}}{{$f := .}}<form method="get" action="{{.Action}}" class="filters">
     <span class="filter"><label for="observe-node">Node</label>
     <select id="observe-node" name="node"><option value="">All</option>{{range .Nodes}}<option value="{{.}}"{{if eq . $f.Node}} selected{{end}}>{{.}}</option>{{end}}</select></span>

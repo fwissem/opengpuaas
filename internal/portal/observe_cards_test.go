@@ -278,7 +278,8 @@ func TestObserveCardNotFound(t *testing.T) {
 // TestObserveLoadBounded: the API calls of each page do not grow with the
 // cards or the reservations: at most 64 histories, by name, never a list of
 // them; the lists are the pools, the labels of the nodes when one is outside,
-// and on a card's page the events of its holders.
+// on a card's page the events of its holders, and on Problems the nodes and
+// the controller's warnings.
 func TestObserveLoadBounded(t *testing.T) {
 	t.Parallel()
 	s := manyCards(t, 512)
@@ -292,7 +293,8 @@ func TestObserveLoadBounded(t *testing.T) {
 		{"/admin/observe", 2, 1, 0, 64},
 		{"/admin/observe/cards", 2, 1, 64, 256},
 		{"/admin/observe/cards?team=load-team-400", 2, 1, 1, 128},
-		{card, 3, 1, 1, 64}, // a whole card: its own history only
+		{card, 3, 1, 1, 64},           // a whole card: its own history only
+		{problemsPath, 7, 1, 64, 256}, // the nodes and four kinds of events besides
 	} {
 		lists0, gets0 := s.kube.apiCalls()
 		histories0 := len(s.kube.historyGets)
@@ -322,7 +324,7 @@ func TestObserveLoadBounded(t *testing.T) {
 func TestObserveRefusedToOthers(t *testing.T) {
 	t.Parallel()
 	s := observeServer(t)
-	paths := []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0)}
+	paths := []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0), problemsPath}
 	lists0, gets0 := s.kube.apiCalls()
 	for _, p := range paths {
 		for _, user := range []string{"alice", "mallory"} {
@@ -388,6 +390,14 @@ func renderObservePages(t *testing.T, pages map[string]string) {
 	pages["root observe overview"] = s.do(http.MethodGet, "/admin/observe", "root").Body.String()
 	pages["root observe cards"] = s.do(http.MethodGet, "/admin/observe/cards", "root").Body.String()
 	pages["root observe no match"] = s.do(http.MethodGet, "/admin/observe/cards?team=team-z", "root").Body.String()
+
+	pages["root observe problems none"] = s.do(http.MethodGet, problemsPath, "root").Body.String()
+	p := problemsServer(t)
+	p.kube.nodes = append(p.kube.nodes, wholeNode("gpu-node-with-a-long-name-17", corev1.ConditionTrue, now))
+	pages["root observe problems"] = p.do(http.MethodGet, problemsPath, "root").Body.String()
+	pages["root observe card xid"] = p.do(http.MethodGet, cardPath(t, p, "pool-a", 0), "root").Body.String()
+	p.kube.eventsErr = errors.New("the API is down")
+	pages["root observe problems in part"] = p.do(http.MethodGet, problemsPath+"?node=node-b", "root").Body.String()
 }
 
 // TestObserveStylesheet: the Observe rules under the floor of charts.css: a
@@ -407,7 +417,7 @@ func TestObserveStylesheet(t *testing.T) {
 		t.Errorf("a colour outside the tokens (%q), or no rule", m)
 	}
 	const link = `<link rel="stylesheet" href="/static/observe.css">`
-	for p, want := range map[string]bool{"/admin/observe": true, "/admin/observe/cards": true, cardPath(t, s, "pool-a", 0): true, "/admin/pools": false} {
+	for p, want := range map[string]bool{"/admin/observe": true, "/admin/observe/cards": true, cardPath(t, s, "pool-a", 0): true, problemsPath: true, "/admin/pools": false} {
 		if got := strings.Contains(s.do(http.MethodGet, p, "root").Body.String(), link); got != want {
 			t.Errorf("%s links observe.css: %v, want %v", p, got, want)
 		}

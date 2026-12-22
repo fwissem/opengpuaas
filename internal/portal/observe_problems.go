@@ -291,7 +291,7 @@ func newProblemFinder(in problemsInput) *problemFinder {
 		case display != "":
 			f.titles[name] = display
 		case readable != "" && readable != name:
-			f.titles[name] = readable
+			f.titles[name] = readableName(readable) // as on the other pages
 		}
 	}
 	if in.Inventory != nil {

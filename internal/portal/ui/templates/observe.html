@@ -6,7 +6,7 @@
   <h1>Fleet overview</h1>
   {{template "observehead" .}}
 </div>
-<nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}" aria-current="page">Overview</a><a href="{{.CardsLink}}">Cards</a></nav>
+{{template "observetabs" .}}
 {{template "observefilters" .Form}}
 <div class="observe-tiles">{{template "tiles" .Tiles}}</div>
 <section class="card" id="models">

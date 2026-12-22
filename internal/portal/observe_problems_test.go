@@ -667,7 +667,7 @@ func TestBuildProblemsOnASharedNode(t *testing.T) {
 			t.Errorf("filter %+v: %d problems, want %d", tc.filter, got.Total, tc.want)
 			continue
 		}
-		if tc.want == 1 && (got.Rows[0].Pool != "A100 80 GB, L40S 48 GB" || got.Rows[0].Model != "A100, L40S") {
+		if tc.want == 1 && (strings.ReplaceAll(got.Rows[0].Pool, nbsp, " ") != "A100 80 GB, L40S 48 GB" || got.Rows[0].Model != "A100, L40S") {
 			t.Errorf("pool %q, model %q", got.Rows[0].Pool, got.Rows[0].Model)
 		}
 	}
@@ -712,7 +712,7 @@ func TestBuildProblemsSaysWhereAndSince(t *testing.T) {
 			t.Errorf("%s is missing from %q", want.Reason, probReasons(got))
 			continue
 		}
-		p.What, p.Fix, p.Level, p.poolName = "", "", 0, ""
+		p.What, p.Fix, p.Level, p.poolName, p.Pool = "", "", 0, "", strings.ReplaceAll(p.Pool, nbsp, " ")
 		if p != want {
 			t.Errorf("%s\n got %+v\nwant %+v", want.Reason, p, want)
 		}

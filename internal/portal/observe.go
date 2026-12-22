@@ -311,6 +311,11 @@ type fleet struct {
 	// off tells that nothing on the cluster is measured.
 	off    bool
 	titles poolTitler
+	// inv is the inventory it is drawn from, shared and never changed; pools
+	// the GPUPools as they are now, poolsUnread that they could not be read.
+	inv         *InventoryView
+	pools       []v1alpha1.GPUPool
+	poolsUnread bool
 }
 
 // fleetNote is a note on the figures: of a pool, or of every pool ("").
@@ -332,7 +337,7 @@ func (f *fleet) notesOf(pool string) []string {
 
 // readFleet is the fleet of inv, with the nodes outside OpenGPUaaS.
 func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
-	f := &fleet{at: inv.GeneratedAt, titles: poolTitles(inv.catalog),
+	f := &fleet{at: inv.GeneratedAt, inv: inv, titles: poolTitles(inv.catalog),
 		off: notMeasured(&namespaceReads{reservations: map[string][]v1alpha1.GPUReservation{"": inv.reservations}}, s.now())}
 	if !inv.poolsKnown {
 		f.note("", "The settings of the pools cannot be read now: maintenance and cards kept for whole-card use are not in these figures.")
@@ -368,11 +373,14 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 		f.note("", "In the whole cluster, "+plural(n, "reservation")+" "+map[bool]string{true: "holds", false: "hold"}[n == 1]+
 			" a GPU the driver no longer publishes: it is not in these figures.")
 	}
-	outside, note := s.outsideNodes(ctx, inv)
-	f.outside = outside
-	if note != "" {
-		f.note("", note)
+	var objs v1alpha1.GPUPoolList
+	if err := s.kube.List(ctx, &objs); err != nil {
+		s.log.Error("listing the GPUPools failed; where the nodes outside OpenGPUaaS stand is not shown", "error", err)
+		f.poolsUnread = true
+		f.note("", "Where the nodes outside OpenGPUaaS stand cannot be read now.")
 	}
+	f.pools = objs.Items
+	f.outside = s.outsideNodes(ctx, inv, f.pools)
 	return f
 }
 
@@ -428,20 +436,14 @@ func (x holderIndex) of(pool, card string, d *inventory.Device) *v1alpha1.GPURes
 }
 
 // outsideNodes are the GPU nodes outside OpenGPUaaS, those leaving it and
-// those coming back, with what the driver or the node's labels say they have;
-// note says that where they stand is not known. Without such a node, one list
-// of the GPUPools and nothing else is read.
-func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView) (out []outsideNode, note string) {
-	var objs v1alpha1.GPUPoolList
-	if err := s.kube.List(ctx, &objs); err != nil {
-		s.log.Error("listing the GPUPools failed; where the nodes outside OpenGPUaaS stand is not shown", "error", err)
-		note = "Where the nodes outside OpenGPUaaS stand cannot be read now."
-	}
-	published := slices.ContainsFunc(objs.Items, func(p v1alpha1.GPUPool) bool {
+// those coming back, with what the driver or the node's labels say they have.
+// Without such a node nothing is read.
+func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView, pools []v1alpha1.GPUPool) (out []outsideNode) {
+	published := slices.ContainsFunc(pools, func(p v1alpha1.GPUPool) bool {
 		return slices.Contains(s.cfg.Pools, p.Name) && len(p.Status.UnmanagedNodes) > 0
 	})
 	if len(inv.outside) == 0 && !published {
-		return nil, note
+		return nil
 	}
 	labels := s.nodeLabels(ctx)
 	seen := map[string]string{} // node: the model of its cards the driver still publishes
@@ -455,7 +457,7 @@ func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView) (out []ou
 			}
 		}
 	}
-	for _, r := range gpuNodes(inv, objs.Items, s.cfg.Pools, inv.reservations, s.now(), s.gpuStackSetting(ctx)) {
+	for _, r := range gpuNodes(inv, pools, s.cfg.Pools, inv.reservations, s.now(), s.gpuStackSetting(ctx)) {
 		if r.Phase == "" {
 			continue
 		}
@@ -474,7 +476,7 @@ func (s *Server) outsideNodes(ctx context.Context, inv *InventoryView) (out []ou
 		slices.Sort(n.Left)
 		out = append(out, n)
 	}
-	return out, note
+	return out
 }
 
 // nodeLabels are the labels of the nodes that carry opengpuaas.io/managed, by
@@ -590,13 +592,27 @@ type observePage struct {
 	Previous, Next     string
 	// Card is the card of its own page.
 	Card *cardDetail
+	// Problems is the list of the Problems page.
+	Problems *problemsPage
 }
 
-// CardsLink is the Cards page with the filters of this one.
-func (p *observePage) CardsLink() string { return p.Form.address(routeObserveCards, 1) }
+// observeTab is a page of Observe in the row of links under the title.
+type observeTab struct {
+	Text, Href string
+	Current    bool
+}
 
-// OverviewLink is the Overview with the filters of this page.
-func (p *observePage) OverviewLink() string { return p.Form.address(routeObserve, 1) }
+// Tabs are the pages of Observe, with the filters of this one. A card's page
+// is none of them.
+func (p *observePage) Tabs() []observeTab {
+	tabs := []observeTab{{Text: "Overview", Href: routeObserve}, {Text: "Cards", Href: routeObserveCards}, {Text: "Problems", Href: routeObserveProblems}}
+	for i := range tabs {
+		t := &tabs[i]
+		t.Current = t.Href == p.Form.Action && p.Card == nil
+		t.Href = p.Form.address(t.Href, 1)
+	}
+	return tabs
+}
 
 // observed reads the fleet and the filters of the request for the page at
 // action, and returns the cards chosen; false when it answered the request.
