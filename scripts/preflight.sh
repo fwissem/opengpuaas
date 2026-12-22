@@ -42,6 +42,9 @@
 #   --check policy-params  run only check 24 (the parameter ConfigMap of
 #                        gpureservation-policy, once that policy is bound);
 #                        no overlay, so it also serves the operator's install
+#   --check openshift-ai <overlay dir>  run only check 25 (the OpenShift AI
+#                        option: OpenShift AI on the cluster, and the names the
+#                        option's objects carry)
 # Environment:
 #   PREFLIGHT_ACKNOWLEDGED_CLASSES  comma-separated DeviceClass names that
 #     check 14 does not report: classes outside the pools an administrator
@@ -73,7 +76,7 @@ while [ $# -gt 0 ]; do
     --print) print_only=1; shift ;;
     --skip-pull-check) skip_pull=1; shift ;;
     --check)
-      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params" >&2; exit 2 ;; esac
+      case "${2:-}" in namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params|openshift-ai) ;; *) echo "usage: --check namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params|openshift-ai" >&2; exit 2 ;; esac
       only="$2"; shift 2 ;;
     --dump)
       [ -n "${2:-}" ] && [ -f "$2" ] || { echo "usage: --dump needs a file" >&2; exit 2; }
@@ -85,8 +88,8 @@ while [ $# -gt 0 ]; do
     *) break ;;
   esac
 done
-if [ -z "$only" ] && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
-  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params] <overlay dir>" >&2
+if { [ -z "$only" ] || [ "$only" = openshift-ai ]; } && [ $# -ne 1 ] || [ $# -gt 1 ] || { [ $# -eq 1 ] && [ ! -d "$1" ]; }; then
+  echo "usage: $0 [--print] [--skip-pull-check] [--pull-timeout SECONDS] [--check namespace-writers|sharing|mig-mode|empty-slices|device-plugin|policy-params|openshift-ai] <overlay dir>" >&2
   exit 2
 fi
 mm_dumped=0
@@ -938,6 +941,60 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
   fi
 }
 
+# 25. The OpenShift AI option (decision 101), when the overlay has it
+# (deploy/components/openshift-ai):
+#  a. the cluster has OpenShift AI 3.5 or later with workbenches or model
+#     servers: its kinds Notebook or InferenceService, and the version its
+#     DataScienceCluster reports. Without it the policies have nothing to
+#     judge, and the option's own type check no schema;
+#  b. the webhook configuration, the policies' bindings and the
+#     ServiceMonitor name the overlay's own namespace and team label, which
+#     Kustomize does not carry into them: with another namespace the API
+#     server calls a service that is not there, with another key the option
+#     looks at no namespace at all.
+check_openshift_ai() {
+  oa_names="$(printf '%s\n' "$rendered" | tr -d '\r' | awk '
+    /^---$/ { kind = ""; name = ""; next }
+    /^kind: / { kind = $2 }
+    /^  name: / { name = $2 }
+    /^  teamLabel: / && team == "" { team = $2 }
+    /^kind: Namespace$/ { isns = 1; next }
+    isns && /^  name: / { ns = $2; isns = 0 }
+    kind == "MutatingWebhookConfiguration" && /^      namespace: / { sn = $2 }
+    (kind == "MutatingWebhookConfiguration" || kind == "ValidatingAdmissionPolicyBinding") && /^ *- key: / { key[$3] = 1 }
+    kind == "ServiceMonitor" && /serverName: opengpuaas-openshift-ai\./ { split($2, p, "."); mn = p[2] }
+    END {
+      gsub(/["\047]/, "", team)
+      if (sn == "") exit
+      if (sn != ns) print "calls its webhook in the namespace " sn ", not " ns
+      if (mn != ns) print "scrapes the helper in the namespace " mn ", not " ns
+      for (k in key) { q = k; gsub(/["\047]/, "", q); if (q != team) print "selects the namespaces by the label " q ", not " team }
+      print "read"
+    }')"
+  [ -n "$oa_names" ] || return 0
+  oa_bad="$(printf '%s\n' "$oa_names" | sed '/^read$/d' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  if [ -n "$oa_bad" ]; then
+    fail "OpenShift AI option: the overlay $oa_bad. Add the option's replacements of deploy/overlays/example to your overlay"
+  else
+    pass "OpenShift AI option: its objects name the overlay's namespace and team label"
+  fi
+  oa_kinds="$(oc api-resources --api-group=kubeflow.org -o name 2>/dev/null; oc api-resources --api-group=serving.kserve.io -o name 2>/dev/null)"
+  if ! printf '%s\n' "$oa_kinds" | tr -d '\r' | grep -Eq '^(notebooks\.kubeflow\.org|inferenceservices\.serving\.kserve\.io)$'; then
+    fail "OpenShift AI option: the cluster has no OpenShift AI with workbenches or model servers: install it first, or remove deploy/components/openshift-ai from the overlay"
+    return 0
+  fi
+  oa_version="$(oc get datascienceclusters.datasciencecluster.opendatahub.io -o 'jsonpath={.items[0].status.release.version}' 2>/dev/null | tr -d '\r')"
+  case "$oa_version" in
+    [0-9]*.[0-9]*)
+      if printf '%s\n' "$oa_version" | awk -F. '{ exit !($1 > 3 || ($1 == 3 && $2 + 0 >= 5)) }'; then
+        pass "OpenShift AI option: OpenShift AI $oa_version"
+      else
+        fail "OpenShift AI option: OpenShift AI $oa_version is older than 3.5: upgrade it first, or remove deploy/components/openshift-ai from the overlay"
+      fi ;;
+    *) fail "OpenShift AI option: the version of OpenShift AI cannot be read (status.release.version of the DataScienceCluster): is its installation finished?" ;;
+  esac
+}
+
 # 24. The parameter ConfigMap of gpureservation-policy (decision 67, audit
 # R-2). The binding gpureservation-policy reads it for creates with
 # parameterNotFoundAction: Deny, so once the policy is bound a missing
@@ -1062,6 +1119,12 @@ if [ -n "$only" ]; then
       rendered=""
       kfail=1
     fi
+  fi
+  if [ "$only" = openshift-ai ]; then
+    check_openshift_ai
+    echo "Result: $fails failed, $warns warnings"
+    [ "$fails" -eq 0 ]
+    exit
   fi
   if [ "$only" = device-plugin ]; then
     # The overlay's names when an overlay is given, else the NVIDIA defaults.
@@ -2238,6 +2301,9 @@ fi
 
 # 24. The parameter ConfigMap, once gpureservation-policy is bound.
 check_policy_params
+
+# 25. The OpenShift AI option.
+check_openshift_ai
 
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]

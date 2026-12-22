@@ -73,7 +73,9 @@
 #      bindings, then the whole rendered overlay; delete the obsolete policy
 #      portal-namespace-protection, portal-quota-protection and their
 #      bindings, to tidy a leftover 0.1 install (fresh install only; idempotent);
-#      and label the namespace
+#      delete the objects of the OpenShift AI option when the overlay does not
+#      include deploy/components/openshift-ai (idempotent); and label the
+#      namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent). An overlay with
 #      deploy/components/user-workload-monitoring (its namespace carries
@@ -93,8 +95,9 @@
 #      point the OAuthClient at the Route and give it the client secret
 #   5. write the portal's public URL (https://<route host>) into the
 #      ConfigMap opengpuaas-portal-config and restart the portal
-#   6. make sure the service CA issued the four serving certificates
-#   7. wait for the three Deployments
+#   6. make sure the service CA issued the four serving certificates (five
+#      with the OpenShift AI option)
+#   7. wait for the three Deployments (four with the OpenShift AI option)
 #   8. print the portal URL and the next steps, and a WARNING when no
 #      ClusterRoleBinding grants opengpuaas-admin to anyone
 #
@@ -198,6 +201,29 @@ fi
 # The monitoring mode (decision 84): user-workload when the overlay has
 # deploy/components/user-workload-monitoring, else the platform monitoring.
 monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/ {k=1} k && /^    opengpuaas\.io\/monitoring: / {print $2; exit}')"
+# The OpenShift AI option (decision 101): on when the overlay has
+# deploy/components/openshift-ai. Off, step 1 removes what an earlier install
+# of it left; the list of its objects is the component itself.
+openshift_ai=0
+printf '%s\n' "$rendered" | tr -d '\r' | grep -q '^kind: MutatingWebhookConfiguration$' && openshift_ai=1
+option_objects=""
+if [ "$openshift_ai" -eq 0 ]; then
+  option="$(oc kustomize "$(dirname "$0")/../deploy/components/openshift-ai")" ||
+    { echo "deploy/components/openshift-ai does not build: run this script from its repository" >&2; fail_with 3 "RESULT=noresult WHY=overlay-render-failed"; }
+  # kind/name of each, in the order oc deletes them: the webhook
+  # configuration, the bindings of the policies, then the rest, so that no
+  # policy asks for what no helper does.
+  option_objects="$(printf '%s\n' "$option" | tr -d '\r' | awk '
+    /^kind:/ {k=$2; m=0; next}
+    /^metadata:/ {m=1; next}
+    m && /^  name:/ {
+      m = 0; o = " " tolower(k) "/" $2
+      if (k == "MutatingWebhookConfiguration") first = first o
+      else if (k == "ValidatingAdmissionPolicyBinding") second = second o
+      else if (k != "ServiceMonitor") rest = rest o
+    }
+    END {print first second rest}')"
+fi
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
@@ -863,6 +889,16 @@ for obsolete in portal-namespace-protection portal-quota-protection; do
   run oc delete validatingadmissionpolicy "$obsolete" --ignore-not-found ||
     { echo "could not delete the obsolete policy $obsolete" >&2; exit 1; }
 done
+# The OpenShift AI option, off (decision 101): what an earlier install of it
+# left. Running workloads keep their GPU until their reservation ends.
+if [ "$openshift_ai" -eq 0 ]; then
+  # shellcheck disable=SC2086 # $option_objects is a list of kind/name, split on purpose
+  run oc -n "$ns" delete $option_objects --ignore-not-found ||
+    { echo "could not delete the objects of the OpenShift AI option, which the overlay does not include" >&2; exit 1; }
+  # Apart: a cluster without the monitoring stack does not know the kind.
+  run oc -n "$ns" delete servicemonitor/opengpuaas-openshift-ai --ignore-not-found ||
+    echo "WARNING: could not delete the ServiceMonitor opengpuaas-openshift-ai; without the monitoring stack there is none" >&2
+fi
 if [ "$monitoring" = user-workload ]; then
   # User workload monitoring (decision 84): the label is reserved for
   # platform namespaces, and user workload monitoring ignores a namespace
@@ -1131,7 +1167,10 @@ step "6. Serving certificates"
 certs="opengpuaas:opengpuaas-proxy-tls opengpuaas-portal:opengpuaas-portal-tls"
 certs="$certs opengpuaas-controller-metrics:opengpuaas-controller-metrics-tls"
 certs="$certs opengpuaas-portal-metrics:opengpuaas-portal-metrics-tls"
-show "oc -n $ns get secret opengpuaas-proxy-tls opengpuaas-portal-tls opengpuaas-controller-metrics-tls opengpuaas-portal-metrics-tls   (wait up to 30 s)"
+[ "$openshift_ai" -eq 0 ] || certs="$certs opengpuaas-openshift-ai:opengpuaas-openshift-ai-tls"
+cert_secrets=""
+for pair in $certs; do cert_secrets="$cert_secrets ${pair#*:}"; done
+show "oc -n $ns get secret$cert_secrets   (wait up to 30 s)"
 show "oc -n $ns get service <name> -o jsonpath='{.metadata.annotations}'   (look for serving-cert-generation-error)"
 show "oc -n $ns annotate service <name> service.beta.openshift.io/serving-cert-generation-error- service.beta.openshift.io/serving-cert-generation-error-num-"
 missing=""
@@ -1173,7 +1212,9 @@ fi
 # ---------------------------------------------------------------- step 7
 step "7. Wait for the Deployments"
 failed=0
-for d in opengpuaas-controller opengpuaas-portal opengpuaas-proxy; do
+deployments="opengpuaas-controller opengpuaas-portal opengpuaas-proxy"
+[ "$openshift_ai" -eq 0 ] || deployments="$deployments opengpuaas-openshift-ai"
+for d in $deployments; do
   if ! run oc -n "$ns" rollout status "deployment/$d" --timeout=180s; then
     failed=1
     echo "Deployment $d did not become ready. Pods:"
@@ -1184,6 +1225,15 @@ for d in opengpuaas-controller opengpuaas-portal opengpuaas-proxy; do
   fi
 done
 [ "$failed" -eq 0 ] || { echo "install finished with failed Deployments" >&2; exit 1; }
+if [ "$openshift_ai" -eq 1 ]; then
+  # The API server calls the helper only once the service CA has written the
+  # certificate; until then the policies refuse a workload of a reservation.
+  show "oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | wc -c   (must not be 0)"
+  if [ "$print_only" -eq 0 ] &&
+    [ "$(oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}' 2>/dev/null | wc -c | tr -d ' ')" -eq 0 ]; then
+    echo "WARNING: the webhook configuration opengpuaas-openshift-ai has no caBundle yet: OpenShift's service CA operator writes it; until it does, a workbench or a model server cannot take a reservation's hardware profile" >&2
+  fi
+fi
 
 # ---------------------------------------------------------------- step 8
 step "8. Done"
