@@ -35,7 +35,7 @@ var userTopics = sync.OnceValue(func() map[string]*guide {
 	return guidePagesFor(routeHelp, "user", "help", userGuide(), strings.Fields("getting-started reserve-a-gpu use-it-in-your-pod extend-or-renew release waiting-list quotas-and-costs idle-release faq-and-troubleshooting"))
 })
 var adminTopics = sync.OnceValue(func() map[string]*guide {
-	return guidePagesFor(routeAdminGuide, "admin", "guide", adminGuide(), strings.Fields("pools-and-sizes teams settings health-and-cards operations reference"))
+	return guidePagesFor(routeAdminGuide, "admin", "guide", adminGuide(), strings.Fields("pools-and-sizes teams settings health-and-cards observe operations reference"))
 })
 
 func guidePagesFor(root, folder, prefix string, full *guide, slugs []string) map[string]*guide {

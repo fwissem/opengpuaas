@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 )
 
@@ -66,6 +67,15 @@ func firstJourneyCases() map[string]journeyCase {
 		now := time.Now().UTC()
 		start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 		putRecords(t, mem, billed("past", fx["namespace"], fx["team"], 20, start, 1, nil))
+	}}
+	// A card with Xid 79 and a node outside OpenGPUaaS.
+	cases["A-observe"] = journeyCase{seed: func(t *testing.T, s testServer, fx map[string]string) {
+		s.kube.gpuPools = []v1alpha1.GPUPool{poolObject("pool-a"), poolObject("pool-b")}
+		putFigures(t, s, "pool-a", 0, 3*time.Minute, 30720, 73, 300, 62)
+		putErrors(t, s, "pool-a", 0, 3, 79)
+		outside(s, "node-c", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-c", Phase: v1alpha1.NodePhaseUnmanaged})
+		s.srv.inventory.Expire()
+		fx["problem"], fx["nodeOutside"] = "Xid 79", "node-c"
 	}}
 	cases["A-reservations"] = journeyCase{seed: func(_ *testing.T, s testServer, fx map[string]string) { seedJourneyReservation(s, fx) }}
 	cases["B-double-click"] = journeyCase{verify: func(t *testing.T, s testServer, fx map[string]string) {

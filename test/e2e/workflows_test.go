@@ -91,6 +91,7 @@ type workflowFixtures struct {
 	NoLevelNamespace string `json:"noLevelNamespace,omitempty"` // the user may edit it; a team label, no level
 
 	ReleaseAt string `json:"releaseAt,omitempty"` // the date the controller scheduled the idle release for, RFC 3339 UTC to the minute
+	Problem   string `json:"problem,omitempty"`   // the text of a problem a card has on Observe
 
 	id workflowIdentity // who runs the journey; unexported, so never in the fixtures file
 }
@@ -368,6 +369,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "A-price", admin: true, serial: true, setup: workflowPool},             // changes the first pool's price entries (billing)
 		{id: "A-maintenance", admin: true, serial: true, setup: workflowPoolSecond}, // puts a card of the second pool in maintenance
 		{id: "A-usage", admin: true, setup: none},
+		{id: "A-observe", admin: true, setup: workflowCardProblem},
 		{id: "A-settings", admin: true, setup: none},
 		{id: "A-guide", admin: true, setup: none},
 		{id: "A-inventory", admin: true, setup: none},

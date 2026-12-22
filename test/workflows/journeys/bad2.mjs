@@ -262,7 +262,7 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
-      for (const path of ['/admin', '/admin/approvals', '/admin/teams-namespaces', '/admin/observe']) {
+      for (const path of ['/admin', '/admin/approvals', '/admin/teams-namespaces', '/admin/observe', '/admin/observe/problems', '/admin/observe/problems.csv']) {
         await w.goto(path, { label: `open ${path} as a user`, expect: [404] });
         w.check(w.lastStatus === 404, `${path} answered ${w.lastStatus} to a user, not 404`);
         await w.see(h1(w), 'Not found', `the heading of ${path}`);

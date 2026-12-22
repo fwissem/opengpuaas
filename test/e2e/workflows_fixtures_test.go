@@ -568,6 +568,25 @@ func workflowUsageRange(t *testing.T, id workflowIdentity) workflowFixtures {
 	return fx
 }
 
+// workflowCardProblem is a card with a problem: a reservation of the journey
+// holds it, and the simulated source reports Xid 79 for it.
+func workflowCardProblem(t *testing.T, id workflowIdentity) workflowFixtures {
+	t.Helper()
+	requireHistoryStep(t)
+	fx, ga := workflowReservedGA(t, id)
+	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ClaimName != "" && g.Status.Device != ""
+	})
+	key, _ := cardHistoryOf(t, placed)
+	uuid, instance := simDevice(t, placed)
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.35, 9216)+xidSeries(uuid, 79))
+	waitForCardErrors(t, key, "the newest slot with Xid 79", func(f *v1alpha1.UsageSeries) bool {
+		return len(f.XidCode) > 0 && f.XidCode[len(f.XidCode)-1] == 79
+	})
+	fx.Problem = "Xid 79"
+	return fx
+}
+
 // seedHourlyHistory writes the reservation's history with seededHours hourly
 // figures ending two hours ago, or adds them to the one the controller made
 // first. The controller goes on from it: it never rewrites an hour that holds

@@ -75,7 +75,7 @@ Without a source none of these is shown, and a release already scheduled is with
 
 ## How to work with it
 
-The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Home (what needs your action), Reservations, Teams and namespaces, Pools and cards (the cards with their free slices and holders), Usage and billing (the report and the charts) and Settings; the old Teams, Namespaces, Overview, Fragmentation and Billing addresses lead to them. This guide is not in the menu: the Help page links it as **Administrator guide**; nor is Approvals, which Home and the bell open. While Lifetime requests wait for a decision, every page shows their number on a bell in the top bar, which leads to Approvals, and Home lists them; at zero, neither shows. The portal is dark by default; **Switch to light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
+The portal's pages are in the side menu on its left. Administrators also see the menu's **Administration** group, with the pages named below: Home (what needs your action), Reservations, Teams and namespaces, Pools and cards (the cards with their free slices and holders), Observe (the state of the fleet, its cards and its problems), Usage and billing (the report and the charts) and Settings; the old Teams, Namespaces, Overview, Fragmentation and Billing addresses lead to them. This guide is not in the menu: the Help page links it as **Administrator guide**; nor is Approvals, which Home and the bell open. While Lifetime requests wait for a decision, every page shows their number on a bell in the top bar, which leads to Approvals, and Home lists them; at zero, neither shows. The portal is dark by default; **Switch to light theme** in the top bar switches it, for this browser only. The menu stays in place while a long page scrolls. On a screen narrower than 1,200 pixels the menu folds away; the menu button at the top left opens it.
 
 Usage and billing, Reservations, Pools and cards and Approvals, like Free GPUs and My reservations, update by themselves: when a user reserves or releases a slice, a reservation changes or a Lifetime request arrives, the page reloads on its own within about 10 seconds, keeps your scroll position and the row panels you had open, and the bell's count follows. Nothing reloads while a field has the focus, a row menu is open or a form on the page holds unsaved input: a small bar at the top then says **New figures: reload**, and its link reloads when you choose. A tab in the background waits until you come back to it; a page left alone for 30 minutes stops asking until you reload it. Behind this is one small request every 10 seconds per open page, `GET /api/v1/version`, answered from the portal's caches (no call to the API server while they are fresh), so a hundred open pages cost the cluster nothing more than a hundred readers. Without JavaScript the pages stay as they are until reloaded, as before.
 
@@ -137,6 +137,31 @@ The body (`Content-Type: application/json`, version `v1`): `id`, `event` (`sched
 Delivery: a 2xx is sent. 408, 429, 5xx or no answer is tried again after 10 s, 30 s and 90 s (each try at most 10 s); any other answer, a redirect included, fails at once. After the last try the GPUPool gets a Warning event `MaintenanceWebhookFailed` (without the address). Targets on loopback, link-local (169.254.0.0/16 with cloud metadata, fe80::/10), 0.0.0.0/8, broadcast or multicast addresses are refused whatever DNS returns; private ranges and cluster Services are allowed. No proxy is used. Logs give only the scheme and host of the address, and for a try with no answer the network error, which can name the address dialed: never the path or query, where many receivers carry a secret. Watch `opengpuaas_maintenance_webhook_deliveries_total{event,result}` (`sent`, `failed`, `dropped` when 256 warnings already wait, `refused` for a configuration or address refused) and `opengpuaas_maintenance_webhook_queue_length`.
 
 Who can change it: whoever may write Secrets in the application namespace (cluster administrators, and holders of a cluster-wide `edit` or `admin` binding) can change the address and read the keys; only cluster administrators and the operator may change `spec.maintenanceWebhook` (a portal token may not). A portal administrator can trigger warnings by setting maintenance, but cannot read or change the address.
+
+### Observe the fleet and solve its problems
+
+Open **Observe** in the Administration menu. Its pages only read: nothing on them changes a card or a reservation. Choose a node, a model, a pool or a team and press **Filter** to narrow any of them.
+
+- **Overview**: how many cards are free, reserved, in use, idle and unhealthy, then the cards of each model, whole or in slices.
+- **Cards**: one row per card, 64 a page: who holds it, its compute, memory, temperature and power with their age, its errors and its health. Press the card's name for its slices, its driver and the recent events of its reservations.
+- **Problems**: what is wrong now, the worst first, each with its place, since when, and what to do.
+
+To solve a problem:
+
+1. Open **Problems** and start with the first row.
+2. Read **What to do**. Before a step that stops work on a card, press the card's name and warn the teams that hold it.
+3. Load the page again after the repair. A problem read from the state of the cluster leaves the list when that state is good again. One marked "from an event" leaves it when the cluster drops the event, after some hours.
+
+How to read the figures:
+
+- "no data" is never zero: the reason stands beside it. A card whose last reading is older than about 15 minutes shows only when it was last read.
+- "last error: 79" is the code of the last Xid error the card reported, not a number of errors. The code can stay after the repair, until the card is reset or the node restarts.
+- Uncorrected memory errors need the counter `DCGM_FI_DEV_ECC_DBE_AGG_TOTAL` in the metrics of the DCGM exporter. Without it the page says "not collected".
+- Nodes outside OpenGPUaaS have their own table. They are not in the figures, unless their line says so.
+- A line above the table names what could not be read. The list is then not complete.
+
+**Download CSV** above a table gives its rows with the same filters: the cards of the page shown, and at most 2,000 problems. The last lines of the file say what is missing from it. The portal's log keeps who downloaded which table, with the filters.
+
 ### Reclaim a reservation now
 
 Use it when a GPU must come back at once, for example from a namespace that lost its GPU access. It is the only way an administrator stops running pods.
@@ -416,6 +441,7 @@ The pages, in the Administration group of the side menu (the bell in the top bar
 - **Teams and namespaces**: every team with its use per pool and its warnings, and under it its namespaces with their organisation and level; a save changes the labels with the administrator's own token, so it needs the right to patch namespaces.
 - **Team page** (opened from a team's row on Teams and namespaces): it sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
 - **Pools and cards**: each pool's mode, cards (each with its node, its charts of the last 24 hours, its free slices and the reservations that hold it), service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
+- **Observe**: the fleet overview, one row per card with its figures and errors, each card's own page, and the problems with what to do; read only, with filters and a CSV file per table (see "Observe the fleet and solve its problems").
 - **Settings**: the label keys, service levels, idle settings, MIG mode and billing retention in force, read only, with a preview of other label keys and the commands a cluster administrator runs; a cluster administrator may switch the MIG mode there with his own token.
 - **Approvals**: the Lifetime requests waiting for a decision; a request the team's lifetime limit of 0 blocks offers **Set a lifetime limit**, the form of the team or of the pool with the request's size proposed.
 - **Guide**: this guide.

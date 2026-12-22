@@ -172,7 +172,7 @@ Record: the record with names redacted. Save it now: step 5.10 needs the records
 Open each and compare with what you did above:
 
 1. **Pools** (`/admin/pools`): the mode, each card's layout slice by slice, held slices named.
-2. **Fragmentation** (`/admin/fragmentation`): the slice bar per card agrees with `nvidia-smi mig -lgi` while a reservation is held.
+2. **Observe**, **Cards** (`/admin/observe/cards`): the slice bar per card agrees with `nvidia-smi mig -lgi` while a reservation is held; the temperature and the power agree with `nvidia-smi`. **Problems** names no problem the cards do not have.
 3. **Teams** (`/admin/teams`): the team, its quota bar and its pools.
 4. **Reservations** (`/admin`): the usage columns of the table (peak, average, idle flag) for the reservation of 5.7 (empty if you skipped 5.7).
 
