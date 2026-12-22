@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"html"
 	"net/http"
 	"regexp"
@@ -210,6 +211,31 @@ func TestAdminOverviewDemand(t *testing.T) {
 	want = strings.TrimSuffix(want, ".0")
 	if wait := tableRows(t, body, "Median wait, min"); !strings.Contains(strings.Join(wait[1], "|"), "|"+want+"|4") {
 		t.Errorf("median wait row %q, want %s min over 4 reserved", wait[1], want)
+	}
+}
+
+// TestDemandOfEachPool: two pools with a history have each their own charts, no
+// id twice, and a history that cannot be read is not one still to come.
+func TestDemandOfEachPool(t *testing.T) {
+	t.Parallel()
+	s := overviewServer(t)
+	s.kube.poolHistories["pool-b"] = s.kube.poolHistories["pool-a"].DeepCopy()
+	page := s.do(http.MethodGet, routeObserveTime, "root").Body.String()
+	seen := map[string]bool{}
+	for _, m := range regexp.MustCompile(` id="([^"]+)"`).FindAllStringSubmatch(page, -1) {
+		if seen[m[1]] {
+			t.Errorf("id %q twice", m[1])
+		}
+		seen[m[1]] = true
+	}
+	for _, id := range []string{"pool-0", "pool-1"} {
+		containsAll(t, id, section(t, page, id), "Requests refused per day, by reason", "Median wait before reserved")
+	}
+
+	s.kube.poolHistoryErr = errors.New("the API is down")
+	unread := section(t, s.do(http.MethodGet, routeObserveTime, "root").Body.String(), "pool-0")
+	if strings.Count(unread, "The history of this pool cannot be read now.") != 2 || strings.Contains(unread, "The counts of a day are stored") {
+		t.Errorf("an unread history: %s", textOf(unread))
 	}
 }
 

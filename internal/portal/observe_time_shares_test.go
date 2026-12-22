@@ -196,6 +196,9 @@ func TestObserveTimePoolWithoutCards(t *testing.T) {
 		t.Fatal("the pool without a card is not in the form")
 	}
 	title, _, _ := strings.Cut(rest, "<")
+	if title != untitledPool {
+		t.Errorf("a pool without a title is called %q", title)
+	}
 	containsAll(t, "its section", section(t, page, "pool-2"), "<h2>"+title+"</h2>")
 	if n := strings.Count(page, `<option value="pool-a"`); n != 1 {
 		t.Errorf("pool-a is there %d times", n)
