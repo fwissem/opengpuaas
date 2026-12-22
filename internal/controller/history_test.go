@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -85,7 +86,97 @@ func TestReservationSample(t *testing.T) {
 				s.State != v1alpha1.NoReading {
 				t.Errorf("sample %+v, want memory %v, utilisation %v, power %v, temperature %v, no state", s, tc.mem, tc.util, tc.power, tc.temp)
 			}
+			// The errors are the card's: never in a reservation's history.
+			if !math.IsNaN(s.XidCode) || !math.IsNaN(s.ECCUncorrected) {
+				t.Errorf("sample %+v, want no Xid and no ECC errors on a reservation", s)
+			}
 		})
+	}
+}
+
+// TestCardErrorsObserved: what the polls of a card put in its slots. The Xid
+// is the code as read. The ECC errors are what the card's counter gained
+// since the last poll that read it: the first reading is the baseline alone,
+// an outage or a counter not read loses none, a counter that went back was
+// restarted and counts from 0, another card in the place (another UUID) has
+// its own baseline.
+func TestCardErrorsObserved(t *testing.T) {
+	nan := math.NaN()
+	attrs := usage.Attributes{UUID: []string{"uuid"}, Instance: "partition"}
+	key := cardKey{Name: "c", Pool: testDeviceClass, ID: "c"}
+	type poll struct {
+		uuid     string
+		down     bool // the source could not be read
+		xid, ecc float64
+	}
+	for _, tc := range []struct {
+		name             string
+		mig              bool
+		polls            []poll // one per slot
+		wantXid, wantECC []int32
+	}{
+		{"nothing collected", false, []poll{{"A", false, nan, nan}, {"A", false, nan, nan}}, []int32{-1, -1}, []int32{-1, -1}},
+		{"a counter that moves", false, []poll{{"A", false, nan, 5}, {"A", false, nan, 5}, {"A", false, 48, 7}}, []int32{-1, -1, 48}, []int32{-1, 0, 2}},
+		{"a MIG card counts once", true, []poll{{"A", false, 31, 5}, {"A", false, 31, 7}}, []int32{31, 31}, []int32{-1, 2}},
+		{"an outage loses none", false, []poll{{"A", false, nan, 5}, {"A", true, nan, nan}, {"A", false, nan, nan}, {"A", false, nan, 8}},
+			[]int32{-1, -1, -1, -1}, []int32{-1, -1, -1, 3}},
+		{"a counter restarted", false, []poll{{"A", false, 79, 5}, {"A", false, nan, 2}, {"A", false, nan, 2}, {"A", false, nan, 4}},
+			[]int32{79, -1, -1, -1}, []int32{-1, 2, 0, 2}},
+		{"another card in the place", false, []poll{{"A", false, nan, 5}, {"B", false, nan, 90}, {"B", false, nan, 91}},
+			[]int32{-1, -1, -1}, []int32{-1, -1, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := v1alpha1.HistoryFineStep
+			w := newHistoryWriter(nil, nil, Config{Pools: testPools, HistoryStep: step})
+			// Unhealthy, so that a slot without any reading exists too.
+			w.known[key] = cardRef{driver: testDriver, resourcePool: testSlicePool, device: "gpu-0", state: v1alpha1.CardStateUnhealthy}
+			w.seen[key] = recordT0.Time
+			var xid, ecc []int32
+			slot := recordT0.UTC().Truncate(step)
+			for _, p := range tc.polls {
+				partitions := []string{""}
+				if tc.mig {
+					partitions = []string{"1", "2"}
+				}
+				readings := map[usage.Device]usage.Reading{}
+				for _, gi := range partitions {
+					r := reading(10, 1, nan, nan)
+					r.XidCode, r.ECCUncorrected = p.xid, p.ecc
+					readings[usage.Device{UUID: p.uuid, Instance: gi}] = r
+				}
+				if p.down {
+					readings = nil
+				}
+				idx := usage.IndexDevices([]resourcev1.ResourceSlice{*testSlice(testDriver, testSlicePool, uuidDevice("gpu-0", p.uuid, partitions[0]))})
+				w.observe(slot.Add(time.Minute), time.Minute, nil, nil, readings, idx, attrs)
+				slot = slot.Add(step)
+				w.cards.Close(slot, nil)
+				for _, c := range w.cards.Take()[key] {
+					xid, ecc = append(xid, c.Point.XidCode), append(ecc, c.Point.ECCUncorrected)
+				}
+			}
+			if !slices.Equal(xid, tc.wantXid) || !slices.Equal(ecc, tc.wantECC) {
+				t.Errorf("xid %v ecc %v, want %v and %v", xid, ecc, tc.wantXid, tc.wantECC)
+			}
+		})
+	}
+}
+
+// TestCardErrorBaselineOutlivesAReboot: the counter of a card is remembered
+// while the card is away (its node reboots) and forgotten with its history.
+func TestCardErrorBaselineOutlivesAReboot(t *testing.T) {
+	w := newHistoryWriter(nil, nil, Config{Pools: testPools, HistoryStep: v1alpha1.HistoryFineStep})
+	key := cardKey{Name: "c", Pool: testDeviceClass, ID: "c"}
+	w.seen[key] = recordT0.Time
+	w.newECCErrors(key, "A", 5)
+	w.observe(recordT0.Time, time.Minute, nil, nil, nil, nil, usage.Attributes{}) // not in known: away
+	if got := w.newECCErrors(key, "A", 6); got != 1 {
+		t.Errorf("errors after the reboot = %v, want 1", got)
+	}
+	delete(w.seen, key)
+	w.observe(recordT0.Time, time.Minute, nil, nil, nil, nil, usage.Attributes{})
+	if len(w.ecc) != 0 {
+		t.Errorf("%d counters remembered of forgotten cards, want none", len(w.ecc))
 	}
 }
 
@@ -130,6 +221,23 @@ func TestCardSamples(t *testing.T) {
 	}
 	if s, ok := byName["broken"]; !ok || s.State != v1alpha1.CardStateUnhealthy || !math.IsNaN(s.MemoryMiB) {
 		t.Errorf("an unhealthy card without a reading: %+v, %v; want its state alone", s, ok)
+	}
+
+	// A reading of errors without activity: the errors alone, also of a card
+	// in service; no memory or use of 0. With "unlisted: idle" beside it, the
+	// figures come from there.
+	nan := math.NaN()
+	readings[usage.Device{UUID: "GPU-Q"}] = usage.Reading{PeakPercent: nan, AvgPercent: nan, PowerWatts: nan, TemperatureC: nan, XidCode: 79, ECCUncorrected: 3}
+	quiet, _ := card("quiet", "gpu-2", 0)
+	s, ok := cardSamples(cards, readings, idx, attrs)[quiet]
+	if !ok || s.XidCode != 79 || s.ECCUncorrected != 3 || !math.IsNaN(s.MemoryMiB) || !math.IsNaN(s.Utilization) {
+		t.Errorf("a card with errors and no activity: %+v, %v; want Xid 79, counter 3 and no other figure", s, ok)
+	}
+	idle := reading(0, 0, nan, nan)
+	idle.XidCode, idle.ECCUncorrected = nan, nan
+	readings[usage.Device{}] = idle
+	if s := cardSamples(cards, readings, idx, attrs)[quiet]; s.XidCode != 79 || s.MemoryMiB != 0 || s.Utilization != 0 {
+		t.Errorf("a card with errors, unlisted idle: %+v; want Xid 79, no memory and 0 %%", s)
 	}
 }
 
@@ -199,9 +307,67 @@ func TestPoolValues(t *testing.T) {
 	other.Spec.Pool = testPoolB
 	pending := held("pending", "40Gi", false)
 	pending.Status.Phase, pending.Status.Device = v1alpha1.PhasePending, ""
-	v := poolValues(p, []v1alpha1.GPUReservation{held("a", "20Gi", false), held("b", "20Gi", true), other, pending})
-	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024}); v != want {
-		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable in MiB)", v, want)
+	active := held("a", "20Gi", false)
+	active.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: metav1.ConditionFalse}}
+	v := poolValues(p, []v1alpha1.GPUReservation{active, held("b", "20Gi", true), other, pending}, time.Now())
+	if want := (history.PoolValues{240 * 1024, 40 * 1024, 20 * 1024, 140 * 1024, 0}); v != want {
+		t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable, unmeasured in MiB)", v, want)
+	}
+}
+
+// TestPoolValuesUnmeasured: held memory counts as unmeasured only when a
+// reading is missing that the controller should have had: not for a
+// reservation it may not have polled yet, nor for one being released, which it
+// stops measuring. All stay held, and none is idle as well.
+func TestPoolValuesUnmeasured(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	const size = 20 * 1024
+	idle := func(s metav1.ConditionStatus) *metav1.Condition {
+		return &metav1.Condition{Type: v1alpha1.ConditionIdle, Status: s}
+	}
+	deleted := metav1.NewTime(now)
+	for _, tc := range []struct {
+		name            string
+		phase           v1alpha1.GPUReservationPhase
+		since           time.Duration // reserved for
+		idle            *metav1.Condition
+		deleted         *metav1.Time
+		noDevice        bool
+		held, idleMiB   float64
+		unmeasuredValue float64
+	}{
+		{name: "active", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionFalse), held: size},
+		{name: "idle", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionTrue), held: size, idleMiB: size},
+		{name: "readings lost", phase: v1alpha1.PhaseReserved, since: time.Hour, idle: idle(metav1.ConditionUnknown), held: size, unmeasuredValue: size},
+		{name: "never measured, as without a source", phase: v1alpha1.PhaseReserved, since: time.Hour, held: size, unmeasuredValue: size},
+		{name: "expired, readings lost", phase: v1alpha1.PhaseExpired, since: time.Hour, idle: idle(metav1.ConditionUnknown), held: size, unmeasuredValue: size},
+		{name: "just started, not polled yet", phase: v1alpha1.PhaseReserved, since: time.Minute, held: size},
+		{name: "just started, no reading yet", phase: v1alpha1.PhaseReserved, since: MaxActivityInterval, idle: idle(metav1.ConditionUnknown), held: size},
+		{name: "just past the longest interval", phase: v1alpha1.PhaseReserved, since: MaxActivityInterval + time.Second, held: size, unmeasuredValue: size},
+		{name: "being released", phase: v1alpha1.PhaseReleasing, since: time.Hour, held: size},
+		{name: "being deleted", phase: v1alpha1.PhaseReserved, since: time.Hour, deleted: &deleted, held: size},
+		{name: "waiting without a device", phase: v1alpha1.PhasePending, since: time.Hour, noDevice: true},
+		{name: "reserved without a device yet", phase: v1alpha1.PhaseReserved, since: time.Hour, noDevice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ga := v1alpha1.GPUReservation{
+				// Created long before: the time since it was reserved counts.
+				ObjectMeta: metav1.ObjectMeta{Name: "r", CreationTimestamp: metav1.NewTime(now.Add(-24 * time.Hour)), DeletionTimestamp: tc.deleted},
+				Spec:       v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: ptr.To(resource.MustParse("20Gi"))},
+				Status: v1alpha1.GPUReservationStatus{Phase: tc.phase, Device: "d", Conditions: []metav1.Condition{
+					{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(now.Add(-tc.since))}}},
+			}
+			if tc.noDevice {
+				ga.Status.Device = ""
+			}
+			if tc.idle != nil {
+				ga.Status.Conditions = append(ga.Status.Conditions, *tc.idle)
+			}
+			v := poolValues(&inventory.Pool{Name: testDeviceClass}, []v1alpha1.GPUReservation{ga}, now)
+			if want := (history.PoolValues{0, tc.held, tc.idleMiB, 0, tc.unmeasuredValue}); v != want {
+				t.Errorf("pool values %v, want %v (capacity, held, idle, unavailable, unmeasured in MiB)", v, want)
+			}
+		})
 	}
 }
 

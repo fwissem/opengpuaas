@@ -126,6 +126,17 @@ type historyWriter struct {
 	// polled is set by the first poll since the election: live means
 	// something only then.
 	polled bool
+
+	// ecc are the cards' counters of uncorrected ECC errors at the last poll
+	// that read them, kept as long as seen keeps the card. Used by observe
+	// alone (the poller's goroutine).
+	ecc map[cardKey]eccCounter
+}
+
+// eccCounter is the counter of the card uuid.
+type eccCounter struct {
+	uuid  string
+	count float64
 }
 
 func newHistoryWriter(c client.Client, reader client.Reader, cfg Config) *historyWriter {
@@ -137,6 +148,7 @@ func newHistoryWriter(c client.Client, reader client.Reader, cfg Config) *histor
 		poolSamples:  history.NewPoolSampler(poolHistorySlots * cfg.HistoryStep),
 		known:        map[cardKey]cardRef{}, seen: map[cardKey]time.Time{}, live: map[reservationKey]bool{},
 		sizes: map[string]map[any]int{historyReservation: {}, historyCard: {}, historyPool: {}},
+		ecc:   map[cardKey]eccCounter{},
 	}
 }
 
@@ -466,11 +478,40 @@ func (w *historyWriter) observe(now time.Time, window time.Duration, measured ma
 	for k, c := range w.known {
 		known[k] = c
 	}
+	for k := range w.ecc {
+		if _, ok := w.seen[k]; !ok {
+			delete(w.ecc, k)
+		}
+	}
 	w.mu.Unlock()
 	for k, s := range cardSamples(known, readings, devices, attrs) {
+		c := known[k]
+		uuid, _ := devices.CardUUID(c.driver, c.resourcePool, c.device, attrs)
+		s.ECCUncorrected = w.newECCErrors(k, uuid, s.ECCUncorrected)
 		w.count(historyCard, historyDropped, w.cards.Add(k, now, window, s))
 	}
 	w.count(historyCard, historyDropped, w.cards.Close(now, func(k cardKey) bool { _, ok := known[k]; return ok }))
+}
+
+// newECCErrors is what the counter of card k, the GPU uuid, gained since the
+// last poll that read it; NaN when it was not read (the last value is kept,
+// so an outage loses none) and at its first reading, which is the baseline:
+// errors older than this process, or made while no controller ran, are not
+// counted, and those of a slot not yet written are lost with the process. A
+// counter lower than before was restarted: it counts from 0.
+func (w *historyWriter) newECCErrors(k cardKey, uuid string, count float64) float64 {
+	if math.IsNaN(count) {
+		return count
+	}
+	last, ok := w.ecc[k]
+	w.ecc[k] = eccCounter{uuid: uuid, count: count}
+	switch {
+	case !ok || last.uuid != uuid:
+		return math.NaN()
+	case count < last.count:
+		return count
+	}
+	return count - last.count
 }
 
 // sample is the sizes publisher's hand-off: the cards of every pool and the
@@ -480,7 +521,7 @@ func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, 
 	if reservations {
 		for _, name := range w.pools {
 			if p := pools[name]; p != nil {
-				w.poolSamples.Sample(name, now, poolValues(p, items))
+				w.poolSamples.Sample(name, now, poolValues(p, items, now))
 			}
 		}
 	}
@@ -590,9 +631,10 @@ const mib = 1 << 20
 // reservationSample is a reservation's sample from the readings of its
 // devices (Lookup order): the memory summed, the utilisation the highest
 // (as Fold), and power (summed) and temperature (the highest) only when
-// every device is a whole card with the value: never for a slice.
+// every device is a whole card with the value: never for a slice. The Xid
+// code and the ECC errors are the card's history's alone.
 func reservationSample(rs []usage.Reading, devs []usage.Device) history.Sample {
-	s := history.Sample{Power: math.NaN(), Temperature: math.NaN(), State: v1alpha1.NoReading}
+	s := history.Sample{Power: math.NaN(), Temperature: math.NaN(), State: v1alpha1.NoReading, XidCode: math.NaN(), ECCUncorrected: math.NaN()}
 	whole := len(rs) > 0 && len(devs) == len(rs)
 	for _, d := range devs {
 		whole = whole && d.Instance == ""
@@ -620,8 +662,10 @@ func reservationSample(rs []usage.Reading, devs []usage.Device) history.Sample {
 // slices' mean would hide a card whose one slice is saturated, as the GPU
 // utilisation of a whole card counts any work running, and a weight by size
 // would need a size the readings do not give (the Pools page says "busiest
-// slice"); its power and temperature, the card's own; its state. A card without any
-// reading has a sample only when it is not in service, for its state.
+// slice"); its power, temperature, Xid code and ECC counter (the counter as
+// read: observe makes it new errors), the card's own; its state. A reading
+// without activity gives the errors alone. A card without any reading has a
+// sample only when it is not in service, for its state.
 func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Reading, devices usage.DeviceIndex, attrs usage.Attributes) map[cardKey]history.Sample {
 	byUUID := map[string][]usage.Reading{}
 	whole := map[string]usage.Reading{}
@@ -636,18 +680,19 @@ func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Read
 	}
 	out := map[cardKey]history.Sample{}
 	for k, c := range cards {
-		s := history.Sample{MemoryMiB: math.NaN(), Utilization: math.NaN(), Power: math.NaN(), Temperature: math.NaN(), State: c.state}
+		s := history.Sample{MemoryMiB: math.NaN(), Utilization: math.NaN(), Power: math.NaN(), Temperature: math.NaN(), State: c.state,
+			XidCode: math.NaN(), ECCUncorrected: math.NaN()}
 		// Only the card's UUID is needed: its member may be a slice whose GPU
 		// instance no attribute gives (driver 0.5.1), which DevicesOf cannot
 		// name, and the card's figure takes every slice read for the UUID.
 		uuid, ok := devices.CardUUID(c.driver, c.resourcePool, c.device, attrs)
 		var rs []usage.Reading
-		if ok {
-			if r, isWhole := whole[uuid]; isWhole {
-				rs = []usage.Reading{r}
-			} else {
-				rs = byUUID[uuid]
-			}
+		card, isWhole := whole[uuid] // a card not named has no UUID, so none
+		errorsAlone := isWhole && !card.HasActivity()
+		if isWhole && !errorsAlone {
+			rs = []usage.Reading{card}
+		} else {
+			rs = byUUID[uuid]
 		}
 		if len(rs) == 0 {
 			if r, all := readings[usage.Device{}]; all && ok {
@@ -663,7 +708,12 @@ func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Read
 			}
 			s.MemoryMiB, s.Utilization = float64(mem)/mib, util
 			s.Power, s.Temperature = rs[0].PowerWatts, rs[0].TemperatureC
-		} else if c.state == v1alpha1.CardStateOK {
+			s.XidCode, s.ECCUncorrected = rs[0].XidCode, rs[0].ECCUncorrected
+		}
+		switch {
+		case errorsAlone:
+			s.XidCode, s.ECCUncorrected = card.XidCode, card.ECCUncorrected
+		case len(rs) == 0 && c.state == v1alpha1.CardStateOK:
 			continue
 		}
 		out[k] = s
@@ -672,9 +722,10 @@ func cardSamples(cards map[cardKey]cardRef, readings map[usage.Device]usage.Read
 }
 
 // poolValues are a pool's capacity (its cards' memory), the memory its
-// reservations hold, the part of it idle, and the free memory of its
-// unhealthy and withdrawn cards, in MiB (Rule 2: from the inventory).
-func poolValues(p *inventory.Pool, items []v1alpha1.GPUReservation) history.PoolValues {
+// reservations hold, the part of it idle, the free memory of its unhealthy
+// and withdrawn cards, and the part of the held memory not measured at now,
+// in MiB (Rule 2: from the inventory).
+func poolValues(p *inventory.Pool, items []v1alpha1.GPUReservation, now time.Time) history.PoolValues {
 	var v history.PoolValues
 	for i := range p.Cards {
 		c := &p.Cards[i]
@@ -705,6 +756,19 @@ func poolValues(p *inventory.Pool, items []v1alpha1.GPUReservation) history.Pool
 		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdle) {
 			v[2] += held
 		}
+		if unmeasured(ga, now) {
+			v[4] += held
+		}
 	}
 	return v
+}
+
+// unmeasured tells that a reading the controller should have had for a
+// reservation holding a device is missing: nothing found it active or idle. A
+// reservation just made may not have been polled yet, and one being released
+// is no longer measured: neither is an outage.
+func unmeasured(ga *v1alpha1.GPUReservation, now time.Time) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle)
+	return (c == nil || c.Status == metav1.ConditionUnknown) &&
+		measured(ga) && now.Sub(reservedAt(ga)) > MaxActivityInterval
 }

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -189,7 +191,58 @@ func TestForgetAbsentCardKeepsMovedCard(t *testing.T) {
 }
 
 func memSample(mib float64) history.Sample {
-	return history.Sample{MemoryMiB: mib, Utilization: 35, Power: math.NaN(), Temperature: math.NaN(), State: v1alpha1.NoReading}
+	return history.Sample{MemoryMiB: mib, Utilization: 35, Power: math.NaN(), Temperature: math.NaN(), State: v1alpha1.NoReading,
+		XidCode: math.NaN(), ECCUncorrected: math.NaN()}
+}
+
+// TestCardHistoryErrorsStored: the controller adds the Xid code and the ECC
+// errors to a full card history stored before the arrays existed: its past is
+// kept, the new arrays start with the first reading, both rings stay bounded,
+// and the CRD and the write policy accept the write.
+func TestCardHistoryErrorsStored(t *testing.T) {
+	ctx := testCtx(t)
+	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	now := hour
+	w := testWriter(t, testPools, &now)
+	// A pool the suite's controller does not list: its writer never touches
+	// this history.
+	k := cardKey{Name: CardHistoryName(historyTestPool, "errors-"+randomSuffix(t)), Pool: historyTestPool, ID: "errors", Node: "node-a"}
+	old := cardHistory(policyParamsKey.Namespace, "")
+	// The same subject, pool included: another one's history is started again.
+	old.Name, old.Spec.Card.ID, old.Spec.Pool = k.Name, k.ID, k.Pool
+	old.Spec.Fine = historySeries(v1alpha1.HistoryFinePoints, v1alpha1.HistoryFineStep)
+	old.Spec.Coarse = historySeries(v1alpha1.HistoryCoarsePoints, v1alpha1.HistoryCoarseStep)
+	old.Spec.Fine.End, old.Spec.Coarse.End = metav1.NewTime(hour.Add(-v1alpha1.HistoryFineStep)), metav1.NewTime(hour.Add(-time.Hour))
+	if err := adminClient.Create(ctx, old); err != nil {
+		t.Fatalf("a history without the arrays is refused: %v", err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), old) })
+	var pts []history.Closed
+	for i := range 12 {
+		p := history.Point{MemoryMiB: 5, Utilization: 5, Power: -1, Temperature: -1, State: 0, XidCode: -1, ECCUncorrected: 0}
+		if i == 11 {
+			p.XidCode, p.ECCUncorrected = 79, 2
+		}
+		pts = append(pts, history.Closed{Slot: hour.Add(time.Duration(i) * v1alpha1.HistoryFineStep), Point: p})
+	}
+	if !w.writeCard(ctx, k, pts) {
+		t.Fatal("the controller could not write the card's history")
+	}
+	h := getHistory(t, client.ObjectKeyFromObject(old))
+	f, c := h.Spec.Fine, h.Spec.Coarse
+	if len(f.XidCode) != v1alpha1.HistoryFinePoints || len(f.ECCUncorrected) != v1alpha1.HistoryFinePoints ||
+		len(c.XidCode) != v1alpha1.HistoryCoarsePoints || len(c.ECCUncorrected) != v1alpha1.HistoryCoarsePoints {
+		t.Fatalf("lengths %d %d %d %d, want full bounded rings", len(f.XidCode), len(f.ECCUncorrected), len(c.XidCode), len(c.ECCUncorrected))
+	}
+	if !slices.Equal(f.XidCode[285:], []int32{-1, -1, 79}) || !slices.Equal(f.ECCUncorrected[274:278], []int32{-1, -1, 0, 0}) || f.ECCUncorrected[287] != 2 {
+		t.Errorf("fine xid %v ecc %v", f.XidCode[270:], f.ECCUncorrected[270:])
+	}
+	if !slices.Equal(c.XidCode[334:], []int32{-1, 79}) || !slices.Equal(c.ECCUncorrected[334:], []int32{-1, 2}) {
+		t.Errorf("coarse xid %v ecc %v, want 79 and 2 in the last hour only", c.XidCode[330:], c.ECCUncorrected[330:])
+	}
+	if f.MemoryMiB[0] != 1 || f.MemoryMiB[275] != 1 || f.MemoryMiB[276] != 5 || c.MemoryMiB[334] != 1 {
+		t.Error("the past of the old history changed")
+	}
 }
 
 func getHistory(t *testing.T, key client.ObjectKey) *v1alpha1.GPUUsageHistory {
@@ -276,7 +329,7 @@ func TestPoolHistoryOwnedByGPUPool(t *testing.T) {
 	hour := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
 	now := hour
 	w := testWriter(t, []string{name}, &now)
-	w.poolSamples.Sample(name, hour, history.PoolValues{81920, 20480, 0, 0})
+	w.poolSamples.Sample(name, hour, history.PoolValues{81920, 20480, 0, 0, 10240})
 	days := history.NewDays([]string{name}, refusalReasons())
 	days.Refuse(name, v1alpha1.ReasonOverQuota, hour)
 	historyDays.Store(days)
@@ -298,7 +351,94 @@ func TestPoolHistoryOwnedByGPUPool(t *testing.T) {
 	if h := ph.Spec.Hourly; h == nil || !slices.Equal(h.CapacityMiB, []int32{81920}) || !slices.Equal(h.HeldMiB, []int32{20480}) || !h.End.Time.Equal(hour) {
 		t.Errorf("hourly %+v, want capacity 81920 and held 20480 at %v", ph.Spec.Hourly, hour)
 	}
+	if got := history.UnmeasuredHours(ph.Spec.Hourly); !slices.Equal(got, []int32{10240}) {
+		t.Errorf("unmeasured %v, want 10240", got)
+	}
 	if d := ph.Spec.Daily; d == nil || len(d.Refused) != 1 || d.Refused[0].Reason != v1alpha1.ReasonOverQuota || !slices.Equal(d.Refused[0].Counts, []int32{1}) {
 		t.Errorf("daily %+v, want one OverQuota", ph.Spec.Daily)
+	}
+}
+
+// TestPoolHistoryUnmeasuredStored: the controller adds the unmeasured memory
+// to a pool history stored before it was kept, whose past stays; a controller
+// that does not know it can still write, while the ring grows and once it is
+// full, and no value moves to another hour; the hours it wrote are not known.
+func TestPoolHistoryUnmeasuredStored(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before int // hours stored before the unmeasured memory was kept
+	}{{"growing", 3}, {"full", v1alpha1.PoolHistoryHours}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testCtx(t)
+			name := "history-" + randomSuffix(t) + ".example.com"
+			gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name}}
+			if err := adminClient.Create(ctx, gp); err != nil {
+				t.Fatalf("create GPUPool: %v", err)
+			}
+			t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), gp) })
+			hour := time.Now().UTC().Truncate(time.Hour).Add(-10 * time.Hour)
+			at := func(i int) time.Time { return hour.Add(time.Duration(i) * time.Hour) }
+			old := poolHistory(name, &metav1.OwnerReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUPool", Name: name, UID: gp.UID, Controller: ptr.To(true)})
+			hours := func(v int32) []int32 { return slices.Repeat([]int32{v}, tc.before) }
+			old.Spec.Hourly = &v1alpha1.PoolHourly{StepSeconds: 3600, End: metav1.NewTime(at(-1)), CapacityMiB: hours(80), HeldMiB: hours(40), IdleMiB: hours(20), UnavailableMiB: hours(0)}
+			if err := adminClient.Create(ctx, old); err != nil {
+				t.Fatalf("a history without the unmeasured memory is refused: %v", err)
+			}
+			t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), old) })
+			now := at(5)
+			w := testWriter(t, []string{name}, &now)
+			write := func(i int, unmeasured int32) {
+				t.Helper()
+				if !w.writePool(ctx, name, []history.PoolPoint{{Slot: at(i), Values: [5]int32{80, 40, 0, 0, unmeasured}}}, nil) {
+					t.Fatalf("the controller could not write hour %d", i)
+				}
+			}
+			read := func() *v1alpha1.PoolHourly {
+				t.Helper()
+				var ph v1alpha1.GPUPoolHistory
+				if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &ph); err != nil {
+					t.Fatalf("get the pool history: %v", err)
+				}
+				return ph.Spec.Hourly
+			}
+			check := func(when string, added int, last []int32) {
+				t.Helper()
+				h := read()
+				n := min(tc.before+added, v1alpha1.PoolHistoryHours)
+				got := history.UnmeasuredHours(h)
+				if len(h.CapacityMiB) != n || len(got) != n || !slices.Equal(got[n-len(last):], last) || got[n-len(last)-1] != v1alpha1.NoReading {
+					t.Fatalf("%s: %d hours, unmeasured %v; want %d hours ending %v after -1", when, len(h.CapacityMiB), got[max(len(got)-6, 0):], n, last)
+				}
+				if h.IdleMiB[n-added-1] != 20 || h.HeldMiB[0] != 40 {
+					t.Errorf("%s: the past of the history changed", when)
+				}
+			}
+			eventually(t, waitTimeout, "the GPUPool in the controller's cache", func(ctx context.Context) (bool, string) {
+				err := w.client.Get(ctx, client.ObjectKey{Name: name}, &v1alpha1.GPUPool{})
+				return err == nil, fmt.Sprint(err)
+			})
+			write(0, 40)
+			write(1, 0)
+			check("the hours measured or not", 2, []int32{40, 0})
+
+			// The write of a controller that does not know the field: a merge
+			// patch of what it knows, as the controller's identity.
+			h := read()
+			push := func(c []int32, v int32) []int32 {
+				c = append(c, v)
+				return c[max(len(c)-v1alpha1.PoolHistoryHours, 0):]
+			}
+			patch, err := json.Marshal(map[string]any{"spec": map[string]any{"hourly": map[string]any{"end": metav1.NewTime(at(2)),
+				"capacityMiB": push(h.CapacityMiB, 80), "heldMiB": push(h.HeldMiB, 40), "idleMiB": push(h.IdleMiB, 0), "unavailableMiB": push(h.UnavailableMiB, 0)}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := w.client.Patch(ctx, old, client.RawPatch(types.MergePatchType, patch)); err != nil {
+				t.Fatalf("a controller that does not know the unmeasured memory cannot write: %v", err)
+			}
+			check("after it wrote an hour", 3, []int32{40, 0, -1})
+			write(3, 10)
+			check("with this controller back", 4, []int32{40, 0, -1, 10})
+		})
 	}
 }

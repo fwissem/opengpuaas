@@ -23,14 +23,14 @@ const none = v1alpha1.NoReading
 
 // Point is one slot of a usage series; NoReading (-1) where there is none.
 type Point struct {
-	MemoryMiB, Utilization, Power, Temperature, State int32
+	MemoryMiB, Utilization, Power, Temperature, State, XidCode, ECCUncorrected int32
 }
 
 // NoPoint is a slot without any reading.
-var NoPoint = Point{none, none, none, none, none}
+var NoPoint = Point{none, none, none, none, none, none, none}
 
 func (p Point) values() []int32 {
-	return []int32{p.MemoryMiB, p.Utilization, p.Power, p.Temperature, p.State}
+	return []int32{p.MemoryMiB, p.Utilization, p.Power, p.Temperature, p.State, p.XidCode, p.ECCUncorrected}
 }
 
 // ring is a columnar ring: end, step and columns of equal length. A column
@@ -119,9 +119,10 @@ func fill(n int) []int32 {
 
 func usageRing(s *v1alpha1.UsageSeries) ring {
 	return ring{
-		end:      &s.End,
-		cols:     []*[]int32{&s.MemoryMiB, &s.UtilizationPercent, &s.PowerWatts, &s.TemperatureCelsius, &s.State},
-		optional: []bool{false, false, true, true, true},
+		end: &s.End,
+		cols: []*[]int32{&s.MemoryMiB, &s.UtilizationPercent, &s.PowerWatts, &s.TemperatureCelsius, &s.State,
+			&s.XidCode, &s.ECCUncorrected},
+		optional: []bool{false, false, true, true, true, true, true},
 	}
 }
 
@@ -153,8 +154,8 @@ func Put(h *v1alpha1.GPUUsageHistorySpec, step time.Duration, slot time.Time, p 
 // rollUp computes the hours of the fine ring whose last slot is stored,
 // from the coarse ring's newest hour (it may still be -1) on, and puts them.
 // An hour is the maximum memory and temperature, the mean utilisation and
-// power of its slots with a reading, and every state seen; -1 without any.
-// Computing an hour twice gives the same value.
+// power of its slots with a reading, every state seen, the last Xid code and
+// the sum of the ECC errors; -1 without any. Computing an hour twice gives the same value.
 func rollUp(h *v1alpha1.GPUUsageHistorySpec, step time.Duration) bool {
 	fine := usageRing(h.Fine)
 	n := fine.len()
@@ -171,7 +172,7 @@ func rollUp(h *v1alpha1.GPUUsageHistorySpec, step time.Duration) bool {
 	first = later(first, h.Fine.End.Add(-time.Duration(v1alpha1.HistoryCoarsePoints+1)*hour).Truncate(hour))
 	changed := false
 	for start := first; !start.Add(hour - step).After(h.Fine.End.Time); start = start.Add(hour) {
-		var agg aggregate
+		agg := aggregate{xid: none, ecc: none}
 		for slot := start; slot.Before(start.Add(hour)); slot = slot.Add(step) {
 			if v, ok := fine.at(step, slot); ok {
 				agg.add(v)
@@ -190,6 +191,7 @@ type aggregate struct {
 	utilSum, powerSum          int64
 	utilN, powerN, memN, tempN int
 	stateN                     int
+	xid, ecc                   int32
 }
 
 func (a *aggregate) add(v []int32) {
@@ -208,10 +210,12 @@ func (a *aggregate) add(v []int32) {
 	if v[4] != none {
 		a.state, a.stateN = a.state|v[4], a.stateN+1
 	}
+	a.xid, a.ecc = lastXid(a.xid, v[5]), sumErrors(a.ecc, v[6])
 }
 
 func (a *aggregate) point() Point {
 	p := NoPoint
+	p.XidCode, p.ECCUncorrected = a.xid, a.ecc
 	if a.memN > 0 {
 		p.MemoryMiB = a.mem
 	}

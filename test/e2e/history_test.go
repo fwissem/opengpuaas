@@ -21,6 +21,9 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/history"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // The usage histories and the node of a reservation (decision 38). The
@@ -117,6 +120,129 @@ func TestUsageHistoryWritten(t *testing.T) {
 	}
 	if h.Spec.Fine.StepSeconds != 30 {
 		t.Errorf("fine step %d s, want 30", h.Spec.Fine.StepSeconds)
+	}
+}
+
+// cardHistoryOf is the history object of the card the reservation's device
+// sits on, and the card's identity, found with the controller's inventory
+// and card attribute.
+func cardHistoryOf(t *testing.T, ga *v1alpha1.GPUReservation) (client.ObjectKey, string) {
+	t.Helper()
+	res := getClaim(t, ga.Namespace, ga.Status.ClaimName).Status.Allocation.Devices.Results[0]
+	var class resourcev1.DeviceClass
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: ga.Spec.Pool}, &class); err != nil {
+		t.Fatalf("read DeviceClass %s: %v", ga.Spec.Pool, err)
+	}
+	var sliceList resourcev1.ResourceSliceList
+	if err := k8sClient.List(opContext(t), &sliceList); err != nil {
+		t.Fatalf("list resource slices: %v", err)
+	}
+	cardAttr, set := controllerArg(t, "card-attribute")
+	if !set {
+		cardAttr = controller.DefaultCardAttribute
+	}
+	p, err := inventory.Build(opContext(t), &class, controller.DriverName(&class), sliceList.Items, nil, inventory.Options{CardAttribute: cardAttr})
+	if err != nil {
+		t.Fatalf("inventory of %s: %v", ga.Spec.Pool, err)
+	}
+	for i := range p.Cards {
+		for _, m := range p.Cards[i].Members {
+			if m.Pool == res.Pool && m.Name == res.Device {
+				id := p.Cards[i].ID
+				return client.ObjectKey{Namespace: policyNamespace, Name: controller.CardHistoryName(ga.Spec.Pool, id)}, id
+			}
+		}
+	}
+	t.Fatalf("no card of %s holds the device %s/%s", ga.Spec.Pool, res.Pool, res.Device)
+	return client.ObjectKey{}, ""
+}
+
+// waitForCardErrors polls a card's history until check accepts its fine
+// series; a timeout shows the last slots of what check reads.
+func waitForCardErrors(t *testing.T, key client.ObjectKey, what string, check func(*v1alpha1.UsageSeries) bool) *v1alpha1.GPUUsageHistory {
+	t.Helper()
+	h := &v1alpha1.GPUUsageHistory{}
+	poll(t, historyWait, what, func(ctx context.Context) (bool, string) {
+		*h = v1alpha1.GPUUsageHistory{}
+		if err := k8sClient.Get(ctx, key, h); err != nil {
+			return false, err.Error()
+		}
+		f := h.Spec.Fine
+		if f == nil {
+			return false, "no fine series"
+		}
+		last := func(col []int32) []int32 { return col[max(len(col)-8, 0):] }
+		return check(f), fmt.Sprintf("end %s, last slots: memory %v use %v xid %v ecc %v", f.End,
+			last(f.MemoryMiB), last(f.UtilizationPercent), last(f.XidCode), last(f.ECCUncorrected))
+	})
+	return h
+}
+
+// TestCardErrorHistory (feature F3, decision 98): a reserved card reports Xid
+// 79 and an ECC counter of 5, then 7. Its history keeps the code 79 and
+// exactly 2 new errors, also once the card shows its errors alone, with no
+// memory and no use in those slots. Its reservation, idle and about to be
+// released, then reads unknown: the release is withdrawn and nothing is
+// released at the date that was announced. The card may hold slots, and the
+// controller a counter, of an earlier run: only slots that began after a
+// change are judged, on the cluster's clock. About 4 minutes.
+func TestCardErrorHistory(t *testing.T) {
+	requireHistoryStep(t)
+	setIdleRelease(t, "On")
+	ga, uuid, instance := reservedIdleable(t, "card-errors")
+	key, cardID := cardHistoryOf(t, ga)
+	errorSeries := func(ecc int) string {
+		return fmt.Sprintf("DCGM_FI_DEV_XID_ERROR{UUID=%q} 79\nDCGM_FI_DEV_ECC_DBE_AGG_TOTAL{UUID=%q} %d\n", uuid, uuid, ecc)
+	}
+	// clusterNow is cut to the second, and the controller's node may differ
+	// a little from the API server's.
+	const clockSlack = 2 * time.Second
+
+	// Idle, a model loaded: 1024 MiB and 0 %.
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 1024)+errorSeries(5))
+	set := clusterNow(t).Add(clockSlack)
+	releaseAt := waitScheduled(t, ga).Status.Usage.ReleaseAt.Time
+	// The first slot that began after the change must end before the next
+	// one, at most two steps later; the warning takes about as long. It is
+	// judged from the history at the end, so its write takes no time here.
+	time.Sleep(max(untilCluster(t, set.Add(time.Minute)), 0))
+	if left := untilCluster(t, releaseAt); left < 15*time.Second {
+		t.Fatalf("only %s left before the release: too late to judge that it is withdrawn", left)
+	}
+
+	// The errors alone, two more.
+	setSimDevice(t, uuid, instance, errorSeries(7))
+	alone := clusterNow(t).Add(clockSlack)
+	waitForAssignment(t, ga, usageWait, "Idle Unknown, the release withdrawn", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) &&
+			condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) &&
+			g.Status.Usage != nil && g.Status.Usage.ReleaseAt == nil
+	})
+	if got := staysUnreleased(t, ga, releaseAt.Add(releaseSlack)); !idleIs(got, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) {
+		t.Errorf("Idle %q after the announced date, want unknown", conditionMessage(got, v1alpha1.ConditionIdle))
+	}
+
+	var wrong error
+	h := waitForCardErrors(t, key, "a slot with Xid 79 and 1024 MiB, then two with the errors alone", func(f *v1alpha1.UsageSeries) bool {
+		base, ok := slotWithXid(f, set, 79, 1024)
+		if !ok {
+			return false
+		}
+		var full int
+		full, wrong = judgeCardErrors(f, base, alone, 79, 2)
+		return full >= 2
+	})
+	if wrong != nil {
+		t.Errorf("the card's history: %v", wrong)
+	}
+	if c := h.Spec.Card; c == nil || c.ID != cardID || h.Spec.Pool != ga.Spec.Pool || h.Spec.Reservation != nil {
+		t.Errorf("history %s is of card %+v, pool %s, reservation %+v; want card %s of %s", key.Name, c, h.Spec.Pool, h.Spec.Reservation, cardID, ga.Spec.Pool)
+	}
+	own := waitForHistory(t, ga, historyWait, "the reservation's history", func(h *v1alpha1.GPUUsageHistory) bool {
+		return slices.Contains(h.Spec.Fine.MemoryMiB, 1024)
+	})
+	if f := own.Spec.Fine; f.XidCode != nil || f.ECCUncorrected != nil {
+		t.Errorf("the reservation's history holds the card's errors: xid %v, ecc %v", f.XidCode, f.ECCUncorrected)
 	}
 }
 
@@ -326,7 +452,7 @@ func containsDevice(devs []resourcev1.Device, name string) bool {
 
 // TestPoolHistoryWritten: every listed pool gets a GPUPoolHistory owned by
 // its GPUPool, with an hour of capacity (twelve 30 s steps: 6 minutes in
-// the development component).
+// the development component) and its unmeasured memory.
 func TestPoolHistoryWritten(t *testing.T) {
 	t.Parallel()
 	requireHistoryStep(t)
@@ -336,17 +462,29 @@ func TestPoolHistoryWritten(t *testing.T) {
 		t.Fatalf("read GPUPool %s: %v", pool, err)
 	}
 	ph := &v1alpha1.GPUPoolHistory{}
-	poll(t, 9*time.Minute, "the pool's history with a capacity", func(ctx context.Context) (bool, string) {
+	poll(t, 9*time.Minute, "the pool's history with a capacity and the unmeasured memory of its newest hour", func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: pool}, ph); err != nil {
 			return false, err.Error()
 		}
 		h := ph.Spec.Hourly
-		return h != nil && slices.ContainsFunc(h.CapacityMiB, func(v int32) bool { return v > 0 }), fmt.Sprintf("%+v", h)
+		// The newest hour may be of an earlier image, without the figure.
+		got := history.UnmeasuredHours(h)
+		return len(got) > 0 && got[len(got)-1] != v1alpha1.NoReading &&
+			slices.ContainsFunc(h.CapacityMiB, func(v int32) bool { return v > 0 }), fmt.Sprintf("%+v, unmeasured %v", h, got)
 	})
 	if ref := metav1.GetControllerOf(ph); ref == nil || ref.Kind != "GPUPool" || ref.UID != gp.UID {
 		t.Errorf("pool history owners %+v, want the GPUPool %s", ph.OwnerReferences, gp.UID)
 	}
 	if ph.Spec.Hourly.StepSeconds != 360 {
 		t.Errorf("hourly step %d s, want 360 (twelve 30 s steps)", ph.Spec.Hourly.StepSeconds)
+	}
+	// The newest hour says how much held memory was not measured (0 when all
+	// was), never more than was held: each mean is rounded alone, by 1 MiB.
+	// That it is above 0 in an outage needs a reservation older than the
+	// longest activity interval (10 minutes): the controller's tests cover it.
+	h := ph.Spec.Hourly
+	got := history.UnmeasuredHours(h)
+	if last := len(got) - 1; got[last] > h.HeldMiB[last]+1 {
+		t.Errorf("the newest hour has %d MiB unmeasured of %d MiB held", got[last], h.HeldMiB[last])
 	}
 }

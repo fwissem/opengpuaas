@@ -71,6 +71,28 @@ type PoolHourly struct {
 	// +kubebuilder:validation:items:Minimum=-1
 	// +kubebuilder:validation:items:Maximum=268435455
 	UnavailableMiB []int32 `json:"unavailableMiB"`
+	// Unmeasured is the part of HeldMiB whose use was not measured; absent in
+	// a history written before it was kept.
+	// +optional
+	Unmeasured *PoolUnmeasured `json:"unmeasured,omitempty"`
+}
+
+// PoolUnmeasured is the memory held by reservations whose use nobody measured
+// (their Idle condition is Unknown or absent), never also in IdleMiB. One
+// reserved for less than the longest activity interval or being released is
+// not counted. It is a ring at the step of its PoolHourly but with its own
+// end and length: a controller that does not know it leaves it behind, and
+// its hours keep their time. An hour it does not hold, or -1, is not known,
+// never 0.
+type PoolUnmeasured struct {
+	// End is the start of the newest slot of MemoryMiB, UTC.
+	End metav1.Time `json:"end"`
+	// MemoryMiB is the time-weighted mean of the hour.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=720
+	// +kubebuilder:validation:items:Minimum=-1
+	// +kubebuilder:validation:items:Maximum=268435455
+	MemoryMiB []int32 `json:"memoryMiB"`
 }
 
 // PoolDaily counts by UTC day, oldest first: every counts array has one entry
@@ -115,7 +137,7 @@ type PoolDayCounts struct {
 }
 
 // GPUPoolHistory is the bounded history of one pool (decision 38): its
-// capacity, held, idle and unavailable memory by the hour over 30 days, and
+// capacity, held, idle, unavailable and unmeasured memory by the hour over 30 days, and
 // its refusals and waits by day. Named like the pool, owned by its GPUPool,
 // written only by the controller.
 // +kubebuilder:object:root=true
