@@ -1,0 +1,30 @@
+{{define "title"}}Fleet overview - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/observe.css">{{end}}
+{{define "content"}}
+{{with .Observe}}
+<div class="page-header">
+  <h1>Fleet overview</h1>
+  {{template "observehead" .}}
+</div>
+<nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}" aria-current="page">Overview</a><a href="{{.CardsLink}}">Cards</a></nav>
+{{template "observefilters" .Form}}
+<div class="observe-tiles">{{template "tiles" .Tiles}}</div>
+<section class="card" id="models">
+  <div class="card-title"><h2>Cards by model</h2></div>
+  {{if .Models}}
+  <div class="table-scroll">
+  <table class="table table-compact observe-cards">
+    <thead><tr><th scope="col">Model</th><th scope="col" class="num">Nodes</th><th scope="col" class="num">Cards</th><th scope="col" class="num">Whole</th><th scope="col" class="num">Sliced</th><th scope="col">Slices per size</th></tr></thead>
+    <tbody>
+    {{range .Models}}<tr><th scope="row">{{.Model}}</th><td class="num" data-label="Nodes">{{.Nodes}}</td><td class="num" data-label="Cards">{{.Cards}}</td><td class="num" data-label="Whole">{{.Whole}}</td><td class="num" data-label="Sliced">{{.Sliced}}</td><td data-label="Slices per size">{{.Slices}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+  {{else if and .Form.Chosen .Outside}}{{template "emptystate" (emptyState 3 "No card of a pool matches the filters" "The matching nodes outside OpenGPUaaS are below." "/admin/observe" "Clear the filters")}}
+  {{else if .Form.Chosen}}{{template "emptystate" (emptyState 3 "No card matches the filters" "Choose another node, model, pool or team." "/admin/observe" "Clear the filters")}}
+  {{else}}{{template "emptystate" (emptyState 3 "No card yet" "Cards appear when the driver publishes them for a pool." "/admin/pools" "Open pools and cards")}}{{end}}
+</section>
+{{template "outsidenodes" .}}
+{{end}}
+{{end}}
