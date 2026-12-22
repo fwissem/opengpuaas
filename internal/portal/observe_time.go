@@ -1,8 +1,10 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -199,6 +201,70 @@ type timePage struct {
 	Off, NoRecords bool
 	// Gone is how many pools of the records are no longer offered.
 	Gone int
+	// Demand is the demand of every pool in the last 24 hours (allDemand).
+	Demand string
+	// The addresses of the tables of this page's pools as files.
+	HoursFile, DaysFile, TeamsFile string
+}
+
+// allDemand is the demand of the pools names in the last 24 hours, added up
+// from the figures the controller publishes in each pool's status, which the
+// page has read: the days are per pool, since a sum of them would need every
+// pool's history at each load.
+func allDemand(names []string, f *fleet, now time.Time) string {
+	if f.poolsUnread {
+		return "the pools cannot be read now."
+	}
+	refused, total, waiting := map[string]int64{}, int64(0), int64(0)
+	counted, young := 0, 0
+	for i := range f.pools {
+		d := f.pools[i].Status.Demand
+		if d == nil || !slices.Contains(names, f.pools[i].Name) {
+			continue
+		}
+		counted++
+		if demandSince(d, now) != nil {
+			young++
+		}
+		waiting += int64(d.Waiting)
+		for _, r := range d.Refused24h {
+			refused[r.Reason] += int64(r.Count)
+			total += int64(r.Count)
+		}
+	}
+	if counted == 0 {
+		return "no figures from the controller yet."
+	}
+	out := "none refused"
+	if total > 0 {
+		out = plural(int(total), "request") + " refused (" + reasonsText(refused) + ")"
+	}
+	if waiting > 0 {
+		out += ", " + strconv.FormatInt(waiting, 10) + " waiting now."
+	} else {
+		out += ", none waiting now."
+	}
+	if young > 0 {
+		out += " The counts of " + plural(young, "pool") + " start only later in that time."
+	}
+	if n := len(names) - counted; n > 0 {
+		out += " Not counted: " + plural(n, "pool") + " without figures yet."
+	}
+	return out
+}
+
+// reasonsText is each reason with its count, the most frequent first.
+func reasonsText(counts map[string]int64) string {
+	reasons := slices.SortedFunc(maps.Keys(counts), func(a, b string) int {
+		return cmp.Or(cmp.Compare(counts[b], counts[a]), cmp.Compare(a, b))
+	})
+	var out []string
+	for _, r := range reasons {
+		if counts[r] > 0 {
+			out = append(out, r+" "+strconv.FormatInt(counts[r], 10))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // poolTime is a pool over 30 days: its figures, its capacity and idle share,
@@ -252,19 +318,37 @@ func (f *fleet) timeTitle(name string) string {
 	return untitledPool
 }
 
-// handleObserveTimePage serves the pools over 30 days, observePoolsPerPage a
-// page.
-func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
+// timePool is a pool of the page: the i-th of the list, and its history as it
+// was read; nil when it has none, or unread.
+type timePool struct {
+	i           int
+	name, title string
+	history     *v1alpha1.GPUPoolHistory
+	unread      bool
+}
+
+// hourly is the hours of the pool's history, nil without any.
+func (t *timePool) hourly() *v1alpha1.PoolHourly {
+	if t.history == nil {
+		return nil
+	}
+	return t.history.Spec.Hourly
+}
+
+// observedTime reads what Over time and its files show: the pools the filters
+// choose, observePoolsPerPage a page, each with its history, and the teams;
+// false when it answered the request.
+func (s *Server) observedTime(w http.ResponseWriter, r *http.Request) (page *timePage, f *fleet, shown []timePool, teams teamHours, ok bool) {
 	p, f, _, ok := s.observed(w, r, routeObserveTime)
 	if !ok {
-		return
+		return nil, nil, nil, teams, false
 	}
 	now, ctx := p.Drawn, r.Context()
 	if p.Form.Node == "" && p.Form.Model == "" {
 		p.Notes = nil // they are about the cards, which choose no pool here
 	}
-	teams := s.teamHours(ctx, now)
-	page := &timePage{observePage: p, Off: f.off, NoRecords: teams.why != ""}
+	teams = s.teamHours(ctx, now)
+	page = &timePage{observePage: p, Off: f.off, NoRecords: teams.why != ""}
 	more := problemPlaces{Pools: map[string]string{}} // every pool has a section here, with or without a card
 	for _, name := range s.cfg.Pools {
 		more.Pools[name] = f.timeTitle(name)
@@ -290,23 +374,8 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 	p.To = min(at*observePoolsPerPage, len(chosen))
 	for _, i := range chosen[p.From-1 : p.To] {
 		name := s.cfg.Pools[i]
-		op, h, err := s.overviewPool(ctx, i, name, f.timeTitle(name), now)
-		why := ""
-		if err != nil {
-			why = "the history cannot be read now"
-		}
-		var hourly *v1alpha1.PoolHourly
-		if h != nil {
-			hourly = h.Spec.Hourly
-		}
-		held := heldIn(name, f.inv.reservations, f.off, now)
-		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, now), NoData: sumHours(hourly, now).noData(),
-			Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)}
-		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {
-			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
-				map[bool]string{true: "is", false: "are"}[n == 1] + " not measured."
-		}
-		page.Pools = append(page.Pools, pt)
+		h, err := s.poolHistory(ctx, name)
+		shown = append(shown, timePool{i: i, name: name, title: f.timeTitle(name), history: h, unread: err != nil})
 	}
 	if at > 1 {
 		p.Previous = p.Form.address(routeObserveTime, at-1)
@@ -314,7 +383,39 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 	if at < last {
 		p.Next = p.Form.address(routeObserveTime, at+1)
 	}
-	id, _ := auth.FromContext(ctx)
+	page.HoursFile, page.DaysFile, page.TeamsFile = p.Form.address(routeObserveHoursCSV, at), p.Form.address(routeObserveDaysCSV, at), p.Form.address(routeObserveTeamsCSV, at)
+	return page, f, shown, teams, true
+}
+
+// historyUnread is said of a pool whose history cannot be read.
+const historyUnread = "the history cannot be read now"
+
+// handleObserveTimePage serves the pools over 30 days, observePoolsPerPage a
+// page.
+func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
+	page, f, shown, teams, ok := s.observedTime(w, r)
+	if !ok {
+		return
+	}
+	now := page.Drawn
+	page.Demand = allDemand(s.cfg.Pools, f, now)
+	for i := range shown {
+		t := &shown[i]
+		why := ""
+		if t.unread {
+			why = historyUnread
+		}
+		op := drawPool(t.i, t.name, t.title, t.history, t.unread, now)
+		held := heldIn(t.name, f.inv.reservations, f.off, now)
+		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(t.i), Tiles: poolTiles(t.hourly(), why, now), NoData: sumHours(t.hourly(), now).noData(),
+			Teams: teams.chart(strconv.Itoa(t.i), t.name, t.title, page.Form.Team, now)}
+		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {
+			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
+				map[bool]string{true: "is", false: "are"}[n == 1] + " not measured."
+		}
+		page.Pools = append(page.Pools, pt)
+	}
+	id, _ := auth.FromContext(r.Context())
 	data, ok := s.adminPage(w, r, id, "observe")
 	if !ok {
 		return

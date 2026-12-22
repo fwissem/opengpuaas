@@ -225,7 +225,8 @@ func TestPortalAdminPages(t *testing.T) {
 		!strings.Contains(string(b), "<h1>Over time</h1>") || strings.Contains(string(b), "cannot be read now") {
 		t.Errorf("GET /admin/observe/time as the administrator: %d (%v), want the pools with nothing unread", code, err)
 	}
-	for _, p := range []string{"/admin/observe/models.csv", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/slices.csv", cardPage + "/events.csv"} {
+	for _, p := range []string{"/admin/observe/models.csv", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/slices.csv", cardPage + "/events.csv",
+		"/admin/observe/time/hours.csv", "/admin/observe/time/days.csv", "/admin/observe/time/teams.csv", cardPage + "/usage.csv"} {
 		code, hdr, b, err := portalDo(admin, http.MethodGet, host, p, nil)
 		if err != nil || code != http.StatusOK || hdr.Get("Content-Type") != "text/csv; charset=utf-8" || len(b) == 0 {
 			t.Errorf("GET %s as the administrator: %d %q, %d bytes (%v), want a CSV file", p, code, hdr.Get("Content-Type"), len(b), err)

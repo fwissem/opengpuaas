@@ -271,6 +271,7 @@ export const journeys = [
       await w.see(h1(w), 'Over time', 'the page heading');
       await w.see(page.locator('#pool-0'), 'Hours recorded', 'the figures of the first pool');
       await w.see(page.locator('#pool-0').getByRole('heading', { name: 'Demand', exact: true }), 'Demand', 'its demand');
+      await w.act('Download CSV of the days', () => page.getByRole('link', { name: 'Download CSV of the idle share and demand by the day' }).click(), { scan: false });
       await w.goto('/admin/overview', { label: 'open the old address /admin/overview' });
       w.must(new URL(page.url()).pathname === '/admin/observe/time', `/admin/overview led to ${new URL(page.url()).pathname}, not /admin/observe/time`);
 

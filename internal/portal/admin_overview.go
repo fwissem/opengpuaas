@@ -32,7 +32,7 @@ import (
 
 const (
 	routeAdminOverview = "/admin/overview"
-	// overviewDays is the Overview's window: 30 UTC days to today.
+	// overviewDays is the window of these charts: 30 UTC days to today.
 	overviewDays = 30
 	// maxTeamBars bounds the bars of a pool's GB-hours chart: the teams
 	// past it are summed in one bar.
@@ -89,15 +89,13 @@ func (s *Server) overviewPage(ctx context.Context) *adminOverviewPage {
 	return page
 }
 
-// overviewPool is the capacity, idle share and demand of the pool name, the i-th of
-// its page, with the history they come from: nil when it has none or, with
-// the error poolHistory logged, when it cannot be read.
-func (s *Server) overviewPool(ctx context.Context, i int, name, title string, now time.Time) (overviewPool, *v1alpha1.GPUPoolHistory, error) {
+// drawPool is the capacity, idle share and demand of the pool name, the i-th
+// of the list, from its history h: nil when it has none, or unread.
+func drawPool(i int, name, title string, h *v1alpha1.GPUPoolHistory, unread bool, now time.Time) overviewPool {
 	p := overviewPool{Name: name, Title: title}
-	h, err := s.poolHistory(ctx, name)
 	id := strconv.Itoa(i)
 	switch {
-	case err != nil:
+	case unread:
 		p.Capacity.Empty = "The history of this pool cannot be read now."
 		p.Refused.Empty = p.Capacity.Empty
 	case h == nil:
@@ -107,7 +105,7 @@ func (s *Server) overviewPool(ctx context.Context, i int, name, title string, no
 		p.Capacity, p.Idle, p.IdleToday = capacityCharts(id, title, h.Spec.Hourly, now)
 		p.Refused, p.Wait = demandCharts(id, title, h.Spec.Daily, now)
 	}
-	return p, h, err
+	return p
 }
 
 // poolHistory is the GPUPoolHistory of pool, nil when it has none yet.
@@ -137,52 +135,86 @@ func overviewWindow(now time.Time) (first, end time.Time) {
 	return today.Add(-(overviewDays - 1) * day), today.Add(day)
 }
 
-// capacityCharts are a pool's capacity over 30 days as a stacked area of
-// held and not found idle, held and idle, held without data (where the history
-// keeps it), unavailable and free memory (they sum to the capacity), its idle
-// share per day, and the idle share of the last 24 hours in words. Memory
-// without data makes a share a range (idleShare), and over hours that do not
-// say what had none (history.UnmeasuredHours) it is the least it was. What was
-// not found idle is never called active: that is not known.
-func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (capacity, idle chartBlock, today string) {
-	if h == nil || len(h.CapacityMiB) == 0 || h.StepSeconds <= 0 {
-		capacity.Empty = noHistory("The first hourly point is expected at", now)
-		return capacity, idle, ""
+// idleSums are the sums of a day, or of the last 24 hours, in MiB over the
+// hours that count (countedHour).
+type idleSums struct {
+	held, idle, unmeasured int64
+	counted                time.Duration
+	// over: an hour is left out; unsaid: one that held memory does not say
+	// what had no data.
+	over, unsaid bool
+}
+
+// percents are the day's idle memory over the held, and with what had no data
+// added, where the day says what had none; without one, why. The second is not
+// the most the share can be: a missing reading restarts the controller's idle
+// clock, and the hours after it miss idle memory too, which the page says.
+func (s idleSums) percents() (idle, most int32, whyIdle, whyMost string) {
+	percent := func(part int64) int32 { return int32(math.Round(100 * float64(part) / float64(s.held))) }
+	why := ""
+	switch {
+	case s.held == 0 && s.over:
+		why = "more was held than the cards had"
+	case s.counted == 0:
+		why = "no hour recorded"
+	case s.held == 0:
+		why = "nothing was held"
+	case mostlyNoData(s.held, s.unmeasured):
+		why = "over half of the memory held has no data"
+	case s.unsaid:
+		return percent(s.idle), charts.NoReading, "", "an hour does not say what was measured"
+	default:
+		return percent(s.idle), percent(s.idle + s.unmeasured), "", ""
 	}
-	step := time.Duration(h.StepSeconds) * time.Second
+	return charts.NoReading, charts.NoReading, why, why
+}
+
+// hourFigures are the hours of a pool's history as its chart, its table and its
+// file show them, in MiB: NoReading in a gap.
+type hourFigures struct {
+	start                                      time.Time
+	step                                       time.Duration
+	capacity, notIdle, idle, unavailable, free []int32
+	// unmeasured is the memory held without data, NoReading also where the
+	// hour does not say; unmeasuredBand has 0 there.
+	unmeasured, unmeasuredBand []int32
+	days                       [overviewDays]idleSums
+	last                       idleSums // the last 24 hours
+	// first is the first reading in the window, zero without one; before
+	// tells of a reading older than the window; kept of an hour in it that
+	// says what had no data.
+	first        time.Time
+	before, kept bool
+}
+
+// at is when the hour i begins.
+func (p *hourFigures) at(i int) time.Time { return p.start.Add(time.Duration(i) * p.step) }
+
+// hourFiguresOf reads the hours of h, nil when it has none.
+func hourFiguresOf(h *v1alpha1.PoolHourly, now time.Time) *hourFigures {
+	if h == nil || len(h.CapacityMiB) == 0 || h.StepSeconds <= 0 {
+		return nil
+	}
 	n := len(h.CapacityMiB)
-	start := h.End.UTC().Add(-time.Duration(n-1) * step)
+	p := &hourFigures{step: time.Duration(h.StepSeconds) * time.Second, capacity: noReadings(n), notIdle: noReadings(n), idle: noReadings(n),
+		unavailable: noReadings(n), free: noReadings(n), unmeasured: history.UnmeasuredHours(h), unmeasuredBand: noReadings(n)}
+	p.start = h.End.UTC().Add(-time.Duration(n-1) * p.step)
 	at := func(v []int32, i int) int32 {
 		if i >= len(v) {
 			return charts.NoReading
 		}
 		return v[i]
 	}
-	notIdle, idleMiB, unavailable, free, capMiB := noReadings(n), noReadings(n), noReadings(n), noReadings(n), noReadings(n)
-	readings := false
-	var firstReading time.Time
-	before := false // a reading older than the window: a gap is not a young history
-	first, end := overviewWindow(now)
-	unmeasured, unmeasuredMiB := history.UnmeasuredHours(h), noReadings(n)
-	kept := false // the window has an hour that says what had no data
-	type sums struct {
-		held, idle, unmeasured int64
-		counted                time.Duration
-		// over: an hour is left out (countedHour); unsaid: one that held
-		// memory does not say what had no data.
-		over, unsaid bool
-	}
-	add := func(s *sums, i int) {
-		held, idle, without, ok := countedHour(h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], unmeasured[i])
+	add := func(s *idleSums, i int) {
+		held, idle, without, ok := countedHour(h.CapacityMiB[i], h.HeldMiB[i], h.IdleMiB[i], p.unmeasured[i])
 		if !ok {
 			s.over = true
 			return
 		}
-		s.held, s.idle, s.unmeasured, s.counted = s.held+int64(held), s.idle+int64(idle), s.unmeasured+int64(without), s.counted+step
-		s.unsaid = s.unsaid || held > 0 && unmeasured[i] == charts.NoReading
+		s.held, s.idle, s.unmeasured, s.counted = s.held+int64(held), s.idle+int64(idle), s.unmeasured+int64(without), s.counted+p.step
+		s.unsaid = s.unsaid || held > 0 && p.unmeasured[i] == charts.NoReading
 	}
-	var days [overviewDays]sums
-	var last sums // the last 24 hours
+	first, end := overviewWindow(now)
 	for i := range n {
 		c, hd, idl, u := at(h.CapacityMiB, i), at(h.HeldMiB, i), at(h.IdleMiB, i), at(h.UnavailableMiB, i)
 		if c == charts.NoReading || hd == charts.NoReading || idl == charts.NoReading || u == charts.NoReading {
@@ -191,88 +223,90 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 		// shortcut: free is clamped at 0 should an hour hold more than its
 		// cards (cards gone mid-hour); the bands then pass the capacity.
 		idl = min(idl, hd) // each mean is rounded alone
-		m := min(max(unmeasured[i], 0), hd-idl)
-		capMiB[i], notIdle[i], idleMiB[i], unmeasuredMiB[i], unavailable[i], free[i] = c, hd-idl-m, idl, m, u, max(c-hd-u, 0)
-		t := start.Add(time.Duration(i) * step)
-		kept = kept || unmeasured[i] != charts.NoReading && !t.Before(first)
+		m := min(max(p.unmeasured[i], 0), hd-idl)
+		p.capacity[i], p.notIdle[i], p.idle[i], p.unmeasuredBand[i], p.unavailable[i], p.free[i] = c, hd-idl-m, idl, m, u, max(c-hd-u, 0)
+		t := p.at(i)
 		if t.Before(first) {
-			before = true
-		}
-		if !t.Before(first) && t.Before(now) {
-			if !readings {
-				firstReading = t
+			p.before = true
+		} else {
+			p.kept = p.kept || p.unmeasured[i] != charts.NoReading
+			if t.Before(now) && p.first.IsZero() {
+				p.first = t
 			}
-			readings = true
-		}
-		if d := int(t.Sub(first) / day); !t.Before(first) && t.Before(end) {
-			add(&days[d], i)
+			if t.Before(end) {
+				add(&p.days[int(t.Sub(first)/day)], i)
+			}
 		}
 		if !t.Before(now.Add(-24*time.Hour)) && t.Before(now) {
-			add(&last, i)
+			add(&p.last, i)
 		}
 	}
+	return p
+}
+
+// capacityCharts are a pool's capacity over 30 days as a stacked area of
+// held and not found idle, held and idle, held without data (where the history
+// keeps it), unavailable and free memory (they sum to the capacity), its idle
+// share per day, and the idle share of the last 24 hours in words. Memory
+// without data makes a share a range (idleShare), and over hours that do not
+// say what had none (history.UnmeasuredHours) it is the least it was. What was
+// not found idle is never called active: that is not known.
+func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (capacity, idle chartBlock, today string) {
+	p := hourFiguresOf(h, now)
 	switch {
-	case !readings && before:
+	case p != nil && p.first.IsZero() && p.before:
 		capacity.Empty = "No hour was recorded in the last 30 days."
 		return capacity, idle, ""
-	case !readings:
+	case p == nil || p.first.IsZero():
 		capacity.Empty = noHistory("The first hourly point is expected at", now)
 		return capacity, idle, ""
 	}
 	// A history younger than the window says since when it exists
 	// (decision 42), instead of leaving empty days unexplained; a gap after
 	// older readings is not a young history.
-	if !before && firstReading.After(first.Add(step)) {
-		capacity.Note = "History since " + firstReading.UTC().Format(timeFormat) + ": the earlier days of the chart are empty."
+	first, end := overviewWindow(now)
+	if !p.before && p.first.After(first.Add(p.step)) {
+		capacity.Note = "History since " + p.first.UTC().Format(timeFormat) + ": the earlier days of the chart are empty."
 	}
 	bands := []charts.Band{
-		{Name: "Held, not found idle", Class: "area-held", Values: notIdle},
-		{Name: "Held and idle", Class: "area-idle", Values: idleMiB},
+		{Name: "Held, not found idle", Class: "area-held", Values: p.notIdle},
+		{Name: "Held and idle", Class: "area-idle", Values: p.idle},
 	}
 	const withoutData = "Held, no data"
 	parts := "held and not found idle, held and idle"
-	if kept {
-		bands = append(bands, charts.Band{Name: withoutData, Class: "area-unmeasured", Values: unmeasuredMiB})
+	if p.kept {
+		bands = append(bands, charts.Band{Name: withoutData, Class: "area-unmeasured", Values: p.unmeasuredBand})
 		parts += ", held without data"
 	}
-	bands = append(bands, charts.Band{Name: "Unavailable", Class: "area-unavailable", Values: unavailable},
-		charts.Band{Name: "Free", Class: "area-free", Values: free})
+	bands = append(bands, charts.Band{Name: "Unavailable", Class: "area-unavailable", Values: p.unavailable},
+		charts.Band{Name: "Free", Class: "area-free", Values: p.free})
 	capacity.Chart = charts.Area{ID: "capacity-" + id, Caption: "Capacity, GB, last 30 days (UTC)",
 		Title: "Memory of " + title + ": " + parts + ", unavailable and free", Unit: "GB", Scale: 1024,
 		// The window of the idle-share chart beside it (UTC days), so one tick is one day in both.
-		From: first, To: end, Start: start, Step: step, Bands: bands}.HTML()
-	cols := []charts.Column{{Name: "Capacity", Unit: "GB", Scale: 1024, Values: capMiB}}
+		From: first, To: end, Start: p.start, Step: p.step, Bands: bands}.HTML()
+	cols := []charts.Column{{Name: "Capacity", Unit: "GB", Scale: 1024, Values: p.capacity}}
 	for _, b := range bands {
 		if b.Name == withoutData {
-			b.Values = unmeasured // "–" where the history does not say
+			b.Values = p.unmeasured // "–" where the history does not say
 		}
 		cols = append(cols, charts.Column{Name: b.Name, Unit: "GB", Scale: 1024, Values: b.Values})
 	}
 	note := ""
-	if kept {
+	if p.kept {
 		note = " Held, no data: nobody measured its use; – there is an hour that does not say."
 	}
-	capacity.Table = charts.Table{Label: "capacity of " + title, Start: start, Step: step, From: first, To: end, Columns: cols, Time: localTime,
+	capacity.Table = charts.Table{Label: "capacity of " + title, Start: p.start, Step: p.step, From: first, To: end, Columns: cols, Time: localTime,
 		Note: withLocalTimes("One row per span of equal hours, each the mean of its hour; – is an hour without a sample. Unavailable is the free memory of unhealthy cards and cards in maintenance; free is the capacity less the held and the unavailable memory. An hour can show more held than capacity: a reservation outlives the cards of a lost node." + note)}.HTML()
 
-	// A day's share is its idle memory over the held; most adds what had no
-	// data, where the day says what had none. It is not the most the share can
-	// be: a missing reading restarts the controller's idle clock, and the hours
-	// after it miss idle memory too, which the note says on every page.
 	shares, most := noReadings(overviewDays), noReadings(overviewDays)
 	held, drawn, without, over, unsaid, outage := false, false, false, false, false, false
-	percent := func(part, total int64) int32 { return int32(math.Round(100 * float64(part) / float64(total))) }
-	for d, s := range days {
+	for d, s := range p.days {
 		held, over, unsaid, outage = held || s.held > 0, over || s.over, unsaid || s.unsaid, outage || s.unmeasured > 0
-		if s.held == 0 || mostlyNoData(s.held, s.unmeasured) {
-			continue
-		}
-		shares[d], drawn = percent(s.idle, s.held), true
-		if !s.unsaid {
-			most[d], without = percent(s.idle+s.unmeasured, s.held), without || s.unmeasured > 0
-		}
+		shares[d], most[d], _, _ = s.percents()
+		drawn, without = drawn || shares[d] != charts.NoReading, without || most[d] != charts.NoReading && s.unmeasured > 0
 	}
-	// Said beside the chart on every page that shows it.
+	last := p.last
+	// Said beside the chart.
 	var notes []string
 	if unsaid {
 		notes = append(notes, "Older hours do not say whether the GPU was measured, so an idle share over them is only the least it can be.")
@@ -307,8 +341,8 @@ func capacityCharts(id, title string, h *v1alpha1.PoolHourly, now time.Time) (ca
 	}
 	// The last 24 hours hold 24 closed hours on the hour, and 23 within one.
 	closed := 24 * time.Hour
-	if now.Sub(start)%step != 0 {
-		closed -= step
+	if now.Sub(p.start)%p.step != 0 {
+		closed -= p.step
 	}
 	lastDay := "the last 24 hours"
 	if last.counted < closed {
@@ -342,13 +376,25 @@ func demandCharts(id, title string, d *v1alpha1.PoolDaily, now time.Time) (refus
 		return chartBlock{Empty: noHistory("The counts of a day are stored with the next hourly point, expected at", now)}, chartBlock{}
 	}
 	first, end := overviewWindow(now)
+	byReason, waits, _ := demandDays(d, now)
+	return refusalChart(id, title, byReason, first), waitChart(id, title, waits, first, end, now)
+}
+
+// demandDays are the counts d of each day of the window: the refusals by
+// reason, the reserved by their wait, and whether the day was counted.
+func demandDays(d *v1alpha1.PoolDaily, now time.Time) (byReason map[string][]int32, waits [][]int32, counted [overviewDays]bool) {
+	first, end := overviewWindow(now)
 	// index is the window's day of slot i of n counts ending at d.End.
 	index := func(i, n int) (int, bool) {
 		t := d.End.UTC().Add(-time.Duration(n-1-i) * day)
-		return int(t.Sub(first) / day), !t.Before(first) && t.Before(end)
+		k, ok := int(t.Sub(first)/day), !t.Before(first) && t.Before(end)
+		if ok {
+			counted[k] = true
+		}
+		return k, ok
 	}
-	byReason := map[string][]int32{}
-	waits := make([][]int32, overviewDays)
+	byReason = map[string][]int32{}
+	waits = make([][]int32, overviewDays)
 	for k := range waits {
 		waits[k] = make([]int32, len(v1alpha1.WaitBucketSeconds)+1)
 	}
@@ -369,7 +415,7 @@ func demandCharts(id, title string, d *v1alpha1.PoolDaily, now time.Time) (refus
 			}
 		}
 	}
-	return refusalChart(id, title, byReason, first), waitChart(id, title, waits, first, end, now)
+	return byReason, waits, counted
 }
 
 // refusalChart is the refusals per day as stacked bars: every reason when
@@ -543,9 +589,7 @@ func (s *Server) gbHoursCharts(rs []billing.Record, m billing.Month, reads *team
 // summed in the last. third is a row's cell after the GB-hours, and may mark
 // its bar; the summed row's line has no team.
 func teamChart(c charts.HBars, grid charts.Grid, lines []billing.Line, third func(l billing.Line, bar *charts.Bar) string) chartBlock {
-	slices.SortFunc(lines, func(a, b billing.Line) int {
-		return cmp.Or(b.GBHours().Cmp(a.GBHours()), cmp.Compare(a.Team, b.Team))
-	})
+	lines = byGBHours(lines)
 	add := func(label string, l billing.Line) {
 		v, _ := l.GBHours().Float64()
 		bar := charts.Bar{Label: label, Value: v}
@@ -565,6 +609,13 @@ func teamChart(c charts.HBars, grid charts.Grid, lines []billing.Line, third fun
 		add(strconv.Itoa(len(others))+" other teams", sumLines(others))
 	}
 	return chartBlock{Chart: c.HTML(), Table: grid.HTML()}
+}
+
+// byGBHours is lines with the most GB-hours first.
+func byGBHours(lines []billing.Line) []billing.Line {
+	return slices.SortedFunc(slices.Values(lines), func(a, b billing.Line) int {
+		return cmp.Or(b.GBHours().Cmp(a.GBHours()), cmp.Compare(a.Team, b.Team))
+	})
 }
 
 // teamLimit is team's quota in pool, in GB; ok is false without one, or

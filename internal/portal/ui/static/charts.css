@@ -1,8 +1,8 @@
 /* OpenGPUaaS charts (decision 38), linked by the pages that draw one, after
    portal.css: its section 19 holds the chart's own marks (grid, axis, line,
    limit, mark, legend keys, figures, table); this file adds the user
-   charts of My reservations and the administrator's (Overview, the cards of
-   Pools). Every colour and size is a token of portal.css
+   charts of My reservations and the administrator's (Usage and billing, Over
+   time, the cards of Pools). Every colour and size is a token of portal.css
    section 1, so the theme switch re-themes the charts; no colour, font,
    file or import of its own (pages_test.go). */
 

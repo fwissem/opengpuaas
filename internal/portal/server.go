@@ -264,6 +264,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeObserveProblemsCSV: s.handleObserveFile(observeTableProblems),
 		routeObserveSlicesCSV:   s.handleObserveFile(observeTableSlices),
 		routeObserveEventsCSV:   s.handleObserveFile(observeTableEvents),
+		// Those of Over time (observe_time_files.go).
+		routeObserveHoursCSV: s.handleObserveTimeFile(observeTableHours),
+		routeObserveDaysCSV:  s.handleObserveTimeFile(observeTableDays),
+		routeObserveTeamsCSV: s.handleObserveTimeFile(observeTableTeams),
+		routeObserveUsageCSV: s.handleObserveUsageFile,
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,

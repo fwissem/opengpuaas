@@ -145,7 +145,7 @@ Open **Observe** in the Administration menu. Its pages only read: nothing on the
 - **Overview**: how many slices and whole cards are free, reserved, in use and idle, how many cards are unhealthy, then the cards of each model.
 - **Cards**: one row per card, 64 a page: who holds it, its compute, memory, temperature and power with their age, its errors and its health. Press the card's name for its slices, its driver and the recent events of its reservations.
 - **Problems**: what is wrong now, the worst first, each with its place, since when, and what to do. A team's filter keeps its reservations, the cards it holds something on and their nodes.
-- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, the requests refused and the wait, and the teams that reserved the most GB-hours. Four pools a page. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
+- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, the requests refused and the wait, and the teams that reserved the most GB-hours. Four pools a page. A line above them adds up the demand of all pools in the last 24 hours; over 30 days it is per pool only. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
 
 To solve a problem:
 
@@ -164,7 +164,7 @@ How to read the figures:
 - Use by the hour, over 14 days and sometimes in the last 24 hours, is a mean: it can hide a few minutes of work, and the page says so.
 - A line above the table names what could not be read. The list is then not complete.
 
-**Download CSV** above a table gives its rows with the same filters: the cards of the page shown, and at most 2,000 problems. The last lines of the file say what is missing from it. The portal's log keeps who downloaded which table, with the filters.
+**Download CSV** above a table gives its rows with the same filters: the cards of the page shown, and at most 2,000 problems. **Over time** has three files for the pools of the page shown: the capacity by the hour, the idle share and demand by the day, and the top consumers; a card's page has its use over the window chosen. An empty cell is no data, never 0, and the last column says why. The last lines of the file say what is missing from it. The portal's log keeps who downloaded which table, with the filters.
 ### Reclaim a reservation now
 
 Use it when a GPU must come back at once, for example from a namespace that lost its GPU access. It is the only way an administrator stops running pods.

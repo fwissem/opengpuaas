@@ -229,7 +229,12 @@ func TestDemandOfEachPool(t *testing.T) {
 		seen[m[1]] = true
 	}
 	for _, id := range []string{"pool-0", "pool-1"} {
-		containsAll(t, id, section(t, page, id), "Requests refused per day, by reason", "Median wait before reserved")
+		pool := section(t, page, id)
+		_, rest, _ := strings.Cut(pool, "<h2>")
+		title, _, _ := strings.Cut(rest, "</h2>")
+		containsAll(t, id, pool, "<h3>Demand</h3>", "Requests refused per day, by reason", "Median wait before reserved",
+			"Requests refused per day in "+title+", by reason", "Median wait from request to reserved per day in "+title,
+			"Show refusals of "+title+" as table", "Show waits of "+title+" as table")
 	}
 
 	s.kube.poolHistoryErr = errors.New("the API is down")

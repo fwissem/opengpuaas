@@ -3,7 +3,7 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Usage and billing</h1>
-  <p class="muted">Monthly reservations and costs by team{{if .Billing.OrgOn}} and organisation{{end}} from billing records. The capacity, idle memory and demand of each pool are in Observe, under <a href="/admin/observe/time">Over time</a>. All dates and hours use UTC.</p>
+  <p class="muted" id="capacity">{{/* The id keeps old links to the charts that moved. */}}Monthly reservations and costs by team{{if .Billing.OrgOn}} and organisation{{end}} from billing records. The capacity, idle memory and demand of each pool are in Observe, under <a href="/admin/observe/time">Over time</a>. All dates and hours use UTC.</p>
   {{/* The requests waiting (decision 42), with the bell. */}}{{if .ApprovalsWaiting}}<p><a href="/admin/approvals">{{.ApprovalsWaiting}} Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</a></p>{{end}}
 </div>
 {{with .Billing}}{{template "billingreport" .}}{{end}}

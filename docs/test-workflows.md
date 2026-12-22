@@ -144,7 +144,7 @@ GAP-1: neither guide nor portal has a team admin. A team has no role of its own:
 | A25 | `/admin/fragmentation` | Open the old address, then **Observe** in the menu. | 303 to `/admin/observe/cards`; heading **Fleet overview**; a node outside OpenGPUaaS, when there is one, has its line in "Nodes outside OpenGPUaaS". | no | none |
 | A26 | `/admin/observe/problems` | Open the tab **Problems**; read the row of a card with Xid 79; choose its node, click **Filter**; click **Download CSV**. | The row says what to do; the URL and the address of the file carry `node`; a file downloads. | no | a card that reports Xid 79 |
 | A27 | `/admin/observe/problems` | Click the card of the problem. | Heading "Card N, ..."; the text "last error: 79". | no | as A26 |
-| A28 | `/admin/overview` | Open the old address, then the tab **Over time** of Observe. | 303 to `/admin/observe/time`; heading **Over time**; each pool has "Found idle" and "Hours recorded", or "no data" with the reason, then "Demand" and "Top consumers". | no | none |
+| A28 | `/admin/overview` | Open the old address, then the tab **Over time** of Observe; click **Download CSV** of the days. | 303 to `/admin/observe/time`; heading **Over time**; each pool has "Found idle" and "Hours recorded", or "no data" with the reason, then "Demand" and "Top consumers"; a file downloads. | no | none |
 
 **Break-glass.** The guide describes removing a stuck claim, allocation pod or finalizer with `oc` only. The portal has no page for it, so the suite has no journey. See GAP-6.
 

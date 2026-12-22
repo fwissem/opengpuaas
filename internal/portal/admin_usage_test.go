@@ -51,7 +51,7 @@ func TestUsageAndBillingHoldsTheReportAndTheCharts(t *testing.T) {
 		t.Error("the report is not above the charts")
 	}
 	// What the pools' histories say is on Observe, Over time.
-	for _, moved := range []string{`id="capacity"`, `id="demand"`, "Capacity, GB", "Requests refused per day"} {
+	for _, moved := range []string{`<section class="card overview" id="capacity">`, `id="demand"`, "Capacity, GB", "Requests refused per day"} {
 		if strings.Contains(body, moved) {
 			t.Errorf("the page still has %s", moved)
 		}
