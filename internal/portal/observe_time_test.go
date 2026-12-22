@@ -84,7 +84,7 @@ func TestCardOverTime(t *testing.T) {
 
 	long := cardTimeText(cardOverTime(c, h, range14d, now))
 	containsAll(t, "14 days", long, "GPU memory used, GB, last 14 days (UTC)", "GPU use, %, last 14 days (UTC)",
-		"Mean GPU use 20 % over the 13 d measured; 0 % of the hours had a mean under 1 %, which can hide short work.", "in slots of 1 h", "<td class=\"num\">–</td>")
+		"Mean GPU use 20 % over the 13 d measured; 0 % of the hours had a mean under 1 %.\n", "in slots of 1 h", "<td class=\"num\">–</td>")
 	if strings.Contains(long, "24 hours") {
 		t.Error("the 14 days speak of 24 hours")
 	}
@@ -190,9 +190,10 @@ func TestObserveTimePools(t *testing.T) {
 	s := timeServer(t)
 	page := s.do(http.MethodGet, routeObserveTime, "root").Body.String()
 	first := strings.ReplaceAll(section(t, page, "pool-0"), nbsp, " ")
-	wantTiles(t, first, map[string]string{"Memory held and active": "26 %", "Idle share": "33 %", "Hours recorded": "672 h"})
+	wantTiles(t, first, map[string]string{"Held, not found idle": "26 %", "Idle share": "33 %", "Hours recorded": "672 h"})
 	containsAll(t, "pool-a", first, "of 696 h", "newest closed just now", "Show capacity of SIM-A 80 GB as table", "Show idle share of SIM-A 80 GB as table", "Show top consumers of SIM-A 80 GB as table", "Capacity, GB, last 30 days (UTC)", "Idle share of held memory, %, last 30 days (UTC days)",
 		"GB-hours reserved per team, last 30 days (UTC days)", "counted just now", "Top consumers")
+	containsAll(t, "the capacity table", first, "An hour can show more held than capacity")
 	rows := tableRows(t, first, "Share of the pool")
 	want := [][]string{{"Team", "GB-hours", "Share of the pool’s GB-hours"}, {"team-c", "240.000000", "57 %"}, {"team-b", "100.000000", "24 %"}, {"team-a", "80.000000", "19 %"}}
 	if fmt.Sprint(rows) != fmt.Sprint(want) {
@@ -204,7 +205,7 @@ func TestObserveTimePools(t *testing.T) {
 
 	// A pool without a history has no figure, and no 0.
 	second := strings.ReplaceAll(section(t, page, "pool-1"), nbsp, " ")
-	wantTiles(t, second, map[string]string{"Memory held and active": "no data", "Idle share": "no data", "Hours recorded": "no data"})
+	wantTiles(t, second, map[string]string{"Held, not found idle": "no data", "Idle share": "no data", "Hours recorded": "no data"})
 	containsAll(t, "pool-b", second, "No history yet. The first hourly point is expected at", "No team reserved this pool in the last 30 days.")
 	if strings.Contains(second, "0 %") {
 		t.Error("a missing figure reads 0")
@@ -260,7 +261,7 @@ func TestObserveTimeSaysWhatItLacks(t *testing.T) {
 	s.kube.poolHistories = map[string]*v1alpha1.GPUPoolHistory{"pool-a": {Spec: v1alpha1.GPUPoolHistorySpec{Hourly: poolHourly(s.clk.Now())}}}
 	body = observe(t, s, routeObserveTime)
 	// The history found idle hours before, and the chart shows them: the shares are limits.
-	wantTiles(t, section(t, body, "pool-0"), map[string]string{"Memory held and active": "at most 26 %", "Idle share": "at least 33 %"})
+	wantTiles(t, section(t, body, "pool-0"), map[string]string{"Held, not found idle": "at most 26 %", "Idle share": "at least 33 %"})
 	containsAll(t, "source off", body, "The activity source is off now")
 	if strings.Contains(body, "in the last 24 hours was idle") {
 		t.Error("an idle share of the last day without a source")

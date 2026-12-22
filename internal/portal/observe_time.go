@@ -114,7 +114,11 @@ func useWords(series *v1alpha1.UsageSeries, sliced bool, from, now time.Time) st
 	what += shareText(float64(sum), float64(100*n)) + " over the " + spanText(time.Duration(n)*step) + " measured; "
 	share := shareText(float64(still), float64(n))
 	if step >= v1alpha1.HistoryCoarseStep {
-		return what + share + " of the hours had a mean under 1" + nbsp + "%, which can hide short work."
+		what += share + " of the hours had a mean under 1" + nbsp + "%"
+		if still > 0 {
+			what += ", which can hide short work"
+		}
+		return what + "."
 	}
 	return what + "no GPU activity (under 1" + nbsp + "%) in " + share + " of that time."
 }
@@ -146,7 +150,8 @@ type poolTime struct {
 	// Anchor is the id of its section.
 	Anchor string
 	Tiles  []tile
-	// Unmeasured says how many reservations held now are not measured.
+	// Unmeasured says how many reservations held now are not measured, over
+	// the chart that draws them as active.
 	Unmeasured string
 	Teams      chartBlock
 }
@@ -159,17 +164,22 @@ type heldNow struct {
 	Off             bool
 }
 
-// heldIn counts the reservations that hold a GPU of pool.
-func heldIn(pool string, reservations []v1alpha1.GPUReservation, off bool) heldNow {
+// heldIn counts the reservations that hold a GPU of pool. One being released is
+// left out, and one without a reading that is younger than the longest activity
+// interval, which the controller may not have polled yet (as in notMeasured):
+// neither tells that readings are missing.
+func heldIn(pool string, reservations []v1alpha1.GPUReservation, off bool, now time.Time) heldNow {
 	n := heldNow{Off: off}
 	for i := range reservations {
 		a := &reservations[i]
-		if a.Spec.Pool != pool || !holdsDevice(a) {
+		if a.Spec.Pool != pool || !holdsDevice(a) || a.Status.Phase == v1alpha1.PhaseReleasing {
 			continue
 		}
-		n.Total++
-		if useOf(a) != useUnknown {
-			n.Measured++
+		switch {
+		case useOf(a) != useUnknown:
+			n.Total, n.Measured = n.Total+1, n.Measured+1
+		case now.Sub(reservedSince(a)) > maxActivityInterval:
+			n.Total++
 		}
 	}
 	return n
@@ -184,7 +194,7 @@ func (n heldNow) doubt(idle bool) string {
 	case n.Off:
 		return whySourceOff
 	case n.Measured < n.Total:
-		return strconv.Itoa(n.Total-n.Measured) + " of " + plural(n.Total, "reservation") + " held now not measured"
+		return "not all measured now" // the line above the chart says how many
 	case n.Total == 0 && !idle:
 		return "no sign that what was held was measured"
 	}
@@ -243,13 +253,13 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 		if h != nil {
 			hourly = h.Spec.Hourly
 		}
-		held := heldIn(name, inv.reservations, f.off)
+		held := heldIn(name, inv.reservations, f.off, now)
 		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, held, now),
 			Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)}
 		if held.doubt(sumHours(hourly, now).idle > 0) != "" {
 			pt.IdleToday = "" // a share of what is known, not a figure
 		}
-		if n := held.Total - held.Measured; n > 0 {
+		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {
 			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
 				map[bool]string{true: "is not measured: its memory is", false: "are not measured: their memory is"}[n == 1] + " drawn as active."
 		}
@@ -290,14 +300,19 @@ func timePools(names []string, f *fleet, q observeFilter, teams teamHours) []int
 }
 
 // hourSums are the sums of a pool's history over the window of its charts:
-// memory in MiB over the time recorded, the time over left out because more
-// memory was held than the cards had (a reservation outlives the cards of a
-// lost node, and such an hour has no share), and when the newest hour closed.
+// memory in MiB over the time counted, the time over left out because clearly
+// more memory was held than the cards had (a reservation outlives the cards of
+// a lost node, and such an hour has no share), and when the newest hour closed.
 type hourSums struct {
 	capacity, held, idle int64
-	recorded, over       time.Duration
+	counted, over        time.Duration
 	closed               time.Time
 }
+
+// overHeld is the part of the capacity, 1 in overHeld, by which an hour may
+// hold more and still be a full one: a slice that changes hands can be held
+// twice for a moment.
+const overHeld = 100
 
 func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
 	var s hourSums
@@ -312,31 +327,30 @@ func sumHours(h *v1alpha1.PoolHourly, now time.Time) hourSums {
 			continue
 		}
 		s.closed = at.Add(step)
-		if held > c {
+		if held-c > c/overHeld {
 			s.over += step
 			continue
 		}
-		s.capacity, s.held, s.idle, s.recorded = s.capacity+int64(c), s.held+int64(held), s.idle+int64(idle), s.recorded+step
+		held = min(held, c)
+		s.capacity, s.held, s.idle, s.counted = s.capacity+int64(c), s.held+int64(held), s.idle+int64(min(idle, held)), s.counted+step
 	}
 	return s
 }
 
-// poolTiles are the figures of a pool's window: the memory held and active, of
-// the capacity, and the idle share, of the memory held, over the hours
+// poolTiles are the figures of a pool's window: the memory held and not found
+// idle, of the capacity, and the idle share, of the memory held, over the hours
 // recorded alone, and how many those are. why says that the history cannot be
 // read. Where held memory may not have been measured (heldNow.doubt) the first
 // is the most it can be and the second the least, or no figure.
 func poolTiles(h *v1alpha1.PoolHourly, why string, held heldNow, now time.Time) []tile {
 	const noData = "no data"
-	out := []tile{{Label: "Memory held and active", Figure: noData}, {Label: "Idle share", Figure: noData}, {Label: "Hours recorded", Figure: noData}}
+	out := []tile{{Label: "Held, not found idle", Figure: noData}, {Label: "Idle share", Figure: noData}, {Label: "Hours recorded", Figure: noData}}
 	s := sumHours(h, now)
 	switch {
 	case why != "":
 	case h == nil || len(h.CapacityMiB) == 0:
 		why = "no history yet"
-	case s.recorded == 0 && s.over > 0:
-		why = "in every hour recorded more memory was held than the cards had"
-	case s.recorded == 0:
+	case s.counted+s.over == 0:
 		why = "no hour recorded in the last 30 days"
 	}
 	if why != "" {
@@ -350,10 +364,17 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, held heldNow, now time.Time) 
 		return strconv.Itoa(int(d/time.Hour)) + nbsp + "h"
 	}
 	first, _ := overviewWindow(now)
-	recorded := text(s.recorded)
-	out[2].Figure, out[2].Note = recorded, "of "+text(now.Sub(first))+"; newest closed "+agoText(now, s.closed)
-	if s.over > 0 {
-		out[2].Note += "; " + text(s.over) + " left out, with more held than the cards had"
+	const over = "left out, with more held than the cards had"
+	hours := text(s.counted) + " recorded" // that the shares are of
+	out[2].Figure, out[2].Note = text(s.counted+s.over), "of "+text(now.Sub(first))+"; newest closed "+agoText(now, s.closed)
+	switch {
+	case s.counted == 0:
+		out[0].Note = "more was held than the cards had in every hour recorded"
+		out[1].Note, out[2].Note = out[0].Note, out[2].Note+"; all "+over
+		return out
+	case s.over > 0:
+		hours = text(s.counted) + " counted"
+		out[2].Note += "; " + text(s.over) + " of them " + over
 	}
 	doubt, most, least, because := "", "", "", ""
 	if s.held > 0 {
@@ -365,15 +386,15 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, held heldNow, now time.Time) 
 	out[0].Note = "the pool had no card"
 	if s.capacity > 0 {
 		out[0].Figure = most + shareText(float64(s.held-s.idle), float64(s.capacity))
-		out[0].Note = "of the pool's memory, mean of the " + recorded + " recorded" + because
+		out[0].Note = "of the pool's memory, mean of the " + hours + because
 	}
 	switch {
 	case s.held == 0:
-		out[1].Note = "nothing was held in the " + recorded + " recorded"
+		out[1].Note = "nothing was held in the " + hours
 	case doubt != "" && s.idle == 0:
 		out[1].Note = doubt // "at least 0 %" says nothing
 	default:
-		out[1].Figure, out[1].Note = least+shareText(float64(s.idle), float64(s.held)), "of the memory held in the "+recorded+" recorded"+because
+		out[1].Figure, out[1].Note = least+shareText(float64(s.idle), float64(s.held)), "of the memory held in the "+hours+because
 	}
 	return out
 }

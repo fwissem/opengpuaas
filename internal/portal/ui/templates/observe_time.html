@@ -5,7 +5,7 @@
 <div class="page-header">
   <h1>Over time</h1>
   <p class="muted">Each pool’s use over the last 30 UTC days, today included. A card’s last 24 hours and 14 days are on its own page, from <a href="{{.CardsLink}}">Cards</a>. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
-  <p class="muted">These are shares of memory, not of compute. Held memory counts as active until its reservation has shown no GPU activity for the idle time set. Memory that nobody measured is recorded as active too, and the history does not tell those hours.</p>
+  <p class="muted">These are shares of memory, not of compute. Held memory counts as active until its reservation has shown no GPU activity for the idle time set. Hours when the GPU was not measured also count as active. This page cannot tell which hours those were, so the real idle share can be higher.</p>
   {{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
   {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
   {{end}}{{if .Off}}<div class="alert alert-warning" role="status">The activity source is off now: since it stopped, held memory is recorded as active, so an idle share is the least it can be.</div>{{end}}
