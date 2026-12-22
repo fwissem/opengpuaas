@@ -286,6 +286,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 
 	renderObservePages(t, pages)
 	renderObserveTimePages(t, pages)
+	renderObserveCardTimePages(t, pages)
 
 	// The MIG switch (decision 35): the card read-only (no escalate), with
 	// the switch, and after a switch the operator applied while the drivers

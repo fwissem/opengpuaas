@@ -84,7 +84,7 @@ func TestCardOverTime(t *testing.T) {
 
 	long := cardTimeText(cardOverTime(c, h, range14d, now))
 	containsAll(t, "14 days", long, "GPU memory used, GB, last 14 days (UTC)", "GPU use, %, last 14 days (UTC)",
-		"Mean GPU use 20 % over the 13 d measured; the mean of 0 % of the hours was under 1 %, which can hide short work.", "in slots of 1 h", "<td class=\"num\">–</td>")
+		"Mean GPU use 20 % over the 13 d measured; 0 % of the hours had a mean under 1 %, which can hide short work.", "in slots of 1 h", "<td class=\"num\">–</td>")
 	if strings.Contains(long, "24 hours") {
 		t.Error("the 14 days speak of 24 hours")
 	}

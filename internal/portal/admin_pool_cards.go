@@ -227,7 +227,7 @@ func (s *Server) cardChartsOf(ctx context.Context, row *poolAdmin, c CardView, n
 		s.log.Warn("reading a card's usage history failed; its charts are not shown", "pool", row.Name, "error", err)
 		return &cardCharts{Empty: "The usage history of this card cannot be read now."}
 	}
-	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, spec, range24h, now)
+	return drawCard(row.Name+"-"+strconv.Itoa(c.Number), "card "+strconv.Itoa(c.Number)+" of "+row.Title, c, spec, !c.card.Whole(), range24h, now)
 }
 
 // cardSeries is what the window rng of a card's history is drawn from, and
@@ -243,10 +243,10 @@ func cardSeries(spec *v1alpha1.GPUUsageHistorySpec, rng string, now time.Time) (
 
 // drawCard is the charts of card c's history (nil: none yet) over the window
 // rng, range24h or range14d (cardSeries): memory against the card's, GPU use
-// (on a MIG card its busiest slice's), power and temperature where the source
+// (its busiest slice's when the card is sliced), power and temperature where the source
 // gives them, the unhealthy and maintenance slots shaded and the maintenance
 // date marked.
-func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, rng string, now time.Time) *cardCharts {
+func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, sliced bool, rng string, now time.Time) *cardCharts {
 	words, stamp := "last 24 hours", "15:04 UTC"
 	if rng == range14d {
 		words, stamp = "last 14 days", "2 Jan, 15:04 UTC"
@@ -289,7 +289,7 @@ func drawCard(id, who string, c CardView, spec *v1alpha1.GPUUsageHistorySpec, rn
 		mem.Rules = []charts.Rule{{Value: totalGB, Label: "Card " + pools.MemoryLabel(total)}}
 	}
 	useName := "GPU use"
-	if !c.card.Whole() {
+	if sliced {
 		useName = "GPU use, busiest slice"
 	}
 	use := charts.Line{ID: id + "-use", Caption: useName + ", %, " + words + " (UTC)", Title: useName + " of " + who,

@@ -1,5 +1,5 @@
 {{define "title"}}Card - OpenGPUaaS{{end}}
-{{define "head"}}<link rel="stylesheet" href="/static/observe.css">{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css"><link rel="stylesheet" href="/static/observe.css">{{end}}
 {{define "content"}}
 {{with .Observe}}{{$tiles := .Tiles}}{{$read := .Read}}
 <div class="page-header">
@@ -28,6 +28,7 @@
   </div>{{end}}
   {{with .Uncut}}<p class="muted">{{.}} not cut yet: the driver cuts slices on demand.</p>{{end}}
 </section>
+{{template "cardovertime" .OverTime}}
 <section class="card" id="driver">
   <div class="card-title"><h2>Driver and health</h2></div>
   <dl class="facts">

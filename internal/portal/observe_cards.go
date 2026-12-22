@@ -57,6 +57,8 @@ type cardRow struct {
 	Errors  errorWords
 	// Changed is when the card's health or maintenance last changed.
 	Changed reading
+	// history is what the figures were read from, for the charts over time.
+	history cardHistoryRead
 }
 
 // Withdrawn tells that the card's maintenance has started.
@@ -114,7 +116,7 @@ func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []ca
 
 // cardRowOf is the row of c from its history spec (nil: none), read with err.
 func cardRowOf(c fleetCard, spec *v1alpha1.GPUUsageHistorySpec, err error, off bool, now time.Time) cardRow {
-	r := cardRow{fleetCard: c, Sliced: c.sliced()}
+	r := cardRow{fleetCard: c, Sliced: c.sliced(), history: cardHistoryRead{spec: spec, err: err, off: off}}
 	r.Bar = newCardBar(c.Number, c.card, c.mode, sliceBar(c.card, c.mode, func(rp, device string) (string, string) {
 		for _, d := range c.slices {
 			if d.by != nil && d.device.Pool == rp && d.device.Name == device {
@@ -263,6 +265,7 @@ type cardDetail struct {
 	Events                     []eventView
 	EventsProblem              string
 	EventsCapped               bool
+	OverTime                   *cardTime
 }
 
 // sliceRow is a slice of a card, or the card itself, and who holds it.
@@ -281,6 +284,11 @@ func (s *Server) handleObserveCardPage(w http.ResponseWriter, r *http.Request) {
 		s.refuseCard(w, r)
 		return
 	}
+	rng, _, ok := chartRange(r)
+	if !ok {
+		s.refuseRange(w, r)
+		return
+	}
 	p, f, _, ok := s.observed(w, r, routeObserveCards)
 	if !ok {
 		return
@@ -294,6 +302,7 @@ func (s *Server) handleObserveCardPage(w http.ResponseWriter, r *http.Request) {
 	d := &cardDetail{cardRow: s.cardRows(ctx, f.cards[i:i+1], f.off)[0]}
 	d.Driver, d.CUDA, d.MIG = d.pool.DriverVersion, d.pool.CUDAVersion, d.pool.MIGMode()
 	d.Devices = plural(len(d.slices), "device")
+	d.OverTime = cardOverTime(&d.fleetCard, d.history, rng, p.Drawn)
 	if m, ok := d.card.Memory(); ok && d.onDemand() && m.Free.Sign() > 0 {
 		d.Uncut = gb(m.Free)
 	}

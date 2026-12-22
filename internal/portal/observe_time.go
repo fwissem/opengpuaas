@@ -66,7 +66,7 @@ func cardOverTime(c *fleetCard, h cardHistoryRead, rng string, now time.Time) *c
 		t.Charts.Empty = "Usage is not measured on this cluster."
 		return t
 	}
-	t.Charts = drawCard("card", "card "+strconv.Itoa(c.Number)+" of "+c.Title, c.CardView, h.spec, rng, now)
+	t.Charts = drawCard("card", "card "+strconv.Itoa(c.Number)+" of "+c.Title, c.CardView, h.spec, c.sliced(), rng, now)
 	if h.spec == nil {
 		return t
 	}
@@ -82,7 +82,7 @@ func cardOverTime(c *fleetCard, h cardHistoryRead, rng string, now time.Time) *c
 	}
 	if t.Charts.Empty == "" {
 		series, from, _ := cardSeries(h.spec, rng, now)
-		t.Words = useWords(series, !c.card.Whole(), from, now)
+		t.Words = useWords(series, c.sliced(), from, now)
 	}
 	return t
 }
@@ -114,7 +114,7 @@ func useWords(series *v1alpha1.UsageSeries, sliced bool, from, now time.Time) st
 	what += shareText(float64(sum), float64(100*n)) + " over the " + spanText(time.Duration(n)*step) + " measured; "
 	share := shareText(float64(still), float64(n))
 	if step >= v1alpha1.HistoryCoarseStep {
-		return what + "the mean of " + share + " of the hours was under 1" + nbsp + "%, which can hide short work."
+		return what + share + " of the hours had a mean under 1" + nbsp + "%, which can hide short work."
 	}
 	return what + "no GPU activity (under 1" + nbsp + "%) in " + share + " of that time."
 }

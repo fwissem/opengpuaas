@@ -6,7 +6,7 @@
   <h1>Cards</h1>
   {{template "observehead" .}}
 </div>
-<nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}">Overview</a><a href="{{.CardsLink}}" aria-current="page">Cards</a></nav>
+<nav class="observe-tabs" aria-label="Observe"><a href="{{.OverviewLink}}">Overview</a><a href="{{.CardsLink}}" aria-current="page">Cards</a><a href="{{.TimeLink}}">Over time</a></nav>
 {{template "observefilters" .Form}}
 <section class="card" id="cards">
   {{if .Rows}}

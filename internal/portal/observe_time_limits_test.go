@@ -191,7 +191,7 @@ func TestCardOverTimeHourlyMeans(t *testing.T) {
 	fine := usageSeries(now.Add(-5*time.Minute), 5*time.Minute, repeat(288, 1024), use)
 	h := cardHistoryRead{spec: &v1alpha1.GPUUsageHistorySpec{Fine: fine, Coarse: usageSeries(now.Add(-time.Hour), time.Hour, repeat(24, 1024), repeat(24, 0))}}
 	long := cardTimeText(cardOverTime(timeCard(t, true), h, range14d, now))
-	containsAll(t, "14 days", long, "the mean of 100 % of the hours was under 1 %, which can hide short work.")
+	containsAll(t, "14 days", long, "100 % of the hours had a mean under 1 %, which can hide short work.")
 	if strings.Contains(long, "no GPU activity") {
 		t.Error("hours of short work are called no activity")
 	}
