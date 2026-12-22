@@ -12,6 +12,10 @@ Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) a
 
 - **Queue length after a reservation starts waiting** [Medium, fixed, owner decision: no] The gate and publisher independently wrote the queue metric, so an older snapshot could overwrite a newer count. The publisher now derives the gauge from cached reservation status and refreshes on queue membership, pool and deletion changes. A failed list preserves the previous gauge and is retried. Recommendation: Keep both existing queue-count checks bounded by the test timeout.
 
+## Lifetime decision test, 21 Dec 2026
+
+- **A Lifetime decision form can become stale during fixture setup** [Medium, fixed, owner decision: no] The refusal in TestPortalApprovesLifetime returned HTTP 409 with the changed-object page. Both decisions now wait for the fixture version to settle before opening the form. Each original form is submitted once and must succeed. Recommendation: Preserve conflict rejection and investigate any further changes after the wait.
+
 ## Audit of 29 Nov 2026, first list
 
 
