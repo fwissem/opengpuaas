@@ -324,10 +324,11 @@ func TestRepairAfterAClockAhead(t *testing.T) {
 	}
 }
 
-// TestUncertainPriceWriteIsNotWaitedForForEver: with no further pass of the
-// publisher the mark of a write without an answer ends by itself, long after
-// the API server stopped working on it.
-func TestUncertainPriceWriteIsNotWaitedForForEver(t *testing.T) {
+// TestUncertainPriceWriteIsWaitedForUntilThePoolChanges: with no further pass
+// of the publisher a write without an answer is waited for however long it
+// takes (decision 99, known limit (e)): a day later it can still land, and a
+// record closed before would be wrong for good. Any edit of the pool ends it.
+func TestUncertainPriceWriteIsWaitedForUntilThePoolChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &poolServer{pool: gpuPool("pool-x", "", 3), answer: context.DeadlineExceeded}
 		s.pool.ResourceVersion = "7"
@@ -337,13 +338,17 @@ func TestUncertainPriceWriteIsNotWaitedForForEver(t *testing.T) {
 		if err := s.pass(p); err == nil {
 			t.Fatal("written")
 		}
-		time.Sleep(2 * time.Minute) // past the API server's limit for a request
-		if _, err := r.livePrices(t.Context(), "pool-x", time.Now()); err == nil {
-			t.Error("not waited for after 2 minutes")
+		time.Sleep(24 * time.Hour)
+		if _, err := r.livePrices(t.Context(), "pool-x", time.Now()); !errors.Is(err, errPricesUnread) {
+			t.Errorf("a day later: %v, want the prices still waited for", err)
 		}
-		time.Sleep(4 * time.Minute)
+		s.pool.Labels = map[string]string{"edited": "true"}
+		s.pool.ResourceVersion = "8"
+		if err := s.land(s.late); err == nil {
+			t.Fatal("the old write landed on a changed pool")
+		}
 		if _, err := r.livePrices(t.Context(), "pool-x", time.Now()); err != nil {
-			t.Errorf("after 6 minutes: %v", err)
+			t.Errorf("after an edit of the pool: %v", err)
 		}
 	})
 }

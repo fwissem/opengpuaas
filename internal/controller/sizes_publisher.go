@@ -93,7 +93,7 @@ type SizesPublisher struct {
 	// record of the pool took came into force: read by this process, and in
 	// the ledger (nil: no billing).
 	pricing   sync.RWMutex
-	unsettled map[string]unsettledWrite
+	unsettled map[string]string
 	took      pricesTaken
 	lastPrice func(pool string) time.Time
 	// history receives the cards and the pool figures of each publish (the
