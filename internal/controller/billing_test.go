@@ -452,10 +452,20 @@ func TestBillingKeysUnknownAtRelease(t *testing.T) {
 		tp.readMu.Unlock()
 	})
 	t.Cleanup(keysRead)
-	faulty.failPuts.Store(false)
 	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
+	// A reconcile that read the keys before they were forgotten may still be
+	// on its way to the store: were puts back before it ends, it would record
+	// the hold and the release would rightly go on. The deletion raises the
+	// generation, so a status of that generation is from a reconcile that
+	// started after it, and a reservation is never reconciled twice at once:
+	// every reconcile that knew the keys has ended by then.
+	waitForAssignment(t, ga, "a status written after the deletion", func(g *v1alpha1.GPUReservation) bool {
+		return g.DeletionTimestamp != nil && g.Status.ObservedGeneration == g.Generation
+	})
+	faulty.failPuts.Store(false)
+	poke(t, ga) // the release is asked again, with a store that takes the record
 	time.Sleep(2 * time.Second)
 	held, err := getAssignment(testCtx(t), ga)
 	if err != nil || !meta.IsStatusConditionTrue(held.Status.Conditions, v1alpha1.ConditionReserved) {
