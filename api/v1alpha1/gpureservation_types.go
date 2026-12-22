@@ -298,11 +298,16 @@ const (
 	ReasonProfileEnded = "ReservationEnded"
 	// ReasonOptionOff: the OpenShift AI option is off, or not installed yet.
 	ReasonOptionOff = "OptionOff"
+	// ReasonNotMarked: the mark is gone, but the profile could not be disabled
+	// yet. Once it is, the condition goes.
+	ReasonNotMarked = "NotMarked"
 	// ReasonProfileNameTaken: a profile of that name exists which the
 	// controller did not make for this reservation.
 	ReasonProfileNameTaken = "NameTaken"
-	// ReasonProfileWriteFailed: the profile could not be read or written; it
-	// is tried again.
+	// ReasonProfileWriteFailed: the profile is not offered yet and could not be
+	// read or written; it is tried again. One that is offered stays so (True)
+	// while it cannot be read or repaired, and one that is to be disabled gives
+	// the reason for that.
 	ReasonProfileWriteFailed = "WriteFailed"
 )
 

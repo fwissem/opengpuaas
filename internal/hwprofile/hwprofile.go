@@ -132,7 +132,10 @@ func ours(live *unstructured.Unstructured, r *v1alpha1.GPUReservation) bool {
 // The name goes into the status one pass before the profile is enabled, and
 // out of it after the profile is disabled, so that whoever finds no name in
 // any reservation knows that no profile is enabled: the operator then
-// removes the option.
+// removes the option. So the name may say "offered" for too long, and the
+// condition may not: the helper (internal/attach) believes both. It turns
+// False with the pass that finds the reason, whether or not the profile could
+// be disabled.
 func Keep(ctx context.Context, c Client, r *v1alpha1.GPUReservation, stored string, on bool, tolerationKeys []string) (time.Duration, error) {
 	name, st := r.Status.ClaimName, &r.Status
 	report := func(status metav1.ConditionStatus, reason, msg string) {
@@ -143,7 +146,7 @@ func Keep(ctx context.Context, c Client, r *v1alpha1.GPUReservation, stored stri
 	why, msg := "", ""
 	switch {
 	case !r.Spec.OpenShiftAI:
-		why = "unmarked"
+		why, msg = v1alpha1.ReasonNotMarked, "the reservation is no longer marked for OpenShift AI"
 	case !r.DeletionTimestamp.IsZero() || st.Phase == v1alpha1.PhaseExpired || st.Phase == v1alpha1.PhaseReleasing:
 		why, msg = v1alpha1.ReasonProfileEnded, "the reservation has ended: OpenShift AI no longer offers its hardware profile"
 	case !on:
@@ -157,15 +160,19 @@ func Keep(ctx context.Context, c Client, r *v1alpha1.GPUReservation, stored stri
 	if stored != "" && (why != "" || stored != name) {
 		if err := write(ctx, c, r, stored, tolerationKeys, false); err != nil && !errors.Is(err, errNameTaken) {
 			st.OpenShiftAIProfile = stored
-			report(metav1.ConditionFalse, v1alpha1.ReasonProfileWriteFailed, fmt.Sprintf(
-				"the hardware profile %s could not be taken out of OpenShift AI (%s); it is tried again", stored, reasonOf(err)))
+			failure := fmt.Sprintf("the hardware profile %s could not be taken out of OpenShift AI (%s); it is tried again", stored, reasonOf(err))
+			if why != "" {
+				failure = msg + "; " + failure
+			}
+			// The true reason: the helper attaches nothing from now on.
+			report(metav1.ConditionFalse, cmp.Or(why, v1alpha1.ReasonProfileWriteFailed), failure)
 			return retry, fmt.Errorf("disable the hardware profile %s: %w", stored, err)
 		}
 		stored = ""
 	}
 	if why != "" {
 		st.OpenShiftAIProfile = ""
-		if msg == "" {
+		if why == v1alpha1.ReasonNotMarked {
 			meta.RemoveStatusCondition(&st.Conditions, v1alpha1.ConditionOpenShiftAIReady)
 		} else {
 			report(metav1.ConditionFalse, why, msg)
@@ -183,8 +190,11 @@ func Keep(ctx context.Context, c Client, r *v1alpha1.GPUReservation, stored stri
 			" that was not made for this reservation exists in this project: ask your administrator to delete it")
 		return retry, nil
 	case err != nil:
-		report(metav1.ConditionFalse, v1alpha1.ReasonProfileWriteFailed, fmt.Sprintf(
-			"the hardware profile %s could not be written (%s); it is tried again", name, reasonOf(err)))
+		// One that is offered already stays so: unreadable is not "no".
+		if !meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionOpenShiftAIReady) {
+			report(metav1.ConditionFalse, v1alpha1.ReasonProfileWriteFailed, fmt.Sprintf(
+				"the hardware profile %s could not be written (%s); it is tried again", name, reasonOf(err)))
+		}
 		return retry, fmt.Errorf("write the hardware profile %s: %w", name, err)
 	}
 	report(metav1.ConditionTrue, v1alpha1.ReasonProfileReady, "choose the hardware profile \"GPU reservation "+r.Name+"\" in OpenShift AI")

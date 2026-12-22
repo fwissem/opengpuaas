@@ -342,24 +342,93 @@ func TestWriteFails(t *testing.T) {
 	if _, err := pass(c, r, true); err != nil {
 		t.Fatal(err)
 	}
-	c.fail = forbidden
-	for _, on := range []bool{true, false} {
-		r.Spec.OpenShiftAI = !on
-		if wait, err := pass(c, r, on); err == nil || wait <= 0 {
-			t.Errorf("wait %v, error %v: want both", wait, err)
+	want(t, "written at last", r, metav1.ConditionTrue, v1alpha1.ReasonProfileReady, "gpur-training")
+}
+
+// TestDisableFails: a profile that is no longer to be offered says why at
+// once, also while OpenShift AI refuses to disable it: the helper believes
+// the condition. The name stays until the profile is disabled: the operator
+// counts it.
+func TestDisableFails(t *testing.T) {
+	now := metav1.Now()
+	for _, end := range []struct {
+		what, reason string
+		change       func(r *v1alpha1.GPUReservation, on *bool)
+	}{
+		{"option off", v1alpha1.ReasonOptionOff, func(_ *v1alpha1.GPUReservation, on *bool) { *on = false }},
+		{"expired", v1alpha1.ReasonProfileEnded, func(r *v1alpha1.GPUReservation, _ *bool) { r.Status.Phase = v1alpha1.PhaseExpired }},
+		{"deleted", v1alpha1.ReasonProfileEnded, func(r *v1alpha1.GPUReservation, _ *bool) { r.DeletionTimestamp = &now }},
+		{"unmarked", v1alpha1.ReasonNotMarked, func(r *v1alpha1.GPUReservation, _ *bool) { r.Spec.OpenShiftAI = false }},
+		{"no GPU any more", v1alpha1.ReasonProfileNotReserved, func(r *v1alpha1.GPUReservation, _ *bool) { r.Status.Phase = v1alpha1.PhaseFailed }},
+	} {
+		for call, fail := range map[string]func(c *cluster, err error){
+			"write": func(c *cluster, err error) { c.fail = err },
+			"read":  func(c *cluster, err error) { c.readFail = err },
+		} {
+			t.Run(end.what+", "+call, func(t *testing.T) {
+				c, r, on := newCluster(), reservation(), true
+				for range 2 {
+					if _, err := pass(c, r, on); err != nil {
+						t.Fatal(err)
+					}
+				}
+				end.change(r, &on)
+				fail(c, apierrors.NewForbidden(schema.GroupResource{Resource: "hardwareprofiles"}, "gpur-training", errors.New("secret-detail")))
+				for range 2 {
+					if wait, err := pass(c, r, on); err == nil || wait <= 0 {
+						t.Errorf("wait %v, error %v: want both", wait, err)
+					}
+					want(t, "refused", r, metav1.ConditionFalse, end.reason, "gpur-training")
+				}
+				msg := meta.FindStatusCondition(r.Status.Conditions, v1alpha1.ConditionOpenShiftAIReady).Message
+				if !strings.Contains(msg, "Forbidden") || strings.Contains(msg, "secret-detail") {
+					t.Errorf("message %q: want the failure, by the API server's reason", msg)
+				}
+				fail(c, nil)
+				if wait, err := pass(c, r, on); err != nil || wait != 0 {
+					t.Errorf("wait %v, error %v", wait, err)
+				}
+				if r.Status.OpenShiftAIProfile != "" || c.enabled("gpur-training") {
+					t.Errorf("status %q, enabled %v: want neither", r.Status.OpenShiftAIProfile, c.enabled("gpur-training"))
+				}
+			})
 		}
-		want(t, "disable refused", r, metav1.ConditionFalse, v1alpha1.ReasonProfileWriteFailed, "gpur-training")
-		r.Spec.OpenShiftAI = true
 	}
-	c.fail, c.readFail = nil, errors.New("timeout")
-	if _, err := pass(c, r, false); err == nil {
-		t.Error("an unreadable profile counts as disabled")
+}
+
+// TestRefreshFails: an offered profile that cannot be read or repaired stays
+// offered: unreadable is not "no".
+func TestRefreshFails(t *testing.T) {
+	c, r := newCluster(), reservation()
+	for range 2 {
+		if _, err := pass(c, r, true); err != nil {
+			t.Fatal(err)
+		}
 	}
-	want(t, "read failed", r, metav1.ConditionFalse, v1alpha1.ReasonProfileWriteFailed, "gpur-training")
+	key := types.NamespacedName{Namespace: "team", Name: "gpur-training"}
+	unstructured.RemoveNestedField(c.objs[key].Object, "spec", "scheduling")
+	for call, fail := range map[string]func(err error){
+		"write": func(err error) { c.fail = err },
+		"read":  func(err error) { c.readFail = err },
+	} {
+		fail(errors.New("timeout"))
+		if wait, err := pass(c, r, true); err == nil || wait <= 0 {
+			t.Errorf("%s: wait %v, error %v: want both", call, wait, err)
+		}
+		want(t, call, r, metav1.ConditionTrue, v1alpha1.ReasonProfileReady, "gpur-training")
+		fail(nil)
+	}
+	if _, err := pass(c, r, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := unstructured.NestedMap(c.objs[key].Object, "spec", "scheduling"); !ok {
+		t.Error("not repaired once it could be written")
+	}
 }
 
 // TestKindGone: with OpenShift AI's kind gone there is no profile left to
-// disable.
+// disable. One that was offered counts as unreadable: the operator sees that
+// the kind is gone, and switches the profiles off.
 func TestKindGone(t *testing.T) {
 	c, r := newCluster(), reservation()
 	r.Status.OpenShiftAIProfile = "gpur-training"
@@ -372,7 +441,20 @@ func TestKindGone(t *testing.T) {
 	if _, err := pass(c, r, true); err == nil {
 		t.Error("on, without the kind: want an error to retry")
 	}
-	want(t, "on", r, metav1.ConditionFalse, v1alpha1.ReasonProfileWriteFailed, "gpur-training")
+	want(t, "on, never written", r, metav1.ConditionFalse, v1alpha1.ReasonProfileWriteFailed, "gpur-training")
+
+	gone := c.readFail
+	c, r = newCluster(), reservation()
+	for range 2 {
+		if _, err := pass(c, r, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.readFail = gone
+	if _, err := pass(c, r, true); err == nil {
+		t.Error("offered, without the kind: want an error to retry")
+	}
+	want(t, "offered before", r, metav1.ConditionTrue, v1alpha1.ReasonProfileReady, "gpur-training")
 }
 
 // TestCrash: whatever the pass that is lost, the stored status names every
