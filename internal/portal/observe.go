@@ -62,7 +62,6 @@ const (
 	whyNotInLast    = "not in the last reading"
 	whyNoSensor     = "the source gives none"
 	whyNotNow       = "not measured now"
-	whyNotKept      = "not recorded yet"
 	whyNoHolder     = "no reservation, nothing to measure"
 	whyNotCollected = "not collected (the exporter does not publish DCGM_FI_DEV_ECC_DBE_AGG_TOTAL)"
 )
@@ -153,9 +152,8 @@ func lastReading(s *v1alpha1.UsageSeries) (int, time.Time) {
 
 // errorColumns are the error columns of a card's fine slots, the first
 // starting at Start: Xid the last code the source gave, ECC the uncorrected
-// memory errors new in the slot. Kept tells that the history keeps them.
+// memory errors new in the slot.
 type errorColumns struct {
-	Kept             bool
 	Xid, ECC, Memory []int32
 	Start            time.Time
 	Step             time.Duration
@@ -177,11 +175,8 @@ const maxSlotErrors = 9999
 // after it happened: it gives no number of errors, so the words name the code
 // (owner, 21 Dec 2026), and equal codes in a row are one report still shown.
 // A healthy card has no Xid series: with its other figures there, that is "no
-// Xid reported" and nothing is missing.
+// Xid reported" and nothing is missing. Some exporters write 0 for no error.
 func cardErrors(c errorColumns, now time.Time) errorWords {
-	if !c.Kept {
-		return errorWords{Xid: reading{Why: whyNotKept}, ECC: reading{Why: whyNotKept}}
-	}
 	last := len(c.Memory) - 1
 	at := func(v []int32, i int) int32 {
 		if i < 0 || i >= len(v) {

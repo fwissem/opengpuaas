@@ -55,6 +55,8 @@ type cardRow struct {
 	Figures figures
 	Sliced  bool
 	Errors  errorWords
+	// XidFix is what to do about the last Xid; "" without one.
+	XidFix string
 	// Changed is when the card's health or maintenance last changed.
 	Changed reading
 }
@@ -87,10 +89,11 @@ func (s *Server) cardHistory(ctx context.Context, pool, id string) (*v1alpha1.GP
 	return &h.Spec, nil
 }
 
-// cardRows are the rows of cards with their histories, one Get each,
-// cardHistoryFetchers at a time; cards holds observeCardsPerPage at most.
-func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []cardRow {
-	rows, now := make([]cardRow, len(cards)), s.now()
+// eachCardHistory calls do for each of cards with its history (nil: none) or
+// the error of its read: one Get each, cardHistoryFetchers at a time; cards
+// holds observeCardsPerPage at most. do runs in several goroutines, each with
+// its own i.
+func (s *Server) eachCardHistory(ctx context.Context, cards []fleetCard, do func(i int, spec *v1alpha1.GPUUsageHistorySpec, err error)) {
 	errs := make([]error, len(cards))
 	sem := make(chan struct{}, cardHistoryFetchers)
 	var wg sync.WaitGroup
@@ -100,7 +103,7 @@ func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []ca
 			defer func() { <-sem }()
 			var spec *v1alpha1.GPUUsageHistorySpec
 			spec, errs[i] = s.cardHistory(ctx, cards[i].Pool, cards[i].card.ID)
-			rows[i] = cardRowOf(cards[i], spec, errs[i], off, now)
+			do(i, spec, errs[i])
 		})
 	}
 	wg.Wait()
@@ -109,6 +112,14 @@ func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []ca
 	if len(errs) > 0 {
 		s.log.Warn("reading the cards' usage histories failed; their figures are not shown", "cards", len(errs), "error", errs[0])
 	}
+}
+
+// cardRows are the rows of cards with their figures.
+func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []cardRow {
+	rows, now := make([]cardRow, len(cards)), s.now()
+	s.eachCardHistory(ctx, cards, func(i int, spec *v1alpha1.GPUUsageHistorySpec, err error) {
+		rows[i] = cardRowOf(cards[i], spec, err, off, now)
+	})
 	return rows
 }
 
@@ -144,9 +155,11 @@ func cardRowOf(c fleetCard, spec *v1alpha1.GPUUsageHistorySpec, err error, off b
 		return r
 	}
 	start, step := seriesStart(spec.Fine)
-	// To connect once the history has the columns (F3 part 1): Kept true, Xid
-	// spec.Fine.XidCode, ECC spec.Fine.ECCUncorrected.
-	r.Errors = cardErrors(errorColumns{Memory: spec.Fine.MemoryMiB, Start: start, Step: step}, now)
+	codes := spec.Fine.XidCode
+	r.Errors = cardErrors(errorColumns{Xid: codes, ECC: spec.Fine.ECCUncorrected, Memory: spec.Fine.MemoryMiB, Start: start, Step: step}, now)
+	if n := len(codes); n > 0 && codes[n-1] > 0 {
+		r.XidFix = xidHint(codes[n-1]).Fix
+	}
 	return r
 }
 

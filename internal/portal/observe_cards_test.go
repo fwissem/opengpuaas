@@ -68,7 +68,7 @@ func TestObserveCards(t *testing.T) {
 
 	sliced := cardRowHTML(t, body, cardPath(t, s, "pool-a", 0))
 	containsAll(t, "the MIG card", sliced, ">Card 1</a>", "node-a", "SIM-A-80GB", `<ul class="slicebar"`, "team-a/train", "team-b/notebook",
-		"73 %", "busiest slice", "30 GB", "all slices", "62 °C", "300 W", "3 min ago", "Healthy", "no data", "not recorded yet")
+		"73 %", "busiest slice", "30 GB", "all slices", "62 °C", "300 W", "3 min ago", "Healthy", "no Xid reported")
 	stale := cardRowHTML(t, body, cardPath(t, s, "pool-b", 0))
 	containsAll(t, "the stale card", stale, "no data", "last read 40 min ago", "team-c/whole")
 	for _, old := range []string{"91 %", "401 W", "71 °C", "79.2 GB"} {
@@ -79,6 +79,46 @@ func TestObserveCards(t *testing.T) {
 	containsAll(t, "the card without a history", cardRowHTML(t, body, cardPath(t, s, "pool-a", 1)), "no data", "no measurement yet", "nobody")
 	if strings.Contains(cardRowHTML(t, body, cardPath(t, s, "pool-a", 1)), "0 %") {
 		t.Error("a missing figure reads 0")
+	}
+}
+
+// putErrors gives the stored history of a card its error columns: code in its
+// newest slots, and an uncorrected memory error in each of them.
+func putErrors(t *testing.T, s testServer, pool string, i, newest int, code int32) {
+	t.Helper()
+	f := s.kube.histories["opengpuaas/"+controller.CardHistoryName(pool, poolCards(t, s, pool)[i].card.ID)].Spec.Fine
+	n := len(f.MemoryMiB)
+	f.XidCode, f.ECCUncorrected = repeat(n, v1alpha1.NoReading), repeat(n, 0)
+	for at := n - newest; at < n; at++ {
+		f.XidCode[at], f.ECCUncorrected[at] = code, 1
+	}
+}
+
+// TestObserveCardErrors: the errors of the card's history, on the Cards page
+// and on the card's own with what to do: the code of the last Xid, never a
+// number of them, and the count of the memory errors. A code 0 is no error,
+// and a history without the counter says it is not collected.
+func TestObserveCardErrors(t *testing.T) {
+	t.Parallel()
+	s := observeServer(t)
+	putFigures(t, s, "pool-a", 0, 3*time.Minute, 30720, 73, 300, 62)
+	putErrors(t, s, "pool-a", 0, 3, 79)
+	putFigures(t, s, "pool-a", 1, 3*time.Minute, 0, 0, 60, 30)
+	putErrors(t, s, "pool-a", 1, 12, 0)
+	putFigures(t, s, "pool-b", 0, 3*time.Minute, 40960, 88, 410, 70)
+
+	body := observe(t, s, "/admin/observe/cards")
+	containsAll(t, "the card with an Xid", cardRowHTML(t, body, cardPath(t, s, "pool-a", 0)),
+		"last error: 79", "first seen 18 min ago", "3 uncorrected memory errors in 1 h")
+	containsAll(t, "the exporter that writes 0", cardRowHTML(t, body, cardPath(t, s, "pool-a", 1)), "no Xid reported")
+	containsAll(t, "the card's page", observe(t, s, cardPath(t, s, "pool-a", 0)),
+		"last error: 79, first seen 18 min ago", "The node lost contact with the card.", "3 uncorrected memory errors in 1 h")
+	containsAll(t, "a history without the columns", observe(t, s, cardPath(t, s, "pool-b", 0)),
+		"no Xid reported", "not collected (the exporter does not publish DCGM_FI_DEV_ECC_DBE_AGG_TOTAL)")
+	for _, p := range []string{cardPath(t, s, "pool-a", 1), cardPath(t, s, "pool-b", 0)} {
+		if b := observe(t, s, p); strings.Contains(b, "Xid 0") || strings.Contains(b, "error: 0") || strings.Contains(b, "Xid list") {
+			t.Errorf("%s speaks of an error that is none", p)
+		}
 	}
 }
 
@@ -186,7 +226,7 @@ func TestObserveCardPage(t *testing.T) {
 	path := cardPath(t, s, "pool-a", 0)
 	body := strings.ReplaceAll(observe(t, s, path), nbsp, " ")
 	containsAll(t, "the card page", body, "<h1>Card 1, SIM-A 80 GB</h1>", "node-a", `href="/admin/observe/cards"`)
-	wantTiles(t, body, map[string]string{"Temperature": "62 °C", "Power draw": "300 W", "Errors": "no data"})
+	wantTiles(t, body, map[string]string{"Temperature": "62 °C", "Power draw": "300 W", "Errors": "no Xid reported"})
 	if got := tileFigures(body); got["Compute"] != "" || got["Memory used"] != "" {
 		t.Errorf("a MIG card shows a card-level figure: %v", got)
 	}

@@ -37,7 +37,7 @@
     {{with .MIG}}<dt>MIG mode</dt><dd>{{.}}</dd>{{end}}
     <dt>Health</dt><dd>{{template "cardhealth" .}}</dd>
     <dt>Last change</dt><dd>{{template "figure" .Changed}}</dd>
-    <dt>Last Xid error</dt><dd>{{template "figure" .Errors.Xid}}{{with .Errors.Seen}}, {{.}}{{end}}</dd>
+    <dt>Last Xid error</dt><dd>{{template "figure" .Errors.Xid}}{{with .Errors.Seen}}, {{.}}{{end}}{{with .XidFix}}<div class="muted">{{.}}</div>{{end}}</dd>
     <dt>Memory errors (ECC)</dt><dd>{{template "figure" .Errors.ECC}}</dd>
   </dl>
   {{with .Attribute}}<details class="tech"><summary>Raw names</summary><dl class="facts"><dt>Card</dt><dd><code>{{.}}</code></dd></dl></details>{{end}}

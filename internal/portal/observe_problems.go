@@ -145,7 +145,7 @@ type problemsInput struct {
 	// Figures are, by inventory card ID, those of the cards whose history was
 	// read.
 	Figures map[string]cardFigures
-	Filter  fleetFilter
+	Filter  observeFilter
 	// Limit bounds the rows; 0: maxProblems.
 	Limit int
 }
@@ -395,7 +395,7 @@ func (f *problemFinder) matches(p problem) bool {
 		in = []string{p.poolName}
 	}
 	return slices.ContainsFunc(in, func(name string) bool {
-		return (want.Pool == "" || want.Pool == name) && (want.Model == "" || want.Model == f.models[name])
+		return (want.Pool == "" || want.Pool == name) && (want.Model == "" || sameModel(want.Model, f.models[name]))
 	})
 }
 
