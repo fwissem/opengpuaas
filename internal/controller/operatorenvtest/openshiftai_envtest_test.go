@@ -135,6 +135,21 @@ func testOpenShiftAI(t *testing.T) {
 	if err := admin.Create(ctx, dsc); err != nil {
 		t.Fatal(err)
 	}
+	// Someone else's ServiceAccount with the helper's name holds the option,
+	// not the application.
+	foreign := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.OpenShiftAIName}}
+	if err := admin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != "UnexpectedObjects" {
+		t.Errorf("with a foreign ServiceAccount: %+v", c)
+	}
+	ready("with a foreign ServiceAccount of the helper's name")
+	if err := admin.Delete(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+
 	installOption(t)
 	if got := optionObjects(t); len(got) != 15 {
 		t.Errorf("%d objects of the option, want 15: %v", len(got), got)

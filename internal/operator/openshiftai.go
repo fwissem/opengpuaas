@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -300,6 +301,14 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err != nil {
 		return failed("cannot render the option", err)
 	}
+	foreign, err := r.foreignObjects(ctx, objs)
+	if err != nil {
+		return failed("cannot read what is installed", err)
+	}
+	if len(foreign) > 0 {
+		return report(metav1.ConditionFalse, "UnexpectedObjects", "these objects have the option's names and were not made by the operator (label "+ManagedByLabel+"): "+
+			strings.Join(foreign, ", ")+": delete them, or turn the option off", nil)
+	}
 	var policies, bindings, helper []*unstructured.Unstructured
 	var webhook *unstructured.Unstructured
 	for _, u := range objs {
@@ -370,6 +379,26 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		}
 	}
 	return report(metav1.ConditionTrue, "Installed", "OpenShift AI "+found+": the helper, its webhook and the policies are installed", nil)
+}
+
+// foreignObjects returns kind/name of the live objects among objs that do
+// not carry the operator's label: an install of the option with Kustomize,
+// or somebody's own, whose other fields server-side apply would keep.
+func (r *Reconciler) foreignObjects(ctx context.Context, objs []*unstructured.Unstructured) ([]string, error) {
+	var out []string
+	for _, u := range objs {
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(u.GroupVersionKind())
+		err := r.Kube.Get(ctx, client.ObjectKeyFromObject(u), live)
+		switch {
+		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err):
+		case err != nil:
+			return nil, fmt.Errorf("get %s %s: %w", u.GetKind(), u.GetName(), err)
+		case !IsManaged(live.GetLabels()):
+			out = append(out, u.GetKind()+"/"+u.GetName())
+		}
+	}
+	return out, nil
 }
 
 // removeOpenShiftAI deletes the option's objects that carry the operator's

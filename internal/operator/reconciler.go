@@ -535,7 +535,11 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 // apply applies valid settings: the application, then the OpenShift AI
 // option, which reports on its own condition and never fails the rest.
 func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings) (ctrl.Result, error) {
-	res, err := r.applyApplication(ctx, cr, s)
+	// Rendered without the option, so that nothing of it, a name taken by
+	// someone else for one, can hold the application.
+	application := s
+	application.OpenShiftAI = false
+	res, err := r.applyApplication(ctx, cr, application)
 	return r.openShiftAI(ctx, cr, s, res), err
 }
 

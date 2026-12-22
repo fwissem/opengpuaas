@@ -458,6 +458,25 @@ func TestOpenShiftAIWaits(t *testing.T) {
 	}
 }
 
+// TestOpenShiftAIForeignObjects: an object with a name of the option that the
+// operator did not make is not taken over, server-side apply keeping
+// whatever else it holds: the option waits, names it and writes nothing.
+func TestOpenShiftAIForeignObjects(t *testing.T) {
+	for _, kind := range []string{"ServiceAccount", "Deployment", "MutatingWebhookConfiguration"} {
+		k := newAIKube()
+		foreign := mustRender(t, optionOn(customSpec())).Find(kind, OpenShiftAIName)
+		foreign.SetLabels(nil)
+		k.objs[kind+"/"+OpenShiftAIName] = foreign
+		_, c := runOption(t, aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR(), true)
+		if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "UnexpectedObjects" || !strings.Contains(c.Message, kind+"/"+OpenShiftAIName) {
+			t.Errorf("%s: condition %+v", kind, c)
+		}
+		if len(k.order) > 0 {
+			t.Errorf("%s: writes %v", kind, k.order)
+		}
+	}
+}
+
 // TestUninstallFindsTheOption: uninstall removes the option's objects
 // whatever the spec says now, the webhook before anything else, so that no
 // configuration is left that points at a helper that is gone.
