@@ -14,6 +14,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -417,6 +418,9 @@ func paramsData(s Settings) map[string]any {
 		// The GPU stack switch of the nodes outside OpenGPUaaS (decision
 		// 90), read live by the controller.
 		pools.ParamSwitchGPUStack: strconv.FormatBool(s.SwitchGPUStack),
+		// The hardware profiles of the OpenShift AI option (decision 102),
+		// read live by the controller.
+		hwprofile.ParamProfiles: strconv.FormatBool(s.OpenShiftAIProfiles),
 	}
 	for _, l := range s.Levels {
 		t := s.Reservation.Timed[l]

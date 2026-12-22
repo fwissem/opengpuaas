@@ -39,17 +39,24 @@ oa_state() {
   else echo on; fi
 }
 
+# The controller's right on the reservations' hardware profiles (decision
+# 102), bound last and unbound before the policy that narrows it.
+oa_right="ClusterRoleBinding/opengpuaas-controller-openshift-ai"
+
 # oa_docs MODE RENDERED: the documents that only take effect last, the
-# option's policy bindings and its webhook configuration (MODE bindings,
-# webhook), or every other document of the overlay (MODE rest).
+# option's webhook configuration, its policy bindings and the controller's
+# right (MODE webhook, bindings, right), or every other document of the
+# overlay (MODE rest). Without the right the controller offers no profile,
+# whatever the parameters say.
 oa_docs() {
   # shellcheck disable=SC2086 # a list of kind/name, split on purpose
-  printf '%s\n' "$2" | tr -d '\r' | awk -v mode="$1" -v objects=" $(printf '%s ' $oa_objects)" '
+  printf '%s\n' "$2" | tr -d '\r' | awk -v mode="$1" -v right="$oa_right" -v objects=" $(printf '%s ' $oa_objects)" '
     function flush(   i, what) {
       what = "rest"
       if (index(objects, " " kind "/" name " ") > 0) {
         if (kind == "ValidatingAdmissionPolicyBinding") what = "bindings"
         if (kind == "MutatingWebhookConfiguration") what = "webhook"
+        if (kind "/" name == right) what = "right"
       }
       if (n > 0 && what == mode) { print "---"; for (i = 1; i <= n; i++) print line[i] }
       n = 0; kind = ""; name = ""; m = 0
@@ -101,6 +108,31 @@ oa_taken() {
     $4 =="opengpuaas-operator" {print $1 " (the operator installed it: OpenGPUaaS, spec.openshiftAI.enabled)"; next}
     $2 != "opengpuaas" || $3 != "openshift-ai" {print $1 " (without the labels of the option)"; next}
     elsewhere {print $1 " (it serves the namespace " $5 ")"}' | tr '\n' ';' | sed 's/;$//; s/;/; /g'
+}
+
+# oa_withdraw NAMESPACE: switch the reservations' hardware profiles off and
+# wait until the controller has disabled the last one: a profile that
+# OpenShift AI still offers once the helper is gone starts workloads without a
+# GPU, in silence. A reservation names its profile in its status until it is
+# disabled. Up to two minutes; then nothing may be removed.
+oa_withdraw() {
+  printf '+ oc -n %s patch configmap opengpuaas-policy-params --type merge -p {"data":{"openShiftAIProfiles":"false"}}\n' "$1"
+  oc -n "$1" patch configmap opengpuaas-policy-params --type merge -p '{"data":{"openShiftAIProfiles":"false"}}' </dev/null ||
+    { echo "could not switch the hardware profiles off" >&2; return 1; }
+  echo "Waiting until OpenShift AI offers no hardware profile of a reservation any more, up to 2 minutes."
+  oa_i=0
+  while :; do
+    sleep 5 # first of all: the controller reads the switch
+    # shellcheck disable=SC2016 # a Go template, no shell variable
+    oa_offered="$(oc get gpureservations.opengpuaas.io -A -o go-template='{{range .items}}{{with .status}}{{with .openshiftAIProfile}}{{.}}{{"\n"}}{{end}}{{end}}{{end}}' </dev/null)" ||
+      { echo "could not read the reservations" >&2; return 1; }
+    [ -n "$oa_offered" ] || return 0
+    oa_i=$((oa_i + 1))
+    if [ "$oa_i" -ge 24 ]; then
+      echo "$(printf '%s\n' "$oa_offered" | grep -c .) hardware profile(s) of reservations are still offered: the controller disables them, so check that it runs (oc -n $1 logs deployment/opengpuaas-controller; the condition OpenShiftAIReady of the reservations), then run this again" >&2
+      return 1
+    fi
+  done
 }
 
 # oa_find NAMESPACE: what oa_remove may delete, into oa_ours: only what is
@@ -155,16 +187,23 @@ EOO
 
 # oa_remove NAMESPACE: delete what an install of the option left (oa_find),
 # for an overlay without it and for an uninstall; nothing when one of the
-# objects is not ours to delete. Three steps, each only once the one before is
-# done: the webhook configuration, the bindings, the rest, so that no policy
-# asks for what no helper does. The labels are read once, just before; the
-# deletion is by name.
+# objects is not ours to delete. The hardware profiles first (oa_withdraw),
+# then four steps, each only once the one before is done: the webhook
+# configuration, the bindings of the rights, those of the policies, the rest,
+# so that no policy asks for what no helper does and no right outlives the
+# policy that narrows it. The labels are read once, just before; the deletion
+# is by name.
 oa_remove() {
   oa_find "$1" || return 1
-  for oa_step in MutatingWebhookConfiguration ValidatingAdmissionPolicyBinding ""; do
+  # Without its right the controller offers no profile (a removal that stopped
+  # half way has withdrawn them).
+  case " $oa_ours " in *" $oa_right "*)
+    oa_withdraw "$oa_ns" || { echo "nothing of the OpenShift AI option was removed" >&2; return 1; } ;;
+  esac
+  for oa_step in MutatingWebhookConfiguration ClusterRoleBinding ValidatingAdmissionPolicyBinding ""; do
     for oa_o in $oa_ours; do
       case "$oa_o" in
-        MutatingWebhookConfiguration/* | ValidatingAdmissionPolicyBinding/*) [ "${oa_o%%/*}" = "$oa_step" ] || continue ;;
+        MutatingWebhookConfiguration/* | ClusterRoleBinding/* | ValidatingAdmissionPolicyBinding/*) [ "${oa_o%%/*}" = "$oa_step" ] || continue ;;
         *) [ -z "$oa_step" ] || continue ;;
       esac
       printf '+ oc -n %s delete %s --ignore-not-found\n' "$oa_ns" "$oa_o"

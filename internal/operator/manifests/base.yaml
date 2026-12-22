@@ -1335,6 +1335,15 @@ spec:
                   from.
                 format: int64
                 type: integer
+              openshiftAIProfile:
+                description: |-
+                  OpenShiftAIProfile names the OpenShift AI hardware profile, in this
+                  namespace, that the controller keeps enabled for the reservation. It
+                  is set before the profile is made or enabled and cleared after it is
+                  disabled: a reservation without it has no enabled profile. Whether
+                  OpenShift AI offers the profile is condition OpenShiftAIReady.
+                maxLength: 253
+                type: string
               pendingCloses:
                 description: |-
                   PendingCloses are the holds that ended (condition Reserved turned from
@@ -3376,6 +3385,7 @@ data:
   migMode: Static
   migTechnologyPreviewAcknowledged: "false"
   newPoolsDefault: "true"
+  openShiftAIProfiles: "false"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal

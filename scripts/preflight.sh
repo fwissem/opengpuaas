@@ -951,7 +951,9 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 #     ServiceMonitor name the overlay's own namespace and team label, which
 #     Kustomize does not carry into them: with another namespace the API
 #     server calls a service that is not there, with another key the option
-#     looks at no namespace at all.
+#     looks at no namespace at all. The same for the controller's right on
+#     the hardware profiles and the policy that narrows it (decision 102):
+#     the policy would judge nobody, or refuse every profile.
 #  c. the option is there whole: bindings without the webhook refuse every
 #     workload of a reservation, a webhook without its policies hides that a
 #     GPU was not attached;
@@ -970,10 +972,14 @@ check_openshift_ai() {
       return 0 ;;
   esac
   oa_read="$(printf '%s\n' "$rendered" | tr -d '\r' | awk '
-    /^---$/ { kind = ""; name = ""; next }
+    /^---$/ { kind = ""; name = ""; right = 0; next }
     /^kind: / { kind = $2 }
     /^  name: / { name = $2 }
     /^  teamLabel: / && team == "" { team = $2 }
+    kind == "ClusterRoleBinding" && /^  name: opengpuaas-controller-openshift-ai$/ { right = 1 }
+    right && /^  namespace: / { rn = $2 }
+    kind == "ValidatingAdmissionPolicy" && /^  - expression: / { said = $0; sub(/^  - expression: /, "", said); gsub(/["\047]/, "", said) }
+    kind == "ValidatingAdmissionPolicy" && /^    name: / { literal[name "/" $2] = said; said = "" }
     /^kind: Namespace$/ { isns = 1; next }
     isns && /^  name: / { ns = $2; isns = 0 }
     kind == "MutatingWebhookConfiguration" && /^      namespace: / { sn = $2 }
@@ -986,6 +992,11 @@ check_openshift_ai() {
       for (k in key) { q = k; gsub(/["\047]/, "", q); if (q != team) print "selects the namespaces by the label " q ", not " team }
       for (k in keyed) keyn++
       if (keyn != 4) print "selects no namespaces by the label " team " in the webhook configuration or in a policy binding"
+      fence = "controller-restrictions-profiles/"; pods = "controller-restrictions-pods/"
+      if (rn != ns) print "gives the right on the hardware profiles to a controller in the namespace " rn ", not " ns
+      if (literal[fence "controllerServiceAccount"] != "system:serviceaccount:" ns ":opengpuaas-controller") print "judges the hardware profiles of " literal[fence "controllerServiceAccount"] ", not those of the controller in " ns
+      if (literal[fence "teamLabel"] != team) print "lets the controller make hardware profiles by the label " literal[fence "teamLabel"] ", not " team
+      if (literal[fence "allocationPodTolerationKeys"] != literal[pods "allocationPodTolerationKeys"]) print "has other allocationPodTolerationKeys in controller-restrictions-profiles than in controller-restrictions-pods"
     }')"
   oa_bad="$(printf '%s\n' "$oa_read" | tr '\n' ';' | sed 's/;*$//; s/;/; /g')"
   if [ -n "$oa_bad" ]; then

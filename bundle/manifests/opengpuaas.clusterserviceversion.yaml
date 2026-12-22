@@ -270,6 +270,14 @@ spec:
           - update
           - delete
         - apiGroups:
+          - infrastructure.opendatahub.io
+          resources:
+          - hardwareprofiles
+          verbs:
+          - get
+          - create
+          - update
+        - apiGroups:
           - opengpuaas.io
           resourceNames:
           - cluster
@@ -622,6 +630,7 @@ spec:
           resourceNames:
           - opengpuaas-admin
           - opengpuaas-controller
+          - opengpuaas-controller-openshift-ai
           - opengpuaas-gpureservations-edit
           - opengpuaas-gpureservations-view
           - opengpuaas-metrics-reader
@@ -639,6 +648,7 @@ spec:
           resourceNames:
           - opengpuaas-admins
           - opengpuaas-controller
+          - opengpuaas-controller-openshift-ai
           - opengpuaas-metrics-reader
           - opengpuaas-openshift-ai
           - opengpuaas-portal
@@ -663,6 +673,7 @@ spec:
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods
+          - controller-restrictions-profiles
           - controller-restrictions-quotas
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
@@ -701,6 +712,7 @@ spec:
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods
+          - controller-restrictions-profiles
           - controller-restrictions-quotas
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
@@ -815,6 +827,7 @@ spec:
         - apiGroups:
           - admissionregistration.k8s.io
           resourceNames:
+          - controller-restrictions-profiles-typecheck
           - openshift-ai-llm-services-typecheck
           - openshift-ai-model-servers-typecheck
           - openshift-ai-workbenches-typecheck

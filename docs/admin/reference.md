@@ -174,8 +174,9 @@ The optional alerts component (`deploy/components/alerts`) has one critical aler
 - **`OpenGPUaaSControllerDown`.** New reservations wait, and releases, renewals and expiry are not carried out. Running pods keep their GPU.
 - **`OpenGPUaaSPortalDown`.** Users cannot open the portal. Reservations and running pods are not affected.
 - **`OpenGPUaaSLoginDown`.** Users cannot sign in: the login proxy, the only way into the portal, has no ready pod. Reservations and running pods are not affected.
+- **`OpenGPUaaSOpenShiftAIHelperDown`.** Only with the OpenShift AI option: a new workbench or model server with the hardware profile of a reservation is refused. Running ones keep their GPU and can be stopped.
 
-What to do first, here for the controller (for the portal write `portal`, for the login `proxy`):
+What to do first, here for the controller (for the portal write `portal`, for the login `proxy`, for the OpenShift AI helper `openshift-ai`):
 
 ```sh
 oc -n opengpuaas get pods -l app.kubernetes.io/component=controller

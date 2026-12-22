@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 )
 
 // The OpenShift AI option (spec.openshiftAI, decision 101). Its objects are
@@ -33,6 +34,11 @@ const (
 	// configurations, which RBAC can narrow by name for a change but not for
 	// a create.
 	WebhookRestrictionPolicy = "operator-restrictions-webhook"
+	// profileRole names the ClusterRole, and its binding, that lets the
+	// controller write the reservations' hardware profiles, and profileFence
+	// the policy, and its binding, that narrows it (decision 102).
+	profileRole  = "opengpuaas-controller-openshift-ai"
+	profileFence = "controller-restrictions-profiles"
 )
 
 // Reasons of the OpenShiftAIReady condition, besides those of the policies'
@@ -40,6 +46,9 @@ const (
 const (
 	ReasonOpenShiftAINotFound = "OpenShiftAINotFound"
 	ReasonOpenShiftAITooOld   = "OpenShiftAITooOld"
+	// ReasonDisablingProfiles: the option goes once OpenShift AI offers no
+	// reservation's profile any more.
+	ReasonDisablingProfiles = "DisablingProfiles"
 	// ReasonWebhookLeft, of the Deleting condition too: somebody else's
 	// webhook configuration calls the helper, which stays until it is gone.
 	ReasonWebhookLeft = "WebhookLeft"
@@ -60,6 +69,9 @@ func openShiftAIObjects(s Settings) ([]*unstructured.Unstructured, error) {
 		if err == nil {
 			switch u.GetKind() {
 			case "ValidatingAdmissionPolicyBinding":
+				if u.GetName() == profileFence { // it judges the controller everywhere
+					break
+				}
 				err = setTeamSelector(u.Object, s.TeamLabel, "spec", "matchResources", "namespaceSelector", "matchExpressions")
 			case "MutatingWebhookConfiguration":
 				err = setWebhook(u, s)
@@ -234,11 +246,14 @@ func WebhookRestriction(id Identity, config *unstructured.Unstructured) ([]*unst
 //
 // On or off: the fence of the operator's own right. On, once the application
 // is ready: the policies and their type check; the helper; the webhook, once the helper
-// runs; and the policies' bindings last, so that a helper that never starts
-// refuses nobody's workload. OpenShift AI missing or too
-// old, or a policy that does not type-check, removes the option: bound, such
-// a policy could refuse every write of a workbench. An answer that cannot
-// be read changes nothing.
+// runs; the policies' bindings, so that a helper that never starts refuses
+// nobody's workload; and last what offers the reservations' hardware profiles
+// to users, the controller's right and the switch. The other way round, the
+// profiles go first: one still offered with no helper starts workloads
+// without a GPU, in silence. OpenShift AI missing or too old, or a policy
+// that does not type-check, removes the option: bound, such a policy could
+// refuse every write of a workbench. An answer that cannot be read changes
+// nothing.
 func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, res ctrl.Result) ctrl.Result {
 	typ := ConditionFor(PartOpenShiftAI)
 	log := ctrl.LoggerFrom(ctx)
@@ -253,7 +268,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		})
 		wait := waitAssignment
 		switch reason {
-		case ReasonTypeCheckPending, "WaitingForCertificate":
+		case ReasonTypeCheckPending, "WaitingForCertificate", ReasonDisablingProfiles:
 			wait = waitShort
 		case "RollingOut":
 			wait = waitRollout
@@ -274,8 +289,20 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		} else if left != "" {
 			return report(metav1.ConditionFalse, ReasonWebhookLeft, msg+"; "+left, nil)
 		}
-		if err := r.removeOpenShiftAI(ctx, s); err != nil {
+		offered, err := r.withdrawProfiles(ctx, s)
+		if err != nil {
+			return report(metav1.ConditionFalse, "RemoveFailed", msg+"; the hardware profiles could not be switched off", err)
+		}
+		if offered != "" && reason != ReasonExpressionError {
+			return report(metav1.ConditionFalse, ReasonDisablingProfiles, msg+"; "+offered, nil)
+		}
+		if err := r.removeOpenShiftAI(ctx, s, offered != ""); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", msg+"; the option's objects could not all be removed", err)
+		}
+		if offered != "" {
+			res = report(metav1.ConditionFalse, reason, msg+"; the option is removed but for the controller's right: "+offered, nil)
+			res.RequeueAfter = min(res.RequeueAfter, waitShort)
+			return res
 		}
 		return report(metav1.ConditionFalse, reason, msg+"; nothing of the option is installed", nil)
 	}
@@ -296,7 +323,7 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err != nil {
 		return failed("cannot render the option", err)
 	}
-	var policies, bindings, helper []*unstructured.Unstructured
+	var policies, bindings, helper, rights []*unstructured.Unstructured
 	var webhook *unstructured.Unstructured
 	for _, u := range objs {
 		switch u.GetKind() {
@@ -307,7 +334,11 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		case "MutatingWebhookConfiguration":
 			webhook = u
 		default:
-			helper = append(helper, u)
+			if u.GetName() == profileRole {
+				rights = append(rights, u)
+			} else {
+				helper = append(helper, u)
+			}
 		}
 	}
 	if webhook == nil {
@@ -334,7 +365,14 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		} else if left != "" {
 			return report(metav1.ConditionFalse, ReasonWebhookLeft, "the option is off, but "+left, nil)
 		}
-		if err := r.removeOpenShiftAI(ctx, s); err != nil {
+		offered, err := r.withdrawProfiles(ctx, s)
+		if err != nil {
+			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but the hardware profiles could not be switched off", err)
+		}
+		if offered != "" {
+			return report(metav1.ConditionFalse, ReasonDisablingProfiles, "the option is off; "+offered, nil)
+		}
+		if err := r.removeOpenShiftAI(ctx, s, false); err != nil {
 			return report(metav1.ConditionFalse, "RemoveFailed", "the option is off, but its objects could not all be removed", err)
 		}
 		if fenceErr != nil {
@@ -416,6 +454,9 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 			if err != nil {
 				return failed("cannot read the policies' bindings", err)
 			}
+			// The fence of the controller may be there alone, with its right,
+			// for the profiles that a removal still disables.
+			bound = slices.DeleteFunc(bound, func(u *unstructured.Unstructured) bool { return u.GetName() == profileFence })
 			if len(bound) == 0 {
 				return removed(ReasonExpressionError, msg)
 			}
@@ -466,7 +507,85 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err := apply(bindings...); err != nil {
 		return failed("the policies are not all bound", err)
 	}
+	if err := apply(rights...); err != nil {
+		return failed("the controller has no right on the hardware profiles", err)
+	}
+	if _, err := r.switchProfiles(ctx, s, true); err != nil {
+		return failed("the hardware profiles are not switched on", err)
+	}
 	return report(metav1.ConditionTrue, "Installed", "OpenShift AI "+found+": the helper, its webhook and the policies are installed", nil)
+}
+
+// applicationSettings is s without the option, for the application, which is
+// applied first on every pass: nothing of the option, a name taken by someone
+// else for one, can hold it. It keeps the switch of the hardware profiles as
+// it is, which only the option's own stage moves; with the option off it is
+// off.
+func (r *Reconciler) applicationSettings(ctx context.Context, s Settings) (Settings, error) {
+	on := s.OpenShiftAI
+	s.OpenShiftAI = false
+	if on {
+		var err error
+		if s.OpenShiftAIProfiles, err = r.profilesSwitched(ctx, s.Namespace); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
+// profilesSwitched reads the switch of the hardware profiles.
+func (r *Reconciler) profilesSwitched(ctx context.Context, namespace string) (bool, error) {
+	var cm corev1.ConfigMap
+	err := r.Kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: PolicyParamsConfigMap}, &cm)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, fmt.Errorf("read %s: %w", PolicyParamsConfigMap, err)
+	}
+	return cm.Data[hwprofile.ParamProfiles] == "true", nil
+}
+
+// switchProfiles sets the switch of the hardware profiles, which the
+// controller follows, and tells whether it changed.
+func (r *Reconciler) switchProfiles(ctx context.Context, s Settings, on bool) (bool, error) {
+	was, err := r.profilesSwitched(ctx, s.Namespace)
+	if err != nil || was == on {
+		return false, err
+	}
+	s.OpenShiftAI, s.OpenShiftAIProfiles = false, on
+	application, err := Render(s)
+	if err != nil {
+		return false, err
+	}
+	return true, r.Kube.Apply(ctx, application.Find("ConfigMap", PolicyParamsConfigMap))
+}
+
+// withdrawProfiles switches the hardware profiles off and says what is left
+// to wait for, "" when OpenShift AI offers none of them any more: a
+// reservation names its profile in its status until the controller has
+// disabled it (hwprofile.Keep). The pass that moves the switch always waits:
+// the controller has not read it yet.
+func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings) (string, error) {
+	switched, err := r.switchProfiles(ctx, s, false)
+	if err != nil {
+		return "", err
+	}
+	if switched {
+		return "the controller takes the hardware profiles out of OpenShift AI first", nil
+	}
+	var list v1alpha1.GPUReservationList
+	if err := r.Kube.List(ctx, &list); err != nil {
+		return "", fmt.Errorf("list the reservations: %w", err)
+	}
+	n := 0
+	for i := range list.Items {
+		if list.Items[i].Status.OpenShiftAIProfile != "" {
+			n++
+		}
+	}
+	if n == 0 {
+		return "", nil
+	}
+	return fmt.Sprintf("%d hardware profiles are still to be taken out of OpenShift AI: when the number stays, "+
+		"see the condition %s of the reservations and the controller's log", n, v1alpha1.ConditionOpenShiftAIReady), nil
 }
 
 // policyContentAnnotation, on the option's policies, is a digest of the spec
@@ -539,11 +658,17 @@ func (r *Reconciler) foreignObjects(ctx context.Context, objs []*unstructured.Un
 // label, in the order of UninstallSteps: the webhook, the bindings, then the
 // rest, so that at no moment a policy asks for what no helper does. The
 // fence stays (WebhookRestriction); the helper's certificate Secret goes
-// with its Service, its owner.
-func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings) error {
+// with its Service, its owner. keepRight leaves the controller's right on the
+// hardware profiles, and its fence, for those still to be disabled.
+func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, keepRight bool) error {
 	objs, err := openShiftAIObjects(s)
 	if err != nil {
 		return err
+	}
+	if keepRight {
+		objs = slices.DeleteFunc(objs, func(u *unstructured.Unstructured) bool {
+			return u.GetName() == profileRole || u.GetName() == profileFence
+		})
 	}
 	objs = append(objs, typeCheckCopies(objs)...)
 	kinds := slices.Concat(UninstallSteps...)
@@ -632,6 +757,10 @@ func (r *Reconciler) findOpenShiftAI(ctx context.Context) (found, reason, msg st
 	if err != nil {
 		return "", "", "", err
 	}
+	profiles, err := served(hwprofile.GroupVersionKind.GroupVersion().String(), hwprofile.GroupVersionKind.Kind)
+	if err != nil {
+		return "", "", "", err
+	}
 	groups, err := r.Discovery.ServerGroups()
 	if err != nil {
 		return "", "", "", fmt.Errorf("ask for the API groups: %w", err)
@@ -648,8 +777,8 @@ func (r *Reconciler) findOpenShiftAI(ctx context.Context) (found, reason, msg st
 			return "", "", "", err
 		}
 	}
-	if !dsc || (!notebooks && !servers) {
-		return "", ReasonOpenShiftAINotFound, "the cluster has no OpenShift AI with workbenches or model servers", nil
+	if !dsc || !profiles || (!notebooks && !servers) {
+		return "", ReasonOpenShiftAINotFound, "the cluster has no OpenShift AI with hardware profiles, and workbenches or model servers", nil
 	}
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(gv.WithKind("DataScienceClusterList"))
