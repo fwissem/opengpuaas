@@ -12,9 +12,9 @@ import (
 	"github.com/fwissem/opengpuaas/internal/openshiftai/removaltest"
 )
 
-// removalStub runs oa_remove for each cell, a file NAME.live in $1 with what
-// the cluster answers, and leaves NAME.deleted and NAME.out, whose last line
-// is the exit code.
+// removalStub runs $2, oa_remove or taken, for each cell, a file NAME.live in
+// $1 with what the cluster answers, and leaves NAME.deleted and NAME.out,
+// whose last line is the exit code. taken is the question of an install.
 const removalStub = `set -u
 oc() {
   case "$*" in
@@ -26,11 +26,12 @@ oc() {
   esac
 }
 . ../../scripts/openshift-ai.sh
+taken() { oa_look "$1" && oa_taken "$1"; }
 oa_load || exit 1
 for live in "$1"/*.live; do
   cell="${live%.live}"
   : > "$cell.deleted"
-  (oa_remove gpu-apps) > "$cell.out" 2>&1
+  ("$2" gpu-apps) > "$cell.out" 2>&1
   echo "exit $?" >> "$cell.out"
 done
 `
@@ -59,6 +60,38 @@ func liveState(object string, s removaltest.State) string {
 		bound += name
 	}
 	return strings.Join([]string{object, partOf, component, "<no value>", strings.Join(targets, " "), bound}, "|") + "\n"
+}
+
+// TestScriptInstallTable: install.sh takes over no binding but its own (the
+// "install" rows of the table), also where the operator would write it over.
+func TestScriptInstallTable(t *testing.T) {
+	cases, err := removaltest.Installs()
+	if err != nil || len(cases) == 0 {
+		t.Fatal(len(cases), err)
+	}
+	dir := t.TempDir()
+	path := func(i int) string { return filepath.Join(dir, fmt.Sprintf("%02d", i)) }
+	for i, c := range cases {
+		live := liveState(c.Binding, c.State)
+		if !c.Missing {
+			live += liveState(c.Bound, removaltest.State{Ours: true})
+		}
+		if err := os.WriteFile(path(i)+".live", []byte(live), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.CommandContext(t.Context(), "bash", "-c", removalStub, "cells", filepath.ToSlash(dir), "taken").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for i, c := range cases {
+		out, err := os.ReadFile(path(i) + ".out")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if taken := strings.Contains(string(out), c.Binding+" ("); taken != (c.Want != "go") || !strings.Contains(string(out), "exit 0") {
+			t.Errorf("%s: taken %v, want %v\n%s", c.Name, taken, c.Want != "go", out)
+		}
+	}
 }
 
 // TestScriptRemovalTable: what oa_remove does, by whose the option's objects
@@ -119,7 +152,7 @@ func TestScriptRemovalTable(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if out, err := exec.CommandContext(t.Context(), "bash", "-c", removalStub, "cells", filepath.ToSlash(dir)).CombinedOutput(); err != nil {
+			if out, err := exec.CommandContext(t.Context(), "bash", "-c", removalStub, "cells", filepath.ToSlash(dir), "oa_remove").CombinedOutput(); err != nil {
 				t.Fatalf("%v\n%s", err, out)
 			}
 			for i, c := range part {

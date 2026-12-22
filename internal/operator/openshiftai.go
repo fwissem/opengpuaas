@@ -40,7 +40,8 @@ const (
 	ReasonOpenShiftAINotFound = "OpenShiftAINotFound"
 	ReasonOpenShiftAITooOld   = "OpenShiftAITooOld"
 	// ReasonObjectsLeft, of the Deleting condition too: the option is not
-	// removed while one of its objects is not ours alone (judge).
+	// removed while one of its objects is not ours alone (judge), nor
+	// installed while that would revive such a binding (revivedBindings).
 	ReasonObjectsLeft = "ObjectsLeft"
 )
 
@@ -363,12 +364,20 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 		return removed(reason, msg)
 	}
 
-	foreign, err = r.foreignObjects(ctx, slices.Concat(objs, typeCheckCopies(policies)))
+	written := slices.Concat(objs, typeCheckCopies(policies))
+	foreign, err = r.foreignObjects(ctx, written)
 	if err != nil {
 		return failed("cannot read what is installed", err)
 	}
 	if len(foreign) > 0 {
 		return unexpected(foreign)
+	}
+	revived, err := r.revivedBindings(ctx, written, s.Namespace)
+	if err != nil {
+		return failed("cannot read what is installed", err)
+	}
+	if len(revived) > 0 {
+		return report(metav1.ConditionFalse, ReasonObjectsLeft, "the option is not installed, as that would give a binding that was left its effect back: "+strings.Join(revived, "; "), nil)
 	}
 	changed, err := r.changedPolicies(ctx, policies)
 	if err != nil {

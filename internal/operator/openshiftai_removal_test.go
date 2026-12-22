@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -282,6 +283,55 @@ func testRemoval(t *testing.T, spec v1alpha1.OpenGPUaaSSpec, option []*unstructu
 		if !strings.Contains(said, key) {
 			t.Errorf("%v, %s: %s stays and is not named:\n%s", objects, way, key, said)
 		}
+	}
+}
+
+// TestOptionInstallTable: what turning the option on does with a binding that
+// is there already (the "install" rows of the table). One of the operator's
+// that somebody changed is written over, but not while the role or the policy
+// that it binds is missing: written first, that would give the binding its
+// effect back, for as long as the install does not reach the binding.
+func TestOptionInstallTable(t *testing.T) {
+	cases, err := removaltest.Installs()
+	if err != nil || len(cases) == 0 {
+		t.Fatal(len(cases), err)
+	}
+	for _, c := range cases {
+		t.Run(c.Name, func(t *testing.T) {
+			k := newAIKube()
+			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+			if _, cond := runOption(t, r, cr, true); cond == nil || cond.Reason != "Installed" {
+				t.Fatalf("first install: %+v", cond)
+			}
+			live := k.objs[c.Binding]
+			installed := live.DeepCopy()
+			setState(t, live, c.State)
+			changed := live.DeepCopy()
+			if k.objs[c.Bound] == nil {
+				t.Fatalf("%s is not installed", c.Bound)
+			}
+			if c.Missing {
+				delete(k.objs, c.Bound)
+			}
+			k.order = nil
+			_, cond := runOption(t, r, cr, true)
+			writes := slices.DeleteFunc(k.order, func(s string) bool { return strings.HasSuffix(s, "/"+WebhookRestrictionPolicy) })
+			if c.Want == "refuse" {
+				if cond.Status != metav1.ConditionFalse || !strings.Contains(cond.Message, c.Binding) || len(writes) > 0 {
+					t.Errorf("condition %+v, writes %v; want a refusal that names the binding", cond, writes)
+				}
+				if !reflect.DeepEqual(k.objs[c.Binding].Object, changed.Object) {
+					t.Error("the binding was written over")
+				}
+				return
+			}
+			if cond.Reason != "Installed" || k.objs[c.Bound] == nil {
+				t.Errorf("condition %+v, writes %v; want it installed", cond, writes)
+			}
+			if now := k.objs[c.Binding]; !IsManaged(now.GetLabels()) || !reflect.DeepEqual(now.Object["subjects"], installed.Object["subjects"]) || binds(now) != binds(installed) {
+				t.Errorf("the binding is not as the operator ships it: %v", now.Object)
+			}
+		})
 	}
 }
 

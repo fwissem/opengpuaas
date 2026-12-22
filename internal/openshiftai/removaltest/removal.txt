@@ -255,3 +255,42 @@ pair Service/opengpuaas-openshift-ai Deployment/opengpuaas-openshift-ai
           ours  theirs
   ours    0     2
   theirs  1     12
+
+# "install" is the other way round: what an install of the option does with a
+# binding that is there already, the first object by row, when the role or the
+# policy, the second object, is there or missing. Everything else is as
+# installed. A binding whose role or policy is missing does nothing, until the
+# install writes that again.
+#   go      it installs
+#   repair  the operator installs, and writes the binding over; the script
+#           refuses
+#   refuse  nothing is installed, and the binding is named
+
+install ClusterRoleBinding/opengpuaas-openshift-ai ClusterRole/opengpuaas-openshift-ai
+                    there   missing
+  ours:here         go      go
+  ours:here+here    go      go
+  ours:else         repair  refuse
+  ours:here+else    repair  refuse
+  ours:?            repair  refuse
+  ours:here+?       repair  refuse
+  theirs:here       refuse  refuse
+  theirs:else       refuse  refuse
+  theirs:here+else  refuse  refuse
+  theirs:?          refuse  refuse
+
+install ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-workbenches
+                                     there   missing
+  ours                               go      go
+  ours>unrelated                     repair  repair
+  ours>openshift-ai-model-servers    repair  repair
+  theirs                             refuse  refuse
+  theirs>openshift-ai-model-servers  refuse  refuse
+
+install ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-model-servers
+                                     there   missing
+  ours                               go      go
+  ours>unrelated                     repair  repair
+  ours>openshift-ai-model-servers    repair  refuse
+  theirs                             refuse  refuse
+  theirs>openshift-ai-model-servers  refuse  refuse
