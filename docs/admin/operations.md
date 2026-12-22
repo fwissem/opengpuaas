@@ -37,6 +37,21 @@ Use it when a GPU must come back at once, for example from a namespace that lost
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Free GPUs and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 
+### Set the currency of the prices
+
+Prices are in **cost units**, which are not money, until the installation has a currency. A price keeps for good the currency that is set when the product first sees it, also a price dated ahead. So the order matters, above all when a Git tool applies everything at once:
+
+1. Set the currency, three capital letters, in the `OpenGPUaaS` object: `oc patch opengpuaas cluster --type merge -p '{"spec":{"billing":{"currency":"EUR"}}}'`.
+2. Wait until the change has arrived: `oc get configmap opengpuaas-policy-params -n <application namespace> -o jsonpath='{.data.billingCurrency}'` shows it, and the `OpenGPUaaS` object is Ready.
+3. Only then add the prices, in a second change. Check the currency of each: `oc get gpupool <pool> -o jsonpath='{range .status.appliedPricing[*]}{.from} {.costPerGBHour} {.costPerCardHour} {.currency}{"\n"}{end}'`. No currency means cost units.
+
+To correct a price with the wrong currency:
+
+- **Its date is still to come**: remove it, wait until the command above no longer shows it, and add it again. Setting the currency again, or writing the same price again, changes nothing.
+- **It is in force**: add a new price from now on. The hours before keep the wrong currency in the product; correct them in your own billing system, from the export.
+
+While the currency cannot be read, or is not valid, new prices wait: the pool has the condition `PricingApplied` False with reason `CurrencyUnread`, and its hours keep the price before.
+
 ### A bill with more hours than possible
 
 When the clock of the controller's node is wrong, a bill can have hours that nobody held. The product compares each interval with times that come from the API server: a reservation held nothing before it was created and had its GPU claim, nor after its bill was closed. The part of a month that is more than 5 minutes outside is **not charged**: its hours and cost are 0 in every figure, chart, metric and file. While a hold goes on, its hours count up to now and nothing is set aside for a price or label change dated too late. A hold that ended is checked at once, also when the reservation already has a GPU again.
@@ -51,7 +66,6 @@ The opposite happens too: the clock changed during a hold, and its end, or the p
 The other months and intervals of the reservation are charged as usual. What the check does not see:
 
 - A clock less than 5 minutes wrong: up to 5 minutes too many can be charged on each side of an interval.
-- An end that is too late, when two things happen together: the controller stops within seconds of storing it, and starts again only after that wrong time. An outage of the billing records alone is covered: the end is then dated on the reservation (`status.pendingCloses[].storedAt`).
 - Too few hours, when the clock went back during a hold, by less than the hold lasted: it was ahead at the start or behind at the end. Nothing marks them, and **the report of a month you have already billed can then show fewer hours**. When `OpenGPUaaSBillingClockWrong` has fired with a clock behind, compare the export of the months concerned with the one you billed from.
 - Bills restored from a backup: the time they were closed is lost. The page counts them and the column `flag` says `not_checked`; they are charged as recorded. A bill stays set aside only when the finding was kept in the record (`spec.overruns`), which happens at the first write after the wrong end. A warning on the page alone, for a bill closed in its last write, does not survive a restore: export the month before you restore. "Hours missing" does survive, but its possible hours can then be 0, which means not known.
 - The metrics use the controller's own clock: while it is ahead they can miss what the page shows.

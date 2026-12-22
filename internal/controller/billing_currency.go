@@ -3,45 +3,34 @@ package controller
 import (
 	"context"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/internal/billing"
 )
 
-// Currency is the currency of the prices added from now on ("": cost units)
-// after reading the parameters again. known is false until a valid one has
-// been read: a price then waits, since the unit it gets stays with it.
-func (p *TeamPublisher) Currency(ctx context.Context) (currency string, known bool) {
-	if p.params.Name == "" {
-		return "", true
-	}
-	p.readSettings(ctx)
-	return p.currencyRead()
-}
-
-// currencyRead is the last valid currency read.
-func (p *TeamPublisher) currencyRead() (currency string, known bool) {
-	if c := p.currency.Load(); c != nil {
-		return *c, true
-	}
-	return "", false
-}
-
-// storeCurrency keeps the currency v of the parameters, apart from the other
-// settings: prices do not wait for valid team keys. An invalid one keeps the
-// last valid one, logged once. first is true for the first valid one: prices
-// may wait for it. The caller holds readMu.
-func (p *TeamPublisher) storeCurrency(ctx context.Context, v string) (first bool) {
-	c, err := billing.ParseCurrency(v)
-	if err != nil {
-		if p.badCurrency != v {
-			p.badCurrency = v
-			kept, known := p.currencyRead()
-			logf.FromContext(ctx).Error(err, "keeping the last valid currency; new prices wait while there is none",
-				"parameter", billing.ParamCurrency, "kept", kept, "known", known)
+// liveCurrency reads the currency of the prices added now ("": cost units)
+// from the policy parameters with reader, the API server and not the cache: a
+// price keeps for good the unit it gets, and a cache can be behind a change.
+// known is false when it cannot be read or is no currency: the price then
+// waits, also when an earlier value was right. No params: no installation to
+// ask, so cost units.
+func liveCurrency(reader client.Reader, params types.NamespacedName) func(context.Context) (currency string, known bool) {
+	return func(ctx context.Context) (string, bool) {
+		if params.Name == "" {
+			return "", true
 		}
-		return false
+		var cm corev1.ConfigMap
+		err := reader.Get(ctx, params, &cm)
+		if err == nil {
+			var c string
+			if c, err = billing.ParseCurrency(cm.Data[billing.ParamCurrency]); err == nil {
+				return c, true
+			}
+		}
+		logf.FromContext(ctx).Error(err, "the currency of new prices is not known", "parameter", billing.ParamCurrency)
+		return "", false
 	}
-	p.badCurrency = ""
-	return p.currency.Swap(&c) == nil
 }

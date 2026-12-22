@@ -1519,6 +1519,13 @@ spec:
                   On assignments reserved before the field existed it fills in on their
                   next reconcile while reserved, which sets it every time.
                 type: string
+              startUndated:
+                description: |-
+                  StartUndated is true from the status write that begins a billed hold
+                  until the next one: the API server's date of that write is still there
+                  to check the start with, also after a restart of the controller. It
+                  means nothing once the billing record shows the hold.
+                type: boolean
               team:
                 description: |-
                   Team is the value of the namespace's team label when the controller

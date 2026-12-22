@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -78,5 +79,16 @@ func TestAppliedPricingFactorEdited(t *testing.T) {
 	w.pass(now)
 	if a := w.pool.Status.AppliedPricing; len(a) != 1 || !sameFactors(a[0].LevelFactors, factors("gold", "2")) || a[0].Currency != "USD" {
 		t.Errorf("applied %+v, want the new factor in USD", a)
+	}
+}
+
+// TestPublisherKnowsTheLevels: without the levels of the site no pool could
+// say that a factor names one that does not exist.
+func TestPublisherKnowsTheLevels(t *testing.T) {
+	tp := NewTeamPublisher(nil, nil, policyParamsKey)
+	tp.settings.Store(&Settings{Levels: teams.Levels{"gold"}})
+	p := (&GPUReservationReconciler{teamPublisher: tp}).newSizesPublisher(nil)
+	if p.levels == nil || !slices.Equal(p.levels(), teams.Levels{"gold"}) {
+		t.Error("the publisher does not read the configured levels")
 	}
 }

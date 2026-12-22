@@ -254,6 +254,18 @@ func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPu
 	}
 }
 
+// newSizesPublisher is the publisher of r's pools, with what it takes from the
+// settings and, for the prices, from the API server.
+func (r *GPUReservationReconciler) newSizesPublisher(c cache.Cache) *SizesPublisher {
+	p, tp := NewSizesPublisher(c, r.client, r.cfg), r.teamPublisher
+	p.newPoolsDefault = tp.NewPoolsDefault
+	p.currency = liveCurrency(r.apiReader, tp.params)
+	p.levels = func() teams.Levels { return tp.Settings().Levels }
+	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
+	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
+	return p
+}
+
 // Notify asks for a publication. It never blocks: requests made while one is
 // pending are merged.
 func (p *SizesPublisher) Notify() {
