@@ -100,7 +100,7 @@ func tableRows(t *testing.T, body, marker string) [][]string {
 }
 
 // TestAdminOverviewCapacity (decision 38 (1), (4)): each pool's capacity over
-// 30 days as a stacked area of held and active, held and idle, unavailable
+// 30 days as a stacked area of held and not found idle, held and idle, unavailable
 // and free memory that sums to the capacity in every row of its table; the
 // idle share by day and over the last 24 hours, computed from the hours.
 func TestAdminOverviewCapacity(t *testing.T) {
@@ -116,15 +116,15 @@ func TestAdminOverviewCapacity(t *testing.T) {
 		`<figcaption>Capacity, GB, last 30 days (UTC)</figcaption>`,
 		`<path class="area-held"`, `<path class="area-idle"`, `<path class="area-unavailable"`, `<path class="area-free"`,
 		// The latest hour in words: 30 held of which 10 idle, 8 unavailable, 42 free of 80.
-		"Held and active 30; Held and idle 10; Unavailable 8; Free 32; total 80.",
+		"Held, not found idle 30; Held and idle 10; Unavailable 8; Free 32; total 80.",
 		// 29 UTC days to the 20th, 00:00: the chart starts at the first UTC day, like the idle share beside it.
 		"No reading in 24 of 696 slots.",
 		`<figcaption>Idle share of held memory, %, last 30 days (UTC days)</figcaption>`,
-		"25 % of the memory held in the last 24 hours was idle.",
+		"25 % of the memory held in the last 24 hours was found idle.",
 		`href="/admin/pools"`,
 	)
-	rows := tableRows(t, body, "Held and active, GB")
-	if len(rows) < 4 || strings.Join(rows[0], "|") != "From|To|Capacity, GB|Held and active, GB|Held and idle, GB|Unavailable, GB|Free, GB" {
+	rows := tableRows(t, body, "Held, not found idle, GB")
+	if len(rows) < 4 || strings.Join(rows[0], "|") != "From|To|Capacity, GB|Held, not found idle, GB|Held and idle, GB|Unavailable, GB|Free, GB" {
 		t.Fatalf("capacity table %q", rows)
 	}
 	for _, r := range rows[1:] {
@@ -144,7 +144,7 @@ func TestAdminOverviewCapacity(t *testing.T) {
 		}
 	}
 	// The idle share, day by day: 10 of 20 GB, then 10 of 40.
-	idle := tableRows(t, body, "Idle share, %")
+	idle := tableRows(t, body, "Found idle, %")
 	var shares []string
 	for _, r := range idle[1:] {
 		shares = append(shares, r[2])
@@ -398,7 +398,7 @@ func TestAdminOverviewCapacityTableCoversTheChartsSpan(t *testing.T) {
 	if m == nil {
 		t.Fatal("no capacity chart window in its description")
 	}
-	rows := tableRows(t, body, "Held and active, GB")
+	rows := tableRows(t, body, "Held, not found idle, GB")
 	if len(rows) < 2 || !strings.HasPrefix(rows[1][0], m[1]+" 00:00") {
 		t.Errorf("the chart starts %s, the table's first row %q", m[1], rows[1])
 	}
