@@ -292,12 +292,12 @@ func TestObserveCardReadsBounded(t *testing.T) {
 			continue
 		}
 		eventLists++
-		if o.Limit != 100 {
-			t.Errorf("events listed with limit %d, want 100", o.Limit)
+		if o.Limit != 10 {
+			t.Errorf("events listed with limit %d, want 10", o.Limit)
 		}
 	}
-	if gets := len(s.kube.historyGets) - gets0; eventLists != 8 || gets != 9 {
-		t.Errorf("%d event lists and %d histories for ten holders, want 8 and 9", eventLists, gets)
+	if gets := len(s.kube.historyGets) - gets0; eventLists != 8*10 || gets != 9 {
+		t.Errorf("%d event lists and %d histories for ten holders, want 80 (100 events of 8, ten at a time) and 9", eventLists, gets)
 	}
 	if n := strings.Count(events, `<td data-label="When">`); n != 20 {
 		t.Errorf("%d events, want 20", n)

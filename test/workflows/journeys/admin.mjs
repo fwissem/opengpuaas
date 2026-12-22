@@ -19,7 +19,7 @@ export const journeys = [
       w.check((await page.getByRole('heading', { name: 'Needs your action' }).count()) === 1, 'no card "Needs your action"');
       w.check((await page.getByRole('link', { name: 'Lifetime requests (Approvals)' }).count()) === 1, 'no link "Lifetime requests (Approvals)"');
       const group = page.locator('nav[aria-label="Main"] section', { has: page.getByRole('heading', { name: 'Administration', level: 2 }) });
-      for (const entry of ['Home', 'Reservations', 'Teams and namespaces', 'Pools and cards', 'Usage and billing', 'Settings']) {
+      for (const entry of ['Home', 'Reservations', 'Teams and namespaces', 'Pools and cards', 'Observe', 'Usage and billing', 'Settings']) {
         w.check((await group.getByRole('link', { name: entry, exact: true }).count()) === 1, `the menu group Administration has no entry "${entry}"`);
       }
       await w.click(group.getByRole('link', { name: 'Reservations', exact: true }), 'open Reservations from the menu');

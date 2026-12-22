@@ -14,7 +14,7 @@ func TestOldFragmentationOverviewAndBillingRoutesRedirect(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	for old, want := range map[string]string{
-		routeAdminFragmentation:                   routeAdminPools,
+		routeAdminFragmentation:                   routeObserveCards,
 		routeAdminOverview:                        routeAdminUsage + "#capacity",
 		routeAdminBilling:                         routeAdminUsage + "#report",
 		routeAdminBilling + "?month=2026-01":      routeAdminUsage + "?month=2026-01#report",

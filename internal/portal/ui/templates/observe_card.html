@@ -4,14 +4,15 @@
 {{with .Observe}}{{$tiles := .Tiles}}{{$read := .Read}}
 <div class="page-header">
   {{with .Card}}<h1>Card {{.Number}}, {{.Title}}</h1>
-  <p class="muted">{{with .NodeName}}On node {{.}}{{else}}On no single node{{end}}. {{.Model}}. <a href="/admin/observe/cards">All cards</a></p>{{end}}
+  <p class="muted">{{with .NodeName}}On node {{.}}{{else}}On no single node{{end}}. {{.Model}}.</p>{{end}}
   {{template "observehead" .}}
 </div>
+{{template "observetabs" .}}
 {{with .Card}}
 {{if .Health}}<div class="alert alert-danger" role="status">The driver reports this card unhealthy: {{.Health}}. It takes no new reservation.</div>{{end}}
 <div class="observe-tiles">{{template "tiles" $tiles}}</div>
 <section class="card{{if .Health}} card-unhealthy{{else if .Withdrawn}} card-maintenance{{end}}" id="slices">
-  <div class="card-title"><h2>{{if .Sliced}}Slices{{else}}Reservation{{end}}</h2></div>
+  <div class="card-title"><h2>{{if .Sliced}}Slices{{else}}Reservation{{end}}</h2>{{if .Slices}}<a href="{{.Path}}/slices.csv" download aria-label="Download CSV of the {{if .Sliced}}slices{{else}}reservation{{end}}">Download CSV</a>{{end}}</div>
   {{with .Bar}}{{template "slicebar" .}}{{end}}
   {{if .Slices}}<div class="table-scroll">
   <table class="table table-compact observe-cards">
@@ -37,14 +38,14 @@
     {{with .MIG}}<dt>MIG mode</dt><dd>{{.}}</dd>{{end}}
     <dt>Health</dt><dd>{{template "cardhealth" .}}</dd>
     <dt>Last change</dt><dd>{{template "figure" .Changed}}</dd>
-    <dt>Last Xid error</dt><dd>{{template "figure" .Errors.Xid}}{{with .Errors.Seen}}, {{.}}{{end}}</dd>
+    <dt>Last Xid error</dt><dd>{{template "figure" .Errors.Xid}}{{with .Errors.Seen}}, {{.}}{{end}}{{with .XidFix}}<div class="muted">{{.}}</div>{{end}}</dd>
     <dt>Memory errors (ECC)</dt><dd>{{template "figure" .Errors.ECC}}</dd>
   </dl>
   {{with .Attribute}}<details class="tech"><summary>Raw names</summary><dl class="facts"><dt>Card</dt><dd><code>{{.}}</code></dd></dl></details>{{end}}
 </section>
 <section class="card" id="events">
-  <div class="card-title"><h2>Recent events</h2><span class="muted">of the reservations on this card, newest first</span></div>
-  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing: only the first 100 of each reservation are read.</div>{{end}}
+  <div class="card-title"><h2>Recent events</h2><span class="muted">of the reservations on this card, newest first</span>{{if .Events}}<a href="{{.Path}}/events.csv" download aria-label="Download CSV of the recent events">Download CSV</a>{{end}}</div>
+  {{with .EventsCapped}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>
   {{else if .Events}}
   <div class="table-scroll">

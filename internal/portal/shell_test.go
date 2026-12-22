@@ -546,6 +546,7 @@ var adminMenu = []struct{ name, href string }{
 	{"Reservations", "/admin"},
 	{"Teams and namespaces", "/admin/teams-namespaces"},
 	{"Pools and cards", "/admin/pools"},
+	{"Observe", "/admin/observe"},
 	{"Usage and billing", "/admin/usage"},
 	{"Settings", "/admin/settings"},
 }
@@ -630,8 +631,10 @@ func TestAdminMenuGroup(t *testing.T) {
 		{"/admin/teams-namespaces", 2},
 		{"/admin/teams/team-a", 2},
 		{"/admin/pools", 3},
-		{"/admin/usage", 4},
-		{"/admin/settings", 5},
+		{"/admin/observe", 4},
+		{"/admin/observe/problems", 4},
+		{"/admin/usage", 5},
+		{"/admin/settings", 6},
 		{"/admin/approvals", 0}, // reached from Home and the bell: Home stays current
 	}
 	for _, page := range pages {
@@ -659,7 +662,10 @@ func TestAdminMenuGroup(t *testing.T) {
 			if strings.Contains(group[1], "pf-v6-c-badge") {
 				t.Error("a menu entry carries a count badge; the bell carries it")
 			}
-			if n := strings.Count(body, `aria-current="page"`); n != 1 {
+			// The row of links between the Observe pages marks its own.
+			before, after, _ := strings.Cut(body, `<nav class="observe-tabs"`)
+			_, after, _ = strings.Cut(after, "</nav>")
+			if n := strings.Count(before+after, `aria-current="page"`); n != 1 {
 				t.Errorf("%d entries are current, want 1", n)
 			}
 			if strings.Contains(body, "pf-v6-c-tabs") {

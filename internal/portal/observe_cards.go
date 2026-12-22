@@ -55,6 +55,8 @@ type cardRow struct {
 	Figures figures
 	Sliced  bool
 	Errors  errorWords
+	// XidFix is what to do about the last Xid, "" without one.
+	XidFix string
 	// Changed is when the card's health or maintenance last changed.
 	Changed reading
 }
@@ -87,10 +89,11 @@ func (s *Server) cardHistory(ctx context.Context, pool, id string) (*v1alpha1.GP
 	return &h.Spec, nil
 }
 
-// cardRows are the rows of cards with their histories, one Get each,
-// cardHistoryFetchers at a time; cards holds observeCardsPerPage at most.
-func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []cardRow {
-	rows, now := make([]cardRow, len(cards)), s.now()
+// eachCardHistory calls do for each of cards with its history (nil: none) or
+// the error of its read: one Get each, cardHistoryFetchers at a time; cards
+// holds observeCardsPerPage at most. do runs in several goroutines, each with
+// its own i.
+func (s *Server) eachCardHistory(ctx context.Context, cards []fleetCard, do func(i int, spec *v1alpha1.GPUUsageHistorySpec, err error)) {
 	errs := make([]error, len(cards))
 	sem := make(chan struct{}, cardHistoryFetchers)
 	var wg sync.WaitGroup
@@ -100,7 +103,7 @@ func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []ca
 			defer func() { <-sem }()
 			var spec *v1alpha1.GPUUsageHistorySpec
 			spec, errs[i] = s.cardHistory(ctx, cards[i].Pool, cards[i].card.ID)
-			rows[i] = cardRowOf(cards[i], spec, errs[i], off, now)
+			do(i, spec, errs[i])
 		})
 	}
 	wg.Wait()
@@ -109,6 +112,14 @@ func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []ca
 	if len(errs) > 0 {
 		s.log.Warn("reading the cards' usage histories failed; their figures are not shown", "cards", len(errs), "error", errs[0])
 	}
+}
+
+// cardRows are the rows of cards with their figures.
+func (s *Server) cardRows(ctx context.Context, cards []fleetCard, off bool) []cardRow {
+	rows, now := make([]cardRow, len(cards)), s.now()
+	s.eachCardHistory(ctx, cards, func(i int, spec *v1alpha1.GPUUsageHistorySpec, err error) {
+		rows[i] = cardRowOf(cards[i], spec, err, off, now)
+	})
 	return rows
 }
 
@@ -139,15 +150,36 @@ func cardRowOf(c fleetCard, spec *v1alpha1.GPUUsageHistorySpec, err error, off b
 		return r
 	}
 	r.Figures, r.Changed = readingsOf(spec, off, now), cardChange(spec, c.state(), now)
-	if r.Figures.Why != "" { // nothing current: an old code is not today's
-		r.Errors.Xid.Why, r.Errors.ECC.Why = r.Figures.Why, r.Figures.Why
-		return r
+	r.Errors = errorsOf(spec, r.Figures.Why, now)
+	if r.Errors.Code > 0 {
+		r.XidFix = xidHint(r.Errors.Code).Fix
+	}
+	return r
+}
+
+// errorsOf are the errors of a card's history; why says why it has no current
+// figure, "" with one. The errors have a slot of their own: a card that fell
+// off the bus reports its Xid and nothing else, and that is of today. An old
+// code is not.
+func errorsOf(spec *v1alpha1.GPUUsageHistorySpec, why string, now time.Time) errorWords {
+	none := errorWords{Xid: reading{Why: why}, ECC: reading{Why: why}}
+	if spec == nil || spec.Fine == nil || spec.Fine.StepSeconds <= 0 {
+		return none
 	}
 	start, step := seriesStart(spec.Fine)
-	// To connect once the history has the columns (F3 part 1): Kept true, Xid
-	// spec.Fine.XidCode, ECC spec.Fine.ECCUncorrected.
-	r.Errors = cardErrors(errorColumns{Memory: spec.Fine.MemoryMiB, Start: start, Step: step}, now)
-	return r
+	c := errorColumns{Xid: spec.Fine.XidCode, ECC: spec.Fine.ECCUncorrected, Memory: spec.Fine.MemoryMiB, Start: start, Step: step}
+	if why != "" {
+		last := c.lastSlot()
+		closed := start.Add(time.Duration(last+1) * step)
+		if _, figures := lastReading(spec.Fine); last < 0 || !closed.After(figures) {
+			return none // no error was read since the figures stopped
+		}
+		if now.Sub(closed) > staleAfter(spec.Fine) {
+			why = "last read " + agoText(now, closed)
+			return errorWords{Xid: reading{Why: why}, ECC: reading{Why: why}}
+		}
+	}
+	return cardErrors(c, now)
 }
 
 // holders are the reservations on the card, each once, in its devices' order.
@@ -218,7 +250,13 @@ func (s *Server) handleObserveCardsPage(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	page, valid := pageNumber(r.URL.Query())
+	p.Rows = s.cardRows(r.Context(), p.turnTo(r.URL.Query(), cards), f.off)
+	s.renderObserve(w, r, "observe_cards", p)
+}
+
+// turnTo sets the page of cards that q asks for and returns its cards.
+func (p *observePage) turnTo(q url.Values, cards []fleetCard) []fleetCard {
+	page, valid := pageNumber(q)
 	if !valid {
 		p.Form.Problem = strings.TrimSpace(p.Form.Problem + " The page number is not valid and is ignored.")
 	}
@@ -226,15 +264,14 @@ func (s *Server) handleObserveCardsPage(w http.ResponseWriter, r *http.Request) 
 	page = min(page, last)
 	from := (page - 1) * observeCardsPerPage
 	to := min(from+observeCardsPerPage, len(cards))
-	p.Rows = s.cardRows(r.Context(), cards[from:to], f.off)
-	p.From, p.To = from+1, to
+	p.From, p.To, p.File = from+1, to, p.Form.address(routeObserveCardsCSV, page)
 	if page > 1 {
 		p.Previous = p.Form.address(routeObserveCards, page-1)
 	}
 	if page < last {
 		p.Next = p.Form.address(routeObserveCards, page+1)
 	}
-	s.renderObserve(w, r, "observe_cards", p)
+	return cards[from:to]
 }
 
 // pageNumber is the page asked for, 1 without one; false for what is not a
@@ -261,8 +298,8 @@ type cardDetail struct {
 	// Devices how many devices it publishes for the card.
 	Driver, CUDA, MIG, Devices string
 	Events                     []eventView
-	EventsProblem              string
-	EventsCapped               bool
+	// EventsProblem and EventsCapped say that events are missing; "" when not.
+	EventsProblem, EventsCapped string
 }
 
 // sliceRow is a slice of a card, or the card itself, and who holds it.
@@ -276,19 +313,30 @@ type sliceRow struct {
 
 // handleObserveCardPage serves one card.
 func (s *Server) handleObserveCardPage(w http.ResponseWriter, r *http.Request) {
+	p, d, ok := s.observedCard(w, r)
+	if !ok {
+		return
+	}
+	p.Tiles, p.Card = cardTiles(&d.cardRow), d
+	s.renderObserve(w, r, "observe_card", p)
+}
+
+// observedCard reads the card of the request's address, with its slices and
+// events; false when it answered the request.
+func (s *Server) observedCard(w http.ResponseWriter, r *http.Request) (*observePage, *cardDetail, bool) {
 	key := r.PathValue("card")
 	if !cardKeyPattern.MatchString(key) {
 		s.refuseCard(w, r)
-		return
+		return nil, nil, false
 	}
 	p, f, _, ok := s.observed(w, r, routeObserveCards)
 	if !ok {
-		return
+		return nil, nil, false
 	}
 	i := slices.IndexFunc(f.cards, func(c fleetCard) bool { return c.Key == key })
 	if i < 0 {
 		s.refuseCard(w, r)
-		return
+		return nil, nil, false
 	}
 	ctx := r.Context()
 	d := &cardDetail{cardRow: s.cardRows(ctx, f.cards[i:i+1], f.off)[0]}
@@ -310,9 +358,11 @@ func (s *Server) handleObserveCardPage(w http.ResponseWriter, r *http.Request) {
 	for i := range events {
 		events[i].Message = f.titles.of(events[i].Message)
 	}
-	d.Events, d.EventsCapped = events, capped
-	p.Tiles, p.Card = cardTiles(&d.cardRow), d
-	s.renderObserve(w, r, "observe_card", p)
+	d.Events = events
+	if capped {
+		d.EventsCapped = "Some events may be missing: only the first " + strconv.Itoa(cardEventLimit) + " of each reservation are read."
+	}
+	return p, d, true
 }
 
 // refuseCard answers 404 for a card no pool shows now.
@@ -339,8 +389,11 @@ func cardTiles(r *cardRow) []tile {
 	if !r.Sliced {
 		out = append(out, t("Compute", r.Figures.Compute), t("Memory used", r.Figures.Memory))
 	}
-	return append(out, t("Temperature", r.Figures.Temperature), t("Power draw", r.Figures.Power),
-		tile{Label: "Errors", Figure: cmp.Or(r.Errors.Xid.Value, "no data"), Note: r.Errors.Xid.Why + r.Errors.Seen}) // one or the other
+	last := tile{Label: "Errors", Figure: cmp.Or(r.Errors.Xid.Value, "no data"), Note: r.Errors.Xid.Why + r.Errors.Seen} // one or the other
+	if r.Errors.Xid.Value == noXid {
+		last.Figure, last.Note = "none", noXid
+	}
+	return append(out, t("Temperature", r.Figures.Temperature), t("Power draw", r.Figures.Power), last)
 }
 
 // sliceRows are the slices of r. A slice's memory and use are those of the
@@ -405,24 +458,21 @@ func (s *Server) sliceRows(ctx context.Context, r *cardRow, holders []*v1alpha1.
 // event of an earlier reservation of the same name, or of another namespace's,
 // is left out.
 func (s *Server) cardEvents(ctx context.Context, holders []*v1alpha1.GPUReservation) (out []eventView, capped bool, err error) {
-	// One list at a time, each made its newest few views before the next: an
-	// event's texts have no bound at the API, and eventViewOf cuts them.
+	// One reservation at a time, its events made the newest few views before the
+	// next: eventViewOf cuts their texts.
 	for _, a := range holders {
-		var list corev1.EventList
-		if err := s.kube.List(ctx, &list, client.InNamespace(a.Namespace), client.Limit(cardEventLimit),
-			client.MatchingFields{"involvedObject.kind": kindGPUReservation, "involvedObject.name": a.Name}); err != nil {
-			return nil, false, err
-		}
-		capped = capped || list.Continue != ""
-		for i := range list.Items {
-			e := &list.Items[i]
+		more, err := s.eachEvent(ctx, cardEventLimit, func(e *corev1.Event) {
 			if e.InvolvedObject.Namespace != a.Namespace || e.InvolvedObject.Name != a.Name || (e.InvolvedObject.UID != "" && e.InvolvedObject.UID != a.UID) {
-				continue
+				return
 			}
 			if v, ok := eventViewOf(e, kindGPUReservation); ok {
 				out = append(out, v)
 			}
+		}, client.InNamespace(a.Namespace), client.MatchingFields{"involvedObject.kind": kindGPUReservation, "involvedObject.name": a.Name})
+		if err != nil {
+			return nil, false, err
 		}
+		capped = capped || more
 		out = newestEvents(out)
 	}
 	return out, capped, nil

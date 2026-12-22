@@ -84,9 +84,9 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	ga := idleAssignment(s, "team-b", "gpu-x")
 	s.kube.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-b", Name: "busy"}})
 	reads, writes := adminRoutePaths(s)
-	// The 21 existing reads, six administrator guide topics and the three
-	// Observe pages.
-	if len(reads) != 30 || len(writes) != 15 {
+	// The 21 existing reads, seven administrator guide topics, the four
+	// Observe pages and their six files.
+	if len(reads) != 38 || len(writes) != 15 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
