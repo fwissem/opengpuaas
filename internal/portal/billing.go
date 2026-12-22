@@ -814,7 +814,8 @@ func (s *Server) renderBilling(w http.ResponseWriter, r *http.Request, c billing
 // the figures in the cache (billingFigures). group is one of the page's
 // groupings ("" groups everything in one line); withTeam keeps the team (a
 // user's page, filtered to one team), withOrg the organisation. every keeps
-// every key instead, the organisation only with withOrg (a team's report).
+// every key but the size instead, the organisation only with withOrg (a team's
+// report).
 type grouping struct {
 	group                    string
 	every, withTeam, withOrg bool
@@ -823,6 +824,7 @@ type grouping struct {
 // key is the line of k under g.
 func (g grouping) key(k billing.Key) billing.Key {
 	if g.every {
+		k.Size = billing.Holding{} // no column tells it
 		if !g.withOrg {
 			k.Organisation = ""
 		}

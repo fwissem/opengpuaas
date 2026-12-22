@@ -110,3 +110,26 @@ func TestBillingEffectivePrice(t *testing.T) {
 		}
 	}
 }
+
+// TestReportLinesHaveNoSize: reservations of two sizes are one line of a
+// team's report, as in every file so far.
+func TestReportLinesHaveNoSize(t *testing.T) {
+	t.Parallel()
+	s, mem := newBillingServer(t)
+	const path = "/api/v1/billing/2026-01/teams/team-b/report.csv"
+	lines := func() int { return strings.Count(s.do("GET", path, "root").Body.String(), "\r\n") }
+	start := time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC)
+	if _, err := mem.Put(t.Context(), billed("s1", "size-ns", "team-b", 20, start, 1, nil)); err != nil {
+		t.Fatal(err)
+	}
+	before := lines()
+	s, mem = newBillingServer(t)
+	for i, gb := range []int64{20, 40} {
+		if _, err := mem.Put(t.Context(), billed([]string{"s1", "s2"}[i], "size-ns", "team-b", gb, start, 1, nil)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := lines(); n != before || before < 2 {
+		t.Errorf("%d lines with a second size, %d without", n, before)
+	}
+}

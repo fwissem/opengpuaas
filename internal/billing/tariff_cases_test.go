@@ -23,12 +23,21 @@ const casesFile = "testdata/price-cases.json"
 const costUnits = "cost units"
 
 type priceCases struct {
-	Times    []timeCase
-	Segments []segmentCase
-	Inputs   []struct {
+	Times     []timeCase
+	Segments  []segmentCase
+	Estimates []estimateCase
+	Inputs    []struct {
 		Field, Value, Why string
 		Valid             bool
 	}
+}
+
+// casePrice is a price of a pool in the file.
+type casePrice struct {
+	v1alpha1.PriceWeight
+	Currency     *string
+	FirstSeen    *time.Time
+	LevelFactors map[string]string `json:"levelFactors"`
 }
 
 // timeCase is a reservation and its pool over time, and its report.
@@ -37,13 +46,8 @@ type timeCase struct {
 	MemoryBytes int64
 	Cards       int32
 	Holds       []struct{ Start, End *time.Time }
-	Pricing     []struct {
-		v1alpha1.PriceWeight
-		Currency     *string
-		FirstSeen    *time.Time
-		LevelFactors map[string]string `json:"levelFactors"`
-	}
-	Levels []struct {
+	Pricing     []casePrice
+	Levels      []struct {
 		At    time.Time
 		Level string
 	}
@@ -109,10 +113,12 @@ func orEmpty(s *string) string {
 	return *s
 }
 
-// applied are the prices as the controller applied them.
-func (c timeCase) applied() []v1alpha1.AppliedPriceWeight {
+func (c timeCase) applied() []v1alpha1.AppliedPriceWeight { return appliedOf(c.Pricing) }
+
+// appliedOf are prices as the controller applied them.
+func appliedOf(prices []casePrice) []v1alpha1.AppliedPriceWeight {
 	var out []v1alpha1.AppliedPriceWeight
-	for _, p := range c.Pricing {
+	for _, p := range prices {
 		a := v1alpha1.AppliedPriceWeight{PriceWeight: p.PriceWeight, EffectiveFrom: p.From, Currency: orEmpty(p.Currency)}
 		if p.FirstSeen != nil && p.FirstSeen.After(p.From.Time) {
 			a.EffectiveFrom = metav1.NewTime(*p.FirstSeen)

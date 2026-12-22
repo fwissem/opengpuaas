@@ -63,6 +63,51 @@ func (e Export) WriteLinesJSON(w io.Writer, lines []Line) error {
 	return writeJSON(w, e, e.lineCells, lines)
 }
 
+// WriteFinanceCSV writes the file for a ledger: one row for each team,
+// organisation and currency of lines, which are grouped by the first two. The
+// hours of a team are on its first row only, and a team without any price has
+// a row without an amount, so that every column can be added up and nobody is
+// missing. GeneratedAt tells whether the month is over, so final. A file that
+// has cost units has a last column for them: they are not money.
+func (e Export) WriteFinanceCSV(w io.Writer, lines []Line) error {
+	_, lines = e.forLines(lines)
+	units := slices.ContainsFunc(lines, func(l Line) bool { return l.Cost != nil })
+	final := "yes"
+	if e.GeneratedAt.Before(e.Month.End()) {
+		final = "no"
+	}
+	cells := func(l Line) []cell {
+		currency, amount := l.oneAmount()
+		out := []cell{
+			{"month", e.Month.String(), textCell},
+			{"final", final, textCell},
+			{"team", l.Team, textCell},
+			{"organisation", l.Organisation, textCell},
+			{"currency", currency, textCell},
+			{"amount", decimal(amount), numberCell},
+			{"gb_hours", decimal(l.GBHours()), numberCell},
+			{"card_hours", decimal(l.CardHours()), numberCell},
+			{"unpriced_gb_hours", decimal(l.UnpricedGBHours()), numberCell},
+			{"not_charged_gb_hours", decimal(l.NotChargedGBHours()), numberCell},
+			{"generated_at", rfc3339(e.GeneratedAt), timeCell},
+		}
+		if units {
+			out = append(out, cell{"cost_units", decimal(l.Cost), numberCell})
+		}
+		return e.withoutOrganisation(out)
+	}
+	return writeCSV(w, cells(NewLine(Key{})), cells, lines)
+}
+
+// oneAmount is the amount of a line that forLines made, which has one at
+// most.
+func (l Line) oneAmount() (currency string, amount *big.Rat) {
+	for c, a := range l.Amounts {
+		return c, a
+	}
+	return "", nil
+}
+
 // forRows is e with the columns that rows need.
 func (e Export) forRows(rows []Row) Export {
 	e.Currency = e.Currency || slices.ContainsFunc(rows, func(r Row) bool {
@@ -210,11 +255,7 @@ func (e Export) lineCells(l Line) []cell {
 	if l.UsedMeasured {
 		used = new(big.Rat).SetFrac64(l.UsedGPUSeconds, 3600)
 	}
-	var currency string
-	var amount *big.Rat
-	for c, a := range l.Amounts { // one at most (forLines)
-		currency, amount = c, a
-	}
+	currency, amount := l.oneAmount()
 	return e.withoutOrganisation(append([]cell{
 		{"month", e.Month.String(), textCell},
 		{"team", l.Team, textCell},
