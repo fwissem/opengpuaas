@@ -1,8 +1,13 @@
 package billing
 
 import (
+	"errors"
 	"slices"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -111,6 +116,34 @@ func (t *Tariff) SetDiscounts(team string, since time.Time, applied ...[]v1alpha
 		merged = append(merged, discount{From: at, Percent: least})
 	}
 	t.discounts[team] = merged
+}
+
+// ErrTeamUnjudged is a set of GPUTeams of one team that the controller has
+// not published yet: which of them counts since when is not known.
+var ErrTeamUnjudged = errors.New("which GPUTeams name the team is not published yet")
+
+// OneGPUTeam tells whether at most one GPUTeam can name team: the CRD makes
+// the object of a team whose value is a valid name carry that name.
+func OneGPUTeam(team string) bool { return len(validation.IsDNS1123Label(team)) == 0 }
+
+// SetTeam is SetDiscounts from the GPUTeams that name team, none or more.
+// Where several are possible they count from the time of their condition
+// Unique, which has to fit them (ErrTeamUnjudged).
+func (t *Tariff) SetTeam(team string, gts []v1alpha1.GPUTeam) error {
+	var since time.Time
+	lists := make([][]v1alpha1.AppliedTeamDiscount, 0, len(gts))
+	for i := range gts {
+		if !OneGPUTeam(team) {
+			c := meta.FindStatusCondition(gts[i].Status.Conditions, v1alpha1.GPUTeamUnique)
+			if c == nil || (c.Status == metav1.ConditionTrue) != (len(gts) == 1) {
+				return ErrTeamUnjudged
+			}
+			since = later(since, c.LastTransitionTime.Time)
+		}
+		lists = append(lists, gts[i].Status.AppliedDiscounts)
+	}
+	t.SetDiscounts(team, since, lists...)
+	return nil
 }
 
 // knows tells whether t has the discounts of team: set, or none asked for.

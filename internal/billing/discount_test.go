@@ -190,6 +190,26 @@ func TestSetDiscountsOfSeveral(t *testing.T) {
 	}
 }
 
+// TestTariffNext: the record wakes at the earlier of the next price and the
+// next discount of its team, not at another team's.
+func TestTariffNext(t *testing.T) {
+	h := discountHour
+	tariff := NewTariff([]v1alpha1.AppliedPriceWeight{applied("1", h(-1)), applied("2", h(2)), applied("3", h(6))})
+	tariff.SetDiscounts("red", time.Time{}, []v1alpha1.AppliedTeamDiscount{off("10", h(1)), off("20", h(4)), off("30", h(9))})
+	tariff.SetDiscounts("blue", time.Time{})
+	for _, tc := range []struct {
+		team     string
+		at, want float64
+	}{{"red", 0, 1}, {"red", 1, 2}, {"red", 2, 4}, {"red", 4, 6}, {"red", 6, 9}, {"blue", 0, 2}, {"blue", 2, 6}} {
+		if _, next := tariff.At(h(tc.at), teamAttrs(tc.team)); !next.Equal(h(tc.want)) {
+			t.Errorf("%s at hour %g wakes at %s, want hour %g", tc.team, tc.at, next, tc.want)
+		}
+	}
+	if _, next := tariff.At(h(9), teamAttrs("red")); !next.IsZero() {
+		t.Errorf("after the last date: %s, want never", next)
+	}
+}
+
 // TestDiscountColumns: the percent, its date and the list price are in an
 // administrator's file only. A user's has what an hour costs him, since the
 // last change of it, and the columns of a site without discounts.

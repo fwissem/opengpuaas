@@ -11,7 +11,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -123,24 +122,14 @@ func (p *SizesPublisher) readDiscounts(ctx context.Context, reader client.Reader
 		if err != nil {
 			return fmt.Errorf("%w: discounts of team %s: %w", errPricesUnread, team, err)
 		}
-		var since time.Time
-		lists := make([][]v1alpha1.AppliedTeamDiscount, 0, len(gts))
 		for _, gt := range gts {
 			if live && p.mayStillLand(teamPriceKey(gt.Name), gt.ResourceVersion) {
 				return fmt.Errorf("%w: GPUTeam %s: the last write of its discounts got no answer and may still arrive, until it changes", errPricesUnread, gt.Name)
 			}
-			if !oneObjectPerTeam(team) {
-				c := meta.FindStatusCondition(gt.Status.Conditions, v1alpha1.GPUTeamUnique)
-				if c == nil || (c.Status == metav1.ConditionTrue) != (len(gts) == 1) {
-					return fmt.Errorf("%w: discounts of team %s: which GPUTeams name it is not published yet", errPricesUnread, team)
-				}
-				if c.LastTransitionTime.After(since) {
-					since = c.LastTransitionTime.Time
-				}
-			}
-			lists = append(lists, gt.Status.AppliedDiscounts)
 		}
-		tariff.SetDiscounts(team, since, lists...)
+		if err := tariff.SetTeam(team, gts); err != nil {
+			return fmt.Errorf("%w: discounts of team %s: %w", errPricesUnread, team, err)
+		}
 		if live {
 			w, _ := tariff.At(latest, billing.Attrs{Team: team})
 			p.took.note(teamPriceKey(team), w.DiscountFrom)
@@ -149,13 +138,9 @@ func (p *SizesPublisher) readDiscounts(ctx context.Context, reader client.Reader
 	return nil
 }
 
-// oneObjectPerTeam tells whether at most one GPUTeam can name team: the CRD
-// makes the object of a team whose value is a valid name carry that name.
-func oneObjectPerTeam(team string) bool { return len(validation.IsDNS1123Label(team)) == 0 }
-
 // gpuTeamsOf are the GPUTeams that name team.
 func gpuTeamsOf(ctx context.Context, reader client.Reader, team string) ([]v1alpha1.GPUTeam, error) {
-	if oneObjectPerTeam(team) {
+	if billing.OneGPUTeam(team) {
 		var gt v1alpha1.GPUTeam
 		err := reader.Get(ctx, client.ObjectKey{Name: team}, &gt)
 		if apierrors.IsNotFound(err) {
