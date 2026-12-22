@@ -2715,6 +2715,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	// The billing record is closed first; until it is stored the finalizer
 	// stays (the GPU is already released).
 	if err := r.endBilling(ctx, ga); err != nil {
+		billingUpdateErrors.Inc()
 		return ctrl.Result{}, false, err
 	}
 	before := ga.DeepCopy()

@@ -230,6 +230,9 @@ type GPUPoolSpec struct {
 type PriceWeight struct {
 	// From is when the weight applies, RFC 3339 UTC; the portal offers only
 	// midnight UTC of a later day.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Format=date-time
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`
 	From metav1.Time `json:"from"`
 	// CostPerGBHour is the cost units of a GiB held for an hour.
 	// +optional
@@ -252,6 +255,9 @@ type CardMaintenance struct {
 	Card string `json:"card"`
 	// From is when the maintenance starts, RFC 3339; the portal offers a
 	// UTC date and time to the minute, in the future.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Format=date-time
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`
 	From metav1.Time `json:"from"`
 }
 

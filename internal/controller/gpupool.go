@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -343,17 +344,64 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 // written, so that no billing record closes an hour in between at the old
 // price (livePrices). A price that a billing record took is in force
 // whatever the clock says now: one set back must not let an edit change it.
+// A write of prices without an answer may still land, on the version of obj
+// only (the optimistic lock): that version is kept for livePrices.
 func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GPUPool, want v1alpha1.GPUPoolStatus) error {
 	p.pricing.Lock()
 	defer p.pricing.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, pricingTimeout)
+	defer cancel()
 	now := p.now()
+	taken := p.took.last(obj.Name)
 	if p.lastPrice != nil {
-		if at := p.lastPrice(obj.Name); at.After(now) {
-			now = at
+		if at := p.lastPrice(obj.Name); at.After(taken) {
+			taken = at
 		}
 	}
+	if taken.After(now) {
+		now = taken
+	}
 	applyPricing(obj, &want, now)
-	return p.writePoolStatus(ctx, obj, want)
+	err := p.writePoolStatus(ctx, obj, want)
+	if err != nil && !refused(err) && !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
+		if p.unsettled == nil {
+			p.unsettled = map[string]string{}
+		}
+		p.unsettled[obj.Name] = obj.ResourceVersion // never removed: the pool does not come back to that version
+	}
+	return err
+}
+
+// refused tells whether err is the API server's answer that it did not do
+// what was asked (a 4xx status). Any other error, a timeout, a lost
+// connection or a 5xx, leaves open whether the write was, or will be, done.
+func refused(err error) bool {
+	var status apierrors.APIStatus
+	return errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500
+}
+
+// pricesTaken is, by pool, when the latest price read for a billing record
+// came into force. Its zero value is ready.
+type pricesTaken struct {
+	mu sync.Mutex
+	at map[string]time.Time
+}
+
+func (t *pricesTaken) note(pool string, at time.Time) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.at == nil {
+		t.at = map[string]time.Time{}
+	}
+	if at.After(t.at[pool]) {
+		t.at[pool] = at
+	}
+}
+
+func (t *pricesTaken) last(pool string) time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.at[pool]
 }
 
 // applyPricing sets st.appliedPricing from obj's spec.pricing and the stored

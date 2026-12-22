@@ -617,7 +617,7 @@ func TestLivePricesNeverReadInsideAPriceWrite(t *testing.T) {
 		read = true
 		return nil
 	}}}
-	if _, err := r.livePrices(context.Background(), "pool-x"); err != nil || !read || !free() {
+	if _, err := r.livePrices(context.Background(), "pool-x", now); err != nil || !read || !free() {
 		t.Errorf("read %v, lock free after %v (err %v)", read, free(), err)
 	}
 }

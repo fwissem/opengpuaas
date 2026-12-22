@@ -87,10 +87,14 @@ type SizesPublisher struct {
 	pools  []string
 	// pricing is held for writing while the applied prices of a pool are
 	// dated and written, for reading while a billing record reads them from
-	// the API server (writePricedStatus, livePrices). lastPrice is when the
-	// latest price that a billing record of the pool took came into force;
-	// nil: no billing.
+	// the API server (writePricedStatus, livePrices). unsettled, under it, is
+	// by pool the version on which a write of prices without an answer may
+	// still land. took and lastPrice are when the latest price that a billing
+	// record of the pool took came into force: read by this process, and in
+	// the ledger (nil: no billing).
 	pricing   sync.RWMutex
+	unsettled map[string]string
+	took      pricesTaken
 	lastPrice func(pool string) time.Time
 	// history receives the cards and the pool figures of each publish (the
 	// usage histories, decision 38); nil: none.

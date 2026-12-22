@@ -1115,28 +1115,31 @@ func TestBillingWaitsForPrices(t *testing.T) {
 	if _, err := store.Put(ctx, orphan); err != nil {
 		t.Fatal(err)
 	}
-	keeper := &billingKeeper{r: &r, now: func() time.Time { return found }}
-	keeper.run(ctx)
+	keeper := &billingKeeper{r: &r, first: time.Minute, every: time.Hour, now: func() time.Time { return found }}
+	if failed := keeper.run(ctx); failed != 1 || keeper.wait(failed) != keeper.first {
+		t.Errorf("%d failures, next run in %s, want 1 and %s: the orphan is billed meanwhile", failed, keeper.wait(failed), keeper.first)
+	}
+	if reason, passing := r.unrecordedReason(ctx, ga, moved, nil, before, true, fmt.Errorf("write: %w", errPricesUnread)); reason != holdAttrsUnknown || !passing {
+		t.Errorf("prices not read are reported as %s (passing %v), want %s", reason, passing, holdAttrsUnknown)
+	}
 	if rec, _, err := store.Get(ctx, orphan.UID); err != nil || rec.Ended() || !rec.Intervals[0].Open() {
 		t.Errorf("the orphan closed without the prices: %+v (err %v)", rec, err)
 	}
 
 	pools.get, live.get = nil, nil
 	eventually(t, waitTimeout, "the price in the controller's cache", func(ctx context.Context) (bool, string) {
-		tariff, err := readTariff(ctx, r.client, testDeviceClass)
-		if err != nil {
-			return false, err.Error()
-		}
-		w, _ := tariff.At(found)
-		return w.PerGBHour != nil, "no price"
+		pool, err := readPricedPool(ctx, r.client, testDeviceClass)
+		return err == nil && len(pool.Status.AppliedPricing) == 1, fmt.Sprint(err)
 	})
-	keeper.run(ctx)
+	if failed := keeper.run(ctx); failed != 0 || keeper.wait(failed) != keeper.every {
+		t.Errorf("%d failures, next run in %s, want none and %s", failed, keeper.wait(failed), keeper.every)
+	}
 	rec, _, err := store.Get(ctx, orphan.UID)
 	if err != nil || rec.EndReason != v1alpha1.UsageEndOrphaned || len(rec.Intervals) != 2 || !rec.Intervals[0].End.Equal(since) ||
 		rec.Intervals[0].Weights.PerGBHour != nil || rec.Intervals[1].Weights.PerGBHour == nil || !rec.Intervals[1].End.Equal(found) {
 		t.Errorf("orphan %+v (err %v), want unpriced until %s, then priced until %s", rec, err, since, found)
 	}
-	if tariff, err := r.livePrices(ctx, "no-such-pool"); err != nil || tariff == nil {
+	if tariff, err := r.livePrices(ctx, "no-such-pool", found); err != nil || tariff == nil {
 		t.Errorf("a pool that does not exist: %v, %v, want no price and no error", tariff, err)
 	}
 	if err := r.endBilling(ctx, ended); err != nil {
