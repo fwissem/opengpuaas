@@ -24,13 +24,15 @@ type reservationPayload struct {
 var errReservationNotice = errors.New("invalid reservation notice")
 
 // Receivers may interpret markup, mentions and control characters after
-// decoding JSON. Refuse unsafe labels rather than rewriting a routing key.
+// decoding JSON. Allow label-value punctuation (including underscore) and
+// common pool-name punctuation, but refuse mention, link markup and control
+// delimiters rather than rewriting an exact routing key.
 func plainNoticeLabel(s string, limit int) bool {
 	if len(s) > limit*utf8.UTFMax || strings.TrimSpace(s) == "" || utf8.RuneCountInString(s) > limit {
 		return false
 	}
 	for _, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" .-()+", r) {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" .-()+_/,&", r) {
 			return false
 		}
 	}

@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -37,6 +39,10 @@ const (
 	// queueSize bounds the events waiting for the worker; a full queue
 	// drops the new one.
 	queueSize = 256
+	// Reservation notices cannot use the quarter reserved for maintenance.
+	maintenanceReserve = queueSize / 4
+	// Serve a waiting reservation after at most this many maintenance events.
+	maintenanceBurst = 4
 	// maxBody is the largest body the CRDs' bounds allow, with room.
 	maxBody = 16 << 10
 )
@@ -188,10 +194,12 @@ type FailFunc func(ctx context.Context, e Event, reason string)
 // Notifier sends the events of its queue from one goroutine (Start), a
 // leader-only manager.Runnable.
 type Notifier struct {
-	dir    string
-	log    logr.Logger
-	failed FailFunc
-	queue  chan Event
+	dir              string
+	log              logr.Logger
+	failed           FailFunc
+	queue            chan Event // reservation notices
+	maintenanceQueue chan Event
+	queueMu          sync.Mutex // serializes admission to the combined bound
 	// waits are the pauses before the second, third and fourth tries.
 	waits []time.Duration
 	// state is the last configuration state logged, so each change is
@@ -209,12 +217,13 @@ type Notifier struct {
 // New returns the notifier of the Secret mounted at dir.
 func New(dir string, log logr.Logger, failed FailFunc) *Notifier {
 	return &Notifier{
-		dir:    dir,
-		log:    log,
-		failed: failed,
-		queue:  make(chan Event, queueSize),
-		waits:  []time.Duration{10 * time.Second, 30 * time.Second, 90 * time.Second},
-		sender: newSender(),
+		dir:              dir,
+		log:              log,
+		failed:           failed,
+		queue:            make(chan Event, queueSize-maintenanceReserve),
+		maintenanceQueue: make(chan Event, queueSize),
+		waits:            []time.Duration{10 * time.Second, 30 * time.Second, 90 * time.Second},
+		sender:           newSender(),
 	}
 }
 
@@ -228,34 +237,98 @@ func (n *Notifier) SetReservationCheck(check func(ctx context.Context, uid, kind
 // sizes publisher that enqueues.
 func (n *Notifier) NeedLeaderElection() bool { return true }
 
-// Enqueue adds e to the queue and never waits: a full queue drops it.
+// Enqueue adds e to the bounded queues without waiting for the worker.
+// A reservation burst cannot use the capacity reserved for maintenance.
 func (n *Notifier) Enqueue(e Event) {
 	if !e.supported() {
 		return
 	}
+	n.queueMu.Lock()
+	defer n.queueMu.Unlock()
+	if len(n.queue)+len(n.maintenanceQueue) >= queueSize {
+		deliveries.WithLabelValues(e.Kind, ResultDropped).Inc()
+		return
+	}
+	queue := n.queue
+	if e.maintenance() {
+		queue = n.maintenanceQueue
+	}
 	select {
-	case n.queue <- e:
+	case queue <- e:
 	default:
 		deliveries.WithLabelValues(e.Kind, ResultDropped).Inc()
 	}
-	queueLength.Set(float64(len(n.queue)))
+	n.updateQueueLength()
+}
+
+// updateQueueLength is called with queueMu held. The gauge covers both queues.
+func (n *Notifier) updateQueueLength() {
+	queueLength.Set(float64(len(n.queue) + len(n.maintenanceQueue)))
+}
+
+// nextQueued gives maintenance priority, but after a bounded burst lets one
+// waiting reservation through. When only one queue has work it can proceed.
+func (n *Notifier) nextQueued(consecutive int) (Event, bool) {
+	if consecutive >= maintenanceBurst {
+		select {
+		case e := <-n.queue:
+			return e, true
+		default:
+		}
+	}
+	select {
+	case e := <-n.maintenanceQueue:
+		return e, true
+	default:
+	}
+	select {
+	case e := <-n.queue:
+		return e, true
+	default:
+		return Event{}, false
+	}
 }
 
 // Start sends the queued events until ctx ends, and re-reads the Secret
-// every minute for the configured gauge.
+// every minute for the configured gauge. There is still just one worker;
+// an in-flight delivery runs through its existing bounded retry sequence.
 func (n *Notifier) Start(ctx context.Context) error {
 	n.refresh(ctx)
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	consecutive := 0
 	for {
+		// Check shutdown and configuration refresh even when the queues are busy.
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-tick.C:
 			n.refresh(ctx)
-		case e := <-n.queue:
-			queueLength.Set(float64(len(n.queue)))
-			n.deliver(ctx, e)
+		default:
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		e, ok := n.nextQueued(consecutive)
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-tick.C:
+				n.refresh(ctx)
+				continue
+			case e = <-n.maintenanceQueue:
+			case e = <-n.queue:
+			}
+		}
+		n.queueMu.Lock()
+		n.updateQueueLength()
+		n.queueMu.Unlock()
+		n.deliver(ctx, e)
+		if e.maintenance() {
+			consecutive = min(consecutive+1, maintenanceBurst)
+		} else {
+			consecutive = 0
 		}
 	}
 }
@@ -263,36 +336,58 @@ func (n *Notifier) Start(ctx context.Context) error {
 // refresh reads the Secret for the configured gauge and the log line.
 func (n *Notifier) refresh(ctx context.Context) {
 	if n.testHooks.Events == nil || n.testHooks.Begin == nil {
-		_, _ = n.load()
+		_, _ = n.load(true)
 		return
 	}
+	// Keep the maintenance diagnostic even when reservation events are all off
+	// or the policy cannot be read. The probe still owns its stable-snapshot
+	// gauge and delivery/marker decisions: this read only diagnoses the config.
+	c, err := readConfig(n.dir)
+	n.logConfiguration(c, err, false)
 	n.refreshProbe(ctx)
 }
 
 // load reads the configuration, sets the gauge and logs a change of state.
 // errNotConfigured: no url is mounted.
-func (n *Notifier) load() (*config, error) {
+func (n *Notifier) load(maintenance bool) (*config, error) {
 	c, err := readConfig(n.dir)
+	if c != nil {
+		configured.Set(1)
+	} else {
+		configured.Set(0)
+	}
+	n.logConfiguration(c, err, maintenance)
+	return c, err
+}
+
+// logConfiguration diagnoses only changes and never logs Secret contents. A
+// probe diagnostic names no address; the legacy maintenance diagnostic may
+// name only the scheme and host, not the URL's path or query.
+func (n *Notifier) logConfiguration(c *config, err error, maintenance bool) {
 	state, msg := "configured", "maintenance webhook configured"
 	var kv []any
 	switch {
 	case c != nil:
-		configured.Set(1)
-		kv = []any{"target", c.target()}
+		if maintenance {
+			kv = []any{"target", c.target()}
+		}
 	case errors.Is(err, errNotConfigured):
-		configured.Set(0)
 		state, msg = "off", "maintenance webhook not configured: no url in the mounted Secret, nothing is sent"
-		kv = []any{"dir", n.dir}
-	default:
-		configured.Set(0)
-		state, msg = "invalid: "+err.Error(), "maintenance webhook configuration refused, nothing is sent"
-		kv = []any{"reason", err.Error()}
+	case err != nil:
+		// File errors can include the mount path; parsing errors contain only
+		// fixed text about the field that was refused, never its value.
+		reason := err.Error()
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			reason = "cannot read the mounted Secret"
+		}
+		state, msg = "invalid: "+reason, "maintenance webhook configuration refused, nothing is sent"
+		kv = []any{"reason", reason}
 	}
 	if state != n.state {
 		n.state = state
 		n.log.Info(msg, kv...)
 	}
-	return c, err
 }
 
 // deliver sends e: up to 4 tries for a retryable failure, waits apart; it
@@ -307,7 +402,7 @@ func (n *Notifier) deliver(ctx context.Context, e Event) string {
 		return n.done(ctx, e, ResultRefused, fmt.Sprintf("cannot encode the warning: %v", err))
 	}
 	for try := 0; ; try++ {
-		c, err := n.load()
+		c, err := n.load(e.maintenance())
 		switch {
 		case errors.Is(err, errNotConfigured):
 			return ResultNotConfigured
