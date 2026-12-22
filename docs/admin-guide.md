@@ -587,7 +587,7 @@ What they do not see:
 - An application without the alerts component, or a cluster where monitoring does not evaluate its rules. Use the commands above.
 - A deleted Deployment of the login proxy. Its alert counts ready pods with the platform's kube-state-metrics and is silent without them.
 
-If you remove the ServiceMonitors, remove the component's two PrometheusRules too, or the controller and portal alerts fire. If the application namespace is renamed, include `alerts-namespace.yaml` of the example overlay, or all three alerts are wrong.
+If you remove the ServiceMonitors, remove the component's two PrometheusRules too, or the controller and portal alerts fire. If the application namespace is renamed, include `alerts-namespace.yaml` of the example overlay, or the controller and portal alerts fire although all is well and the login alert never fires.
 
 ## Events and log lines
 

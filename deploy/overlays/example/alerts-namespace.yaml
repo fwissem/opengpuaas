@@ -1,8 +1,8 @@
 # For an overlay that renames the namespace and includes the alerts: writes the
 # new namespace into the alerts on a stopped controller, portal and login proxy,
 # which watch only their own namespace. Kustomize does not rewrite an
-# expression; without this the three alerts fire although all is well. Include
-# it under replacements: of kustomization.yaml ("- path: alerts-namespace.yaml").
+# expression; without this the controller and portal alerts fire although all
+# is well, and the login alert never fires. Include it under replacements: of kustomization.yaml ("- path: alerts-namespace.yaml").
 # Each expression names the namespace three times: parts 1, 5 and 9 between the
 # double quotes.
 - source:
