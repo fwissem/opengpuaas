@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -332,6 +334,68 @@ func TestDiscountOfAGPUTeamMadeAgain(t *testing.T) {
 			look(gone.Add(time.Hour))
 			if got := rec.Intervals[len(rec.Intervals)-1].Weights; got.Discount == nil || got.Discount.String() != "20" {
 				t.Errorf("clock back %s, record in the ledger %v: %+v, want the 20 %% of the new GPUTeam", back, inLedger, rec.Intervals)
+			}
+		}
+	}
+}
+
+// TestDiscountOfADeletedGPUTeam: a discount of all starts at 13:00 and its
+// GPUTeam is deleted at 14:00, while one clock is wrong until 16:00. The hours
+// between are still free: the record, behind, had not reached that date. Made
+// again at 15:00 with 50 %, the new one counts from when it is seen.
+func TestDiscountOfADeletedGPUTeam(t *testing.T) {
+	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
+	price := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: "1"}, EffectiveFrom: metav1.NewTime(day)}
+	clocks := map[string]twoClocks{"right": {}}
+	maps.Copy(clocks, wrongClocks)
+	for name, wrong := range clocks {
+		for _, again := range []bool{false, true} {
+			c := newClockedTeam(t, percentFrom("100", hour(13)))
+			c.pass(hour(7))
+			rec := billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30}
+			look := func(h int, end bool) {
+				t.Helper()
+				c.now = hour(h)
+				tariff := billing.NewTariff([]v1alpha1.AppliedPriceWeight{price})
+				if err := c.p.prices.readDiscounts(context.Background(), c.s, tariff, c.now, true, "red"); err != nil {
+					t.Fatal(err)
+				}
+				o := billing.Observation{Now: hour(h).Add(min(c.node, c.server, 0)), NowUnknown: c.undated, Holding: true, HeldSince: hour(8), AttrsKnown: true,
+					Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Tariff: tariff}
+				if c.node != c.server {
+					o.NowLatest = hour(h).Add(max(c.node, c.server, 0))
+				}
+				if end {
+					o.Holding, o.Released, o.HeldSince = false, true, o.Now
+				}
+				rec, _ = billing.Next(rec, o)
+			}
+			look(8, false)
+			c.twoClocks = wrong
+			look(12, false)
+			look(13, false)
+			delete(c.s.teams, "red")
+			look(14, false)
+			if again {
+				c.s.teams["red"] = discountedTeam("red", percentFrom("50", hour(6)))
+				c.s.teams["red"].ResourceVersion = "new"
+				c.pass(hour(15))
+			}
+			look(15, false)
+			c.twoClocks = twoClocks{}
+			if again {
+				c.pass(hour(16))
+			}
+			look(16, false)
+			look(20, true)
+			cost, _ := strconv.ParseFloat(billing.Decimal(billing.Figures([]billing.Record{rec}, billing.MonthOf(day), hour(20), nil)[0].Cost), 64)
+			right, most := 11.0, 11.0 // 5 h, then 6 h from 14:00
+			if again {
+				right, most = 8.5, 9 // half from 15:00, or from 16:00 when it had to wait
+			}
+			if cost > most || name == "right" && cost != right {
+				t.Errorf("%s, made again %v: bill %g, want %g, or %g at most; %+v", name, again, cost, right, most, rec.Intervals)
 			}
 		}
 	}

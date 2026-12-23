@@ -13,9 +13,7 @@ import (
 // TestOwnersPayTheirOwnHours: a namespace moves between two teams and two
 // levels, prices and discounts change and a GPUTeam goes, while one clock is
 // hours wrong now and then. No team pays more than its own hours cost, each at
-// its own price; with right clocks it pays exactly that. The GPUTeam does not
-// go within the error of the clock after a date of its discounts: that one is
-// lost with it, as in an outage (known limit).
+// its own price; with right clocks it pays exactly that.
 func TestOwnersPayTheirOwnHours(t *testing.T) {
 	const start, end = 2, 58
 	wrong := 0
@@ -37,7 +35,8 @@ func TestOwnersPayTheirOwnHours(t *testing.T) {
 				applied[team] = append(applied[team], off(fmt.Sprint(10*off10s[h]), discountHour(float64(h))))
 			}
 		}
-		goes, gone := start+rng.IntN(120), false // the GPUTeam of red
+		goes := start + rng.IntN(70) // when the GPUTeam of red does, or after the end
+		var seen SeenDiscounts
 		// last is the value of the latest hour not after h.
 		last := func(m map[int]int, h int) (v int) {
 			for ; h >= -1; h-- {
@@ -71,18 +70,14 @@ func TestOwnersPayTheirOwnHours(t *testing.T) {
 				o.NowLatest = now.Add(max(node, 0))
 				wrong++
 			}
-			quiet := true
-			for d := h; d > h-12; d-- {
-				_, dated := off10["red"][d]
-				quiet = quiet && !dated
-			}
-			gone = gone || h >= goes && quiet
+			gone := h >= goes
 			for _, name := range []string{"red", "blue"} {
 				ds := applied[name]
 				if name == "red" && gone {
 					ds = nil
 				}
 				o.Tariff.SetDiscounts(name, time.Time{}, ds)
+				seen.Complete(o.Tariff, name, name != "red" || !gone, func() time.Time { return now.Add(max(node, 0)) })
 			}
 			if h == end {
 				o.Holding, o.Released, o.HeldSince = false, true, now
