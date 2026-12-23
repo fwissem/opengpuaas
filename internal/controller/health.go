@@ -74,19 +74,19 @@ func (r *GPUReservationReconciler) applyCardHealth(
 		held, since, afterPause := billedHold(ga)
 		device := cmp.Or(ga.Status.ReadableDevice, ga.Status.Device)
 		msg := cardUnhealthyMessage(device, health, evicts, false)
-		setCondition(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
+		r.turn(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
 		// The pause needs the turn's stored time; the message then says it.
 		pauseBilling(ga, r.teamPublisher.Settings().PauseWhileCardUnhealthy, !wasFalse, held, since, afterPause)
 		if billed, _, paused := billedHold(ga); !billed && paused {
 			msg = cardUnhealthyMessage(device, health, evicts, true)
-			setCondition(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
+			r.turn(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
 		}
 		if !wasFalse && health != inventory.HealthGone {
 			r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.EventCardUnhealthy, msg)
 		}
 	case wasFalse && !devicePublishedFalse(ga):
 		msg := "the card is healthy again; the reservation can be renewed"
-		setCondition(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, msg)
+		r.turn(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, msg)
 		r.recorder.Event(ga, corev1.EventTypeNormal, v1alpha1.EventCardRecovered, msg)
 	}
 }

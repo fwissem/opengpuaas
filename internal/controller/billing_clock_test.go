@@ -187,23 +187,6 @@ func TestFaultInTheFirstSecond(t *testing.T) {
 	}
 }
 
-// TestDatePending: the time of the API server is stored only for an end the
-// record could not take: with a record that is written nothing more is.
-func TestDatePending(t *testing.T) {
-	for _, down := range []bool{false, true} {
-		p := newBilledPath(t, [3]time.Duration{})
-		p.give(atStart, 0)
-		p.api.noRecords = down
-		p.lose(atEnd, time.Hour)
-		if got := p.api.ga.Status.PendingCloses; len(got) != 1 || (got[0].StoredAt != nil) != down {
-			t.Errorf("records down %v: %+v", down, got)
-		}
-		if p.api.ga.Status.HeldFrom != nil {
-			t.Errorf("a clock that is right: heldFrom %s", p.api.ga.Status.HeldFrom)
-		}
-	}
-}
-
 // TestEndNotKept: a hold's end counts as lost only when it is not in the list.
 func TestEndNotKept(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)

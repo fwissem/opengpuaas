@@ -131,8 +131,8 @@ type GPUUsageRecordSpec struct {
 type UsageOverrun struct {
 	// Start is the start of the interval.
 	Start metav1.Time `json:"start"`
-	// PossibleEnd is the latest it can have ended: when its end was stored, on
-	// the record or before on the reservation, by the API server's clock.
+	// PossibleEnd is the latest it can have ended: when the record was
+	// written, by the API server's clock.
 	PossibleEnd metav1.Time `json:"possibleEnd"`
 }
 
@@ -168,11 +168,11 @@ type UsageInterval struct {
 	// server's clock: nothing was held before. Absent: not known.
 	// +optional
 	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
-	// HeldFrom is the earliest the hold can have begun, by the API server's
-	// clock (status.heldFrom of the reservation). Absent: the controller's
-	// clock was not seen behind.
+	// Undated is true when the hold began or ended while nothing said that the
+	// controller's clock was right (status.undated of the reservation): the
+	// interval is not charged.
 	// +optional
-	HeldFrom *metav1.Time `json:"heldFrom,omitempty"`
+	Undated bool `json:"undated,omitempty"`
 	// WrongEnd is true when the end stored for the hold was before Start, or
 	// after the start of the next hold: the controller's clock changed in
 	// between. End is then that start, and the interval is not charged.

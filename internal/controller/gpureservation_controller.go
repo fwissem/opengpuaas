@@ -125,8 +125,14 @@ const (
 type GPUReservationReconciler struct {
 	client    client.Client
 	apiReader client.Reader
-	recorder  record.EventRecorder
-	cfg       Config
+	// serverTime reads the API server's time (serverTime); nil: this node's
+	// clock is right (tests). nodeNow is this node's clock, nil: time.Now.
+	serverTime func(context.Context, client.ObjectKey) (time.Time, error)
+	nodeNow    func() time.Time
+	// clock, set on the per-reconcile copy, dates the turns of a hold.
+	clock    *turnClock
+	recorder record.EventRecorder
+	cfg      Config
 	// events is set on the per-reconcile copy of the reconciler; recorder
 	// then writes to it.
 	events *eventBuffer
@@ -196,7 +202,9 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 	expiryDelay.Store(int64(*cfg.ExpiryStopDelay))
 	window := &atomic.Int64{}
 	window.Store(int64(churn.Window))
+	readDates(mgr.GetHTTPClient()) // before the manager starts: nothing uses it yet
 	return &GPUReservationReconciler{
+		serverTime:   serverTime(mgr.GetAPIReader()),
 		position:     position,
 		grace:        grace,
 		releaseDelay: releaseDelay,
@@ -409,6 +417,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if src != nil {
 		a := r.cfg.Activity
 		p := newUsagePoller(mgr.GetCache(), src, activityAttributes(a), a.Interval, r.idleSettings, r.usageChanged)
+		p.clock = r.newTurnClock
 		p.history = r.history
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
@@ -695,14 +704,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if !ga.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(&ga, Finalizer) {
 		return ctrl.Result{}, nil
 	}
-	// Before anything is written: a controller that stopped right after a turn
-	// of the hold left its date in the last status write only.
-	switch err := r.dateHolds(ctx, &ga); {
-	case apierrors.IsConflict(err):
-		return ctrl.Result{RequeueAfter: conflictRequeue}, nil
-	case err != nil:
-		return ctrl.Result{}, err
-	}
+	r.clock = r.newTurnClock(ctx, req.NamespacedName)
 	if !ga.DeletionTimestamp.IsZero() {
 		// Being deleted, it holds no room in the lifetime limit any more
 		// (lifetimeHoldings), nor through an activation recorded here.
@@ -912,22 +914,18 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 
 // finish writes the status if it changed and logs phase changes.
 func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha1.GPUReservation, res ctrl.Result, err error) (ctrl.Result, error) {
+	if cerr := r.clock.failed(); cerr != nil { // a turn without its time is not written
+		r.events.dropped = true
+		return ctrl.Result{}, errors.Join(err, cerr)
+	}
 	ga.Status.ObservedGeneration = ga.Generation
 	if !OnWaitingList(ga) {
 		ga.Status.Waiting = nil // only a member of a waiting list has a place
 	}
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
-		if err != nil {
-			logUndated(ctx, r.dateHolds(ctx, ga)) // the caller stops at err: no billing follows
-		}
 		return res, err
 	}
-	started := stretchStarted(orig, ga)
-	if started {
-		ga.Status.HeldFrom = nil // the last stretch's
-	}
-	ga.Status.StartUndated = started && r.backend() != nil
 	// The optimistic lock makes a reconcile that started from a stale cache
 	// fail instead of writing, and repeating, what another one has written.
 	if perr := r.client.Status().Patch(ctx, ga, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
@@ -938,20 +936,11 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 		return ctrl.Result{}, errors.Join(err, fmt.Errorf("patch status: %w", perr))
 	}
 	r.events.committed = true
-	if at := statusWritten(ga); ga.Status.StartUndated && at != nil {
-		// Before the record opens, so that it has the date too.
-		if before := ga.DeepCopy(); dateStart(ga, at.Time) {
-			logUndated(ctx, r.storeDates(ctx, before, ga))
-		}
-	}
 	if endNotKept(orig, ga) && r.backend() != nil {
 		r.holdNotRecorded(ctx, ga, holdPendingFull)
 	}
 	if orig.Status.Phase != ga.Status.Phase {
 		logStateChange(ctx, ga)
-	}
-	if err != nil {
-		logUndated(ctx, r.dateHolds(ctx, ga))
 	}
 	return res, err
 }
@@ -1054,7 +1043,7 @@ func (r *GPUReservationReconciler) reject(ga *v1alpha1.GPUReservation, reason, m
 		r.count(func() { countRejection(ga.Spec.Pool, reason) })
 	}
 	ga.Status.Phase = v1alpha1.PhaseFailed
-	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
+	r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
 
 // setCondition sets a condition of ga's status. The end of a hold (Reserved
@@ -1064,11 +1053,16 @@ func (r *GPUReservationReconciler) reject(ga *v1alpha1.GPUReservation, reason, m
 // hold billed is billedHold's: from a recovery after a pause, and none while
 // paused, whose end is the pause (decision 85).
 func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.ConditionStatus, reason, msg string) bool {
-	reserved := false
-	if c := meta.FindStatusCondition(ga.Status.Conditions, condType); condType == v1alpha1.ConditionReserved && c != nil &&
-		c.Status == metav1.ConditionTrue {
-		reserved = true
-	}
+	return setConditionAt(ga, time.Now(), true, condType, status, reason, msg)
+}
+
+// setConditionAt is setCondition at at. known is false when at is this node's
+// clock and nothing says that it is right: a hold that begins or ends then is
+// marked (status.undated) and its hours are not charged.
+func setConditionAt(ga *v1alpha1.GPUReservation, at time.Time, known bool, condType string, status metav1.ConditionStatus, reason, msg string) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, condType)
+	turned := c == nil || c.Status != status
+	reserved := condType == v1alpha1.ConditionReserved && c != nil && c.Status == metav1.ConditionTrue
 	held, since, _ := billedHold(ga) // the billed hold that ends here: its start, or its pause
 	changed := meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type:               condType,
@@ -1076,7 +1070,14 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 		Reason:             reason,
 		Message:            msg,
 		ObservedGeneration: ga.Generation,
+		LastTransitionTime: metav1.NewTime(at),
 	})
+	if condType == v1alpha1.ConditionReserved && status == metav1.ConditionTrue && !reserved {
+		ga.Status.BillingPausedAt = nil // the last hold's; one still there is this hold's
+	}
+	if turned && condType != v1alpha1.ConditionLifetime { // its date moves no hour
+		markUndated(ga, held, known)
+	}
 	if reserved && status != metav1.ConditionTrue {
 		ended := meta.FindStatusCondition(ga.Status.Conditions, condType).LastTransitionTime
 		if !held {
@@ -1089,11 +1090,8 @@ func setCondition(ga *v1alpha1.GPUReservation, condType string, status metav1.Co
 		}
 		if held && len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
 			ga.Status.PendingCloses = append(ga.Status.PendingCloses,
-				v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason), ClaimCreated: ga.Status.ClaimCreated, HeldFrom: ga.Status.HeldFrom})
+				v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason), ClaimCreated: ga.Status.ClaimCreated, Undated: ga.Status.Undated})
 		}
-	}
-	if condType == v1alpha1.ConditionReserved && status == metav1.ConditionTrue && !reserved {
-		ga.Status.BillingPausedAt = nil // the last hold's; one still there is this hold's
 	}
 	return changed
 }
@@ -1936,13 +1934,13 @@ func (r *GPUReservationReconciler) conflict(ga *v1alpha1.GPUReservation, msg str
 	// 68). The release falls back to ClaimName.
 	ga.Status.ClaimName = ""
 	clearDevice(&ga.Status)
-	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
+	r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonNameConflict, msg)
 }
 
 func (r *GPUReservationReconciler) setPending(ga *v1alpha1.GPUReservation, reason, msg string) {
 	ga.Status.Phase = v1alpha1.PhasePending
 	clearDevice(&ga.Status)
-	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
+	r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, reason, msg)
 }
 
 // allocate makes sure the allocation pod exists while the claim is not
@@ -2099,7 +2097,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	if !prevReserved {
 		st.ClaimCreated = claim.CreationTimestamp.DeepCopy()
 	}
-	if setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, msg) {
+	if r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, msg) {
 		r.recorder.Event(ga, corev1.EventTypeNormal, eventReserved, msg)
 	}
 	if d, ok := reservedAfter(ga, prevReserved); ok {
@@ -2216,7 +2214,7 @@ func durationAnchor(ga *v1alpha1.GPUReservation) (time.Time, string) {
 // reservationDurationFrom is Reserved (decision 85): in the status write
 // where condition Reserved first turns True (orig is the status before this
 // reconcile) of a reservation that never held a device, it sets
-// status.reservedAt to that turn's time, moves the expiry once to it +
+// status.reservedAt to that turn's time (onThisNode), moves the expiry once to it +
 // spec.duration (at most + the level maximum, or the maintenance date) and
 // says so with a Normal event DurationStarted. A reservation that held
 // before (a device, or an end of a hold, recorded) never gets one: its stop
@@ -2230,7 +2228,7 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 		orig.Status.Device != "" || orig.Status.HoldEndedAt != nil {
 		return
 	}
-	at := c.LastTransitionTime
+	at := metav1.NewTime(r.clock.onThisNode(c.LastTransitionTime.Time))
 	st.ReservedAt = &at
 	longest, _ := maintenanceBound(maximum, at.Time, m)
 	next, _ := reservation.NextExpiry(at.Time, nil, ga.Spec.Duration.Duration, longest, true)
@@ -2741,7 +2739,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		if wait := r.billBeforeRelease(ctx, ga); wait > 0 {
 			return ctrl.Result{RequeueAfter: wait}, false, nil
 		}
-		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
+		r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
 			fmt.Sprintf("claim %s is gone", claimName))
 		return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
 	}
@@ -2792,7 +2790,7 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		// Pods took the claim after the end of the hold was published: the
 		// hold goes on, and is billed again until the release.
 		if hasStoredRelease(ga) {
-			setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse,
+			r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonClaimInUse,
 				fmt.Sprintf("claim %s is used again by pods %s", claim.Name, strings.Join(consumers, ", ")))
 		}
 		// The stop date (status.deleteAfter, published as podsStopAt) is
@@ -2852,7 +2850,7 @@ func (r *GPUReservationReconciler) releaseClaim(ctx context.Context, ga *v1alpha
 		if wait := r.billBeforeRelease(ctx, ga); wait > 0 {
 			return ctrl.Result{RequeueAfter: wait}, false, nil
 		}
-		setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
+		r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion,
 			fmt.Sprintf("claim %s is being released", claim.Name))
 		return ctrl.Result{RequeueAfter: publishedRequeue}, false, nil
 	}

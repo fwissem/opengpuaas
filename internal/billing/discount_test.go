@@ -163,6 +163,75 @@ func TestDiscountOfHoursWithoutAPrice(t *testing.T) {
 	}
 }
 
+// TestUndatedHoldSplitByADiscount: a discount that starts in the middle of a
+// hold whose times are not known splits it, live or at its end; each part keeps
+// the mark, so none of it is charged.
+func TestUndatedHoldSplitByADiscount(t *testing.T) {
+	h := discountHour
+	seen := func(now float64) Observation {
+		o := holding(t0, h(now), teamAttrs("red"), eur("1", h(-1)))
+		o.Tariff.SetDiscounts("red", time.Time{}, []v1alpha1.AppliedTeamDiscount{off("50", h(2))})
+		o.Undated = true
+		return o
+	}
+	for name, looks := range map[string][]float64{"seen while it runs": {0, 3}, "seen at its end": {0}} {
+		r := newRecord()
+		for _, now := range looks {
+			r, _ = next(t, r, seen(now))
+		}
+		end := seen(4)
+		end.Holding, end.Released, end.HeldSince = false, true, end.Now
+		r, _ = next(t, r, end)
+		r = stored(t, r)
+		if len(r.Intervals) != 2 || !r.Intervals[0].Undated || !r.Intervals[1].Undated || !r.Intervals[1].Start.Equal(h(2)) {
+			t.Fatalf("%s: %+v, want two parts, both marked", name, r.Intervals)
+		}
+		if l := one(t, []Record{r}, MonthOf(t0), h(5)); !equalRat(l.Amounts["EUR"], rat(t, "0")) || l.Cost != nil || l.NotCharged != 2 || l.UnpricedByteSeconds.Sign() != 0 {
+			t.Errorf("%s: %+v, want 0 EUR and two parts not charged", name, l)
+		}
+	}
+}
+
+// TestDiscountWaitsForAKnownTime: while the time is not known a running hold
+// takes neither a discount, a factor of another level nor the end of a
+// GPUTeam; once it is, each counts from its own date, or from then.
+func TestDiscountWaitsForAKnownTime(t *testing.T) {
+	h := discountHour
+	seen := func(now float64, level string, ds ...v1alpha1.AppliedTeamDiscount) Observation {
+		a := teamAttrs("red")
+		a.Level = level
+		o := holding(t0, h(now), a, withFactor(eur("1", h(-1)), "gold", "2"))
+		o.Tariff.SetDiscounts("red", time.Time{}, ds)
+		return o
+	}
+	for _, tc := range []struct {
+		name  string
+		late  func(now float64) Observation
+		cost  string // of 5 hours of 20 GB, seen at hour 1 and from hour 4 on
+		start time.Time
+	}{
+		{"a discount from hour 2", func(now float64) Observation { return seen(now, "default", off("50", h(-1)), off("20", h(2))) }, "68", h(2)},
+		{"another level", func(now float64) Observation { return seen(now, "gold", off("50", h(-1))) }, "60", h(4)},
+		{"no GPUTeam any more", func(now float64) Observation { return seen(now, "default") }, "60", h(4)},
+	} {
+		r, _ := next(t, newRecord(), seen(1, "default", off("50", h(-1))))
+		for _, wrong := range []float64{3, 500, -20} {
+			o := tc.late(wrong)
+			o.NowUnknown = true
+			if got, changed := next(t, r, o); changed {
+				t.Fatalf("%s: changed at an unknown time: %+v", tc.name, got.Intervals)
+			}
+		}
+		r, _ = next(t, r, tc.late(4))
+		end := tc.late(5)
+		end.Holding, end.Released, end.HeldSince = false, true, end.Now
+		r, _ = next(t, r, end)
+		if sum, _ := reported(r, h(5)); len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(tc.start) || !equalRat(sum["EUR"], rat(t, tc.cost)) {
+			t.Errorf("%s: %v for %+v, want %s from %s", tc.name, sum, r.Intervals, tc.cost, tc.start)
+		}
+	}
+}
+
 // TestDiscountsNeedTheTeams: a team whose discounts were not read is not a
 // team without one: nothing is written, not even after a conflict shows the
 // record of another team.

@@ -99,12 +99,15 @@ type billingBackend struct {
 }
 
 // record is the stored record of uid: the ledger's copy once the ledger is
-// rebuilt, else a read of the store by name (cheap, and authoritative), so
-// that no reservation waits for a rebuild.
+// rebuilt and has it, else a read of the store by name (cheap, and
+// authoritative), so that no reservation waits for a rebuild. The ledger can
+// miss it: a record older than its months, or any when this node's clock was
+// in another month at the rebuild.
 func (be *billingBackend) record(ctx context.Context, uid types.UID) (billing.Record, bool, error) {
 	if be.ledger.Ready() {
-		rec, found := be.ledger.Get(uid)
-		return rec, found, nil
+		if rec, found := be.ledger.Get(uid); found {
+			return rec, true, nil
+		}
 	}
 	rec, found, err := be.store.Get(ctx, uid)
 	if err != nil {
@@ -206,7 +209,7 @@ func (r *GPUReservationReconciler) livePrices(ctx context.Context, name string, 
 func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace,
 	now time.Time, billed string) (billing.Observation, error) {
 	o := billing.Observation{Now: now, Attrs: billing.Attrs{Kind: v1alpha1.KindTimed}, PendingCloses: pendingHolds(ga),
-		ClaimCreated: timeOf(ga.Status.ClaimCreated), HeldFrom: timeOf(ga.Status.HeldFrom)}
+		ClaimCreated: timeOf(ga.Status.ClaimCreated), Undated: ga.Status.Undated}
 	held, since, afterPause := billedHold(ga)
 	o.Holding, o.HeldSince = held, since.Time
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
@@ -304,7 +307,7 @@ func pauseBilling(ga *v1alpha1.GPUReservation, on, turned, held bool, since meta
 	if len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
 		ga.Status.PendingCloses = append(ga.Status.PendingCloses,
 			v1alpha1.PendingClose{Start: since, End: at, Reason: string(v1alpha1.UsageCloseCardUnhealthy), ClaimCreated: ga.Status.ClaimCreated,
-				HeldFrom: ga.Status.HeldFrom})
+				Undated: ga.Status.Undated})
 	}
 }
 
@@ -321,6 +324,9 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 	}
 	now := time.Now()
 	var wait time.Duration
+	if held, _, _ := billedHold(ga); !held && !heldAGPU(ga) && ga.Status.HoldEndedAt == nil && len(ga.Status.PendingCloses) == 0 {
+		return 0, nil // it never had a GPU
+	}
 	rec, found, recErr := be.record(ctx, ga.UID)
 	o, err := r.observe(ctx, ga, ns, now, rec.Team())
 	if err != nil {
@@ -360,6 +366,9 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 		(wait == 0 || wait > pendingTrimRequeue) {
 		wait = pendingTrimRequeue
 	}
+	if r.clock.unknown() && (wait == 0 || wait > billingRetry) {
+		wait = billingRetry // a change can wait for a known time
+	}
 	return wait, nil
 }
 
@@ -369,7 +378,6 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 // the expiry, the idle release and the release deadline.
 func (r *GPUReservationReconciler) billOrRetry(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace) time.Duration {
 	wait, err := r.bill(ctx, ga, ns)
-	logUndated(ctx, r.dateHolds(ctx, ga))
 	if err != nil {
 		billingUpdateErrors.Inc()
 		logf.FromContext(ctx).Error(err, "the billing record is not brought up to date; retrying", "assignment", ga.Name,
@@ -377,113 +385,6 @@ func (r *GPUReservationReconciler) billOrRetry(ctx context.Context, ga *v1alpha1
 		return billingRetry
 	}
 	return wait
-}
-
-// dateHolds dates by the API server's clock the turns of ga that the billing
-// record does not show (decision 103): on each ended hold, by when its end was
-// stored; on one that began, the earliest it can have (dateStart). The date is
-// that of the last status write, which is the turn's own while nothing was
-// written since. So it runs before a reconcile writes anything, for a
-// controller that stopped after the turn, and after the billing, for a record
-// that could not be written: it can be written days later, and its own time
-// then says nothing about a wrong turn. While the record takes each turn at
-// once nothing is read or written here. The caller at the start of a reconcile
-// stops at an error, or the date would be lost.
-func (r *GPUReservationReconciler) dateHolds(ctx context.Context, ga *v1alpha1.GPUReservation) error {
-	be := r.backend()
-	undated := func(p v1alpha1.PendingClose) bool { return p.StoredAt == nil }
-	held, since, _ := billedHold(ga)
-	if be == nil || !(held && ga.Status.StartUndated) && !slices.ContainsFunc(ga.Status.PendingCloses, undated) {
-		return nil
-	}
-	rec, _, err := be.record(ctx, ga.UID)
-	o := billing.Observation{PendingCloses: pendingHolds(ga), ClaimCreated: timeOf(ga.Status.ClaimCreated), Holding: held, HeldSince: since.Time}
-	var ended []int
-	for i, h := range o.PendingCloses {
-		if undated(ga.Status.PendingCloses[i]) && (err != nil || !billing.Settled(rec, o, h)) {
-			ended = append(ended, i)
-		}
-	}
-	began := held && ga.Status.StartUndated && (err != nil || !rec.HoldOpen(since.Time))
-	if len(ended) == 0 && !began {
-		return nil
-	}
-	at := statusWritten(ga)
-	if at == nil { // from the cache, which does not keep it
-		live := &v1alpha1.GPUReservation{}
-		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(ga), live); err != nil {
-			return fmt.Errorf("read when the status of %s/%s was written: %w", ga.Namespace, ga.Name, err)
-		}
-		if live.ResourceVersion != ga.ResourceVersion {
-			return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("gpureservations").GroupResource(), ga.Name, errors.New("changed since read"))
-		}
-		if at = statusWritten(live); at == nil {
-			return nil // the API server does not say
-		}
-	}
-	orig := ga.DeepCopy()
-	for _, i := range ended {
-		ga.Status.PendingCloses[i].StoredAt = at.DeepCopy()
-	}
-	if behind := began && dateStart(ga, at.Time); len(ended) == 0 && !behind {
-		return nil
-	}
-	return r.storeDates(ctx, orig, ga)
-}
-
-// dateStart sets the earliest time the billed hold of ga can have begun, when
-// the controller's clock was behind: the status write at at began it, so it
-// began within the reconcile before. Its start is then too early, and a claim
-// that waited for a GPU does not show it. It tells whether the clock was.
-func dateStart(ga *v1alpha1.GPUReservation, at time.Time) bool {
-	_, since, _ := billedHold(ga)
-	from := metav1.NewTime(at.Add(-reconcileTimeout))
-	if !from.After(since.Add(time.Minute)) {
-		return false
-	}
-	ga.Status.HeldFrom = &from
-	return true
-}
-
-// storeDates writes the dates set on ga since orig. The write is a later one,
-// so its own date no longer tells the start (status.startUndated). When it
-// fails ga keeps them: the billing of this reconcile takes them all the same.
-func (r *GPUReservationReconciler) storeDates(ctx context.Context, orig, ga *v1alpha1.GPUReservation) error {
-	ga.Status.StartUndated = false
-	stored := ga.DeepCopy()
-	if err := r.client.Status().Patch(ctx, stored, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); err != nil {
-		return fmt.Errorf("store the API server's dates of the holds of %s/%s: %w", ga.Namespace, ga.Name, err)
-	}
-	stored.DeepCopyInto(ga)
-	return nil
-}
-
-// logUndated logs a dateHolds that failed after the billing: the next
-// reconcile tries again.
-func logUndated(ctx context.Context, err error) {
-	if err != nil && !apierrors.IsConflict(err) && !apierrors.IsNotFound(err) {
-		logf.FromContext(ctx).Error(err, "the holds the billing record does not show are not dated; retrying")
-	}
-}
-
-// stretchStarted tells whether a billed hold (billedHold) began between orig
-// and ga: a GPU was given, or its card recovered from a pause.
-func stretchStarted(orig, ga *v1alpha1.GPUReservation) bool {
-	wasHeld, was, _ := billedHold(orig)
-	held, since, _ := billedHold(ga)
-	return held && (!wasHeld || !since.Equal(&was))
-}
-
-// statusWritten is when the status of ga was last written, by the API
-// server's clock; nil when ga does not say.
-func statusWritten(ga *v1alpha1.GPUReservation) *metav1.Time {
-	var last *metav1.Time
-	for _, f := range ga.ManagedFields {
-		if f.Subresource == "status" && f.Time != nil && (last == nil || last.Before(f.Time)) {
-			last = f.Time
-		}
-	}
-	return last
 }
 
 // openRecord writes the new record of the reservation, opened at the stored
@@ -636,7 +537,7 @@ func pendingHolds(ga *v1alpha1.GPUReservation) []billing.Hold {
 	holds := make([]billing.Hold, 0, len(ga.Status.PendingCloses))
 	for _, p := range ga.Status.PendingCloses {
 		holds = append(holds, billing.Hold{Start: p.Start.Time, End: p.End.Time, Reason: v1alpha1.UsageCloseReason(p.Reason),
-			ClaimCreated: timeOf(p.ClaimCreated), StoredAt: timeOf(p.StoredAt), HeldFrom: timeOf(p.HeldFrom)})
+			ClaimCreated: timeOf(p.ClaimCreated), Undated: p.Undated})
 	}
 	return holds
 }
@@ -708,9 +609,6 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 		return nil
 	}
 	rec, found, err := be.record(ctx, ga.UID)
-	if err == nil && !found && be.ledger.Ready() {
-		rec, found, err = be.store.Get(ctx, ga.UID) // the ledger may miss it (a record older than its months)
-	}
 	if err != nil {
 		return fmt.Errorf("read the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 	}
@@ -754,6 +652,14 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billingBackend, ga *v1alpha1.GPUReservation,
 	rec billing.Record, o billing.Observation) (billing.Record, error) {
 	if _, changed := billing.Next(rec, o); changed {
+		// What the record dates now (a label, an end not stored) has the API
+		// server's time too.
+		_, known, err := r.clock.at()
+		if err != nil {
+			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
+		}
+		o.Now, o.NowUnknown = r.clock.onServer(o.Now), !known
+		o.Undated = o.Undated || o.Ending && o.Holding && !known
 		live, err := r.livePrices(ctx, rec.Pool, o.Latest(), rec.Team(), o.Attrs.Team)
 		if err != nil {
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
@@ -976,8 +882,14 @@ func (k *billingKeeper) run(ctx context.Context) (failed int) {
 		if (err == nil && ga.UID == rec.UID) || (err != nil && !apierrors.IsNotFound(err)) {
 			continue // its reservation lives, or cannot be read: not an orphan
 		}
-		orphaned := billing.Observation{Now: now, Ending: true, EndReason: v1alpha1.UsageEndOrphaned}
-		if orphaned.Tariff, err = k.r.livePrices(ctx, rec.Pool, now, rec.Team()); err != nil {
+		clock := k.r.newTurnClock(ctx, client.ObjectKey{Namespace: rec.Namespace, Name: rec.Name})
+		_, known, err := clock.at()
+		found := clock.onServer(now)
+		orphaned := billing.Observation{Now: found, Ending: true, EndReason: v1alpha1.UsageEndOrphaned, Undated: !known}
+		if err == nil {
+			orphaned.Tariff, err = k.r.livePrices(ctx, rec.Pool, found, rec.Team())
+		}
+		if err != nil {
 			log.Error(err, "an orphaned billing record stays open until the next run", "record", rec.UID)
 			failed++
 			continue

@@ -652,3 +652,73 @@ func TestCRStoreLabelsFollowTheAPIServer(t *testing.T) {
 		t.Errorf("months before December: %v", ms)
 	}
 }
+
+// TestGuardUndatedInAllItsParts: a hold whose dates nobody vouches for charges
+// nothing and is flagged, also in the parts that a new price makes of it when
+// it closes, and also when it has no length. Parts closed while it was seen to
+// go on stay as they were, and so do other holds.
+func TestGuardUndatedInAllItsParts(t *testing.T) {
+	const h = time.Hour
+	pending := func(c *clocks, start, end time.Duration) Observation {
+		o := c.lost(start, end)
+		o.PendingCloses[0].Undated, o.PendingCloses[0].ClaimCreated = true, c.claim
+		return o
+	}
+	for name, tc := range map[string]struct {
+		run     func(c *clocks)
+		charged float64
+		rows    int
+	}{
+		"an open hold": {func(c *clocks) {
+			c.see(0, 0, c.hold(0))
+			c.price(2 * h)
+			c.see(9*h, 0, pending(c, 0, 5*h))
+		}, 0, 2},
+		"a hold written late": {func(c *clocks) {
+			c.price(2 * h)
+			c.see(9*h, 0, pending(c, 0, 5*h))
+		}, 0, 2},
+		"no length": {func(c *clocks) { c.see(9*h, 0, pending(c, 0, 0)) }, 0, 1},
+		"at the deletion": {func(c *clocks) {
+			c.see(0, 0, c.hold(0))
+			c.price(2 * h)
+			o := c.deleted(5 * h)
+			o.Undated = true
+			c.see(9*h, 0, o)
+		}, 0, 2},
+		"split while it goes on": {func(c *clocks) {
+			o := c.hold(0)
+			o.Undated = true
+			c.see(0, 0, o)
+			c.price(2 * h)
+			c.see(2*h, 0, o)
+			c.see(9*h, 0, pending(c, 0, 5*h))
+		}, 0, 2},
+		"a part closed before": {func(c *clocks) {
+			c.see(0, 0, c.hold(0))
+			c.price(2 * h)
+			c.see(2*h, 0, c.hold(0))
+			c.see(9*h, 0, pending(c, 0, 5*h))
+		}, 2, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClocks(t, 0, 0)
+			tc.run(c)
+			flagged := 0
+			for _, row := range Rows([]Record{c.r}, MonthOf(t0), t0.Add(day)) {
+				if row.Impossible {
+					flagged++
+				}
+				if row.Impossible && (row.Seconds != 0 || row.Cost != nil && row.Cost.Sign() != 0 || row.UsedGPUSeconds != nil) {
+					t.Errorf("a row set aside counts: %+v", row)
+				}
+				if name == "no length" && row.Possible != int64(9*h/time.Second) {
+					t.Errorf("%d s possible, want until the write", row.Possible)
+				}
+			}
+			if charged, _, _ := c.month(0, day); charged != tc.charged || flagged != tc.rows || !c.r.Impossible() {
+				t.Errorf("%.2f h charged, %d rows flagged, want %.0f and %d: %+v", charged, flagged, tc.charged, tc.rows, c.r.Intervals)
+			}
+		})
+	}
+}
