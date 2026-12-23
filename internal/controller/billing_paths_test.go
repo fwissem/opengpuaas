@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -171,6 +173,7 @@ type billedPath struct {
 	held     [][3]time.Time   // from, to (zero: going on) and the creation of the claim
 	waited   time.Duration    // how long before a GPU is given its claim is made
 	events   chan string
+	owners   []owner
 	unlisted bool // an end did not fit in the list: hours can be missing
 }
 
@@ -189,14 +192,55 @@ func newBilledPath(t *testing.T, clock [3]time.Duration) *billedPath {
 	p := &billedPath{t: t, api: api, clock: clock, events: rec.Events, r: &GPUReservationReconciler{client: api, apiReader: api, recorder: rec, teamPublisher: tp,
 		sizesPublisher: &SizesPublisher{}, billing: &atomic.Pointer[billingBackend]{}}}
 	p.pause(true)
+	p.owned(v1alpha1.KindTimed)
 	p.r.billing.Store(&billingBackend{store: &billing.CRStore{Reader: api, Writer: api, Namespace: "opengpuaas", Now: time.Now}, ledger: &billing.Ledger{}})
 	return p
 }
 
 // pause is the setting billingPauseWhileCardUnhealthy.
 func (p *billedPath) pause(on bool) {
-	p.r.teamPublisher.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey, Level: teams.DefaultLevelKey}, PauseWhileCardUnhealthy: on,
+	p.r.teamPublisher.settings.Store(&Settings{Keys: teams.Keys{Team: teams.DefaultTeamKey, Org: orgKey, Level: teams.DefaultLevelKey}, PauseWhileCardUnhealthy: on,
 		RetentionMonths: billing.DefaultRetentionMonths})
+}
+
+const orgKey = "example.com/org"
+
+// owner is who a hold is billed to since a time: its team, organisation, level
+// and kind.
+type owner struct {
+	since time.Time
+	billing.Attrs
+}
+
+// owned notes that the reservation belongs to the namespace's labels, and is
+// of kind, from now on.
+func (p *billedPath) owned(kind v1alpha1.ReservationKind) {
+	l := p.api.ns.Labels
+	p.owners = append(p.owners, owner{since: p.api.now, Attrs: billing.Attrs{Team: l[teams.DefaultTeamKey], Organisation: l[orgKey], Level: l[teams.DefaultLevelKey], Kind: kind}})
+}
+
+// move gives the namespace a label d later, while its GPU is held.
+func (p *billedPath) move(phase int, d time.Duration, key, value string) {
+	p.t.Helper()
+	p.api.ns.Labels = maps.Clone(p.api.ns.Labels)
+	p.api.ns.Labels[key] = value
+	p.step(phase, d, nil)
+	p.owned(p.owners[len(p.owners)-1].Kind)
+}
+
+// foreign tells whether row bills hours to one who did not hold them then.
+func (p *billedPath) foreign(row billing.Row, early time.Duration) bool {
+	for i, o := range p.owners {
+		until := row.End
+		if i+1 < len(p.owners) {
+			until = p.owners[i+1].since.Add(early)
+		}
+		if o.Team == row.Team && o.Organisation == row.Organisation && o.Level == row.Level && o.Kind == row.Kind &&
+			!row.Start.Before(o.since.Add(-early)) && !row.End.After(until) {
+			return false
+		}
+	}
+	return true
 }
 
 // run runs f at the controller's clock of the phase.
@@ -528,11 +572,62 @@ var paths = []struct {
 	}},
 	{"new team, then new level", func(p *billedPath) {
 		p.give(atStart, 0)
-		p.api.ns.Labels = map[string]string{teams.DefaultTeamKey: "blue", teams.DefaultLevelKey: "low"}
-		p.step(atEnd, 2*time.Hour, nil)
-		p.api.ns.Labels = map[string]string{teams.DefaultTeamKey: "blue", teams.DefaultLevelKey: "high"}
-		p.step(after, time.Hour, nil)
+		p.move(atEnd, 2*time.Hour, teams.DefaultTeamKey, "blue")
+		p.move(after, time.Hour, teams.DefaultLevelKey, "high")
 		p.release(after, 6*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"new team after 4 hours, for 8 more", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.move(atEnd, 4*time.Hour, teams.DefaultTeamKey, "blue")
+		p.release(after, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"new organisation, then back", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.move(atEnd, 4*time.Hour, orgKey, "north")
+		p.move(after, 5*time.Hour, orgKey, "")
+		p.release(after, 8*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"new level, GPU lost at once", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.move(atEnd, 4*time.Hour, teams.DefaultLevelKey, "high")
+		p.lose(after, 10*time.Minute)
+		p.end(after, 100*time.Hour)
+	}},
+	{"new team, the end written 9 hours late", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.move(atEnd, 4*time.Hour, teams.DefaultTeamKey, "blue")
+		p.api.noRecords = true
+		p.release(after, 4*time.Hour)
+		p.step(after, 9*time.Hour, nil)
+		p.api.noRecords = false
+		p.end(after, time.Minute)
+	}},
+	{"new team and a new price together", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.api.ns.Labels = maps.Clone(p.api.ns.Labels)
+		p.api.ns.Labels[teams.DefaultTeamKey] = "blue"
+		p.price(atEnd, 4*time.Hour)
+		p.owned(v1alpha1.KindTimed)
+		p.step(after, time.Hour, nil)
+		p.release(after, 7*time.Hour)
+		p.end(after, time.Minute)
+	}},
+	{"Lifetime, then Timed again", func(p *billedPath) {
+		p.give(atStart, 0)
+		p.step(atEnd, 4*time.Hour, func(ga *v1alpha1.GPUReservation) {
+			ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}
+			p.r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "active")
+		})
+		p.owned(v1alpha1.KindLifetime)
+		p.api.ga.Spec.Kind = v1alpha1.KindTimed
+		p.step(after, 5*time.Hour, func(ga *v1alpha1.GPUReservation) {
+			meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionLifetime)
+		})
+		p.owned(v1alpha1.KindTimed)
+		p.release(after, 8*time.Hour)
 		p.end(after, time.Minute)
 	}},
 	{"the pause switched on during a fault", func(p *billedPath) {
@@ -550,6 +645,7 @@ var paths = []struct {
 		p.step(atEnd, 2*time.Hour, func(ga *v1alpha1.GPUReservation) {
 			p.r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, "active")
 		})
+		p.owned(v1alpha1.KindLifetime)
 		p.step(after, time.Hour, nil)
 		p.release(after, 6*time.Hour)
 		p.end(after, time.Minute)
@@ -731,7 +827,7 @@ var clocks = []struct {
 // start inside its claim's own wait, a recovery dated too early, or a late end
 // recorded after that time. The time of the turns is what stops them, or its
 // mark when it is not known (decision 103).
-const guardAlone = 28
+const guardAlone = 29
 
 // TestBilledPaths: each way a billed hour begins and ends, with each clock of
 // the controller, through its own steps. While the API server's answers have a
@@ -779,6 +875,7 @@ func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagge
 	// Both ends of a stretch are up to a second early: the header has no
 	// fractions. A clock within a minute of the right one is used as it is.
 	early, rounding := clockTolerance+2*time.Second, float64(2*len(p.held)+2)/3600
+	oneRight := slices.Contains([]string{dated, serverWrong, serverFirst, nodeFirst}, p.api.dates)
 	now := p.api.now.Add(90 * 24 * time.Hour)
 	for m := (billing.Month{Year: 2026, Month: time.October}); !m.Start().After(now); m = billing.MonthOf(m.End()) {
 		for _, row := range billing.Rows([]billing.Record{rec}, m, now) {
@@ -789,10 +886,15 @@ func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagge
 			}) {
 				t.Errorf("OVERCHARGED: %s to %s, in no stretch that was held", row.Start.Format("01-02 15:04:05"), row.End.Format("01-02 15:04:05"))
 			}
+			// Without a date a change waits, with the old owner: as in an outage.
+			if oneRight && row.Seconds > 1 && p.foreign(row, early) {
+				t.Errorf("BILLED TO ANOTHER: %s to %s to %+v", row.Start.Format("01-02 15:04:05"), row.End.Format("01-02 15:04:05"), row.Attrs)
+			}
 		}
 	}
-	// Two turns per stretch, each dated at most the difference too short.
-	oneRight, differ := slices.Contains([]string{dated, serverWrong, serverFirst, nodeFirst}, p.api.dates), 0.0
+	// Two turns per stretch, and a change of its owner, each dated at most the
+	// difference too short.
+	differ, turns := 0.0, float64(2*len(p.held)+len(p.owners)-1)
 	for _, off := range p.clock {
 		differ = max(differ, off.Abs().Hours())
 	}
@@ -803,7 +905,7 @@ func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagge
 	case oneRight && p.unlisted:
 	case oneRight && differ == 0 && (charged < held-rounding || flagged):
 		t.Errorf("charged %.3f h, held %.3f, flagged %v: want what was held", charged, held, flagged)
-	case p.api.dates != undated && !flagged && !p.warned() && charged < held-rounding-2*differ*float64(len(p.held)):
+	case p.api.dates != undated && !flagged && !p.warned() && charged < held-rounding-turns*differ:
 		t.Errorf("MISSING MORE THAN THE DIFFERENCE: %.3f h, held %.3f", charged, held)
 	case p.api.dates != undated:
 	case charged < held-rounding && !flagged && !p.warned():

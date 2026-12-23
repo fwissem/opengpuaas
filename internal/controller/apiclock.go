@@ -138,7 +138,7 @@ func (c *turnClock) at(starts bool) (at time.Time, known bool, err error) {
 	}
 	at = c.now()
 	if starts {
-		return at.Add(max(-c.ahead, 0)), c.known, c.err
+		return c.later(at), c.known, c.err
 	}
 	return c.earlier(at), c.known, c.err
 }
@@ -149,6 +149,14 @@ func (c *turnClock) earlier(now time.Time) time.Time {
 		return now
 	}
 	return now.Add(-max(c.ahead, 0))
+}
+
+// later is now, a time by this node's clock, by the clock that is ahead.
+func (c *turnClock) later(now time.Time) time.Time {
+	if c == nil {
+		return now
+	}
+	return now.Add(max(-c.ahead, 0))
 }
 
 // startOnThisNode is start, when a hold began, by this node's clock, now: at

@@ -646,10 +646,13 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billingBackend, ga *v1alpha1.GPUReservation,
 	rec billing.Record, o billing.Observation) (billing.Record, error) {
 	if _, changed := billing.Next(rec, o); changed {
-		// What the record dates now, a split or an end not stored, is no start.
+		// What the record dates now is no start, but for the owner after a split.
 		_, known, err := r.clock.at(false)
 		if err != nil {
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
+		}
+		if r.clock.differs() {
+			o.NowLatest = r.clock.later(o.Now)
 		}
 		o.Now, o.NowUnknown = r.clock.earlier(o.Now), !known
 		o.Undated = o.Undated || o.Ending && o.Holding && !known
