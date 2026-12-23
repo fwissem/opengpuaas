@@ -49,6 +49,11 @@ func (s *Server) handleObserveTimeFile(table observeTable) http.HandlerFunc {
 			if teams.why != "" {
 				notes = append(notes, teams.why)
 			}
+			for i := range shown {
+				if aside := teams.setAside(shown[i].name, page.Form.Team); aside != "" {
+					notes = append(notes, shown[i].title+": "+aside)
+				}
+			}
 			if page.Gone > 0 {
 				notes = append(notes, "The hours of "+plural(page.Gone, "pool")+" no longer offered are not in this file")
 			}

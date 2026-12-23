@@ -353,15 +353,21 @@ func (s *Server) observedTime(w http.ResponseWriter, r *http.Request) (page *tim
 	for _, name := range s.cfg.Pools {
 		more.Pools[name] = f.timeTitle(name)
 	}
-	for pool, lines := range teams.lines {
-		if !slices.Contains(s.cfg.Pools, pool) {
-			page.Gone++
-			continue
-		}
+	keys := slices.Collect(maps.Keys(teams.aside))
+	for _, lines := range teams.lines {
 		for _, l := range lines {
-			more.Teams = append(more.Teams, l.Team)
+			keys = append(keys, l.Key)
 		}
 	}
+	gone := map[string]bool{}
+	for _, k := range keys {
+		if slices.Contains(s.cfg.Pools, k.Pool) {
+			more.Teams = append(more.Teams, k.Team)
+		} else {
+			gone[k.Pool] = true
+		}
+	}
+	page.Gone = len(gone)
 	p.Form.offer(more)
 	chosen := timePools(s.cfg.Pools, f, p.Form.observeFilter, teams)
 	at, valid := pageNumber(r.URL.Query())
@@ -425,8 +431,8 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 }
 
 // timePools are the indexes in names of the pools q chooses: those with a card
-// of the node and the model, and with a line of the team, when the records say
-// so. A history is its whole pool's, whatever the filter.
+// of the node and the model, and with a line of the team or a bill of it set
+// aside, when the records say so. A history is its whole pool's, whatever the filter.
 func timePools(names []string, f *fleet, q observeFilter, teams teamHours) []int {
 	team := q.Team
 	q.Team = ""
@@ -435,7 +441,7 @@ func timePools(names []string, f *fleet, q observeFilter, teams teamHours) []int
 		switch {
 		case q.Pool != "" && q.Pool != name:
 		case (q.Node != "" || q.Model != "") && !slices.ContainsFunc(f.cards, func(c fleetCard) bool { return c.Pool == name && q.has(&c) }):
-		case team != "" && teams.why == "" && !slices.ContainsFunc(teams.lines[name], func(l billing.Line) bool { return l.Team == team }):
+		case team != "" && teams.why == "" && teams.setAside(name, team) == "" && !slices.ContainsFunc(teams.lines[name], func(l billing.Line) bool { return l.Team == team }):
 		default:
 			out = append(out, i)
 		}
@@ -590,8 +596,37 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 // there are none to read.
 type teamHours struct {
 	lines map[string][]billing.Line
+	// aside are, by team and pool, the months read, in order, whose report has
+	// a bill with hours that cannot be right (decision 103): it is in no line.
+	// Its dates are the ones that are wrong, so they do not say whether it is
+	// in the window.
+	aside map[billing.Key][]billing.Month
 	at    time.Time
 	why   string
+}
+
+// setAside says which bills of pool, of team when it is set, are in no line,
+// "" without one.
+func (t teamHours) setAside(pool, team string) string {
+	var months []string
+	for k, ms := range t.aside {
+		if k.Pool != pool || team != "" && k.Team != team {
+			continue
+		}
+		for _, m := range ms {
+			months = append(months, m.String())
+		}
+	}
+	slices.Sort(months)
+	months = slices.Compact(months)
+	if len(months) == 0 {
+		return ""
+	}
+	names := months[len(months)-1]
+	if before := months[:len(months)-1]; len(before) > 0 {
+		names = strings.Join(before, ", ") + " and " + names
+	}
+	return "Bills of " + names + " with hours that cannot be right are not counted here: Usage and billing names them, month by month."
 }
 
 // teamHours reads the months of the window, three at most (30 days from 1
@@ -601,7 +636,7 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 		return teamHours{why: billingOffText}
 	}
 	first, _ := overviewWindow(now)
-	out := teamHours{at: now, lines: map[string][]billing.Line{}}
+	out := teamHours{at: now, lines: map[string][]billing.Line{}, aside: map[billing.Key][]billing.Month{}}
 	sums := map[billing.Key]*big.Int{}
 	for m := billing.MonthOf(first); !m.Start().After(now); m = billing.MonthOf(m.End()) {
 		rs, err := s.monthRecords(ctx, m)
@@ -614,6 +649,11 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 			out.at = at
 		}
 		for _, row := range rows {
+			k := billing.Key{Team: row.Team, Pool: row.Pool}
+			if row.Impossible {
+				out.aside[k] = append(out.aside[k], m)
+				continue
+			}
 			// A row ends in its month, and by now: only its start can lie
 			// before the window.
 			secs := row.Seconds
@@ -623,7 +663,6 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 			if secs <= 0 {
 				continue
 			}
-			k := billing.Key{Team: row.Team, Pool: row.Pool}
 			if sums[k] == nil {
 				sums[k] = new(big.Int)
 			}
@@ -645,12 +684,16 @@ func (t teamHours) chart(id, pool, title, team string, now time.Time) chartBlock
 		return chartBlock{Empty: t.why}
 	}
 	lines := t.lines[pool]
-	if len(lines) == 0 {
-		return chartBlock{Empty: "No team reserved this pool in the last 30 days."}
-	}
 	total, _ := sumLines(lines).GBHours().Float64()
 	if team != "" {
 		lines = slices.DeleteFunc(slices.Clone(lines), func(l billing.Line) bool { return l.Team != team })
+	}
+	aside := t.setAside(pool, team)
+	switch {
+	case len(lines) == 0 && aside != "":
+		return chartBlock{Empty: aside + " No other bill counts in the last 30 days."}
+	case len(lines) == 0:
+		return chartBlock{Empty: "No team reserved this pool in the last 30 days."}
 	}
 	b := teamChart(charts.HBars{ID: "teams-" + id, Caption: "GB-hours reserved per team, last 30 days (UTC days)",
 		Title: "GB-hours reserved per team in " + title + ", last 30 days", Name: "GB-hours"},
@@ -661,5 +704,8 @@ func (t teamHours) chart(id, pool, title, team string, now time.Time) chartBlock
 			return shareText(v, total)
 		})
 	b.Note = "Reserved memory times hours, from the billing records, counted " + agoText(now, t.at) + "."
+	if aside != "" {
+		b.Note += " " + aside
+	}
 	return b
 }

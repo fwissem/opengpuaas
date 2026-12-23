@@ -250,7 +250,7 @@ On **Over time**, for each pool:
 
 1. **Capacity** and the **idle share**. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
 2. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. The tables say how many hours of each day were counted: a 0 speaks of those hours alone, and a day without one reads "not counted". Source: the pool's daily counts. Its last 24 hours are on **Pools**.
-3. **Top consumers**. The teams by the GB-hours they reserved in these 30 days, from the billing records.
+3. **Top consumers**. The teams by the GB-hours they reserved in these 30 days, from the billing records. Bills with more hours than possible are not in them, and the page and its file say so with their months: choose that month in **Usage and billing** to see them.
 
 On **Usage and billing**, under the report:
 
