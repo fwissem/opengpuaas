@@ -172,7 +172,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // Reconcile implements reconcile.Reconciler.
-func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
 	var cr v1alpha1.OpenGPUaaS
 	if err := r.Client.Get(ctx, req.NamespacedName, &cr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -181,6 +181,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// The CRD refuses any other name; nothing to do.
 		return ctrl.Result{}, nil
 	}
+	// The protection of the GPUPoolClasses never holds back the application: a
+	// failure is returned with the rest, so it is logged and tried again.
+	poolClasses := r.ProtectPoolClasses(ctx)
+	defer func() { err = errors.Join(err, poolClasses) }()
 	// Nothing is done while the OpenGPUaaS is not protected: whoever
 	// could write it could choose what the operator runs and removes.
 	record, err := r.Protect(ctx)
@@ -189,9 +193,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		setCondition(&cr, ConditionWriteProtection, false, "NotInPlace", msg)
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
 		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
-	}
-	if err := r.ProtectPoolClasses(ctx); err != nil {
-		return ctrl.Result{}, err
 	}
 	// Trust is decided on the OpenGPUaaS as the API server holds it after
 	// the record was read, not on the cache: a record settled with no

@@ -721,6 +721,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"the parameter ConfigMap cannot be deleted and is re-created when missing", testParamsGuard},
+		{"a failure of the GPUPoolClass policy does not hold back the application", testPoolClassProtectionFailure},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
 		{"a portal token may change only spec.mig and the trail", testWriteProtectionPortalToken},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
@@ -1028,7 +1029,8 @@ func testTypeErrorLeavesNoBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, b := range bindings.Items {
-		if b.Name != operator.WriteProtectionPolicy {
+		// The operator's own fences do not wait for the application's policies.
+		if b.Name != operator.WriteProtectionPolicy && b.Name != operator.PoolClassProtectionPolicy {
 			t.Errorf("ValidatingAdmissionPolicyBinding %s exists although %s does not type-check", b.Name, typeErrorPolicy)
 		}
 	}

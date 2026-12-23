@@ -2,6 +2,7 @@ package operatorenvtest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,8 +13,10 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -307,8 +310,11 @@ func TestPoolClassHold(t *testing.T) {
 }
 
 // TestPoolClassProtectionRestored: deleted by hand, the policy and its
-// binding come back at the operator's next pass, with an OpenGPUaaS or not.
+// binding are back in force once the operator applies them again (at its start
+// and on every reconcile of the OpenGPUaaS, which TestOperatorLifecycle
+// counts).
 func TestPoolClassProtectionRestored(t *testing.T) {
+	identitiesForPoolClasses(t)
 	protectPoolClasses(t)
 	key := client.ObjectKey{Name: operator.PoolClassProtectionPolicy}
 	for _, obj := range []client.Object{
@@ -324,6 +330,34 @@ func TestPoolClassProtectionRestored(t *testing.T) {
 		if !exists(t, obj, key) {
 			t.Errorf("%T is not back", obj)
 		}
+	}
+}
+
+// poolClassFailingKube fails the apply of the GPUPoolClass policy only.
+type poolClassFailingKube struct{ operator.Kube }
+
+func (f poolClassFailingKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
+	if u.GetName() == operator.PoolClassProtectionPolicy {
+		return errors.New("injected failure")
+	}
+	return f.Kube.Apply(ctx, u)
+}
+
+// testPoolClassProtectionFailure, a step of TestOperatorLifecycle: when the
+// GPUPoolClass policy cannot be applied, the reconcile says so and still
+// repairs the application.
+func testPoolClassProtectionFailure(t *testing.T) {
+	repaired := client.ObjectKey{Name: "gpu-claim-write-protection"}
+	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: repaired.Name}}); err != nil {
+		t.Fatal(err)
+	}
+	failing := *rec
+	failing.Kube = poolClassFailingKube{Kube: rec.Kube}
+	if _, err := failing.Reconcile(ctx, ctrl.Request{NamespacedName: crKey}); err == nil || !strings.Contains(err.Error(), operator.PoolClassProtectionPolicy) {
+		t.Errorf("reconcile: %v, want an error that names %s", err, operator.PoolClassProtectionPolicy)
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, repaired) {
+		t.Errorf("%s was not repaired", repaired.Name)
 	}
 }
 
