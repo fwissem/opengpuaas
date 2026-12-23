@@ -587,6 +587,57 @@ func TestBillingRestoreLostPool(t *testing.T) {
 	}
 }
 
+// TestBillingRestoreClosedPool: a pool lost while the cluster is in use. As
+// restore-pools.sh does, the pool made again is closed, gets its settings
+// back closed, and is opened last: what runs goes on and stays in its
+// record, a new request waits, and is served at the restored price.
+func TestBillingRestoreClosedPool(t *testing.T) {
+	store := crStore(t)
+	setPricing(t, testDeviceClass, v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "0.5"})
+	var saved v1alpha1.GPUPool
+	if err := adminClient.Get(testCtx(t), client.ObjectKey{Name: testDeviceClass}, &saved); err != nil {
+		t.Fatal(err)
+	}
+	ns := newNamespace(t, true)
+	running := reserve(t, createAssignment(t, ns, "running", time.Hour))
+	before := waitForRecord(t, store, running, "one open interval", intervals(1, true))
+	if err := adminClient.Delete(testCtx(t), saved.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	waitForMadePool(t, testDeviceClass, saved.UID)
+
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = false })
+	waiting := createAssignment(t, ns, "waiting", time.Hour)
+	waits := func(what string) {
+		t.Helper()
+		waitForAssignment(t, waiting, what, func(g *v1alpha1.GPUReservation) bool {
+			return hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonPoolDisabled)
+		})
+	}
+	waits("the new request waits: the pool is closed")
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) {
+		p.Spec = *saved.Spec.DeepCopy()
+		p.Spec.Enabled = false
+	})
+	waitForPool(t, testDeviceClass, "the restored price applied", func(p *v1alpha1.GPUPool) bool { return len(p.Status.AppliedPricing) == 1 })
+	waits("the new request still waits: the settings are back, the pool is closed")
+	got, err := getAssignment(testCtx(t), running)
+	if err != nil || !hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) || got.Status.Device != running.Status.Device {
+		t.Errorf("the running reservation while the pool is closed: %+v (err %v), want it to hold its GPU", got, err)
+	}
+	rec, _, err := store.Get(testCtx(t), running.UID)
+	if err != nil || !rec.Intervals[len(rec.Intervals)-1].Open() || !rec.Intervals[0].Start.Equal(before.Intervals[0].Start) {
+		t.Errorf("its record while the pool is closed: %+v (err %v), want it open from %s", rec, err, before.Intervals[0].Start)
+	}
+
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = true })
+	reserve(t, waiting)
+	served := waitForRecord(t, store, waiting, "the request served", intervals(1, true))
+	if w := served.Intervals[0].Weights.PerGBHour; w == nil || w.String() != "0.5" {
+		t.Errorf("the request is billed at %+v, want the restored price 0.5", served.Intervals[0].Weights)
+	}
+}
+
 // waitForMadePool waits for the pool the controller makes in place of gone.
 func waitForMadePool(t *testing.T, pool string, gone types.UID) *v1alpha1.GPUPool {
 	t.Helper()

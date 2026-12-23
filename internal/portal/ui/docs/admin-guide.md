@@ -735,27 +735,55 @@ Only a cluster administrator can. These steps only add records that are missing.
    oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.metadata.labels.billing\.opengpuaas\.io/end-month}{"\n"}' | sort | head -n 1
    ```
 
-4. Only when pools or teams are lost too. It must end with "DONE". The controller has made a lost pool again, without its price and quota: such a pool gets its saved settings back, and a missing team is added. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again only from this moment.
+4. Only when pools or teams are lost too, and then before anything else: the controller has made a lost pool again, open and without its price and quota. The script closes such a pool, puts its settings and the missing teams back, checks them, and opens the pool last. While a pool is closed its running reservations go on, and new requests are refused or wait. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again only from this moment.
 
    ```sh
-   bash -euo pipefail <<'EOF'
+   cat > restore-pools.sh <<'EOF'
+   set -euo pipefail
+   P=gpupools.opengpuaas.io END=$(cat backup-time.txt)
+   # change <pool> <version read> <mark> <settings>: refused when the pool changed since it was read.
+   change() { oc patch $P "$1" --type=merge -p "{\"metadata\":{\"resourceVersion\":\"$2\",\"annotations\":{\"opengpuaas.io/restore\":$3}},\"spec\":$4}" < /dev/null > /dev/null; }
+   version() { oc get $P "$1" -o jsonpath='{.metadata.resourceVersion}' < /dev/null; }
+   : > lost-pools.txt; : > came-in.txt
    while IFS=$'\t' read -r name uid saved; do
-     row=$(oc get gpupools.opengpuaas.io "$name" -o jsonpath='{.metadata.uid}{"\t"}{.metadata.generation}{"\t"}{.metadata.resourceVersion}{"\t"}{.spec}' < /dev/null)
-     IFS=$'\t' read -r now generation version spec <<< "$row"
-     if [ "$spec" = "$saved" ]; then echo "same       pool $name"
-     elif [ "$now" = "$uid" ] || [ "$generation" != 1 ]; then echo "DIFFERENT  pool $name: kept"
-     else oc patch gpupools.opengpuaas.io "$name" --type=merge -p "{\"metadata\":{\"resourceVersion\":\"$version\"},\"spec\":$saved}" < /dev/null > /dev/null; echo "put back   pool $name"; fi
+     row=$(oc get $P "$name" -o go-template='{{.metadata.uid}} {{.metadata.generation}} {{.metadata.resourceVersion}} {{with .metadata.annotations}}{{index . "opengpuaas.io/restore"}}{{end}}' < /dev/null)
+     read -r now generation version mark <<< "$row"
+     spec=$(oc get $P "$name" -o jsonpath='{.spec}' < /dev/null)
+     if [ "$now" != "$uid" ] && { [ "$generation" = 1 ] || [ "$mark" = closed ]; }; then
+       change "$name" "$version" '"closed"' '{"enabled":false}'
+       printf '%s\t%s\n' "$name" "$saved" >> lost-pools.txt; echo "closed     pool $name"
+     elif [ "$spec" = "$saved" ]; then echo "same       pool $name"; else echo "DIFFERENT  pool $name: kept"; fi
    done < pools.txt
+   while IFS=$'\t' read -r name saved; do
+     closed=${saved/\"enabled\":true/\"enabled\":false} v=$(version "$name")
+     change "$name" "$v" '"closed"' "$closed"
+     spec=$(oc get $P "$name" -o jsonpath='{.spec}' < /dev/null)
+     [ "$spec" = "$closed" ] || { echo "STOPPED: pool $name does not have its saved settings"; exit 1; }
+     echo "put back   pool $name"
+   done < lost-pools.txt
    while IFS=$'\t' read -r name saved; do
      spec=$(oc get gputeams.opengpuaas.io "$name" --ignore-not-found -o jsonpath='{.spec}' < /dev/null)
      if [ "$spec" = "$saved" ]; then echo "same       team $name"
      elif [ -n "$spec" ]; then echo "DIFFERENT  team $name: kept"
      else echo "{\"apiVersion\":\"opengpuaas.io/v1alpha1\",\"kind\":\"GPUTeam\",\"metadata\":{\"name\":\"$name\"},\"spec\":$saved}" | oc create --validate=strict -f - > /dev/null; echo "added      team $name"; fi
    done < teams.txt
+   oc get gpureservations.opengpuaas.io -A -o go-template='{{range .items}}{{.spec.pool}} {{.metadata.creationTimestamp}} {{.metadata.namespace}}/{{.metadata.name}}{{range .status.conditions}}{{if and (eq .type "Reserved") (eq .status "True")}} holds a GPU since {{.lastTransitionTime}}{{end}}{{end}}{{"\n"}}{{end}}' > reservations.txt
+   while read -r pool created what; do
+     if [[ "$created" > "$END" ]] && cut -f1 lost-pools.txt | grep -qxF "$pool"; then echo "CAME IN    pool $pool, $created, $what" | tee -a came-in.txt; fi
+   done < reservations.txt
+   while IFS=$'\t' read -r name saved; do
+     on=true; [[ "$saved" == *'"enabled":true'* ]] || on=false
+     v=$(version "$name"); change "$name" "$v" null "{\"enabled\":$on}"; echo "enabled=$on  pool $name"
+   done < lost-pools.txt
    echo "DONE"
    EOF
    ```
 
+   ```sh
+   bash restore-pools.sh
+   ```
+
+   It must end with "DONE". If it stops before, the pools it closed stay closed: nobody gets a new GPU there, and what runs goes on. Correct the error it shows and run it again; do not change these pools meanwhile. "CAME IN" lines, also in `came-in.txt`, are reservations made in a lost pool since the backup. Some may have come in without a quota or a right check while the pool was open: look at each one. Their hours before "DONE", like those of every reservation of the pool since the loss, have no price: bill them by hand at the saved price.
 5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
 
    ```sh
