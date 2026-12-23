@@ -861,7 +861,9 @@ func (k *billingKeeper) run(ctx context.Context) (failed int) {
 		if (err == nil && ga.UID == rec.UID) || (err != nil && !apierrors.IsNotFound(err)) {
 			continue // its reservation lives, or cannot be read: not an orphan
 		}
-		found, known, err := k.r.newTurnClock(ctx, client.ObjectKey{Namespace: rec.Namespace, Name: rec.Name}).at()
+		clock := k.r.newTurnClock(ctx, client.ObjectKey{Namespace: rec.Namespace, Name: rec.Name})
+		_, known, err := clock.at()
+		found := clock.onServer(now)
 		orphaned := billing.Observation{Now: found, Ending: true, EndReason: v1alpha1.UsageEndOrphaned, Undated: !known}
 		if err == nil {
 			orphaned.Tariff, err = k.r.livePrices(ctx, rec.Pool, found)
