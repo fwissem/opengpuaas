@@ -58,10 +58,10 @@ data:
   # Whether the billing of a reservation pauses while its card is unhealthy
   # (decision 85): "true" (the default) closes its billing interval when the card turns
   # unhealthy (close reason CardUnhealthy) and opens a new one when it
-  # recovers; "false" bills the
-  # time on a sick card. The reservation keeps its card and its end date
-  # either way. Read live by the controller, from the next card that turns
-  # unhealthy; no policy reads it.
+  # recovers; "false" bills unhealthy time for holds that have not paused.
+  # The reservation keeps its card and its end date
+  # either way. Read live by the controller; enabling during a fault can
+  # pause at the fault time or a later billing split. No policy reads it.
   billingPauseWhileCardUnhealthy: "true"
   # The GPU stack switch of the nodes outside OpenGPUaaS (decision 90, the
   # classic route only): "true" lets the controller turn a node labelled

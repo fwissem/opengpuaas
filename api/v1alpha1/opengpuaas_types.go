@@ -450,8 +450,9 @@ type OpenGPUaaSBilling struct {
 	// reservation when its card turns unhealthy (close reason CardUnhealthy)
 	// and opens a new one when it recovers, so the time on a sick card is
 	// not billed; the reservation keeps its card and its end date (decision
-	// 85). Omitted means true. Explicit false bills unhealthy time. It applies from
-	// the next card that turns unhealthy. The operator writes it into the
+	// 85). Omitted means true. Explicit false bills unhealthy time for holds
+	// that have not paused. Enabling during a fault can pause at the fault
+	// time or a later billing split. The operator writes it into the
 	// policy parameters (key billingPauseWhileCardUnhealthy).
 	// +optional
 	PauseWhileCardUnhealthy *bool `json:"pauseWhileCardUnhealthy,omitempty"`

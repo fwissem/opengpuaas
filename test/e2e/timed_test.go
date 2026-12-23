@@ -19,7 +19,8 @@ import (
 
 // heldDurationAnchor finds the expected start independently of the expiry,
 // on a freshly Reserved Timed reservation, using the installed policy and
-// the controller's first Reserved condition. Capture it before changing duration.
+// the controller's first Reserved duration anchor. Capture it before changing
+// duration. TestDurationByThisNodesClock checks its independent clock selection.
 func heldDurationAnchor(t *testing.T, ga *v1alpha1.GPUReservation) time.Time {
 	t.Helper()
 	mode, _ := paramValue(t, "reservationDurationFrom")
@@ -32,10 +33,10 @@ func heldDurationAnchor(t *testing.T, ga *v1alpha1.GPUReservation) time.Time {
 	case "Reserved":
 		for _, c := range ga.Status.Conditions {
 			if c.Type == v1alpha1.ConditionReserved && c.Status == metav1.ConditionTrue {
-				if ga.Status.ReservedAt == nil || !ga.Status.ReservedAt.Equal(&c.LastTransitionTime) || c.LastTransitionTime.Before(&ga.CreationTimestamp) {
+				if ga.Status.ReservedAt == nil || ga.Status.ReservedAt.IsZero() || c.LastTransitionTime.IsZero() {
 					t.Fatalf("reservation %s: reservedAt %v, first Reserved condition %v, creation %v", ga.Name, ga.Status.ReservedAt, c.LastTransitionTime, ga.CreationTimestamp)
 				}
-				return c.LastTransitionTime.Time
+				return ga.Status.ReservedAt.Time
 			}
 		}
 		t.Fatalf("reservation %s has no True Reserved condition", ga.Name)
