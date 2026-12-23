@@ -364,6 +364,10 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault },
 		levels:          func() teams.Levels { return tp.Settings().Levels },
 	})
+	// The first look of a new controller goes on without a request.
+	if err := mgr.Add(manager.RunnableFunc(r.fresh.run)); err != nil {
+		return fmt.Errorf("add the first look: %w", err)
+	}
 	// Once at start: warn about DeviceClasses that reach the pools' devices.
 	if err := mgr.Add(manager.RunnableFunc(r.warnBypassingClasses)); err != nil {
 		return fmt.Errorf("add the device class check: %w", err)
@@ -1243,7 +1247,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// behind. Asked here, before the reads below, so that the requests that
 		// wait cost next to nothing; enterPool asks again.
 		if err := r.fresh.check(ctx); errors.Is(err, errCopyBehind) {
-			return nil, false, freshCopyRetry, nil
+			return nil, false, r.copyBehind(ga, err), nil
 		} else if err != nil {
 			return nil, false, 0, err
 		}
@@ -1336,7 +1340,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// its old usage.
 		turn, v, err := r.enterPool(ctx, ga, className, cardMemory)
 		if errors.Is(err, errCopyBehind) {
-			return nil, false, freshCopyRetry, nil
+			return nil, false, r.copyBehind(ga, err), nil
 		}
 		if errors.Is(err, errCardMemoryUnknown) {
 			// Whole cards held in the pool cannot be counted (its cards
