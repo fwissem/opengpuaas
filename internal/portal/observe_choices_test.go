@@ -159,7 +159,8 @@ func TestObserveFileLinksAreNamed(t *testing.T) {
 		"/admin/observe":            {"the cards by model", "the nodes outside OpenGPUaaS"},
 		"/admin/observe/cards":      {"the cards", "the nodes outside OpenGPUaaS"},
 		problemsPath:                {"the problems"},
-		cardPath(t, s, "pool-a", 0): {"the slices", "the recent events"},
+		routeObserveTime:            {"the capacity by the hour", "the idle share and demand by the day", "the top consumers"},
+		cardPath(t, s, "pool-a", 0): {"the slices", "the use over time", "the recent events"},
 		cardPath(t, s, "pool-b", 0): {"the reservation"},
 	} {
 		var got []string
