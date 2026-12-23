@@ -369,7 +369,11 @@ func TestNewControllerLateCopy(t *testing.T) {
 	}
 	assertNoClaim(t, second)
 	open.Store(true)
-	waitOverQuota(t, second)
+	waitForAssignment(t, second, "refused over the quota", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed &&
+			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonOverQuota)
+	})
+	assertNoClaim(t, second)
 }
 
 // TestLeaseGivenUpAfterTheLastDecision: a controller that is stopped finishes
