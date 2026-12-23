@@ -20,13 +20,15 @@ spec:
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: isStatus
+      expression: has(request.subResource) && request.subResource == "status"
   validations:
     - expression: >-
-        request.subResource == "status" ||
+        variables.isStatus ||
         (!variables.isController && authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed())
       message: "only cluster administrators may write GPUNodeLayout requests"
       reason: Forbidden
-    - expression: 'request.subResource != "status" || (variables.isController && request.operation == "UPDATE")'
+    - expression: '!variables.isStatus || (variables.isController && request.operation == "UPDATE")'
       message: "only the controller may write GPUNodeLayout status"
       reason: Forbidden
     - expression: >-
@@ -35,7 +37,7 @@ spec:
       message: "GPUNodeLayout must not have owner references or finalizers"
       reason: Forbidden
     - expression: >-
-        request.subResource != "status" ||
+        !variables.isStatus ||
         (has(object.spec) == has(oldObject.spec) &&
         (!has(object.spec) || object.spec == oldObject.spec) &&
         has(object.metadata.labels) == has(oldObject.metadata.labels) &&

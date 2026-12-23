@@ -16,7 +16,6 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/miglayout"
@@ -56,10 +55,21 @@ func layoutFixtureNumbers() *layoutNumbersFixture {
 }
 
 func TestGPUNodeLayoutStatusReadOnlyAndMissingNumbers(t *testing.T) {
-	node, sl, layout := layoutFixture("preview-node")
-	c := fake.NewClientBuilder().WithScheme(testScheme).WithStatusSubresource(&v1alpha1.GPUNodeLayout{}).WithObjects(node, sl, layout).WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string { return []string{obj.(*corev1.Pod).Spec.NodeName} }).Build()
+	if os.Getenv("USE_EXISTING_CLUSTER") != "" || testCfg == nil {
+		t.Fatal("requires local envtest")
+	}
+	node, sl, layout := layoutFixture("preview-" + randomSuffix(t))
+	node.UID = ""
+	layout.Generation = 0
+	c := adminClient
+	for _, obj := range []client.Object{node, sl, layout} {
+		if err := c.Create(testCtx(t), obj); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = c.Delete(context.Background(), obj) })
+	}
 	numbers := layoutFixtureNumbers()
-	r := &gpuNodeLayoutReconciler{reader: c, writer: c, numbers: numbers}
+	r := &gpuNodeLayoutReconciler{reader: clientAs(t, controllerIdentity), writer: clientAs(t, controllerIdentity), numbers: numbers}
 	ctx := t.Context()
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(layout)}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: "absent"}}); err != nil || numbers.calls != 0 {
@@ -108,35 +118,17 @@ func TestGPUNodeLayoutForeignClaimAndModeChange(t *testing.T) {
 	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "workload", Name: "foreign"}, Status: resourcev1.ResourceClaimStatus{
 		Allocation: &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: layoutDriver, Pool: node.Name, Device: "card-z"}}}},
 	}}
-	c := fake.NewClientBuilder().WithScheme(testScheme).WithStatusSubresource(&v1alpha1.GPUNodeLayout{}, &resourcev1.ResourceClaim{}).WithObjects(node, sl, layout, claim).
-		WithIndex(&corev1.Pod{}, "spec.nodeName", func(obj client.Object) []string { return []string{obj.(*corev1.Pod).Spec.NodeName} }).Build()
-	r := &gpuNodeLayoutReconciler{reader: c, writer: c, numbers: layoutFixtureNumbers()}
-	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(layout)}
-	if _, err := r.Reconcile(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	var got v1alpha1.GPUNodeLayout
-	if err := c.Get(t.Context(), req.NamespacedName, &got); err != nil {
-		t.Fatal(err)
-	}
+	c := layoutReader{node, sl, claim}
+	r := &gpuNodeLayoutReconciler{reader: c, numbers: layoutFixtureNumbers()}
+	got := layout.DeepCopy()
+	got.Status = r.observe(t.Context(), layout)
 	if got.Status.Phase != "Refused" || len(got.Status.Cards) != 2 || !reflect.DeepEqual(got.Status.Cards[1].Claims, []string{"workload/foreign"}) ||
 		!reflect.DeepEqual(got.Status.Changed, []int32{0}) || !reflect.DeepEqual(got.Status.ModeChanges, []int32{0}) || len(got.Status.Plan) != 0 || !strings.Contains(strings.Join(got.Status.Blocked, " "), "workload/foreign") {
 		t.Fatal("foreign claim on another card did not block a node-wide mode change")
 	}
 	// A disappeared/unknown allocation must not be assumed to belong elsewhere.
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(claim), claim); err != nil {
-		t.Fatal(err)
-	}
 	claim.Status.Allocation.Devices.Results[0].Device = "not-published"
-	if err := c.Status().Update(t.Context(), claim); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.Reconcile(t.Context(), req); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.Get(t.Context(), req.NamespacedName, &got); err != nil {
-		t.Fatal(err)
-	}
+	got.Status = r.observe(t.Context(), layout)
 	if got.Status.Phase != "Refused" || len(got.Status.Plan) != 0 {
 		t.Fatal("unknown foreign allocation was accepted")
 	}
@@ -248,10 +240,40 @@ func TestGPUNodeLayoutReservationClaimOwnership(t *testing.T) {
 func TestGPUNodeLayoutUnmanaged(t *testing.T) {
 	node, sl, layout := layoutFixture("excluded")
 	node.Labels[v1alpha1.LabelManaged] = "false"
-	c := fake.NewClientBuilder().WithScheme(testScheme).WithObjects(node, sl).Build()
+	c := layoutReader{node, sl, nil}
 	numbers := layoutFixtureNumbers()
 	r := &gpuNodeLayoutReconciler{reader: c, numbers: numbers}
 	if got := r.observe(t.Context(), layout); got.Phase != "Refused" || numbers.calls != 0 || !strings.Contains(got.Reason, "unmanaged") {
 		t.Fatalf("unmanaged node must be refused before observation, calls %d", numbers.calls)
 	}
+}
+
+type layoutReader struct {
+	node  *corev1.Node
+	slice *resourcev1.ResourceSlice
+	claim *resourcev1.ResourceClaim
+}
+
+func (r layoutReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if key.Name != r.node.Name {
+		return errors.New("wrong node")
+	}
+	obj.SetName(r.node.Name)
+	obj.SetUID(r.node.UID)
+	obj.SetLabels(r.node.Labels)
+	return nil
+}
+func (r layoutReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	switch v := list.(type) {
+	case *resourcev1.ResourceSliceList:
+		v.Items = []resourcev1.ResourceSlice{*r.slice}
+	case *resourcev1.ResourceClaimList:
+		if r.claim != nil {
+			v.Items = []resourcev1.ResourceClaim{*r.claim}
+		}
+	case *v1alpha1.GPUReservationList, *corev1.PodList:
+	default:
+		return errors.New("unexpected list")
+	}
+	return nil
 }

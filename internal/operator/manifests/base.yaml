@@ -5205,22 +5205,22 @@ spec:
       - gpunodelayouts
       - gpunodelayouts/status
   validations:
-  - expression: request.subResource == "status" || (!variables.isController && authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed())
+  - expression: variables.isStatus || (!variables.isController && authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed())
     message: only cluster administrators may write GPUNodeLayout requests
     reason: Forbidden
-  - expression: request.subResource != "status" || (variables.isController && request.operation
-      == "UPDATE")
+  - expression: '!variables.isStatus || (variables.isController && request.operation
+      == "UPDATE")'
     message: only the controller may write GPUNodeLayout status
     reason: Forbidden
   - expression: request.operation == "DELETE" || (!has(object.metadata.ownerReferences)
       && !has(object.metadata.finalizers))
     message: GPUNodeLayout must not have owner references or finalizers
     reason: Forbidden
-  - expression: request.subResource != "status" || (has(object.spec) == has(oldObject.spec)
-      && (!has(object.spec) || object.spec == oldObject.spec) && has(object.metadata.labels)
+  - expression: '!variables.isStatus || (has(object.spec) == has(oldObject.spec) &&
+      (!has(object.spec) || object.spec == oldObject.spec) && has(object.metadata.labels)
       == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels
       == oldObject.metadata.labels) && has(object.metadata.annotations) == has(oldObject.metadata.annotations)
-      && (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))
+      && (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))'
     message: the controller may change only GPUNodeLayout status
     reason: Forbidden
   variables:
@@ -5228,6 +5228,8 @@ spec:
     name: controllerServiceAccount
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
+  - expression: has(request.subResource) && request.subResource == "status"
+    name: isStatus
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
