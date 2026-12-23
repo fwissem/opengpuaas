@@ -2214,7 +2214,7 @@ func durationAnchor(ga *v1alpha1.GPUReservation) (time.Time, string) {
 // reservationDurationFrom is Reserved (decision 85): in the status write
 // where condition Reserved first turns True (orig is the status before this
 // reconcile) of a reservation that never held a device, it sets
-// status.reservedAt to that turn's time (onThisNode), moves the expiry once to it +
+// status.reservedAt to that turn's time, moves the expiry once to it +
 // spec.duration (at most + the level maximum, or the maintenance date) and
 // says so with a Normal event DurationStarted. A reservation that held
 // before (a device, or an end of a hold, recorded) never gets one: its stop
@@ -2228,7 +2228,10 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 		orig.Status.Device != "" || orig.Status.HoldEndedAt != nil {
 		return
 	}
-	at := metav1.NewTime(r.clock.onThisNode(c.LastTransitionTime.Time))
+	at := c.LastTransitionTime
+	if r.clock.differs() { // the expiry is compared with this node's clock
+		at = metav1.NewTime(r.clock.now())
+	}
 	st.ReservedAt = &at
 	longest, _ := maintenanceBound(maximum, at.Time, m)
 	next, _ := reservation.NextExpiry(at.Time, nil, ga.Spec.Duration.Duration, longest, true)
