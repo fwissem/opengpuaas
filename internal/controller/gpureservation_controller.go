@@ -1239,6 +1239,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.poolNotOpen(ga, rules.access, rules.facts)
 			return nil, false, 0, nil
 		}
+		// A controller that has just started decides nothing on a copy that is
+		// behind. Asked here, before the reads below, so that the requests that
+		// wait cost next to nothing; enterPool asks again.
+		if err := r.fresh.check(ctx); errors.Is(err, errCopyBehind) {
+			return nil, false, freshCopyRetry, nil
+		} else if err != nil {
+			return nil, false, 0, err
+		}
 		// The pool's mode decides the shape a new request must have: a
 		// size on a sliced pool, whole cards on a whole-card pool. Checked
 		// only before a claim exists: a mode change keeps what runs (O9).

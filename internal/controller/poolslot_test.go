@@ -119,8 +119,9 @@ func newSlotController(t *testing.T, pool string) *slotController {
 }
 
 // enter is poolSlots.enter, tried again while the copy is behind, as the
-// controller does: an object of another test deleted between the two lists of
-// the first look counts as missing until the next look.
+// controller does, but without the second between two looks: an object of
+// another test deleted between the two lists of the first look counts as
+// missing until the next look.
 func (c *slotController) enter(ctx context.Context, st *slotState, pool string, reservation types.UID) (*v1alpha1.GPUPoolClass, error) {
 	for {
 		class, err := c.poolSlots.enter(ctx, st, pool, reservation)
@@ -128,6 +129,9 @@ func (c *slotController) enter(ctx context.Context, st *slotState, pool string, 
 			return class, err
 		}
 		time.Sleep(20 * time.Millisecond)
+		st.fresh.mu.Lock()
+		st.fresh.looked = time.Time{}
+		st.fresh.mu.Unlock()
 	}
 }
 

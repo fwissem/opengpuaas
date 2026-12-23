@@ -298,7 +298,7 @@ func (r *GPUReservationReconciler) tendSlots(ctx context.Context) error {
 			_, err := r.slots.enter(ctx, &q.slot, pool, "")
 			q.mu.Unlock()
 			var wait *slotWaitError
-			if err != nil && !errors.Is(err, errPoolRemoved) && !errors.As(err, &wait) && ctx.Err() == nil {
+			if err != nil && !errors.Is(err, errPoolRemoved) && !errors.Is(err, errCopyBehind) && !errors.As(err, &wait) && ctx.Err() == nil {
 				logf.FromContext(ctx).Error(err, "the slot of the pool cannot be looked at; trying again", "pool", pool, "every", slotTend.String())
 			}
 		}
