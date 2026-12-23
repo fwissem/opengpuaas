@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -44,14 +45,18 @@ import (
 // at most, since a process that is gone sends no other.
 
 const (
-	// freshCopyWait is how long a new controller waits for its copy at most.
-	// A copy that is still behind then is broken for everything else too;
-	// deciding on it is better than placing nobody. It may then give a team
-	// more than its quota, and the log says so.
+	// freshCopyWait is after how long a new controller that still waits for
+	// its copy says so everywhere: in the log, by an alert and on each request.
+	// It is also how long the first look is waited for; after it a new one is
+	// taken, waited for twice as long, and so on. So one wrong look cannot
+	// hold the controller back for ever, and a copy that is always late by the
+	// same time still gets there.
 	freshCopyWait = time.Minute
 	// freshCopyRetry is when a request that met the wait is tried again, and
 	// the least time between two looks.
 	freshCopyRetry = time.Second
+	// freshCopyLateRetry is freshCopyRetry after freshCopyWait.
+	freshCopyLateRetry = 10 * time.Second
 	// freshCopyTimeout bounds one look.
 	freshCopyTimeout = 30 * time.Second
 )
@@ -59,6 +64,13 @@ const (
 // errCopyBehind: this controller has just started and its copy of the cluster
 // is older than the cluster. The request is neither placed nor refused.
 var errCopyBehind = errors.New("this controller has just started and does not see the whole cluster yet")
+
+// errCopyLate is errCopyBehind for longer than freshCopyWait.
+var errCopyLate = fmt.Errorf("%w, for more than %s", errCopyBehind, freshCopyWait)
+
+// copyLateText is what a request that waits for longer than that is told.
+const copyLateText = "The GPU controller has started and does not see the whole cluster yet, so it places no new request. " +
+	"This request goes on by itself. If this lasts, tell an administrator."
 
 // countedKind is a kind the quota is counted from.
 type countedKind struct {
@@ -89,10 +101,14 @@ type freshCopy struct {
 	done    bool
 	looking bool      // one look at a time, by whoever set it
 	looked  time.Time // when the last look began
-	since   time.Time // when the first look found the copy behind
-	// waits is what the copy has to catch up with, by kind in the order of
-	// countedKinds; nil before the first look. Only who looks touches it.
+	since   time.Time // when a look first did not pass
+	told    time.Time // when the log last said so
+	// Only who looks touches these. waits is what the copy has to catch up
+	// with, by kind in the order of countedKinds; nil before a first look,
+	// which began then and is waited for that long.
 	waits []copyWaits
+	began time.Time
+	wait  time.Duration
 }
 
 // copyWaits is what the first look showed and the copy still lacks, with its
@@ -107,10 +123,11 @@ func newFreshCopy(copied, live client.Reader) *freshCopy {
 }
 
 // check returns nil once the copy can be counted on, then always, without a
-// read. Until then it returns errCopyBehind, or the error of a read, however
-// often that fails. It looks at most once per freshCopyRetry for the whole
-// controller; whoever asks in between, or while another looks, is told
-// errCopyBehind at once.
+// read. Until then, however long, it returns errCopyBehind (errCopyLate after
+// freshCopyWait), or the error of a read: a decision on a copy known to be old
+// would give a team more than its quota. It looks at most once per
+// freshCopyRetry for the whole controller; whoever asks in between, or while
+// another looks, is told errCopyBehind at once.
 func (f *freshCopy) check(ctx context.Context) error {
 	if f == nil {
 		return nil
@@ -120,44 +137,92 @@ func (f *freshCopy) check(ctx context.Context) error {
 		f.mu.Unlock()
 		return nil
 	}
-	if f.looking || !f.looked.IsZero() && f.now().Sub(f.looked) < freshCopyRetry {
+	every, held := f.held()
+	if f.looking || !f.looked.IsZero() && f.now().Sub(f.looked) < every {
 		f.mu.Unlock()
-		return errCopyBehind
+		return held
 	}
 	f.looking, f.looked = true, f.now()
 	f.mu.Unlock()
-	defer func() { // also after a panic, which the controller survives
+	defer func() {
 		f.mu.Lock()
 		f.looking = false
 		f.mu.Unlock()
 	}()
 
+	if f.waits == nil {
+		f.began, f.wait = f.now(), max(freshCopyWait, 2*f.wait)
+	}
 	lookCtx, cancel := context.WithTimeout(ctx, freshCopyTimeout)
 	defer cancel()
 	behind, err := f.look(lookCtx)
+	if f.now().Sub(f.began) >= f.wait {
+		f.waits = nil // the next look starts again
+	}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	log := logf.FromContext(ctx)
+	if err == nil && behind == "" {
+		if !f.since.IsZero() {
+			log.Info("the copy of the cluster is complete; requests are decided", "waited", f.now().Sub(f.since).String())
+		}
+		f.done = true
+		return nil
+	}
+	if f.since.IsZero() {
+		f.since, f.told = f.now(), f.now()
+		log.Info("this controller has just started and its copy of the cluster is behind; no request is placed or refused until it is not",
+			"behind", behind, "error", err)
+	}
+	if _, held = f.held(); f.now().Sub(f.told) >= freshCopyWait {
+		f.told = f.now()
+		log.Error(errors.Join(held, err), "no new request is placed; releases, renewals and expiry go on. If this lasts, restart the controller",
+			"behind", behind, "waited", f.now().Sub(f.since).String())
+	}
 	if err != nil {
 		return fmt.Errorf("compare the controller's copy with the cluster before the first decision: %w", err)
 	}
-	log := logf.FromContext(ctx)
-	if behind != "" {
-		if f.since.IsZero() {
-			f.since = f.now()
-			log.Info("this controller has just started and its copy of the cluster is behind; no request is placed or refused until it is not",
-				"behind", behind, "waitsAtMost", freshCopyWait.String())
-		}
-		if f.now().Sub(f.since) < freshCopyWait {
-			return errCopyBehind
-		}
-		log.Error(errCopyBehind, "the copy is still behind; requests are decided on it now, and a team may get more than its quota",
-			"behind", behind, "waited", freshCopyWait.String())
-	} else if !f.since.IsZero() {
-		log.Info("the copy of the cluster is complete; requests are decided", "waited", f.now().Sub(f.since).String())
+	return held
+}
+
+// held is how often to look while the copy is behind, and what a request is
+// told. f.mu is held.
+func (f *freshCopy) held() (time.Duration, error) {
+	if !f.since.IsZero() && f.now().Sub(f.since) >= freshCopyWait {
+		return freshCopyLateRetry, errCopyLate
 	}
-	f.done = true
-	return nil
+	return freshCopyRetry, errCopyBehind
+}
+
+// run looks until the copy is complete, also when no request asks, and keeps
+// the metric of the alert OpenGPUaaSRequestsHeld. It starts with the lead.
+func (f *freshCopy) run(ctx context.Context) error {
+	for {
+		if f.check(ctx) == nil {
+			requestsHeld.Set(0)
+			return nil
+		}
+		requestsHeld.Set(1)
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(freshCopyRetry):
+		}
+	}
+}
+
+// copyBehind sets the state of a request held back by err, an errCopyBehind,
+// and returns when to try it again.
+func (r *GPUReservationReconciler) copyBehind(ga *v1alpha1.GPUReservation, err error) time.Duration {
+	if !errors.Is(err, errCopyLate) {
+		return freshCopyRetry
+	}
+	// A member of the waiting list keeps its reason and its place.
+	if !OnWaitingList(ga) {
+		r.setPending(ga, v1alpha1.ReasonQueued, copyLateText)
+	}
+	return freshCopyLateRetry
 }
 
 // look compares the copy with the first look at the cluster and names an
@@ -167,8 +232,14 @@ func (f *freshCopy) check(ctx context.Context) error {
 // still counted refuses a request that fits, for good. What changed since the
 // first look is not waited for, or a busy cluster would hold the controller
 // back for ever; the old controller did nothing after it.
-func (f *freshCopy) look(ctx context.Context) (string, error) {
-	first, behind := f.waits == nil, ""
+func (f *freshCopy) look(ctx context.Context) (behind string, err error) {
+	// run is no reconcile: a panic there would stop the whole controller.
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+	}()
+	first := f.waits == nil
 	still := make([]copyWaits, len(countedKinds))
 	for n, k := range countedKinds {
 		if !first && len(f.waits[n].lacks) == 0 && len(f.waits[n].extra) == 0 {

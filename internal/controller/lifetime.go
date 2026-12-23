@@ -105,7 +105,7 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		// it was told before stays: a warning would come a second time.
 		if prev := lifetimeReason(ga); prev != v1alpha1.ReasonOverLifetimeLimit && prev != v1alpha1.ReasonNotRenewable {
 			setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable,
-				"approved: it becomes Lifetime in a moment, the GPU controller has just started; until then "+timed)
+				"approved: it becomes Lifetime as soon as the GPU controller, which has just started, sees the whole cluster; until then "+timed)
 		}
 		return lifetimeOutcome{requeue: freshCopyRetry}, nil
 	case errors.Is(err, errCardMemoryUnknown):

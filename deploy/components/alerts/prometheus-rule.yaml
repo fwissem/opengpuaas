@@ -137,3 +137,13 @@ spec:
           annotations:
             summary: The OpenGPUaaS portal is down
             description: Users cannot open the portal to reserve, renew or release a GPU; reservations and running pods are not affected. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=portal"; if the pod restarts, "oc -n <application namespace> logs deployment/opengpuaas-portal --previous" says why; if it is ready, monitoring cannot read it, so see Observe, Targets in the console.
+        # 11. A controller that has started does not see the whole cluster
+        # yet, so it places nobody. Normal for a second at a start.
+        - alert: OpenGPUaaSRequestsHeld
+          expr: max(opengpuaas_new_requests_held) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenGPUaaS controller places no new reservation
+            description: The controller has started and its copy of the cluster is still behind, so new reservations wait and no Lifetime is activated; releases, renewals and expiry go on, and running pods keep their GPU. "oc -n <application namespace> logs deployment/opengpuaas-controller" names what is missing. It goes on by itself once the copy is complete; if it does not, restart the controller and check the API server.

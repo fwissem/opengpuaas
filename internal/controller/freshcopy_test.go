@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -211,8 +213,16 @@ func TestQuotaNewControllerOldCopy(t *testing.T) {
 	if err := decide(second, requests[4]); !errors.Is(err, errCopyBehind) {
 		t.Errorf("the new controller, over its old copy: %v, want %v", err, errCopyBehind)
 	}
+	// However long it lasts: a decision on a copy known to be old gives a
+	// team more than its quota.
+	for range 3 {
+		now = now.Add(time.Hour)
+		if err := decide(second, requests[4]); !errors.Is(err, errCopyBehind) {
+			t.Errorf("hours later, over its old copy: %v, want %v", err, errCopyBehind)
+		}
+	}
 	old.catchUp(cluster)
-	now = now.Add(freshCopyRetry)
+	now = now.Add(time.Minute)
 	for _, ga := range requests[4:] {
 		if err := decide(second, ga); err != nil {
 			t.Errorf("once its copy is as new as the cluster: %v", err)
@@ -323,14 +333,83 @@ func TestFreshCopy(t *testing.T) {
 			}
 		}
 		live.fail = nil
-		decides(t, "once the read works", look(freshCopyRetry))
+		decides(t, "once the read works", look(freshCopyLateRetry))
 	})
-	t.Run("never for ever", func(t *testing.T) {
-		live, _, look := start(t)
+	t.Run("a watch that is dead for hours and comes back", func(t *testing.T) {
+		live, copied, look := start(t)
+		for i := range 5 * 60 {
+			live.put(pool, reservation(fmt.Sprintf("r-%d", i)))
+			behind(t, fmt.Sprintf("minute %d", i), look(time.Minute))
+		}
+		copied.catchUp(live)
+		decides(t, "back", look(time.Minute))
+	})
+	t.Run("made and deleted between two looks", func(t *testing.T) {
+		live, copied, look := start(t)
 		live.put(pool)
-		behind(t, "at first", look(0))
-		behind(t, "a second before the end", look(freshCopyWait-time.Second))
-		decides(t, "after "+freshCopyWait.String(), look(time.Second))
+		behind(t, "older", look(0))
+		short := reservation("short")
+		live.put(short)
+		copied.catchUp(live)
+		live.drop(short)
+		decides(t, "it came after the first look", look(freshCopyRetry))
+	})
+	t.Run("made and deleted before a later first look", func(t *testing.T) {
+		live, copied, look := start(t)
+		live.put(pool)
+		behind(t, "older", look(0))
+		behind(t, "still", look(time.Minute)) // the next look starts again
+		short := reservation("short")
+		live.put(short)
+		copied.catchUp(live)
+		live.drop(short)
+		live.put(reservation("another")) // the version of the look is past the deletion
+		behind(t, "it is gone and the copy has it", look(time.Minute))
+		copied.catchUp(live)
+		decides(t, "the copy dropped it", look(time.Minute))
+	})
+	// A copy that works but is always late, on a cluster that never stops
+	// changing: a look that starts again too often would never be reached.
+	t.Run("a copy that is always 100 seconds late", func(t *testing.T) {
+		live, copied, look := start(t)
+		var past []*memCluster
+		for i := range 3600 {
+			live.put(team, reservation(fmt.Sprintf("r-%d", i)))
+			if i > 5 {
+				live.drop(reservation(fmt.Sprintf("r-%d", i-5)))
+			}
+			if past = append(past, live.copyNow()); len(past) > 100 {
+				copied.catchUp(past[0])
+				past = past[1:]
+			}
+			err := look(time.Second)
+			if err == nil {
+				if i < 100 {
+					t.Errorf("decided after %d s, before the copy had the first look", i)
+				}
+				return
+			}
+			behind(t, "late", err)
+		}
+		t.Error("no decision in an hour")
+	})
+	t.Run("500 requests over a dead watch", func(t *testing.T) {
+		live, copied, look := start(t)
+		live.put(pool)
+		for range 3600 {
+			behind(t, "the first of the second", look(time.Second))
+			for range 5 {
+				behind(t, "another", look(0))
+			}
+		}
+		if most := (60 + 360 + 10) * len(countedKinds); live.lists > most {
+			t.Errorf("%d lists in an hour, want at most %d", live.lists, most)
+		}
+		copied.catchUp(live)
+		_ = look(time.Minute)
+		for range 500 {
+			decides(t, "one of 500", look(0))
+		}
 	})
 	t.Run("one look a second, however many wait", func(t *testing.T) {
 		live, _, look := start(t)
@@ -357,22 +436,78 @@ func (p panicOnce) List(ctx context.Context, list client.ObjectList, opts ...cli
 	return p.Reader.List(ctx, list, opts...)
 }
 
-// TestFreshCopyAfterAPanic: the controller survives a panic of a reconcile,
-// so a look that panicked must not hold back every later request.
+// TestFreshCopyAfterAPanic: a look that panics stops neither the controller
+// nor every later request.
 func TestFreshCopyAfterAPanic(t *testing.T) {
 	f, now := newFreshCopy(&memCluster{}, panicOnce{Reader: &memCluster{}, did: &atomic.Bool{}}), time.Now()
 	f.now = func() time.Time { return now }
-	func() {
-		defer func() {
-			if recover() == nil {
-				t.Error("the first look did not panic")
-			}
-		}()
-		_ = f.check(t.Context())
-	}()
+	if err := f.check(t.Context()); err == nil || errors.Is(err, errCopyBehind) || !strings.Contains(err.Error(), "the first look") {
+		t.Errorf("the look that panics: %v, want its panic as an error", err)
+	}
 	now = now.Add(freshCopyRetry)
 	if err := f.check(t.Context()); err != nil {
 		t.Errorf("the look after the panic: %v, want to decide", err)
+	}
+}
+
+// TestFreshCopyLate: after a minute the requests are told why they wait, in
+// their own status, and come back less often. The waiting list keeps its place.
+func TestFreshCopyLate(t *testing.T) {
+	live := &memCluster{}
+	copied := live.copyNow()
+	live.put(&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}})
+	r, now := freshReconciler(copied, live), time.Now()
+	r.fresh.now = func() time.Time { return now }
+	fresh, waits := v1alpha1.GPUReservation{}, queueAssignment("waits", "p", 1, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+	ask := func(ga *v1alpha1.GPUReservation) time.Duration {
+		t.Helper()
+		err := r.fresh.check(t.Context())
+		if !errors.Is(err, errCopyBehind) {
+			t.Fatalf("%v, want %v", err, errCopyBehind)
+		}
+		return r.copyBehind(ga, err)
+	}
+	if after := ask(&fresh); after != freshCopyRetry || fresh.Status.Phase != "" {
+		t.Errorf("at first: again after %s, phase %q; want %s and nothing said", after, fresh.Status.Phase, freshCopyRetry)
+	}
+	now = now.Add(freshCopyWait)
+	for _, ga := range []*v1alpha1.GPUReservation{&fresh, &waits} {
+		if after := ask(ga); after != freshCopyLateRetry {
+			t.Errorf("after a minute: %q again after %s, want %s", ga.Name, after, freshCopyLateRetry)
+		}
+	}
+	c := meta.FindStatusCondition(fresh.Status.Conditions, v1alpha1.ConditionReserved)
+	if fresh.Status.Phase != v1alpha1.PhasePending || c == nil || c.Reason != v1alpha1.ReasonQueued || c.Message != copyLateText {
+		t.Errorf("phase %q, condition %+v; want Pending and %q", fresh.Status.Phase, c, copyLateText)
+	}
+	if !OnWaitingList(&waits) {
+		t.Errorf("the member of the waiting list lost its place: %+v", waits.Status)
+	}
+}
+
+// TestFreshCopyRun: the look goes on without a request, and the metric of the
+// alert says whether requests are held.
+func TestFreshCopyRun(t *testing.T) {
+	live := &memCluster{}
+	copied := live.copyNow()
+	live.put(&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}})
+	f, done := newFreshCopy(copied, live), make(chan error, 1)
+	go func() { done <- f.run(t.Context()) }()
+	held := func(want float64) {
+		t.Helper()
+		eventually(t, 5*time.Second, "the metric", func(context.Context) (bool, string) {
+			var m dto.Metric
+			if err := requestsHeld.Write(&m); err != nil {
+				t.Fatal(err)
+			}
+			return m.GetGauge().GetValue() == want, fmt.Sprintf("%v, want %v", m.GetGauge().GetValue(), want)
+		})
+	}
+	held(1)
+	copied.catchUp(live)
+	held(0)
+	if err := <-done; err != nil {
+		t.Error(err)
 	}
 }
 
@@ -435,8 +570,9 @@ func (l lateStart) List(ctx context.Context, list client.ObjectList, opts ...cli
 
 // TestNewControllerLateCopy: the running controller is replaced by one whose
 // copy does not show the team's claim yet. A second request neither gets a
-// GPU nor is refused, and a release goes through all the same; once the copy
-// is there the request is refused over the quota.
+// GPU nor is refused, however long that lasts, and releases and renewals go
+// through all the same; once the copy is there the request is refused over the
+// quota.
 func TestNewControllerLateCopy(t *testing.T) {
 	serializeOff(t)
 	team := newTeamName(t)
@@ -444,8 +580,9 @@ func TestNewControllerLateCopy(t *testing.T) {
 	ns, elsewhere := namespaceOfTeam(t, team), newNamespace(t, true)
 	held := createAssignment(t, ns, "held", time.Hour)
 	waitHeld(t, held)
-	released := createAssignment(t, elsewhere, "released", time.Hour)
+	released, kept := createAssignment(t, elsewhere, "released", time.Hour), createAssignment(t, elsewhere, "kept", time.Hour)
 	waitHeld(t, released)
+	waitHeld(t, kept)
 
 	open := &atomic.Bool{}
 	testClient = func(c client.Client) client.Client { return lateStart{Client: c, open: open} }
@@ -473,6 +610,32 @@ func TestNewControllerLateCopy(t *testing.T) {
 		t.Errorf("refused over a copy that is behind: %s", describe(got))
 	}
 	assertNoClaim(t, second)
+
+	// An hour later it still places nobody, and says so. What runs is not
+	// touched: a release and a renewal go through.
+	testReconciler.fresh.mu.Lock()
+	testReconciler.fresh.since = testReconciler.fresh.since.Add(-time.Hour)
+	testReconciler.fresh.mu.Unlock()
+	waitForAssignment(t, second, "told why it waits", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
+		return g.Status.Phase == v1alpha1.PhasePending && c != nil && c.Message == copyLateText
+	})
+	assertNoClaim(t, second)
+	if err := updateAssignment(testCtx(t), kept, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignment(t, kept, "renewed", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil && time.Until(g.Status.ExpiresAt.Time) > 90*time.Minute
+	})
+	if err := k8sClient.Delete(testCtx(t), kept); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, waitTimeout, "released an hour later", func(ctx context.Context) (bool, string) {
+		_, err := getAssignment(ctx, kept)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
 	open.Store(true)
 	waitForAssignment(t, second, "refused over the quota", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseFailed &&
