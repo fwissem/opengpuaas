@@ -76,7 +76,7 @@ func (r *GPUReservationReconciler) applyCardHealth(
 		msg := cardUnhealthyMessage(device, health, evicts, false)
 		r.turn(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
 		// The pause needs the turn's stored time; the message then says it.
-		pauseBilling(ga, r.teamPublisher.Settings().PauseWhileCardUnhealthy, !wasFalse, held, since, afterPause)
+		pauseBilling(ga, r.teamPublisher.Settings().PauseWhileCardUnhealthy, !wasFalse, held, since, afterPause, r.lastSplit(ga))
 		if billed, _, paused := billedHold(ga); !billed && paused {
 			msg = cardUnhealthyMessage(device, health, evicts, true)
 			r.turn(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, string(health), msg)
