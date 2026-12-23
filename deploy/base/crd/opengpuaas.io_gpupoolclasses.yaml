@@ -88,9 +88,49 @@ spec:
             type: object
           status:
             description: |-
-              GPUPoolClassStatus is what the operator reports. Only the operator writes
-              it.
+              GPUPoolClassStatus is what the operator reports, and the allocation, which
+              is the controller's. Nobody else writes it.
             properties:
+              allocation:
+                description: |-
+                  Allocation is where the controller stands with the claims of the pool.
+                  Once the object is being deleted and allocation.slot is absent, no new
+                  claim of the pool can appear.
+                properties:
+                  controller:
+                    description: |-
+                      Controller names the running controller that makes the pool's claims.
+                      One that is not named here makes none.
+                    maxLength: 64
+                    type: string
+                  slot:
+                    description: 'Slot is the reservation whose claim is being made;
+                      absent: none.'
+                    properties:
+                      name:
+                        description: Name is the reservation's.
+                        maxLength: 253
+                        type: string
+                      namespace:
+                        description: Namespace is the reservation's.
+                        maxLength: 63
+                        type: string
+                      since:
+                        description: Since is when the slot was taken, for information.
+                        format: date-time
+                        type: string
+                      uid:
+                        description: UID is the reservation's.
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    - since
+                    - uid
+                    type: object
+                required:
+                - controller
+                type: object
               conditions:
                 description: Conditions tell the state of the pool in plain words
                   (Ready).

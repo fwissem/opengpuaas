@@ -64,6 +64,7 @@ var eventSentences = map[string]string{
 	"PoolOpen":               "Pool open to the team",
 	"PoolEnabled":            "Pool switched on",
 	"PoolDisabled":           "Pool switched off",
+	"PoolBeingRemoved":       "Pool being removed",
 	"SwitchedOff":            "Pool switched off for the team",
 	"NotGranted":             "Pool not granted to the team",
 	"NoLevel":                "The namespace has no access level",

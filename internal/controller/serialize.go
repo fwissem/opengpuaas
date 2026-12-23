@@ -74,6 +74,8 @@ type poolQueue struct {
 	// turns are the turns members of the pool's waiting list had on their
 	// own reconcile and did not take (missedOwnTurn, olderFitting).
 	turns map[types.UID]missedTurn
+	// slot is what this controller knows of the slot of a managed pool.
+	slot slotState
 }
 
 type createdClaim struct {
@@ -107,7 +109,12 @@ func (q *poolQueues) pool(name string) *poolQueue {
 // pool to the creation of its claim, whatever --serialize-per-pool says: the
 // quota of a team in the pool is decided under it. The zero value does
 // nothing.
-type queueTurn struct{ q *poolQueue }
+type queueTurn struct {
+	q *poolQueue
+	// class is the GPUPoolClass of a managed pool, as enter read it; nil for
+	// any other pool.
+	class *v1alpha1.GPUPoolClass
+}
 
 // claimCreated records the assignment's new claim as held, and in flight,
 // until the cache shows it.
@@ -360,12 +367,17 @@ func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.G
 	pool string, cardMemory *resource.Quantity) (queueTurn, queueView, error) {
 	q := r.queues.pool(pool)
 	q.mu.Lock()
+	class, err := r.slots.enter(ctx, &q.slot, pool, ga.UID)
+	if err != nil {
+		q.mu.Unlock()
+		return queueTurn{}, queueView{}, err
+	}
 	v, err := r.readQueue(ctx, ga, pool, cardMemory, q, r.queueLimit(time.Now()))
 	if err != nil {
 		q.mu.Unlock()
 		return queueTurn{}, queueView{}, err
 	}
-	return queueTurn{q: q}, v, nil
+	return queueTurn{q: q, class: class}, v, nil
 }
 
 // takeTurn applies the queue to an assignment that holds the pool's turn

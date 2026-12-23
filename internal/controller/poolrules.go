@@ -167,6 +167,8 @@ type poolRulesState struct {
 	// strictOrder: the pool serves its whole-card waiting list in strict
 	// order (decision 83), read with its switch (poolEnabled).
 	strictOrder bool
+	// poolRemoved: the pool is a managed one that is being removed.
+	poolRemoved bool
 }
 
 // renewable reports whether the rules allow a renewal: the pool is open and

@@ -53,7 +53,7 @@ func refusedByPoolClassPolicy(err error) error {
 // Kubernetes' own identities, whose real rights apply: only the policy stands
 // between them and the write.
 type poolClassIdentities struct {
-	admin, git, gitNoCluster, portalAdmin, portalEditor, portalAccount, editor, operator, operatorOtherUID, collector client.Client
+	admin, git, gitNoCluster, portalAdmin, portalEditor, portalAccount, editor, operator, operatorOtherUID, controller, collector client.Client
 }
 
 func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
@@ -76,6 +76,7 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 		clusterAdmin  = "envtest-pool-admin"
 		poolEditor    = "envtest-pool-editor"
 		portalAccount = "system:serviceaccount:" + appNS + ":" + operator.PortalSA
+		controller    = "system:serviceaccount:" + appNS + ":" + operator.ControllerSA
 		// What OLM generates for an owned CRD: every verb on the resource
 		// itself. The subresources are added here to test the policy, not RBAC.
 		writers = "envtest-gpupoolclasses-writers"
@@ -93,7 +94,7 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 		}}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: writers},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: writers},
-			Subjects: user(gitPlain, poolEditor, portalAccount, editorUser, operatorUser)},
+			Subjects: user(gitPlain, poolEditor, portalAccount, controller, editorUser, operatorUser)},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "envtest-pool-cluster-admins"},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
 			Subjects: user(gitUser, clusterAdmin)},
@@ -113,6 +114,7 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 		editor:           editor,
 		operator:         opClient,
 		operatorOtherUID: sameName,
+		controller:       as(controller, false),
 		// Its rights are the ones the API server gives it at start.
 		collector: as("system:serviceaccount:kube-system:generic-garbage-collector", false, "system:serviceaccounts", "system:serviceaccounts:kube-system"),
 	}
@@ -122,8 +124,12 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 // until the API server enforces it.
 func protectPoolClasses(t *testing.T) {
 	t.Helper()
-	if err := rec.ProtectPoolClasses(ctx); err != nil {
-		t.Fatalf("the operator applies the policy with its own rights: %v", err)
+	// As with an installed application, whose controller writes the allocation.
+	id := operator.OperatorIdentity(operatorNS, rec.OperatorUID)
+	for _, u := range operator.PoolClassProtection(id, "system:serviceaccount:"+appNS+":"+operator.ControllerSA) {
+		if err := rec.Kube.Apply(ctx, u); err != nil {
+			t.Fatalf("the operator applies the policy with its own rights: %v", err)
+		}
 	}
 	eventually(t, "the policy is enforced", func() error {
 		return refusedByPoolClassPolicy(editor.Create(ctx, newPoolClass("not-enforced-yet"), client.DryRunAll))
@@ -176,6 +182,12 @@ func TestPoolClassWriteProtection(t *testing.T) {
 		"status": func(c client.Client) error {
 			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":7}}`)), client.DryRunAll)
 		},
+		"allocation": func(c client.Client) error {
+			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"allocation":{"controller":"x"}}}`)), client.DryRunAll)
+		},
+		"status and allocation": func(c client.Client) error {
+			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":7,"allocation":{"controller":"x"}}}`)), client.DryRunAll)
+		},
 		"our hold": func(c client.Client) error {
 			return mergePatch(c, name, `{"metadata":{"finalizers":["`+operator.PoolClassFinalizer+`"]}}`, client.DryRunAll)
 		},
@@ -216,6 +228,7 @@ func TestPoolClassWriteProtection(t *testing.T) {
 		{"cluster-wide editor", ids.editor, nil},
 		{"operator", ids.operator, []string{"status", "our hold"}},
 		{"account with the operator's name and another UID", ids.operatorOtherUID, nil},
+		{"controller", ids.controller, []string{"allocation"}},
 	} {
 		t.Run(id.name, func(t *testing.T) {
 			for what, write := range writes {
@@ -347,6 +360,10 @@ func (f poolClassFailingKube) Apply(ctx context.Context, u *unstructured.Unstruc
 // GPUPoolClass policy cannot be applied, the reconcile says so and still
 // repairs the application.
 func testPoolClassProtectionFailure(t *testing.T) {
+	// The application is installed: the policy names its controller.
+	if got, want := policyLiteral(t, operator.PoolClassProtectionPolicy, "controllerServiceAccount"), fmt.Sprintf("%q", "system:serviceaccount:"+appNS+":"+operator.ControllerSA); got != want {
+		t.Errorf("the policy names the controller %s, want %s", got, want)
+	}
 	repaired := client.ObjectKey{Name: "gpu-claim-write-protection"}
 	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: repaired.Name}}); err != nil {
 		t.Fatal(err)

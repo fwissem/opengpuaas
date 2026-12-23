@@ -282,6 +282,10 @@ func restartManager(t *testing.T) {
 	stopManager = stop
 }
 
+// testManagedPools are the pools of testPools that the next manager started
+// manages (useManagedPool); none by default.
+var testManagedPools []string
+
 // startManager runs the reconciler as main does, with a short unschedulable
 // delay so the test does not wait two minutes.
 func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error) {
@@ -299,6 +303,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	}
 	r, err := NewGPUReservationReconciler(mgr, Config{
 		Pools:              testPools,
+		ManagedPools:       testManagedPools,
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,

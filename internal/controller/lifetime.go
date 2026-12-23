@@ -180,6 +180,8 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 	switch {
 	case !team.renewable():
 		return "the namespace's team access is not granted (" + team.reason + ")"
+	case rules.poolRemoved:
+		return "pool " + pool + " is being removed"
 	case !poolOn:
 		return "pool " + pool + " is switched off"
 	case !rules.access.Open:

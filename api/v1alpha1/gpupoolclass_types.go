@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // GPUPoolClassSpec says which cards a managed pool is made of.
@@ -29,8 +30,8 @@ type GPUPoolClassSpec struct {
 	Nodes []string `json:"nodes,omitempty"`
 }
 
-// GPUPoolClassStatus is what the operator reports. Only the operator writes
-// it.
+// GPUPoolClassStatus is what the operator reports, and the allocation, which
+// is the controller's. Nobody else writes it.
 type GPUPoolClassStatus struct {
 	// ObservedGeneration is the generation of the spec the status is about.
 	// +optional
@@ -40,6 +41,37 @@ type GPUPoolClassStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Allocation is where the controller stands with the claims of the pool.
+	// Once the object is being deleted and allocation.slot is absent, no new
+	// claim of the pool can appear.
+	// +optional
+	Allocation *PoolAllocation `json:"allocation,omitempty"`
+}
+
+// PoolAllocation is written by the controller only, always on the version of
+// the object it read.
+type PoolAllocation struct {
+	// Controller names the running controller that makes the pool's claims.
+	// One that is not named here makes none.
+	// +kubebuilder:validation:MaxLength=64
+	Controller string `json:"controller"`
+	// Slot is the reservation whose claim is being made; absent: none.
+	// +optional
+	Slot *PoolAllocationSlot `json:"slot,omitempty"`
+}
+
+// PoolAllocationSlot is one claim on its way.
+type PoolAllocationSlot struct {
+	// Namespace is the reservation's.
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+	// Name is the reservation's.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// UID is the reservation's.
+	UID types.UID `json:"uid"`
+	// Since is when the slot was taken, for information.
+	Since metav1.Time `json:"since"`
 }
 
 // GPUPoolClass is one pool that the operator manages: it names the cards, and
