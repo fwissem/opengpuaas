@@ -36,6 +36,17 @@ func billingCurrency(t *testing.T, store billing.Store) {
 			t.Errorf("interval %d is priced in %q, want %q", i, got, want)
 		}
 	}
+	releaseAndWait(t, ga)
+}
+
+// releaseAndWait deletes ga and waits until it is gone, its bill closed: the
+// next test may count the writes of the records, which are of the process.
+func releaseAndWait(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	waitForAssignmentGone(t, ga)
 }
 
 // TestGPUPoolPricesStartApart: two prices of the same second, written in two
