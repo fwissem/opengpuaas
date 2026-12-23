@@ -31,20 +31,24 @@ func TestDatedTransport(t *testing.T) {
 		took   time.Duration
 		status int
 		header map[string]string
+		off    time.Duration // of the API server's clock
 		dated  bool
 	}{
-		"read":            {status: http.StatusOK, dated: true},
-		"not found":       {status: http.StatusNotFound, dated: true},
-		"no date":         {status: http.StatusOK, header: map[string]string{"Date": ""}},
-		"not a date":      {status: http.StatusOK, header: map[string]string{"Date": "today"}},
-		"kept by a cache": {status: http.StatusOK, header: map[string]string{"Age": "0"}},
-		"of a gateway":    {status: http.StatusBadGateway},
-		"late":            {took: slowAnswer, status: http.StatusOK},
-		"just in time":    {took: slowAnswer - time.Second, status: http.StatusOK, dated: true},
+		"read":                          {status: http.StatusOK, off: 3 * time.Hour, dated: true},
+		"not found":                     {status: http.StatusNotFound, dated: true},
+		"no date":                       {status: http.StatusOK, header: map[string]string{"Date": ""}},
+		"not a date":                    {status: http.StatusOK, header: map[string]string{"Date": "today"}},
+		"kept by a cache":               {status: http.StatusOK, header: map[string]string{"Age": "0"}},
+		"of a gateway":                  {status: http.StatusBadGateway},
+		"late":                          {took: slowAnswer, status: http.StatusOK, off: 3 * time.Hour},
+		"late, just off":                {took: slowAnswer, status: http.StatusOK, off: -11 * time.Second},
+		"late, this node's clock right": {took: 45 * time.Second, status: http.StatusOK, dated: true},
+		"too late to tell":              {took: clockTolerance - slowAnswer, status: http.StatusOK},
+		"just in time":                  {took: slowAnswer - time.Second, status: http.StatusOK, off: 3 * time.Hour, dated: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				server := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Second)
+				server := time.Now().Add(tc.off).UTC().Truncate(time.Second)
 				hc := &http.Client{Transport: roundTrip(func(*http.Request) (*http.Response, error) {
 					h := http.Header{"Date": {server.Format(http.TimeFormat)}}
 					for k, v := range tc.header {
@@ -294,5 +298,34 @@ func TestIdleByThisNodesClock(t *testing.T) {
 	f, _ := p.get("new")
 	if idle := now.Sub(f.IdleSince); f.SampledAt.IsZero() || idle < 9*time.Minute || idle > 11*time.Minute {
 		t.Errorf("idle for %s, want 10 minutes: %+v", idle, f)
+	}
+}
+
+// TestNoSplitWithoutATime: a new price splits a hold that goes on only at a
+// known time. Without one it waits, and is looked at again soon: split at this
+// node's wrong time, days ahead, the first part ran past the real end, which a
+// record written after that time no longer shows.
+func TestNoSplitWithoutATime(t *testing.T) {
+	const day = 24 * time.Hour
+	p := newBilledPath(t, [3]time.Duration{0, 4 * day, 0})
+	p.give(atStart, 0)
+	p.api.dates = undatedEnd
+	p.price(atEnd, time.Hour)
+	if n := len(p.api.record.Spec.Intervals); n != 1 {
+		t.Errorf("%d intervals after a price at an unknown time, want 1", n)
+	}
+	p.run(atEnd, func() {
+		wait, err := p.r.bill(context.Background(), p.api.ga.DeepCopy(), p.api.ns)
+		if err != nil || wait != billingRetry {
+			t.Errorf("bill: %s, %v; want another look after %s", wait, err, billingRetry)
+		}
+	})
+	p.api.noRecords = true
+	p.lose(atEnd, time.Hour)
+	p.api.noRecords = false
+	p.step(after, 9*day, nil)
+	p.end(after, time.Minute)
+	if charged, held, flagged := checkBilledPath(t, p); charged > held || !flagged {
+		t.Errorf("%.2f h charged, %.2f held, flagged %v", charged, held, flagged)
 	}
 }

@@ -28,9 +28,10 @@ const (
 type dateKey struct{}
 
 // datedTransport hands the Date header of an answer to the request that asked
-// for it (dateKey). An answer kept by a cache (Age), of a gateway (5xx) or
-// that was long on its way, by the measured time or by this node's clock (one
-// can stand still, the other be changed), has none.
+// for it (dateKey). An answer kept by a cache (Age) or of a gateway (5xx) has
+// none. One that was long on its way, by the measured time or by this node's
+// clock (one can stand still, the other be changed), has one only when it
+// shows that this node's clock is right: it lies within the request.
 type datedTransport struct{ next http.RoundTripper }
 
 // RoundTrip implements http.RoundTripper.
@@ -46,11 +47,17 @@ func (t datedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	ended := time.Now()
-	if resp.StatusCode < http.StatusInternalServerError && resp.Header.Get("Age") == "" &&
-		ended.Sub(began) < slowAnswer && ended.Round(0).Sub(began.Round(0)).Abs() < slowAnswer {
-		if at, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
-			*date = at
-		}
+	at, _ := http.ParseTime(resp.Header.Get("Date")) // zero: none
+	if at.IsZero() || resp.StatusCode >= http.StatusInternalServerError || resp.Header.Get("Age") != "" {
+		return resp, nil
+	}
+	took, wall := ended.Sub(began), ended.Round(0).Sub(began.Round(0))
+	fast := took < slowAnswer && wall.Abs() < slowAnswer
+	// Less than clockTolerance in all, so that a right clock stays as it is.
+	right := took < clockTolerance-slowAnswer && (took-wall).Abs() < slowAnswer &&
+		at.After(began.Round(0).Add(-slowAnswer)) && at.Before(ended.Round(0).Add(slowAnswer))
+	if fast || right {
+		*date = at
 	}
 	return resp, nil
 }
@@ -154,6 +161,9 @@ func (c *turnClock) failed() error {
 	}
 	return c.err
 }
+
+// unknown tells that the API server's answer had no date.
+func (c *turnClock) unknown() bool { return c != nil && c.asked && c.err == nil && !c.known }
 
 // turn is setCondition for the conditions the billing follows. What can begin
 // or end a hold is dated by the API server's clock (turnClock): each change of

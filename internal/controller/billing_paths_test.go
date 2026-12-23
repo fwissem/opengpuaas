@@ -756,12 +756,7 @@ func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagge
 	}
 	// Both ends of a stretch are up to a second early: the header has no
 	// fractions. A clock within a minute of the right one is used as it is.
-	// Without a date a part that a price closed before the end is not marked:
-	// the comparison alone judges it, with its 5 minutes.
 	early, rounding := clockTolerance+2*time.Second, float64(2*len(p.held)+2)/3600
-	if p.api.dates != dated {
-		early, rounding = 5*time.Minute, rounding+5./60
-	}
 	now := p.api.now.Add(90 * 24 * time.Hour)
 	for m := (billing.Month{Year: 2026, Month: time.October}); !m.Start().After(now); m = billing.MonthOf(m.End()) {
 		for _, row := range billing.Rows([]billing.Record{rec}, m, now) {

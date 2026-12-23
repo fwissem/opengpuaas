@@ -106,6 +106,9 @@ func (r Record) open() int {
 // Observation is the reservation as stored, seen at Now.
 type Observation struct {
 	Now time.Time
+	// NowUnknown: Now can be wrong. A hold that goes on is not split then: the
+	// change waits for a time that is known.
+	NowUnknown bool
 	// Holding is true while condition Reserved is True; HeldSince is its
 	// LastTransitionTime: the start, or the end when Holding is false.
 	Holding   bool
@@ -375,7 +378,7 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 		ch = next.start(o)
 	}
 	changed = changed || ch
-	if i := next.open(); i >= 0 && o.Holding && !o.Ending {
+	if i := next.open(); i >= 0 && o.Holding && !o.Ending && !o.NowUnknown {
 		// A hold just opened too: at the prices since its start.
 		changed = next.split(i, o, now) || changed
 	}

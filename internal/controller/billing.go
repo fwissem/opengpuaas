@@ -350,6 +350,9 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 		(wait == 0 || wait > pendingTrimRequeue) {
 		wait = pendingTrimRequeue
 	}
+	if r.clock.unknown() && (wait == 0 || wait > billingRetry) {
+		wait = billingRetry // a change can wait for a known time
+	}
 	return wait, nil
 }
 
@@ -638,7 +641,8 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 		if err != nil {
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 		}
-		o.Now, o.Undated = r.clock.onServer(o.Now), o.Undated || o.Ending && o.Holding && !known
+		o.Now, o.NowUnknown = r.clock.onServer(o.Now), !known
+		o.Undated = o.Undated || o.Ending && o.Holding && !known
 		live, err := r.livePrices(ctx, rec.Pool, o.Latest())
 		if err != nil {
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)

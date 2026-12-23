@@ -41,7 +41,7 @@ Use it when a GPU must come back at once, for example from a namespace that lost
 
 Bills do not depend on the clock of the controller's node: when it is more than a minute wrong, the controller dates the start and the end of each hold with the API server's time. As a second check, the product compares each interval with other times that come from the API server: a reservation held nothing before it was created and had its GPU claim, nor after its bill was closed. The part of a month that is more than 5 minutes outside is **not charged**: its hours and cost are 0 in every figure, chart, metric and file. While a hold goes on, its hours count up to now and nothing is set aside for a price or label change dated too late. A hold that ended is checked at once, also when the reservation already has a GPU again.
 
-A hold is also not charged, with the same warning, when the controller could not know the time as it began or ended: the API server's answer had no date, or took more than 10 seconds. The GPUs are given and released as usual. If every new bill is marked, look for a proxy in front of the API server that removes the `Date` header.
+A hold is also not charged, with the same warning, when the controller could not know the time as it began or ended: the API server's answer had no date, or was slow while the two clocks differed. The GPUs are given and released as usual; only when the API server does not answer at all does a release wait for it, and it is retried. If every new bill is marked, look for a proxy in front of the API server that removes the `Date` header.
 
 The opposite can happen too: an end, or the pause of the billing for an unhealthy card, dated before its start. Such a hold ends at its start with 0 hours, and its real hours are **missing** from the bill. It has the same warning, with "Hours missing", in every month it can have been held in.
 
@@ -52,8 +52,9 @@ The opposite can happen too: an end, or the pause of the billing for an unhealth
 
 The other months and intervals of the reservation are charged as usual. What the check does not see:
 
-- A clock less than a minute wrong: up to a minute too many or too few can be charged on each side of an interval; up to 5 minutes when the controller could not know the time.
+- A clock less than a minute wrong: up to a minute too many or too few can be charged on each side of an interval.
 - The API server's own clock, when it was wrong and was corrected while a reservation held a GPU, or differs from one API server to the next: that hold can have too many or too few hours, by the size of the error. When you correct the clock of a control plane node, compare the bills of the reservations that ran then with your monitoring.
+- A node that stands still (a paused or restored virtual machine) at the moment the controller writes a start or an end: up to that time can be missing from the bill, without a warning. Hours are never added.
 - Bills restored from a backup: the time they were closed is lost. The page counts them and the column `flag` says `not_checked`; they are charged as recorded. A bill stays set aside only when the finding was kept in the record (`spec.overruns`), which happens at the first write after the wrong end. A warning on the page alone, for a bill closed in its last write, does not survive a restore: export the month before you restore. "Hours missing" does survive, but its possible hours can then be 0, which means not known.
 - The metrics use the controller's own clock: while it is ahead they can miss what the page shows.
 
