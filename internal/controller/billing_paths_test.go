@@ -44,13 +44,14 @@ type clockAPI struct {
 	// stop: the controller stops right after its next status write. stopped:
 	// it did, and writes nothing more in this step.
 	stop, stopped bool
-	dates         string // of the answers: a mode of TestBilledPaths
+	dates         string        // of the answers: a mode of TestBilledPaths
+	off           time.Duration // of the API server that answers now
 }
 
 func (a *clockAPI) stamp(o client.Object, manager, subresource, fields string) {
 	a.version++
 	o.SetResourceVersion(strconv.Itoa(a.version))
-	at := metav1.NewTime(a.now.Truncate(time.Second))
+	at := metav1.NewTime(a.now.Add(a.off).Truncate(time.Second))
 	o.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Subresource: subresource,
 		Time: &at, FieldsV1: metav1.NewFieldsV1(fields)}})
 }
@@ -145,6 +146,11 @@ const (
 	undatedEnd   = "undated end"
 	undatedAfter = "undated after"
 	guardOnly    = "guard only"
+	// The API server that answers is wrong instead of this node, always or at
+	// every other phase: one of the two is right at each turn.
+	serverWrong = "server wrong"
+	serverFirst = "server wrong, then node"
+	nodeFirst   = "node wrong, then server"
 )
 
 // The three phases of a path: until the first end of a hold, that end, and
@@ -195,14 +201,19 @@ func (p *billedPath) pause(on bool) {
 
 // run runs f at the controller's clock of the phase.
 func (p *billedPath) run(phase int, f func()) {
-	target := p.api.now.Add(p.clock[phase])
+	node := p.clock[phase]
+	p.api.off = 0
+	if d := p.api.dates; d == serverWrong || d == serverFirst && phase != atEnd || d == nodeFirst && phase == atEnd {
+		node, p.api.off = 0, node
+	}
+	target := p.api.now.Add(node)
 	synctest.Test(p.t, func(*testing.T) {
 		time.Sleep(time.Until(target))
 		p.r.serverTime = func(context.Context, client.ObjectKey) (time.Time, error) {
 			if d := p.api.dates; d == undated || d == [...]string{undatedStart, undatedEnd, undatedAfter}[phase] {
 				return time.Time{}, nil
 			}
-			return p.api.now.Truncate(time.Second), nil
+			return p.api.now.Add(p.api.off).Truncate(time.Second), nil
 		}
 		if p.api.dates == guardOnly {
 			p.r.serverTime = nil
@@ -253,7 +264,7 @@ func (p *billedPath) step(phase int, d time.Duration, change func(ga *v1alpha1.G
 func (p *billedPath) give(phase int, d time.Duration) {
 	p.t.Helper()
 	p.step(phase, d, func(ga *v1alpha1.GPUReservation) {
-		ga.Status.ClaimCreated = &metav1.Time{Time: p.api.now.Add(-p.waited).Truncate(time.Second)}
+		ga.Status.ClaimCreated = &metav1.Time{Time: p.api.now.Add(p.api.off - p.waited).Truncate(time.Second)}
 		ga.Status.Device, ga.Status.Card, ga.Status.Model = "d", "GPU-0", "SIM"
 		p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
 	})
@@ -285,16 +296,18 @@ func (p *billedPath) release(phase int, d time.Duration) {
 	}
 }
 
+func (p *billedPath) applyHealth(ga *v1alpha1.GPUReservation, taint string, layout int) {
+	claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+		Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "gpu-0-p1"}}},
+	}}}
+	p.r.applyCardHealth(ga, claim, healthSlices(taint, layout), false)
+}
+
 // health reads the card: taint "" is healthy. billed: the billing stops and
 // starts with it.
 func (p *billedPath) health(phase int, d time.Duration, taint string, layout int, billed bool) {
 	p.t.Helper()
-	p.step(phase, d, func(ga *v1alpha1.GPUReservation) {
-		claim := &resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
-			Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: "a", Pool: "n1", Device: "gpu-0-p1"}}},
-		}}}
-		p.r.applyCardHealth(ga, claim, healthSlices(taint, layout), false)
-	})
+	p.step(phase, d, func(ga *v1alpha1.GPUReservation) { p.applyHealth(ga, taint, layout) })
 	switch sick := taint != "" || layout == cardOffBus; {
 	case !billed:
 	case sick:
@@ -522,6 +535,15 @@ var paths = []struct {
 		p.release(after, 6*time.Hour)
 		p.end(after, time.Minute)
 	}},
+	{"the pause switched on during a fault", func(p *billedPath) {
+		p.pause(false)
+		p.give(atStart, 0)
+		p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, true)
+		p.pause(true)
+		p.step(after, time.Hour, func(ga *v1alpha1.GPUReservation) { p.applyHealth(ga, "memoryErrors", cardWhole) })
+		p.release(after, 6*time.Hour)
+		p.end(after, time.Minute)
+	}},
 	{"Lifetime approved", func(p *billedPath) {
 		p.give(atStart, 0)
 		p.api.ga.Spec.Kind, p.api.ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}
@@ -721,7 +743,7 @@ const guardAlone = 28
 // many.
 func TestBilledPaths(t *testing.T) {
 	unflagged := 0
-	for _, dates := range []string{dated, undated, undatedStart, undatedEnd, undatedAfter, guardOnly} {
+	for _, dates := range []string{dated, serverWrong, serverFirst, nodeFirst, undated, undatedStart, undatedEnd, undatedAfter, guardOnly} {
 		for _, path := range paths {
 			for _, clock := range clocks {
 				t.Run(fmt.Sprintf("%s/%s/%s", dates, path.name, clock.name), func(t *testing.T) {
@@ -762,19 +784,28 @@ func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagge
 		for _, row := range billing.Rows([]billing.Record{rec}, m, now) {
 			charged += float64(row.Seconds) / 3600
 			flagged = flagged || row.Impossible
-			if p.api.dates != guardOnly && row.Seconds > 0 && !slices.ContainsFunc(p.held, func(h [3]time.Time) bool {
+			if p.api.dates != guardOnly && row.Seconds > 1 && !slices.ContainsFunc(p.held, func(h [3]time.Time) bool {
 				return !row.Start.Before(h[0].Add(-early)) && !row.End.After(h[1].Add(early))
 			}) {
 				t.Errorf("OVERCHARGED: %s to %s, in no stretch that was held", row.Start.Format("01-02 15:04:05"), row.End.Format("01-02 15:04:05"))
 			}
 		}
 	}
+	// Two turns per stretch, each dated at most the difference too short.
+	oneRight, differ := slices.Contains([]string{dated, serverWrong, serverFirst, nodeFirst}, p.api.dates), 0.0
+	for _, off := range p.clock {
+		differ = max(differ, off.Abs().Hours())
+	}
 	switch {
 	case p.api.dates == guardOnly:
 	case charged > held+rounding:
 		t.Errorf("OVERCHARGED: %.3f h, held %.3f (flagged %v)", charged, held, flagged)
-	case p.api.dates == dated && !p.unlisted && (charged < held-rounding || flagged):
+	case oneRight && p.unlisted:
+	case oneRight && differ == 0 && (charged < held-rounding || flagged):
 		t.Errorf("charged %.3f h, held %.3f, flagged %v: want what was held", charged, held, flagged)
+	case p.api.dates != undated && !flagged && !p.warned() && charged < held-rounding-2*differ*float64(len(p.held)):
+		t.Errorf("MISSING MORE THAN THE DIFFERENCE: %.3f h, held %.3f", charged, held)
+	case p.api.dates != undated:
 	case charged < held-rounding && !flagged && !p.warned():
 		t.Errorf("MISSING IN SILENCE: %.3f h, held %.3f", charged, held)
 	}

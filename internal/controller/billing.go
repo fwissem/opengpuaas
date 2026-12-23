@@ -58,6 +58,9 @@ const (
 	// retries until then.
 	billingGrace = 5 * time.Minute
 	billingRetry = 15 * time.Second
+	// undatedRetry is when a change that waits for a known time is looked at
+	// again. Longer: without any date it is every hold of a pool at once.
+	undatedRetry = 5 * time.Minute
 	// pendingTrimRequeue is how soon a reconcile drops from the status the
 	// pending closes the record has just written.
 	pendingTrimRequeue = time.Second
@@ -286,7 +289,15 @@ func toSecond(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 func pauseBilling(ga *v1alpha1.GPUReservation, on, turned, held bool, since metav1.Time, afterPause bool) {
 	r := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	h := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionCardHealthy)
-	if !held || !(on || afterPause) || r == nil || h == nil || h.Status != metav1.ConditionFalse {
+	if !held || r == nil || h == nil || h.Status != metav1.ConditionFalse {
+		return
+	}
+	if !on && !afterPause {
+		// The setting can be turned on during the fault: dated by the clock that
+		// is behind, it must not pass for one of before the hold then.
+		if from := metav1.NewTime(toSecond(r.LastTransitionTime.Time).Add(time.Second)); turned && h.LastTransitionTime.Before(&from) {
+			h.LastTransitionTime = from
+		}
 		return
 	}
 	at := h.LastTransitionTime
@@ -350,8 +361,8 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 		(wait == 0 || wait > pendingTrimRequeue) {
 		wait = pendingTrimRequeue
 	}
-	if r.clock.unknown() && (wait == 0 || wait > billingRetry) {
-		wait = billingRetry // a change can wait for a known time
+	if r.clock.unknown() && (wait == 0 || wait > undatedRetry) {
+		wait = undatedRetry // a change can wait for a known time
 	}
 	return wait, nil
 }
@@ -635,13 +646,12 @@ func (r *GPUReservationReconciler) endBilling(ctx context.Context, ga *v1alpha1.
 func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billingBackend, ga *v1alpha1.GPUReservation,
 	rec billing.Record, o billing.Observation) (billing.Record, error) {
 	if _, changed := billing.Next(rec, o); changed {
-		// What the record dates now (a label, an end not stored) has the API
-		// server's time too.
-		_, known, err := r.clock.at()
+		// What the record dates now, a split or an end not stored, is no start.
+		_, known, err := r.clock.at(false)
 		if err != nil {
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 		}
-		o.Now, o.NowUnknown = r.clock.onServer(o.Now), !known
+		o.Now, o.NowUnknown = r.clock.earlier(o.Now), !known
 		o.Undated = o.Undated || o.Ending && o.Holding && !known
 		live, err := r.livePrices(ctx, rec.Pool, o.Latest())
 		if err != nil {
@@ -866,8 +876,8 @@ func (k *billingKeeper) run(ctx context.Context) (failed int) {
 			continue // its reservation lives, or cannot be read: not an orphan
 		}
 		clock := k.r.newTurnClock(ctx, client.ObjectKey{Namespace: rec.Namespace, Name: rec.Name})
-		_, known, err := clock.at()
-		found := clock.onServer(now)
+		_, known, err := clock.at(false)
+		found := clock.earlier(now)
 		orphaned := billing.Observation{Now: found, Ending: true, EndReason: v1alpha1.UsageEndOrphaned, Undated: !known}
 		if err == nil {
 			orphaned.Tariff, err = k.r.livePrices(ctx, rec.Pool, found)

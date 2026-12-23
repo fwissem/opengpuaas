@@ -218,12 +218,12 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		return fmt.Errorf("list GPUPools: %w", err)
 	}
 
-	// The first window can be hours long: the start of a hold, by the API
-	// server's clock, bounds it. The later ones are short.
+	// The first window can be hours long: the start of a hold bounds it, which
+	// can be by another clock than now. The later ones are short.
 	var clock *turnClock
 	if p.clock != nil && p.lastPoll.IsZero() && len(gas.Items) > 0 {
 		clock = p.clock(ctx, client.ObjectKeyFromObject(&gas.Items[0]))
-		_, _, _ = clock.at() // without an answer: this node's
+		_, _, _ = clock.at(false) // without an answer: this node's
 	}
 
 	now := p.now()
@@ -300,7 +300,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 				delete(p.unknownLogged, ga.UID)
 			}
 		}
-		f = f.Fold(rs, ok, window, now, clock.onThisNode(reservedAt(ga)))
+		f = f.Fold(rs, ok, window, now, clock.startOnThisNode(reservedAt(ga), now))
 		p.figures[ga.UID] = f
 		want, cond, rel := desiredUsage(ga, f, sizes[ga.Spec.Pool], settings, now)
 		if usageDue(ga, want, cond, now) || rel.Release {
