@@ -180,6 +180,9 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		baseline = append(baseline, card.Layout)
 	}
 	if len(layout.Spec.Cards) == 0 {
+		for _, card := range plan.Cards {
+			status.Plan = append(status.Plan, apiLayoutCard(card))
+		}
 		status.Phase, status.Reason = "Ready", "Read-only observation. No layout is being applied."
 		return status
 	}
@@ -237,6 +240,10 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 			slices.Sort(requestedChanges)
 			status.Changed = requestedChanges
 			for _, index := range held.ModeChanges {
+				if index < 0 || index > 255 {
+					status.Reason = "The plan contains an invalid card number."
+					return status
+				}
 				status.ModeChanges = append(status.ModeChanges, int32(index))
 			}
 			for _, card := range held.Cards {
@@ -258,14 +265,22 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		}
 		return status
 	}
-	for _, card := range plan.Cards {
-		status.Plan = append(status.Plan, apiLayoutCard(card))
-	}
 	for _, index := range plan.Changed {
+		if index < 0 || index > 255 {
+			status.Reason = "The plan contains an invalid card number."
+			return status
+		}
 		status.Changed = append(status.Changed, int32(index))
 	}
 	for _, index := range plan.ModeChanges {
+		if index < 0 || index > 255 {
+			status.Reason = "The plan contains an invalid card number."
+			return status
+		}
 		status.ModeChanges = append(status.ModeChanges, int32(index))
+	}
+	for _, card := range plan.Cards {
+		status.Plan = append(status.Plan, apiLayoutCard(card))
 	}
 	status.Phase, status.Reason = "Ready", "Read-only plan estimate from the observed layout. No layout is being applied."
 	return status
@@ -297,7 +312,7 @@ type layoutDevice struct{ node, card string }
 func layoutInventory(node string, published []resourcev1.ResourceSlice) (map[string]*layoutCard, map[layoutDeviceKey]layoutDevice, error) {
 	current, err := inventory.NewestSlices(published, layoutDriver)
 	if err != nil {
-		return nil, nil, errors.New("The current ResourceSlice generation is incomplete.")
+		return nil, nil, errors.New("the current ResourceSlice generation is incomplete")
 	}
 	cards := map[string]*layoutCard{}
 	devices := map[layoutDeviceKey]layoutDevice{}
@@ -309,11 +324,11 @@ func layoutInventory(node string, published []resourcev1.ResourceSlice) (map[str
 				nodeName = device.NodeName
 			}
 			if nodeName == nil || *nodeName == "" {
-				return nil, nil, errors.New("An NVIDIA device has no unambiguous node identity.")
+				return nil, nil, errors.New("an NVIDIA device has no unambiguous node identity")
 			}
 			key := layoutDeviceKey{sl.Spec.Driver, sl.Spec.Pool.Name, device.Name}
 			if _, exists := devices[key]; exists {
-				return nil, nil, errors.New("A driver device is published more than once.")
+				return nil, nil, errors.New("a driver device is published more than once")
 			}
 			if *nodeName != node {
 				devices[key] = layoutDevice{node: *nodeName}
