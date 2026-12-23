@@ -316,7 +316,7 @@ func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings, objs []*u
 		case apierrors.IsForbidden(err) && strings.Contains(err.Error(), hwprofile.OffRefusal):
 		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err): // the kind is gone, and every profile with it
 		case err != nil:
-			return "OpenShift AI or the API server refused the question whether a hardware profile can still be offered, so nobody can tell: " + err.Error(), nil
+			return "OpenShift AI or the API server refused the question whether a hardware profile can still be offered, so nobody can tell: " + err.Error(), nil //nolint:nilerr // told in the condition: the removal waits, it did not fail
 		default:
 			return "the API server does not refuse new offers of hardware profiles yet", nil
 		}
