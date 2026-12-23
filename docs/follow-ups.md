@@ -16,6 +16,10 @@ Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) a
 
 - **A Lifetime decision form can become stale during fixture setup** [Medium, fixed, owner decision: no] The refusal in TestPortalApprovesLifetime returned HTTP 409 with the changed-object page. Both decisions now wait for the fixture version to settle before opening the form. Each original form is submitted once and must succeed. Recommendation: Preserve conflict rejection and investigate any further changes after the wait.
 
+## A stopping controller, 23 Dec 2026
+
+- **A controller that is stopped sometimes takes 30 seconds longer** [Low, open, owner decision: no] controller-runtime 0.24.1 can lock itself when it stops with requests in its queue (its issue 3538, corrected in 0.25.0; no 0.24 release has the correction). The controller then decides nothing until its grace period of 30 seconds is over, and the next one leads only after that, so requests and expiries wait that long at an update. Nothing wrong is decided and nothing running is touched. In the envtest suite, a test that restarts the controller then fails with "failed waiting for all runnables to end within grace period", and those after it fail too. Seen twice on 23 Dec 2026; the stacks of the second show the lock. Recommendation: Move to controller-runtime 0.25 with the Kubernetes 0.37 libraries in a pull request of its own.
+
 ## Audit of 29 Nov 2026, first list
 
 
