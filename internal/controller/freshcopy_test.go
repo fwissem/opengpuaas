@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -85,6 +86,19 @@ func (m *memCluster) catchUp(from *memCluster) {
 	}
 }
 
+// catchUpBut is catchUp, but that the copy still has obj as it had it.
+func (m *memCluster) catchUpBut(from *memCluster, obj client.Object) {
+	m.mu.Lock()
+	kept, had := m.objs[memKey(obj)]
+	m.mu.Unlock()
+	m.catchUp(from)
+	if had {
+		m.mu.Lock()
+		m.objs[memKey(obj)] = kept
+		m.mu.Unlock()
+	}
+}
+
 func (m *memCluster) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -134,6 +148,7 @@ func (m *memCluster) List(_ context.Context, list client.ObjectList, _ ...client
 			items = append(items, o.DeepCopyObject())
 		}
 	}
+	list.SetResourceVersion(strconv.Itoa(m.version))
 	return meta.SetList(list, items)
 }
 
@@ -183,6 +198,8 @@ func TestQuotaNewControllerOldCopy(t *testing.T) {
 
 	old := cluster.copyNow()
 	first, second := freshReconciler(cluster.copyNow(), cluster), freshReconciler(old, cluster)
+	now := time.Now()
+	second.fresh.now = func() time.Time { return now }
 	for _, ga := range requests[:4] {
 		if err := decide(first, ga); err != nil {
 			t.Fatal(err)
@@ -192,6 +209,7 @@ func TestQuotaNewControllerOldCopy(t *testing.T) {
 		t.Errorf("the new controller, over its old copy: %v, want %v", err, errCopyBehind)
 	}
 	old.catchUp(cluster)
+	now = now.Add(freshCopyRetry)
 	for _, ga := range requests[4:] {
 		if err := decide(second, ga); err != nil {
 			t.Errorf("once its copy is as new as the cluster: %v", err)
@@ -212,19 +230,37 @@ func TestFreshCopy(t *testing.T) {
 	team := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: "t", UID: "team"}}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "a", UID: "ns"}}
 	everything := []client.Object{reservation("one"), claim, pool, team, ns}
-	start := func() (*memCluster, *memCluster, *freshCopy) {
-		live := &memCluster{}
+	// start is a cluster, a complete copy of it and a check with a clock of
+	// its own: each call of look comes a retry after the one before.
+	start := func(t *testing.T) (live, copied *memCluster, look func(time.Duration) error) {
+		t.Helper()
+		live = &memCluster{}
 		live.put(everything...)
-		copied := live.copyNow()
-		return live, copied, newFreshCopy(copied, live)
+		copied = live.copyNow()
+		f, now := newFreshCopy(copied, live), time.Now()
+		f.now = func() time.Time { return now }
+		return live, copied, func(after time.Duration) error {
+			now = now.Add(after)
+			return f.check(t.Context())
+		}
+	}
+	behind := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if !errors.Is(err, errCopyBehind) {
+			t.Fatalf("%s: %v, want %v", what, err, errCopyBehind)
+		}
+	}
+	decides := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s: %v, want to decide", what, err)
+		}
 	}
 
-	t.Run("a copy as new as the cluster, asked once", func(t *testing.T) {
-		live, _, f := start()
+	t.Run("a complete copy, asked once", func(t *testing.T) {
+		live, _, look := start(t)
 		for range 3 {
-			if err := f.check(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			decides(t, "complete", look(freshCopyRetry))
 		}
 		if live.lists != len(countedKinds) {
 			t.Errorf("%d lists, want one for each of the %d kinds, once", live.lists, len(countedKinds))
@@ -234,79 +270,112 @@ func TestFreshCopy(t *testing.T) {
 	// state of the reservations; the limits are on the pool and the team.
 	for _, obj := range everything {
 		t.Run(fmt.Sprintf("an older version of %T", obj), func(t *testing.T) {
-			live, copied, f := start()
+			live, copied, look := start(t)
 			live.put(obj)
-			if err := f.check(t.Context()); !errors.Is(err, errCopyBehind) {
-				t.Fatalf("%v, want %v", err, errCopyBehind)
-			}
+			behind(t, "older", look(0))
 			copied.catchUp(live)
-			if err := f.check(t.Context()); err != nil {
-				t.Errorf("once caught up: %v", err)
-			}
+			decides(t, "caught up", look(freshCopyRetry))
+		})
+		t.Run(fmt.Sprintf("%T is gone and the copy still has it", obj), func(t *testing.T) {
+			live, copied, look := start(t)
+			live.drop(obj)
+			live.put(reservation("another")) // the version of the look is past the deletion
+			copied.put(reservation("unrelated"))
+			copied.catchUpBut(live, obj)
+			behind(t, "one too many", look(0))
+			copied.catchUp(live)
+			decides(t, "caught up", look(freshCopyRetry))
 		})
 	}
-	t.Run("a copy newer than what was read", func(t *testing.T) {
-		_, copied, f := start()
-		newer := pool.DeepCopy()
-		newer.ResourceVersion = "999"
-		copied.objs[memKey(newer)] = newer
-		if err := f.check(t.Context()); err != nil {
-			t.Error(err)
-		}
+	t.Run("a copy newer than the look", func(t *testing.T) {
+		_, copied, look := start(t)
+		changed, made := pool.DeepCopy(), reservation("made after the look")
+		changed.ResourceVersion, made.ResourceVersion = "998", "999"
+		copied.objs[memKey(changed)], copied.objs[memKey(made)] = changed, made
+		decides(t, "newer", look(0))
 	})
 	t.Run("deleted while it waits", func(t *testing.T) {
-		live, _, f := start()
+		live, _, look := start(t)
 		late := reservation("late")
 		live.put(late)
-		if err := f.check(t.Context()); !errors.Is(err, errCopyBehind) {
-			t.Fatalf("%v, want %v", err, errCopyBehind)
-		}
+		behind(t, "one missing", look(0))
 		live.drop(late)
-		if err := f.check(t.Context()); err != nil {
-			t.Errorf("what is gone holds the controller back: %v", err)
-		}
+		decides(t, "what is gone", look(freshCopyRetry))
 	})
 	t.Run("a cluster that never stops changing", func(t *testing.T) {
-		live, copied, f := start()
+		live, copied, look := start(t)
 		live.put(team)
-		if err := f.check(t.Context()); !errors.Is(err, errCopyBehind) {
-			t.Fatalf("%v, want %v", err, errCopyBehind)
-		}
+		behind(t, "older", look(0))
 		copied.catchUp(live)
 		live.put(pool, team, reservation("newer"))
-		if err := f.check(t.Context()); err != nil {
-			t.Errorf("the copy has all that the first look showed: %v", err)
-		}
+		live.drop(claim)
+		decides(t, "the copy has all that the first look showed", look(freshCopyRetry))
 	})
 	t.Run("a read that fails", func(t *testing.T) {
-		live, _, f := start()
+		live, _, look := start(t)
 		live.fail = errors.New("no answer")
-		f.now = func() time.Time { return time.Now().Add(time.Hour) }
 		for range 3 {
-			if err := f.check(t.Context()); err == nil || errors.Is(err, errCopyBehind) {
+			if err := look(freshCopyWait); err == nil || errors.Is(err, errCopyBehind) {
 				t.Fatalf("%v, want the read error, however long it lasts", err)
 			}
 		}
 		live.fail = nil
-		if err := f.check(t.Context()); err != nil {
-			t.Errorf("once the read works: %v", err)
-		}
+		decides(t, "once the read works", look(freshCopyRetry))
 	})
 	t.Run("never for ever", func(t *testing.T) {
-		live, _, f := start()
+		live, _, look := start(t)
 		live.put(pool)
-		now := time.Now()
-		f.now = func() time.Time { return now }
-		_ = f.check(t.Context())
-		now = now.Add(freshCopyWait - time.Second)
-		if err := f.check(t.Context()); !errors.Is(err, errCopyBehind) {
-			t.Fatalf("%v, want %v", err, errCopyBehind)
+		behind(t, "at first", look(0))
+		behind(t, "a second before the end", look(freshCopyWait-time.Second))
+		decides(t, "after "+freshCopyWait.String(), look(time.Second))
+	})
+	t.Run("one look a second, however many wait", func(t *testing.T) {
+		live, _, look := start(t)
+		live.put(pool)
+		for range 500 {
+			behind(t, "one of 500", look(0))
 		}
-		now = now.Add(time.Second)
-		if err := f.check(t.Context()); err != nil {
-			t.Errorf("after %s: %v, want to go on", freshCopyWait, err)
+		if live.lists > len(countedKinds) {
+			t.Errorf("%d lists for 500 requests in the same second, want at most %d", live.lists, len(countedKinds))
 		}
 	})
+}
+
+// stuckReader answers no list until its context ends.
+type stuckReader struct {
+	client.Reader
+	asked chan struct{}
+}
+
+func (s stuckReader) List(ctx context.Context, _ client.ObjectList, _ ...client.ListOption) error {
+	s.asked <- struct{}{}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestFreshCopyHoldsOneWorker: while one worker waits for an answer of the
+// API server, the other goes on with its work, a release for example.
+func TestFreshCopyHoldsOneWorker(t *testing.T) {
+	asked := make(chan struct{}, 10)
+	f := newFreshCopy(&memCluster{}, stuckReader{asked: asked})
+	first, stop := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- f.check(first) }()
+	<-asked
+	answer := make(chan error, 1)
+	go func() { answer <- f.check(t.Context()) }()
+	select {
+	case err := <-answer:
+		if !errors.Is(err, errCopyBehind) {
+			t.Errorf("the second worker: %v, want %v", err, errCopyBehind)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the second worker waits for the answer the first one asked for")
+	}
+	stop()
+	if err := <-done; err == nil || errors.Is(err, errCopyBehind) {
+		t.Errorf("the first worker: %v, want the read error", err)
+	}
 }
 
 // lateStart is a client whose copy shows no claim until open.
@@ -443,15 +512,28 @@ func TestLeaseGivenUpAfterTheLastDecision(t *testing.T) {
 }
 
 // TestLifetimeWaitsForTheCopy: the Lifetime limit is counted from the same
-// copy, so a new controller activates nothing on one that is behind.
+// copy, so a new controller activates nothing on one that is behind. It says
+// so once and looks again in a second; it is no error.
 func TestLifetimeWaitsForTheCopy(t *testing.T) {
 	cluster := &memCluster{}
 	old := cluster.copyNow()
 	cluster.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "active", UID: "active"}})
 	r := freshReconciler(old, cluster)
+	events := record.NewFakeRecorder(10)
+	r.recorder = events
 	ga := queueAssignment("asks", "gate.example.com", 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
-	_, _, d, err := r.decideLifetime(t.Context(), &ga, poolRulesState{team: "gate-team", access: pools.Access{Open: true}})
-	if !errors.Is(err, errCopyBehind) || d.Allowed {
-		t.Errorf("allowed %v, %v; want %v", d.Allowed, err, errCopyBehind)
+	setCondition(&ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
+	ga.Spec.Kind = v1alpha1.KindLifetime
+	ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "an administrator"}
+	ga.Status.ExpiresAt = &metav1.Time{Time: time.Now().Add(time.Hour)}
+	rules := poolRulesState{team: "gate-team", access: pools.Access{Open: true}}
+	for range 3 {
+		got, err := r.applyLifetime(t.Context(), &ga, "", rules, time.Now())
+		if err != nil || got.activated || got.requeue != freshCopyRetry {
+			t.Fatalf("outcome %+v, %v; want to look again after %s, without an error", got, err, freshCopyRetry)
+		}
+	}
+	if n := len(events.Events); n != 1 {
+		t.Errorf("%d events, want the approval once", n)
 	}
 }
