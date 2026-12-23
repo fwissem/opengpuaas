@@ -188,9 +188,8 @@ func (r *GPUReservationReconciler) livePrices(ctx context.Context, name string, 
 	if version, ok := p.unsettled[name]; ok && version == pool.ResourceVersion {
 		return nil, fmt.Errorf("%w: pool %s: their last write got no answer and may still arrive, until the pool changes", errPricesUnread, name)
 	}
-	tariff := billing.NewTariff(pool.Status.AppliedPricing)
-	inForce, _ := tariff.At(latest, billing.Attrs{})
-	p.took.note(name, inForce.From)
+	tariff := billing.PoolTariff(pool)
+	p.took.note(name, tariff.InForce(latest))
 	return tariff, nil
 }
 
@@ -239,7 +238,7 @@ func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPU
 	if err != nil {
 		return o, err
 	}
-	o.Tariff = billing.NewTariff(pool.Status.AppliedPricing)
+	o.Tariff = billing.PoolTariff(pool)
 	return o, nil
 }
 
@@ -672,7 +671,11 @@ func (r *GPUReservationReconciler) applyBilling(ctx context.Context, be *billing
 		}
 		o.Now, o.NowUnknown = r.clock.earlier(o.Now), !known
 		o.Undated = o.Undated || o.Ending && o.Holding && !known
-		live, err := r.livePrices(ctx, rec.Pool, o.Latest())
+		latest := o.Latest()
+		if !known { // a price that may not have started is not one in force
+			latest = time.Time{}
+		}
+		live, err := r.livePrices(ctx, rec.Pool, latest)
 		if err != nil {
 			return rec, fmt.Errorf("write the billing record of %s/%s: %w", ga.Namespace, ga.Name, err)
 		}

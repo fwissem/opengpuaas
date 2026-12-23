@@ -1,7 +1,6 @@
 package billing
 
 import (
-	"math/big"
 	"slices"
 	"time"
 
@@ -13,17 +12,27 @@ import (
 // the second. The zero value has no price: every hour is unpriced.
 type Tariff struct {
 	prices []tariffPrice
+	// byServer are the prices by the second of two clocks that differed when
+	// they were changed: one of the two is right, so an hour costs the lower
+	// (forHolding). Nil: there is one list.
+	byServer *Tariff
 }
 
 // tariffPrice is a price and its factors by level; its Weights have none.
 type tariffPrice struct {
 	Weights
 	factors map[string]Weight
+	// levels are the weights of each level that the lists by two clocks name,
+	// in place of a factor (forHolding).
+	levels map[string]Weights
 }
 
 // of are the weights of p for a level. A factor of 1 is none, as it is
 // stored.
 func (p tariffPrice) of(level string) Weights {
+	if w, ok := p.levels[level]; ok {
+		return w
+	}
 	w := p.Weights
 	if f, ok := p.factors[level]; ok && f != weightScale {
 		w.Factor = &f
@@ -52,17 +61,90 @@ func NewTariff(applied []v1alpha1.AppliedPriceWeight) *Tariff {
 	return t
 }
 
+// PoolTariff is the tariff of a pool, by both clocks.
+func PoolTariff(pool *v1alpha1.GPUPool) *Tariff {
+	t := NewTariff(pool.Status.AppliedPricing)
+	if other := pool.Status.PricingByServerClock; other != nil {
+		t.byServer = NewTariff(other.Applied)
+	}
+	return t
+}
+
+// forHolding is t as one list for the holding of r: from each date of either
+// list the price by which it pays less, at each level. No price is the least; of
+// two currencies, which cannot be compared, the older price stays.
+func (t *Tariff) forHolding(r Record) *Tariff {
+	if t == nil || t.byServer == nil {
+		return t
+	}
+	one := &Tariff{}
+	var dates []time.Time
+	levels := map[string]bool{"": true} // one without a factor
+	for _, p := range slices.Concat(t.prices, t.byServer.prices) {
+		dates = append(dates, p.From)
+		for level := range p.factors {
+			levels[level] = true
+		}
+	}
+	slices.SortFunc(dates, time.Time.Compare)
+	for _, at := range slices.CompactFunc(dates, time.Time.Equal) {
+		p := tariffPrice{levels: map[string]Weights{}}
+		for level := range levels {
+			w, _ := (&Tariff{prices: t.prices}).At(at, Attrs{Level: level})
+			if other, _ := t.byServer.At(at, Attrs{Level: level}); r.paysLess(other, w) {
+				w = other
+			}
+			if !w.From.IsZero() { // no price by one of them yet
+				w.From = at
+				p.levels[level] = w
+			}
+		}
+		if p.Weights = p.levels[""]; !p.From.IsZero() {
+			one.prices = append(one.prices, p)
+		}
+	}
+	return one
+}
+
+// paysLess tells whether the holding of r pays less at a than at b.
+func (r Record) paysLess(a, b Weights) bool {
+	x, y := cost(r, Interval{Attrs: Attrs{Weights: a}}, 3600), cost(r, Interval{Attrs: Attrs{Weights: b}}, 3600)
+	switch {
+	case x == nil || y == nil:
+		return a.From.IsZero() || x == nil && !b.From.IsZero()
+	case a.Currency != b.Currency && x.Sign() != 0 && y.Sign() != 0:
+		return a.From.Before(b.From)
+	}
+	return x.Cmp(y) < 0
+}
+
+// InForce is when the latest price in force at the instant at, by either
+// clock, took effect.
+func (t *Tariff) InForce(at time.Time) time.Time {
+	w, _ := t.At(at, Attrs{})
+	if t.byServer == nil {
+		return w.From
+	}
+	return later(w.From, t.byServer.InForce(at))
+}
+
 // At is the price in force at the instant at for an interval with the
 // attributes a (none: unpriced) and when the next one takes effect (zero:
 // none is known).
 func (t *Tariff) At(at time.Time, a Attrs) (w Weights, next time.Time) {
 	for _, p := range t.prices {
 		if p.From.After(at) {
-			return w, p.From
+			next = p.From
+			break
 		}
 		w = p.of(a.Level)
 	}
-	return w, time.Time{}
+	if t.byServer != nil { // a date by either clock is one to look at
+		if _, n := t.byServer.At(at, a); next.IsZero() || !n.IsZero() && n.Before(next) {
+			next = n
+		}
+	}
+	return w, next
 }
 
 // changesAfter are the prices that took effect after the one of an interval
@@ -87,31 +169,4 @@ func parsedWeight(s string) *Weight {
 		return &w
 	}
 	return nil
-}
-
-// Dearer tells whether some holding would pay more by a than by b, applied
-// prices of one pool, at some level; the zero value is no price. Two currencies
-// cannot be compared: then it is, unless a is free.
-func Dearer(a, b v1alpha1.AppliedPriceWeight) bool {
-	priceOf := func(p v1alpha1.AppliedPriceWeight) tariffPrice {
-		return NewTariff([]v1alpha1.AppliedPriceWeight{p}).prices[0]
-	}
-	x, y := priceOf(a), priceOf(b)
-	cost := func(w Weights, list *Weight) *big.Rat {
-		if list == nil {
-			return new(big.Rat)
-		}
-		return w.effective(list.rat())
-	}
-	levels := []string{""} // one without a factor
-	for _, f := range slices.Concat(a.LevelFactors, b.LevelFactors) {
-		levels = append(levels, f.Level)
-	}
-	return slices.ContainsFunc(levels, func(level string) bool {
-		more, had := x.of(level), y.of(level)
-		if a.Currency != b.Currency {
-			had = Weights{}
-		}
-		return cost(more, more.PerGBHour).Cmp(cost(had, had.PerGBHour)) > 0 || cost(more, more.PerCardHour).Cmp(cost(had, had.PerCardHour)) > 0
-	})
 }
