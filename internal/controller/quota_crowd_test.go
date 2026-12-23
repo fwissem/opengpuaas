@@ -9,6 +9,7 @@ import (
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -20,6 +21,12 @@ import (
 // these send a crowd through the API server and the running controller, and
 // count the claims the whole time, not only at the end: a claim over the limit
 // that goes again later would have given a GPU away all the same.
+//
+// The controller's copy of the claims is quick here, so most of these crowds
+// would not notice a controller that forgets the claims it has just made, or
+// decides two requests of a pool at once: TestQuotaCrowdLateCopy is the one
+// that does. None of them shows a new controller that starts with an old
+// copy: a fresh start reads a current one.
 
 // crowdTeam is one team of a crowd in one pool.
 type crowdTeam struct {
@@ -98,20 +105,32 @@ func claimsOf(ctx context.Context, c crowdTeam) (int, error) {
 }
 
 // watchLimits counts the claims of every team over and over until stop is
-// called, which reports the most it saw of each.
+// called, and once more then; stop reports the most it saw of each. The last
+// count must work: without it "never above the limit" would say nothing.
 func watchLimits(t *testing.T, crowd map[string]crowdTeam) (stop func() map[string]int) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan map[string]int, 1)
 	go func() {
 		most := map[string]int{}
-		for ctx.Err() == nil {
+		count := func(ctx context.Context) error {
 			for team, c := range crowd {
-				if n, err := claimsOf(ctx, c); err == nil {
-					most[team] = max(most[team], n)
+				n, err := claimsOf(ctx, c)
+				if err != nil {
+					return err
 				}
+				most[team] = max(most[team], n)
 			}
+			return nil
+		}
+		for ctx.Err() == nil {
+			_ = count(ctx) // a look that failed is made up for by the next
 			time.Sleep(10 * time.Millisecond)
+		}
+		last, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := count(last); err != nil {
+			t.Errorf("count the claims at the end: %v", err)
 		}
 		done <- most
 	}()
@@ -170,6 +189,9 @@ func checkCrowd(t *testing.T, crowd map[string]crowdTeam, claims, most map[strin
 		t.Errorf("claims by team %v, want %v", claims, want)
 	}
 	for team, c := range crowd {
+		if most[team] < claims[team] {
+			t.Errorf("team %s: the most ever counted is %d, and it has %d claims: the count did not work", team, most[team], claims[team])
+		}
 		if most[team] > c.limit {
 			t.Errorf("team %s held %d claims at one moment, its quota is %d", team, most[team], c.limit)
 		}
@@ -198,12 +220,65 @@ func TestQuotaCrowd(t *testing.T) {
 	checkCrowd(t, crowd, claims, stop())
 }
 
+// lateClaims is a client whose copy shows a new claim only some time after it
+// was made.
+type lateClaims struct {
+	client.Client
+	delay time.Duration
+
+	mu   sync.Mutex
+	made map[client.ObjectKey]time.Time
+}
+
+func (l *lateClaims) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	err := l.Client.Create(ctx, obj, opts...)
+	if _, ok := obj.(*resourcev1.ResourceClaim); ok && err == nil {
+		l.mu.Lock()
+		l.made[client.ObjectKeyFromObject(obj)] = time.Now()
+		l.mu.Unlock()
+	}
+	return err
+}
+
+func (l *lateClaims) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*resourcev1.ResourceClaim); ok {
+		l.mu.Lock()
+		at, made := l.made[key]
+		l.mu.Unlock()
+		if made && time.Since(at) < l.delay {
+			return apierrors.NewNotFound(resourcev1.Resource("resourceclaims"), key.Name)
+		}
+	}
+	return l.Client.Get(ctx, key, obj, opts...)
+}
+
+// TestQuotaCrowdLateCopy: the controller sees each claim 200 ms after it made
+// it, later than it needs for the next decision. Only the pool's lock and the
+// controller's memory of the claims it has just made keep the team within its
+// quota.
+func TestQuotaCrowdLateCopy(t *testing.T) {
+	testClient = func(c client.Client) client.Client {
+		return &lateClaims{Client: c, delay: 200 * time.Millisecond, made: map[client.ObjectKey]time.Time{}}
+	}
+	restartManager(t)
+	t.Cleanup(func() {
+		testClient = nil
+		restartManager(t)
+	})
+	serializeOff(t)
+	team, ct := newCrowdTeam(t, testDeviceClass, "20Gi", 6, 40, 2)
+	crowd := map[string]crowdTeam{team: ct}
+	stop := watchLimits(t, crowd)
+	claims := waitDecided(t, sendCrowd(t, "late", crowd))
+	checkCrowd(t, crowd, claims, stop())
+}
+
 // TestQuotaCrowdControllerReplaced: the controller stops while it decides the
 // crowd and a new one takes over, with nothing of what the first one kept in
 // memory: still exactly the quota.
 func TestQuotaCrowdControllerReplaced(t *testing.T) {
 	serializeOff(t)
-	team, ct := newCrowdTeam(t, testDeviceClass, "20Gi", 12, 36, 2)
+	team, ct := newCrowdTeam(t, testDeviceClass, "20Gi", 24, 48, 2)
 	crowd := map[string]crowdTeam{team: ct}
 	stop := watchLimits(t, crowd)
 	sent := sendCrowd(t, "crowd", crowd)
@@ -214,6 +289,9 @@ func TestQuotaCrowdControllerReplaced(t *testing.T) {
 	before, err := claimsOf(testCtx(t), ct)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if before >= ct.limit {
+		t.Fatalf("all %d claims were made before the controller was replaced: the crowd is too small to show anything", before)
 	}
 	restartManager(t)
 	testReconciler.setSerializePerPool(false)
@@ -246,7 +324,7 @@ func TestQuotaCrowdLimitLowered(t *testing.T) {
 	if more := waitDecided(t, sendCrowd(t, "late", crowd))[team]; more != 0 {
 		t.Errorf("%d more claims after the quota was lowered below what the team holds", more)
 	}
-	if most := stop()[team]; most > ct.limit {
-		t.Errorf("the team held %d claims at one moment, its quota was never above %d", most, ct.limit)
+	if most := stop()[team]; most < claims || most > ct.limit {
+		t.Errorf("the most ever counted is %d claims, want at least the %d it has and at most the old quota %d", most, claims, ct.limit)
 	}
 }
