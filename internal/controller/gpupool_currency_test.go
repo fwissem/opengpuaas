@@ -120,6 +120,35 @@ func TestAppliedPricingWaitsForTheCurrency(t *testing.T) {
 	}
 }
 
+// TestAnnouncedPriceWhileItsEditWaits: while the currency of an edited price is
+// not known the announced one stays, unless somebody could pay more by it: no
+// bill is higher than with the one or the other.
+func TestAnnouncedPriceWhileItsEditWaits(t *testing.T) {
+	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
+	for _, tc := range []struct{ old, edited, want string }{
+		{"0.5", "0.4", "8.500000"}, // review R2: 9.6 when the cut disappeared
+		{"0.5", "3", "8.500000"},
+		{"3", "2", "16.000000"}, // 1 until 16:00, then 2
+		{"3", "5", "28.000000"},
+	} {
+		w := &currencyWorld{t: t, pool: gpuPool("pool-x", "", 3)}
+		w.price(hour(-9), "1")
+		w.price(hour(13), tc.old)
+		w.pass(hour(7))
+		w.unread = true
+		w.price(hour(13), tc.edited)
+		for h := 12; h < 16; h++ {
+			w.pass(hour(h))
+		}
+		w.unread = false
+		w.pass(hour(16))
+		if got := billOf(billing.NewTariff(w.pool.Status.AppliedPricing), hour(8), hour(20)); got != tc.want {
+			t.Errorf("%s from 13:00 edited to %s at 12:00: %s, want %s; applied %+v", tc.old, tc.edited, got, tc.want, w.pool.Status.AppliedPricing)
+		}
+	}
+}
+
 // TestCurrencyOfTheSite: a new price takes the currency that the API server
 // has now. One that cannot be read, or that is none, is not "no currency".
 func TestCurrencyOfTheSite(t *testing.T) {

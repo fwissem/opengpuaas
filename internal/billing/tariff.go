@@ -58,3 +58,18 @@ func parsedWeight(s string) *Weight {
 	}
 	return nil
 }
+
+// Dearer tells whether some holding would pay more by a than by b, applied
+// prices of one pool; the zero value is no price. Two currencies cannot be
+// compared: then it is, unless a is free.
+func Dearer(a, b v1alpha1.AppliedPriceWeight) bool {
+	more := func(x, y string) bool {
+		var had Weight
+		if w := parsedWeight(y); w != nil && a.Currency == b.Currency {
+			had = *w
+		}
+		w := parsedWeight(x)
+		return w != nil && *w > had
+	}
+	return more(a.CostPerGBHour, b.CostPerGBHour) || more(a.CostPerCardHour, b.CostPerCardHour)
+}

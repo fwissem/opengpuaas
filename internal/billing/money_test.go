@@ -189,6 +189,51 @@ func TestPriceWaitsForAKnownTime(t *testing.T) {
 	}
 }
 
+// TestNoPriceBeforeItsTime: one clock is 3 hours ahead at 12:00, so a hold that
+// starts then is dated 15:00 (the later clock) and seen at 12:00. It takes no
+// price announced for 13:00: that one can still be taken back. Released before
+// its start, it has taken none either, and once its time comes it counts.
+func TestNoPriceBeforeItsTime(t *testing.T) {
+	hour := func(n float64) time.Time { return t0.Add(time.Duration((n - 12) * float64(time.Hour))) }
+	old, rise := eur("1", hour(1)), eur("3", hour(13))
+	start := func(now float64) Observation { return holding(hour(15), hour(now), redAttrs(), old, rise) }
+	release := func(end float64, prices ...v1alpha1.AppliedPriceWeight) Observation {
+		o := holding(hour(end), hour(end), redAttrs(), prices...)
+		o.Holding, o.Released = false, true
+		return o
+	}
+	pending := release(12.5, old, rise)
+	pending.PendingCloses = []Hold{{Start: hour(15), End: hour(12.5), Reason: v1alpha1.UsageCloseReleased}}
+	for _, tc := range []struct {
+		name  string
+		looks []Observation
+		want  string // EUR of 20 GB
+	}{
+		{"taken back at 12:30, released at 20:00", []Observation{start(12), holding(hour(15), hour(12.5), redAttrs(), old), release(20, old)}, "100"},
+		{"started, released at 20:00", []Observation{start(12), release(20, old, rise)}, "300"},
+		{"started, seen at 16:00, released at 20:00", []Observation{start(12), start(16), release(20, old, rise)}, "300"},
+		{"released at 12:30, before its start", []Observation{start(12), pending}, "0"},
+		{"recorded once it was released", []Observation{pending}, "0"},
+	} {
+		r := newRecord()
+		for i, o := range tc.looks {
+			if at := o.Latest(); at.After(o.Now) {
+				t.Errorf("%s: look %d says that it takes prices up to %s", tc.name, i, at)
+			}
+			r, _ = next(t, r, o)
+			for _, iv := range r.Intervals {
+				if iv.Weights.From.After(o.Now) {
+					t.Errorf("%s: at %s the record has a price from %s", tc.name, o.Now, iv.Weights.From)
+				}
+			}
+		}
+		l := one(t, []Record{r}, MonthOf(t0), hour(21))
+		if !sameAmounts(l.Amounts, map[string]*big.Rat{"EUR": rat(t, tc.want)}) {
+			t.Errorf("%s: %v, want %s", tc.name, l.Amounts, tc.want)
+		}
+	}
+}
+
 // readCSV is a CSV file as rows by column name, and its header.
 func readCSV(t *testing.T, raw string) (header []string, rows []map[string]string) {
 	t.Helper()

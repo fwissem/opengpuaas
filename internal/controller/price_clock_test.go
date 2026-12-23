@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -23,20 +24,36 @@ import (
 type twoClocks struct {
 	now          time.Time
 	node, server time.Duration
-	undated      bool // the API server's answers have no date
+	undated      bool      // the API server's answers have no date
+	created      time.Time // when the last reservation was, by the API server
 }
 
 func (c *twoClocks) agree() bool { return !c.undated && (c.node-c.server).Abs() <= clockTolerance }
 
 // publisher is a sizes publisher that has them.
 func (c *twoClocks) publisher(w client.Client) *SizesPublisher {
-	return &SizesPublisher{writer: w, now: func() time.Time { return c.now.Add(c.node) },
+	return &SizesPublisher{writer: w, reader: createdReader{c: c}, now: func() time.Time { return c.now.Add(c.node) },
 		serverDate: func(context.Context) (time.Time, error) {
 			if c.undated {
 				return time.Time{}, nil
 			}
 			return c.now.Add(c.server), nil
 		}}
+}
+
+// createdReader lists one reservation, created at c.created.
+type createdReader struct {
+	client.Reader
+	c *twoClocks
+}
+
+func (r createdReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	l, ok := list.(*v1alpha1.GPUReservationList)
+	if !ok {
+		return fmt.Errorf("unexpected List of a %T", list)
+	}
+	l.Items = []v1alpha1.GPUReservation{{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(r.c.created)}}}
+	return nil
 }
 
 // wrongClocks are the ways in which the two do not agree.
@@ -62,6 +79,13 @@ func newClockedPool(t *testing.T, prices ...v1alpha1.PriceWeight) *clockedPool {
 	c.s.pool.ResourceVersion, c.s.pool.Spec.Pricing = "7", prices
 	c.p = c.publisher(c.s)
 	return c
+}
+
+// edit writes the prices of the pool, as an administrator does.
+func (c *clockedPool) edit(prices []v1alpha1.PriceWeight) {
+	if !equality.Semantic.DeepEqual(c.s.pool.Spec.Pricing, prices) {
+		c.s.pool.Spec.Pricing, c.s.pool.Generation = prices, c.s.pool.Generation+1
+	}
 }
 
 // pass is one pass at the right time now; it tells whether prices wait.
@@ -93,8 +117,10 @@ func billOf(tariff *billing.Tariff, from, to time.Time) string {
 
 // TestPricesAreSeenWhenTheClocksAgree: a hold from 08:00 to 20:00 at 1; the
 // prices change at 12:00, while one clock is wrong or not known until 14:00.
-// Nothing of the applied prices moves until then, and it is said; from then on
-// all is as after a controller that was away: no bill is higher.
+// Nothing new is applied until then, and it is said; then it is seen as after a
+// controller that was away. An announced price that the change takes back or
+// edits starts all the same when nobody pays more by it, and else not: no bill
+// is higher than with the prices before the change and after it.
 func TestPricesAreSeenWhenTheClocksAgree(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
@@ -102,29 +128,49 @@ func TestPricesAreSeenWhenTheClocksAgree(t *testing.T) {
 		return v1alpha1.PriceWeight{From: metav1.NewTime(hour(h)), CostPerGBHour: gb}
 	}
 	list := func(ps ...v1alpha1.PriceWeight) []v1alpha1.PriceWeight { return ps }
-	old, cut := price(-9, "1"), price(13, "0.5")
+	old, cut, rise := price(-9, "1"), price(13, "0.5"), price(13, "3")
 	for clock, wrong := range wrongClocks {
 		for _, tc := range []struct {
 			name         string
 			before, spec []v1alpha1.PriceWeight
 			want         string // the bill
+			kept         int    // the entries applied while it waits
+			done         bool   // the change is made then: a price is taken back
 		}{
-			{"a rise dated in the past", list(old), list(old, price(6, "3")), "24.000000"},
-			{"a rise dated now", list(old), list(old, price(12, "3")), "24.000000"},
-			{"a rise to come", list(old), list(old, price(15, "3")), "22.000000"},
-			{"a cut dated now", list(old), list(old, price(12, "0.5")), "9.000000"},
-			{"a cut to come made a rise", list(old, cut), list(old, price(13, "9")), "8.500000"},
-			{"a cut to come removed", list(old, cut), list(old), "8.500000"},
-			{"a first price", nil, list(price(6, "3")), "18.000000"},
+			{"a rise dated in the past", list(old), list(old, price(6, "3")), "24.000000", 1, false},
+			{"a rise dated now", list(old), list(old, price(12, "3")), "24.000000", 1, false},
+			{"a rise to come", list(old), list(old, price(15, "3")), "22.000000", 1, false},
+			{"a cut dated now", list(old), list(old, price(12, "0.5")), "9.000000", 1, false},
+			{"a first price", nil, list(price(6, "3")), "18.000000", 0, false},
+			{"a cut taken back", list(old, cut), list(old), "8.500000", 2, false},
+			{"a cut made a rise", list(old, cut), list(old, price(13, "9")), "8.500000", 2, false},
+			{"a cut made smaller", list(old, cut), list(old, price(13, "0.7")), "8.500000", 2, false},
+			{"a cut made larger", list(old, cut), list(old, price(13, "0.2")), "8.500000", 2, false},
+			{"a cut taken back that a clock ahead takes for over", list(old, cut, price(14, "1")), list(old, price(14, "1")), "11.500000", 3, false},
+			{"a rise taken back", list(old, rise), list(old), "12.000000", 1, true},
+			{"a rise made larger", list(old, rise), list(old, price(13, "5")), "36.000000", 1, false},
+			{"a rise made smaller", list(old, rise), list(old, price(13, "2")), "18.000000", 1, false},
+			{"a rise made a cut", list(old, rise), list(old, price(13, "0.5")), "9.000000", 1, false},
+			{"the end of a cut taken back", list(old, cut, price(16, "1")), list(old, cut), "8.500000", 2, true},
+			{"another price beside a rise that stays", list(old, rise), list(old, rise, price(18, "4")), "28.000000", 2, false},
+			{"a first price to come taken back", list(rise), nil, "", 0, true},
+			{"a price per card to come taken back", list(old, v1alpha1.PriceWeight{From: metav1.NewTime(hour(13)), CostPerGBHour: "0.5", CostPerCardHour: "1"}), list(old), "12.000000", 1, true},
+			{"a rise in force taken back", list(old, price(8, "3")), list(old), "36.000000", 2, false},
 		} {
 			c := newClockedPool(t, tc.before...)
 			c.pass(hour(7))
 			stored := c.s.pool.DeepCopy().Status.AppliedPricing
 			c.twoClocks = wrong
-			c.s.pool.Spec.Pricing = tc.spec
+			c.created = hour(11)
+			c.edit(tc.spec)
 			for _, h := range []int{12, 13} {
-				if !c.pass(hour(h)) || !equality.Semantic.DeepEqual(c.s.pool.Status.AppliedPricing, stored) || c.reason() != "False "+v1alpha1.PoolReasonClocksDiffer {
-					t.Errorf("%s, %s, at %d:00: %q, applied %+v, want them as stored", clock, tc.name, h, c.reason(), c.s.pool.Status.AppliedPricing)
+				waits, got := c.pass(hour(h)), c.s.pool.Status.AppliedPricing
+				if len(got) != tc.kept || !equality.Semantic.DeepEqual(got, stored[:tc.kept]) {
+					t.Errorf("%s, %s, at %d:00: applied %+v, want the first %d of those stored", clock, tc.name, h, got, tc.kept)
+				}
+				// What is done is said at the next pass.
+				if said := c.reason() == "False "+v1alpha1.PoolReasonClocksDiffer; tc.done && h == 13 && (waits || said) || !tc.done && h == 12 && !(waits && said) {
+					t.Errorf("%s, %s: waits %v, %q", clock, tc.name, waits, c.reason())
 				}
 			}
 			c.twoClocks = twoClocks{}
@@ -150,25 +196,33 @@ func (c *twoClocks) randomClocks(rng *rand.Rand) {
 	}
 }
 
-// TestPriceClockWorlds: whatever is added, edited or removed, and however one
-// clock goes wrong, the applied prices are those of a publisher that was away
-// while the clocks differed, and no price counts before it was written.
+// TestPriceClockWorlds: whatever is added, edited or removed, however one clock
+// goes wrong and while the currency cannot be read: a price only rises to one
+// that the spec had until then, no price counts before it was written, and no hour
+// that is over gets dearer.
 func TestPriceClockWorlds(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
-	waited := 0
+	waited, took := 0, 0
 	for seed := range uint64(200) {
 		rng := rand.New(rand.NewPCG(seed, 11)) //nolint:gosec // G404: a reproducible test world, no secret
-		c, away := newClockedPool(t), newClockedPool(t)
+		c := newClockedPool(t)
+		unread := false
+		c.p.currency = func(context.Context) (string, bool) { return "", !unread }
 		written := map[string]time.Time{} // by the price, which names the hour
+		var charged []float64
 		for h := range 60 {
 			c.randomClocks(rng)
+			unread = rng.IntN(5) == 0
+			if rng.IntN(3) == 0 {
+				c.created = hour(h)
+			}
 			spec := slices.Clone(c.s.pool.Spec.Pricing)
 			gb := fmt.Sprintf("%d.%06d", rng.IntN(9), h+1)
 			i := rng.IntN(len(spec) + 1)
 			switch n := rng.IntN(10); {
 			case n < 2:
-				from := metav1.NewTime(hour(h + rng.IntN(24) - 12))
+				from := metav1.NewTime(hour(h + rng.IntN(24) - 6))
 				if !slices.ContainsFunc(spec, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&from) }) {
 					spec, written[gb] = append(spec, v1alpha1.PriceWeight{From: from, CostPerGBHour: gb}), hour(h)
 				}
@@ -177,27 +231,43 @@ func TestPriceClockWorlds(t *testing.T) {
 			case n == 3 && i < len(spec):
 				spec = slices.Delete(spec, i, i+1)
 			}
-			c.s.pool.Spec.Pricing, away.s.pool.Spec.Pricing = spec, slices.Clone(spec)
+			before := c.s.pool.Spec.Pricing
+			c.edit(spec)
 			if c.pass(hour(h)) {
 				waited++
 			}
-			if c.agree() {
-				away.node = c.node // at most a minute off
-				away.pass(hour(h))
+			price := func(h int) (gb string, v float64) { // of the hour h, seen after the minute the clocks may differ
+				for _, a := range c.s.pool.Status.AppliedPricing {
+					if a.EffectiveFrom.Time.Before(hour(h).Add(2 * time.Minute)) {
+						gb = a.CostPerGBHour
+					}
+				}
+				v, _ = strconv.ParseFloat(gb, 64) // 0 without a price
+				return gb, v
 			}
-			got := c.s.pool.Status.AppliedPricing
-			if want := away.s.pool.Status.AppliedPricing; !equality.Semantic.DeepEqual(got, want) {
-				t.Fatalf("seed %d, hour %d: %+v, a publisher that was away has %+v", seed, h, got, want)
+			for past, was := range charged {
+				if _, v := price(past); v > was {
+					t.Fatalf("seed %d, hour %d: hour %d cost %g and now %g", seed, h, past, was, v)
+				}
 			}
-			for _, a := range got {
+			name, now := price(h)
+			charged = append(charged, now)
+			if h > 0 && now > charged[h-1] {
+				took++
+				// The spec of the hour before counts too: an edit in the second a price starts is too late.
+				if !slices.ContainsFunc(append(slices.Clone(spec), before...), func(p v1alpha1.PriceWeight) bool { return p.CostPerGBHour == name }) {
+					t.Fatalf("seed %d, hour %d: the price rises from %g to %s, which the spec does not have: %+v", seed, h, charged[h-1], name, spec)
+				}
+			}
+			for _, a := range c.s.pool.Status.AppliedPricing {
 				if at := written[a.CostPerGBHour]; a.EffectiveFrom.Time.Before(at.Add(-clockTolerance)) {
 					t.Fatalf("seed %d, hour %d: %s written at %s counts from %s", seed, h, a.CostPerGBHour, at, a.EffectiveFrom)
 				}
 			}
 		}
 	}
-	if waited < 300 {
-		t.Errorf("only %d passes had to wait", waited)
+	if waited < 300 || took < 100 {
+		t.Errorf("only %d passes had to wait, and %d rises", waited, took)
 	}
 }
 
@@ -235,5 +305,24 @@ func TestPublisherComparesTheClocks(t *testing.T) {
 	}
 	if got, err := p.serverDate(context.Background()); err != nil || !got.Equal(want) {
 		t.Errorf("the API server's time %s, %v", got, err)
+	}
+}
+
+// TestAClockCorrectedDuringTheRead: the time a price gets is taken before the
+// answer of the API server. A clock that was behind then and is right now has
+// not dated it.
+func TestAClockCorrectedDuringTheRead(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC)
+	c := newClockedPool(t, v1alpha1.PriceWeight{From: metav1.NewTime(now.Add(-6 * time.Hour)), CostPerGBHour: "1"})
+	c.node = -3 * time.Hour
+	c.p.serverDate = func(context.Context) (time.Time, error) {
+		c.node = 0
+		return now, nil
+	}
+	if !c.pass(now) || len(c.s.pool.Status.AppliedPricing) != 0 {
+		t.Errorf("applied %+v by the clock before it was corrected", c.s.pool.Status.AppliedPricing)
+	}
+	if c.pass(now) || len(c.s.pool.Status.AppliedPricing) != 1 || c.s.pool.Status.AppliedPricing[0].EffectiveFrom.Time.Before(now) {
+		t.Errorf("then applied %+v, want it from %s", c.s.pool.Status.AppliedPricing, now)
 	}
 }
