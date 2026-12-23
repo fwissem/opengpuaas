@@ -53,7 +53,7 @@ const (
 	// the least time between two looks.
 	freshCopyRetry = time.Second
 	// freshCopyTimeout bounds one look.
-	freshCopyTimeout = 10 * time.Second
+	freshCopyTimeout = 30 * time.Second
 )
 
 // errCopyBehind: this controller has just started and its copy of the cluster
@@ -126,6 +126,11 @@ func (f *freshCopy) check(ctx context.Context) error {
 	}
 	f.looking, f.looked = true, f.now()
 	f.mu.Unlock()
+	defer func() { // also after a panic, which the controller survives
+		f.mu.Lock()
+		f.looking = false
+		f.mu.Unlock()
+	}()
 
 	lookCtx, cancel := context.WithTimeout(ctx, freshCopyTimeout)
 	defer cancel()
@@ -133,7 +138,6 @@ func (f *freshCopy) check(ctx context.Context) error {
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.looking = false
 	if err != nil {
 		return fmt.Errorf("compare the controller's copy with the cluster before the first decision: %w", err)
 	}

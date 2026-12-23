@@ -356,6 +356,38 @@ func TestFreshCopy(t *testing.T) {
 	})
 }
 
+// panicOnce panics at its first list.
+type panicOnce struct {
+	client.Reader
+	did *atomic.Bool
+}
+
+func (p panicOnce) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if !p.did.Swap(true) {
+		panic("the first look")
+	}
+	return p.Reader.List(ctx, list, opts...)
+}
+
+// TestFreshCopyAfterAPanic: the controller survives a panic of a reconcile,
+// so a look that panicked must not hold back every later request.
+func TestFreshCopyAfterAPanic(t *testing.T) {
+	f, now := newFreshCopy(&memCluster{}, panicOnce{Reader: &memCluster{}, did: &atomic.Bool{}}), time.Now()
+	f.now = func() time.Time { return now }
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the first look did not panic")
+			}
+		}()
+		_ = f.check(t.Context())
+	}()
+	now = now.Add(freshCopyRetry)
+	if err := f.check(t.Context()); err != nil {
+		t.Errorf("the look after the panic: %v, want to decide", err)
+	}
+}
+
 // stuckReader answers no list until its context ends.
 type stuckReader struct {
 	client.Reader
@@ -550,5 +582,15 @@ func TestLifetimeWaitsForTheCopy(t *testing.T) {
 	}
 	if n := len(events.Events); n != 1 {
 		t.Errorf("%d events, want the approval once", n)
+	}
+	// What it was told before stays, or the same warning comes again after.
+	for _, reason := range []string{v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonNotRenewable} {
+		setCondition(&ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, reason, "told before")
+		if _, err := r.applyLifetime(t.Context(), &ga, "", rules, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionLifetime); c.Reason != reason || c.Message != "told before" {
+			t.Errorf("condition %s %q, want %s as it was", c.Reason, c.Message, reason)
+		}
 	}
 }

@@ -101,9 +101,12 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 	access, req, d, err := r.decideLifetime(ctx, ga, rules)
 	switch {
 	case errors.Is(err, errCopyBehind):
-		// Said, so that the approval is not announced again at each try.
-		setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable,
-			"approved: it becomes Lifetime in a moment, the GPU controller has just started; until then "+timed)
+		// Said, so that the approval is not announced again at each try. What
+		// it was told before stays: a warning would come a second time.
+		if prev := lifetimeReason(ga); prev != v1alpha1.ReasonOverLifetimeLimit && prev != v1alpha1.ReasonNotRenewable {
+			setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable,
+				"approved: it becomes Lifetime in a moment, the GPU controller has just started; until then "+timed)
+		}
 		return lifetimeOutcome{requeue: freshCopyRetry}, nil
 	case errors.Is(err, errCardMemoryUnknown):
 		return notYet(fmt.Sprintf("approved, but the card memory of pool %s is not known: %s", ga.Spec.Pool, timed))
