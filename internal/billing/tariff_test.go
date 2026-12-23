@@ -442,3 +442,35 @@ func TestNextPricesRandomWorlds(t *testing.T) {
 		}
 	}
 }
+
+// TestDearer: a price is dearer when one holding can pay more by it, whatever
+// another one saves.
+func TestDearer(t *testing.T) {
+	price := func(gb, card, currency string) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: gb, CostPerCardHour: card}, Currency: currency}
+	}
+	for _, tc := range []struct {
+		name string
+		a, b v1alpha1.AppliedPriceWeight
+		want bool
+	}{
+		{"more a GB", price("1.000001", "", ""), price("1", "", ""), true},
+		{"the same", price("1.0", "2", "EUR"), price("1", "2.00", "EUR"), false},
+		{"less a GB", price("0.5", "", ""), price("1", "", ""), false},
+		{"less a GB, more a card", price("0.5", "3", ""), price("1", "2", ""), true},
+		{"less a GB, a card that was free", price("0.5", "3", ""), price("1", "", ""), true},
+		{"no price a card any more", price("1", "", ""), price("1", "2", ""), false},
+		{"after no price", price("1", "", ""), price("", "", ""), true},
+		{"free after no price", price("0", "", ""), price("", "", ""), false},
+		{"another currency, a smaller number", price("0.1", "", "EUR"), price("1", "", "USD"), true},
+		{"free in another currency", price("0", "0", "EUR"), price("1", "", "USD"), false},
+		{"less, but more for one level", withFactor(price("0.5", "", ""), "gold", "2.1"), price("1", "", ""), true},
+		{"less for one level only", withFactor(price("1", "", ""), "gold", "0.5"), price("1", "", ""), false},
+		{"a level that was cheaper", price("1", "", ""), withFactor(price("1", "", ""), "gold", "0.5"), true},
+		{"a higher price, the same with every factor there is, but not without one", withFactor(price("2", "", ""), "gold", "0.5"), price("1", "", ""), true},
+	} {
+		if got := Dearer(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -50,7 +50,7 @@ To correct a price with the wrong currency:
 - **Its date is still to come**: remove it, wait until the command above no longer shows it, and add it again. Setting the currency again, or writing the same price again, changes nothing.
 - **It is in force**: add a new price from now on. The hours before keep the wrong currency in the product; correct them in your own billing system, from the export.
 
-While the currency cannot be read, or is not valid, new prices wait: the pool has the condition `PricingApplied` False with reason `CurrencyUnread`, and its hours keep the price before.
+While the currency cannot be read, or is not valid, new prices wait: the pool has the condition `PricingApplied` False with reason `CurrencyUnread`, and its prices stay as applied. An announced price that you edit meanwhile is treated as under [Rare cases where a price can be wrong or late](#rare-cases-where-a-price-can-be-wrong-or-late).
 
 ### A bill with more hours than possible
 
@@ -77,7 +77,12 @@ The other months and intervals of the reservation are charged as usual. What the
 
 Each held hour is billed at the price in force at that hour, also after an outage. Four rare cases are not covered. An interval that has ended is never changed by the product, so a wrong amount is corrected in your own billing system: the export gives the price of each interval and since when it applied (`cost_per_gb_hour`, `cost_per_card_hour`, `price_from`). Keep the clocks of the cluster's nodes synchronised: that prevents the first.
 
-While the clock of the controller's node and that of the API server differ by more than a minute, or the second is not known, a price that you add, edit or remove **waits**: the pool has the condition `PricingApplied` False with reason `ClocksDiffer`, and its hours keep the prices as they were. Once the clocks agree, the change counts from then on, as after an outage of the controller, or from its own date when that is still to come: so a cut can start later than its date, and no price ever counts for hours before you wrote it.
+While the clock of the controller's node and that of the API server differ by more than a minute, or the second is not known, a price that you add, edit or remove **waits**: the pool has the condition `PricingApplied` False with reason `ClocksDiffer`, and its prices stay as applied; hours without a price stay without one. Once the clocks agree, the change counts from then on, as after an outage of the controller, or from its own date when that is still to come: so a cut can start later than its date, and no price ever counts for hours before you wrote it.
+
+A price that was announced for a date, and that you edit or remove while the change waits:
+
+- It is dearer than the price before it, for any team: it does not start. The hours keep the price before until your change counts.
+- It is not dearer: it still starts on its date. Once that date has passed it is in force, and your change of it is then ignored: add a new price.
 
 | What can happen | What you see | What to do |
 |---|---|---|

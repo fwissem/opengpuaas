@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"math/big"
 	"slices"
 	"time"
 
@@ -86,4 +87,31 @@ func parsedWeight(s string) *Weight {
 		return &w
 	}
 	return nil
+}
+
+// Dearer tells whether some holding would pay more by a than by b, applied
+// prices of one pool, at some level; the zero value is no price. Two currencies
+// cannot be compared: then it is, unless a is free.
+func Dearer(a, b v1alpha1.AppliedPriceWeight) bool {
+	priceOf := func(p v1alpha1.AppliedPriceWeight) tariffPrice {
+		return NewTariff([]v1alpha1.AppliedPriceWeight{p}).prices[0]
+	}
+	x, y := priceOf(a), priceOf(b)
+	cost := func(w Weights, list *Weight) *big.Rat {
+		if list == nil {
+			return new(big.Rat)
+		}
+		return w.effective(list.rat())
+	}
+	levels := []string{""} // one without a factor
+	for _, f := range slices.Concat(a.LevelFactors, b.LevelFactors) {
+		levels = append(levels, f.Level)
+	}
+	return slices.ContainsFunc(levels, func(level string) bool {
+		more, had := x.of(level), y.of(level)
+		if a.Currency != b.Currency {
+			had = Weights{}
+		}
+		return cost(more, more.PerGBHour).Cmp(cost(had, had.PerGBHour)) > 0 || cost(more, more.PerCardHour).Cmp(cost(had, had.PerCardHour)) > 0
+	})
 }
