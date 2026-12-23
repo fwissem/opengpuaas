@@ -184,11 +184,14 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 		"a profile turns up, then no end": {exampleOverlay(t), installed, "none", []string{optionHook}, true, "only the webhook configuration was removed"},
 		"no right, no profile": {exampleOverlay(t), strings.Replace(installed, ours(optionRight, "opengpuaas"), "", 1), "switch",
 			[]string{optionHook, optionGrant, optionBinding, optionFencing, optionPolicy, optionFence}, false, ""},
+		// Nobody is left to disable it.
+		"no right, a profile": {exampleOverlay(t), strings.Replace(installed, ours(optionRight, "opengpuaas"), "", 1), "none",
+			nil, true, optionRight + " is missing, and OpenShift AI still offers hardware profiles of reservations (team-a/gpur-x)"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("STUB_OFFERED", map[string]string{"profiles for a while": "3", "profiles for good": "1000"}[name])
 			t.Setenv("STUB_BEHIND", map[string]string{"the API server learns late": "3", "the API server never refuses": "1000"}[name])
-			t.Setenv("STUB_LOST", map[string]string{"a profile that nobody names": "team-a/gpur-x\n"}[name])
+			t.Setenv("STUB_LOST", map[string]string{"a profile that nobody names": "team-a/gpur-x\n", "no right, a profile": "team-a/gpur-x\n"}[name])
 			t.Setenv("STUB_LATE", map[string]string{"a profile turns up, then no end": "yes"}[name])
 			t.Setenv("STUB_LIVE", c.live)
 			t.Setenv("STUB_FAIL", c.fail)

@@ -308,12 +308,22 @@ EOO
   # The policy that the removal closes first (oa_withdraw), deleted by hand:
   # while the controller has its right, nothing else keeps it from offering a
   # profile after the last look.
-  case " $oa_ours " in *" $oa_right "*)
+  # Without that right nobody disables a profile that is still offered, and
+  # without the helper it starts workloads without their GPU, in silence.
+  case " $oa_ours " in
+  "  ") ;;
+  *" $oa_right "*)
     for oa_o in ValidatingAdmissionPolicy/controller-restrictions-profiles ValidatingAdmissionPolicyBinding/controller-restrictions-profiles; do
       case "$oa_live" in *"$oa_o|"*) continue ;; esac
       echo "ERROR: $oa_o is missing, so nothing keeps the controller from offering a hardware profile during the removal: run install.sh with the overlay that has the option, then this again; or, when the controller no longer runs, delete $oa_right and run this again" >&2
       oa_stop=1
     done ;;
+  *)
+    oa_names_left="$(oa_unnamed)" || oa_stop=1
+    if [ -n "$oa_names_left" ]; then
+      echo "ERROR: $oa_right is missing, and OpenShift AI still offers hardware profiles of reservations ($(printf '%s\n' "$oa_names_left" | tr '\n' ' ' | sed 's/ $//')), which the controller can no longer take out: set the annotation opendatahub.io/disabled=\"true\" on them, then run this again" >&2
+      oa_stop=1
+    fi ;;
   esac
   # Left in place, these would go on calling, or granting rights to, what
   # oa_remove deletes.
@@ -333,8 +343,8 @@ EOO
 # by name.
 oa_remove() {
   oa_find "$1" || return 1
-  # Without its right the controller offers no profile (a removal that stopped
-  # half way has withdrawn them). With it, the policy is there and ours to
+  # Without its right the controller offers no profile, and oa_find saw none
+  # that is still offered. With it, the policy is there and ours to
   # close (oa_find).
   oa_controller=no
   case " $oa_ours " in *" $oa_right "*) oa_controller=yes ;; esac

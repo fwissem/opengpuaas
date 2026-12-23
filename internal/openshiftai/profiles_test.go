@@ -415,6 +415,21 @@ func TestControllerProfiles(t *testing.T) {
 		}
 	}
 	change("disable a profile made by hand", belong, "gpur-by-hand", annotate("true"))
+	// Owned by something else, by its kind, by its group, or by a reservation
+	// that is not its controller: none of the controller's business.
+	for name, theirs := range map[string]func(u *unstructured.Unstructured){
+		"gpur-of-a-pod":      owner(func(o *metav1.OwnerReference) { o.APIVersion, o.Kind = "v1", "Pod" }),
+		"gpur-other-kind":    owner(func(o *metav1.OwnerReference) { o.Kind = "GPUPool" }),
+		"gpur-other-group":   owner(func(o *metav1.OwnerReference) { o.APIVersion = "example.com/v1" }),
+		"gpur-no-controller": owner(func(o *metav1.OwnerReference) { o.Controller = nil }),
+	} {
+		u := fresh(theirs)
+		u.SetName(name)
+		if err := kube.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		change("disable "+name, belong, name, annotate("true"))
+	}
 
 	label("null")
 	defer label(`"red"`)

@@ -78,6 +78,12 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 		k.named = 2
 		waits("two profiles", ReasonDisablingProfiles, "2 ")
 		waits("still two profiles", ReasonDisablingProfiles, "2 ")
+		right := k.objs[profileRight]
+		delete(k.objs, profileRight)
+		if _, c := onePass(r, cr, tc.on); c.Reason != ReasonDisablingProfiles || !strings.Contains(c.Message, profileRight+" is missing") || !strings.Contains(c.Message, "on and off again") {
+			t.Errorf("%s, the controller has lost its right: %+v", name, c)
+		}
+		k.objs[profileRight] = right
 		k.named, k.noCount = 0, errors.New("timeout")
 		waits("they cannot be counted", "RemoveFailed", "timeout")
 		k.noCount = nil

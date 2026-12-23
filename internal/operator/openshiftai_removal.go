@@ -183,13 +183,15 @@ func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstr
 	return out, nil
 }
 
-// revivedBindings says which live bindings of the option, by the rendered
-// objects objs, are not ours alone (judge) and bind one of objs that is
-// missing: an install that writes it gives them their effect back, until it
-// reaches the binding, or for good when it stops before. A binding cannot be
-// written first: the API server refuses one to a role that is not there.
-// While what it binds is there, the install writes such a binding over.
-func (r *Reconciler) revivedBindings(ctx context.Context, objs []*unstructured.Unstructured, namespace string) ([]string, error) {
+// changedBindings says which live bindings of the option, by the rendered
+// objects objs, an install cannot write over. One is not ours alone (judge) and
+// binds one of objs that is missing: an install that writes that gives the
+// binding its effect back, until it reaches the binding, or for good when it
+// stops before. A binding cannot be written first: the API server refuses one
+// to a role that is not there. While what it binds is there, the install writes
+// such a binding over, but for a role binding that binds another role: the API
+// server refuses every change of that.
+func (r *Reconciler) changedBindings(ctx context.Context, objs []*unstructured.Unstructured, namespace string) ([]string, error) {
 	live := map[string]*unstructured.Unstructured{} // nil: missing
 	for _, u := range objs {
 		if binds(u) == "" && u.GetKind() != "ClusterRole" && u.GetKind() != "ValidatingAdmissionPolicy" {
@@ -211,12 +213,17 @@ func (r *Reconciler) revivedBindings(ctx context.Context, objs []*unstructured.U
 		if l == nil {
 			continue
 		}
-		bound := binds(l)
-		if there, rendered := live[bound]; !rendered || there != nil {
+		v, why := judge(l, namespace)
+		if v == verdictRemove {
 			continue
 		}
-		if v, why := judge(l, namespace); v != verdictRemove {
-			out = append(out, why+" ("+bound+", which it binds, is missing)")
+		bound := binds(l)
+		there, rendered := live[bound]
+		switch {
+		case l.GetKind() == "ClusterRoleBinding" && bound != binds(u):
+			out = append(out, why+" (it binds "+bound+", and Kubernetes lets nobody change the role of a binding: delete it)")
+		case rendered && there == nil:
+			out = append(out, why+" ("+bound+", which it binds, is missing: the install would give the binding its effect back)")
 		}
 	}
 	return out, nil
@@ -280,7 +287,7 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, anyway b
 		return "", "", err
 	}
 	if offered == "" {
-		offered, err = r.offeredProfiles(ctx)
+		offered, err = r.offeredProfiles(ctx, found)
 		if err != nil && anyway {
 			offered, err = err.Error(), nil
 		}
@@ -305,9 +312,7 @@ func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings, objs []*u
 	}
 	// Without its right the controller offers nothing. With it, the fence is
 	// ours, or the removal is held (judgeOption).
-	if slices.ContainsFunc(found.remove, func(u *unstructured.Unstructured) bool {
-		return u.GetKind()+"/"+u.GetName() == profileRight
-	}) {
+	if found.hasRight() {
 		fence := slices.DeleteFunc(slices.Clone(objs), func(u *unstructured.Unstructured) bool { return u.GetName() != profileFence })
 		if err := r.closeFence(ctx, fence); err != nil {
 			return "", err
@@ -321,7 +326,7 @@ func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings, objs []*u
 			return "the API server does not refuse new offers of hardware profiles yet", nil
 		}
 	}
-	return r.offeredProfiles(ctx)
+	return r.offeredProfiles(ctx, found)
 }
 
 // closeFence writes the fence of the controller's right so that it admits no
@@ -352,8 +357,9 @@ func (r *Reconciler) closeFence(ctx context.Context, fence []*unstructured.Unstr
 // for none. A reservation names its profile in its status until the controller
 // has disabled it (hwprofile.Keep). One that is offered and not named was
 // written by a request that arrived after the controller had given it up: only
-// an administrator takes it back.
-func (r *Reconciler) offeredProfiles(ctx context.Context) (string, error) {
+// an administrator takes it back. Nor can the controller disable any without
+// its right, which found tells.
+func (r *Reconciler) offeredProfiles(ctx context.Context, found optionRemoval) (string, error) {
 	var list v1alpha1.GPUReservationList
 	if err := r.Kube.List(ctx, &list); err != nil {
 		return "", fmt.Errorf("list the reservations: %w", err)
@@ -384,6 +390,9 @@ func (r *Reconciler) offeredProfiles(ctx context.Context) (string, error) {
 	if named > 0 {
 		out = append(out, fmt.Sprintf("%d hardware profiles are still to be taken out of OpenShift AI: when the number stays, "+
 			"see the condition %s of the reservations and the controller's log", named, v1alpha1.ConditionOpenShiftAIReady))
+		if !found.hasRight() {
+			out = append(out, profileRight+" is missing or not the operator's, so the controller cannot take them out: turn the option on and off again")
+		}
 	}
 	if len(lost) > 0 {
 		out = append(out, "OpenShift AI offers hardware profiles that no reservation names any more: set the annotation "+
@@ -395,6 +404,11 @@ func (r *Reconciler) offeredProfiles(ctx context.Context) (string, error) {
 // profileRight is the binding that gives the controller its right on the
 // hardware profiles.
 const profileRight = "ClusterRoleBinding/" + profileRole
+
+// hasRight tells whether the controller has it, by a binding that is ours.
+func (o optionRemoval) hasRight() bool {
+	return slices.ContainsFunc(o.remove, func(u *unstructured.Unstructured) bool { return u.GetKind()+"/"+u.GetName() == profileRight })
+}
 
 // ofProfiles tells the controller's right on the hardware profiles and its
 // fence from the option's other objects.

@@ -50,7 +50,7 @@ const (
 	ReasonDisablingProfiles = "DisablingProfiles"
 	// ReasonObjectsLeft, of the Deleting condition too: the option is not
 	// removed while one of its objects is not ours alone (judge), nor
-	// installed while that would revive such a binding (revivedBindings).
+	// installed over a binding that it cannot write over (changedBindings).
 	ReasonObjectsLeft = "ObjectsLeft"
 )
 
@@ -402,12 +402,12 @@ func (r *Reconciler) openShiftAI(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if len(foreign) > 0 {
 		return unexpected(foreign)
 	}
-	revived, err := r.revivedBindings(ctx, written, s.Namespace)
+	stuck, err := r.changedBindings(ctx, written, s.Namespace)
 	if err != nil {
 		return failed("cannot read what is installed", err)
 	}
-	if len(revived) > 0 {
-		return report(metav1.ConditionFalse, ReasonObjectsLeft, "the option is not installed, as that would give a binding that was left its effect back: "+strings.Join(revived, "; "), nil)
+	if len(stuck) > 0 {
+		return report(metav1.ConditionFalse, ReasonObjectsLeft, "the option is not installed over a binding of an earlier install that was changed: "+strings.Join(stuck, "; "), nil)
 	}
 	changed, err := r.changedPolicies(ctx, policies)
 	if err != nil {
