@@ -349,6 +349,10 @@ func renderPagesToDir(t *testing.T, dir string) {
 	}
 	pages["root maintenance /admin/pools"] = m.do(http.MethodGet, routeAdminPools, "root").Body.String()
 	pages["root rows /admin/usage"] = b.do(http.MethodGet, "/admin/usage?month=2026-01", "root").Body.String()
+	warned := newNotChargedServer(t)
+	pages["root warnings /admin/usage"] = warned.do(http.MethodGet, "/admin/usage?month=2026-01", "root").Body.String()
+	pages["root warnings /admin/past"] = warned.do(http.MethodGet, routeAdminPast+"?month=2026-01", "root").Body.String()
+	pages["alice warnings /billing"] = warned.do(http.MethodGet, "/billing?month=2026-01&team=team-b", "alice").Body.String()
 	past, records := newBillingServer(t)
 	putRecords(t, records, pastRecord("r1", "team-a", time.Date(2026, 1, 12, 0, 0, 0, 0, time.UTC), 5, v1alpha1.UsageEndReclaimed))
 	pages["root rows /admin/past"] = past.do(http.MethodGet, routeAdminPast, "root").Body.String()
