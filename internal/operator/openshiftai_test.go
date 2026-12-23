@@ -179,6 +179,7 @@ type aiKube struct {
 	behind   int    // the questions the API server answers before it knows the closed fence
 	unasked  error  // the answer to a question, when it is another failure
 	late     int    // the profiles that turn up once the webhook is deleted
+	unmarked bool   // a reservation without the mark, whose profile is offered all the same
 }
 
 // TryCreate answers the probe as the live fence does.
@@ -276,6 +277,11 @@ func (k *aiKube) Get(ctx context.Context, key client.ObjectKey, obj client.Objec
 	case *corev1.ConfigMap:
 		kind = "ConfigMap"
 	default:
+		if u, ok := obj.(*unstructured.Unstructured); ok && k.unmarked && u.GroupVersionKind() == profileGVK && key == (client.ObjectKey{Namespace: "team-a", Name: "gpur-late"}) {
+			u.SetLabels(map[string]string{"app.kubernetes.io/part-of": "opengpuaas"})
+			u.SetOwnerReferences([]metav1.OwnerReference{{UID: "late", Controller: new(true)}})
+			return nil
+		}
 		return k.memKube.Get(ctx, key, obj)
 	}
 	live, ok := k.objs[kind+"/"+key.Name]
@@ -300,6 +306,9 @@ func (k *aiKube) List(_ context.Context, list client.ObjectList, _ ...client.Lis
 		l.Items = make([]v1alpha1.GPUReservation, k.named+1)
 		for i := range k.named {
 			l.Items[i].Status.OpenShiftAIProfile = "gpur-x"
+		}
+		if last := &l.Items[k.named]; k.unmarked {
+			last.Namespace, last.UID, last.Status.ClaimName = "team-a", "late", "gpur-late"
 		}
 		return k.noCount
 	}
@@ -434,9 +443,9 @@ func TestOpenShiftAIStageOnAndOff(t *testing.T) {
 		t.Errorf("left after the option went off: %v", left)
 	}
 	gone := slices.DeleteFunc(slices.Clone(k.order), func(s string) bool { return strings.HasPrefix(s, "+") }) // but for the fence
-	end := []string{"-ClusterRoleBinding/" + profileRole, "-ValidatingAdmissionPolicyBinding/" + profileFence, "-ValidatingAdmissionPolicy/" + profileFence, "-ClusterRole/" + profileRole}
-	if gone[0] != "-MutatingWebhookConfiguration/"+OpenShiftAIName || !slices.Equal(gone[len(gone)-4:], end) {
-		t.Errorf("order off %v, want the webhook first, the controller's right and then its fence last", gone)
+	order := []string{"-MutatingWebhookConfiguration/", "-ClusterRoleBinding/", "-ClusterRoleBinding/", "-ValidatingAdmissionPolicyBinding/"}
+	if len(gone) < len(order) || !slices.EqualFunc(gone[:len(order)], order, strings.HasPrefix) {
+		t.Errorf("order off %v, want the webhook, the bindings of the rights, then those of the policies", gone)
 	}
 	// Nothing to look for on the next pass.
 	k.objs["MutatingWebhookConfiguration/"+OpenShiftAIName] = mustRender(t, optionOn(customSpec())).Find("MutatingWebhookConfiguration", OpenShiftAIName)

@@ -51,7 +51,7 @@ func TestControllerProfiles(t *testing.T) {
 		}
 	}
 	// The scripts' removal (TestScriptsRemoveOnlyOurs) looks at every profile
-	// with the product's label that is offered.
+	// of a reservation that is offered.
 	t.Cleanup(func() {
 		all := &unstructured.Unstructured{}
 		all.SetGroupVersionKind(hwprofile.GroupVersionKind)
@@ -365,6 +365,56 @@ func TestControllerProfiles(t *testing.T) {
 			u.SetOwnerReferences(good.GetOwnerReferences())
 		})
 	}
+
+	// One that an administrator touched can still be disabled, and nothing else
+	// can be done to it: the option could never go otherwise.
+	annotate := func(value string) func(u *unstructured.Unstructured) {
+		return func(u *unstructured.Unstructured) {
+			a := u.GetAnnotations()
+			a[hwprofile.DisabledAnnotation] = value
+			u.SetAnnotations(a)
+		}
+	}
+	addOwner := func(u *unstructured.Unstructured) {
+		u.SetOwnerReferences(append(u.GetOwnerReferences(), metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: "p", UID: "u"}))
+	}
+	for name, touch := range map[string]func(u *unstructured.Unstructured){
+		"gpur-held":       func(u *unstructured.Unstructured) { u.SetFinalizers([]string{"example.com/hold"}) },
+		"gpur-two-owners": addOwner,
+		"gpur-label-gone": func(u *unstructured.Unstructured) { u.SetLabels(map[string]string{"site": "x"}) },
+	} {
+		u := fresh(touch)
+		u.SetName(name)
+		if err := kube.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { // the clean-up of the namespace runs after this one
+			if err := kube.Patch(context.Background(), u, client.RawPatch("application/merge-patch+json", []byte(`{"metadata":{"finalizers":null}}`))); err != nil {
+				t.Error(err)
+			}
+		})
+		change("disable "+name, "", name, annotate("true"))
+		change("offer "+name, belong, name, annotate("false"))
+		for what, more := range map[string]func(u *unstructured.Unstructured){
+			"a finalizer": func(u *unstructured.Unstructured) {
+				u.SetFinalizers(append(u.GetFinalizers(), "example.com/more"))
+			},
+			"an owner": func(u *unstructured.Unstructured) {
+				addOwner(u)
+				o := u.GetOwnerReferences()
+				o[len(o)-1].UID = "v"
+				u.SetOwnerReferences(o)
+			},
+			"a label": func(u *unstructured.Unstructured) { u.SetLabels(map[string]string{"site": "y"}) },
+			"content": identifiers(func(ids []any) []any { return ids[:1] }),
+		} {
+			change("disable "+name+" and change "+what, belong, name, func(u *unstructured.Unstructured) {
+				annotate("true")(u)
+				more(u)
+			})
+		}
+	}
+	change("disable a profile made by hand", belong, "gpur-by-hand", annotate("true"))
 
 	label("null")
 	defer label(`"red"`)

@@ -137,10 +137,12 @@ func profileOf(r *v1alpha1.GPUReservation, name string, tolerationKeys []string,
 	return u
 }
 
-// ours tells whether the controller made the live profile for r.
+// ours tells whether the controller made the live profile for r: r owns it.
+// Without the product's label it is not repaired any more, but it is still
+// ours to take out of OpenShift AI.
 func ours(live *unstructured.Unstructured, r *v1alpha1.GPUReservation) bool {
 	owner := metav1.GetControllerOf(live)
-	return owner != nil && owner.UID == r.UID && live.GetLabels()[partOfLabel] == partOf
+	return owner != nil && owner.UID == r.UID
 }
 
 // OffRefusal is how the policy controller-restrictions-profiles refuses to
@@ -270,7 +272,7 @@ func write(ctx context.Context, c Client, r *v1alpha1.GPUReservation, name strin
 		return c.Create(ctx, want)
 	case err != nil:
 		return err
-	case !ours(live, r):
+	case !ours(live, r) || enabled && live.GetLabels()[partOfLabel] != partOf:
 		return errNameTaken
 	}
 	// Labels and annotations of others stay; the spec and the owner are

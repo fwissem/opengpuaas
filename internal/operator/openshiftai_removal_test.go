@@ -163,16 +163,15 @@ func TestOptionRemovalTable(t *testing.T) {
 		}
 	}
 
+	var keys []string
+	for _, u := range option {
+		keys = append(keys, objectKey(u))
+	}
 	for _, c := range cases {
-		subjects := [][]string{c.Objects}
+		subjects := removaltest.Subjects(cases, c, keys)
 		ways := []string{"off", "gone"}
 		if len(c.Objects) == 1 {
-			subjects, ways = nil, []string{"off", "uninstall", "going", "gone"}
-			for _, u := range option {
-				if u.GetKind() == c.Objects[0] {
-					subjects = append(subjects, []string{objectKey(u)})
-				}
-			}
+			ways = []string{"off", "uninstall", "going", "gone"}
 		}
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
@@ -299,7 +298,7 @@ func TestOptionInstallTable(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			k := newAIKube()
-			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)), readyCR()
 			if _, cond := runOption(t, r, cr, true); cond == nil || cond.Reason != "Installed" {
 				t.Fatalf("first install: %+v", cond)
 			}

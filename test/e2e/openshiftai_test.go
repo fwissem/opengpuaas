@@ -213,6 +213,40 @@ func claimOf(t *testing.T, wb *unstructured.Unstructured) string {
 	return ""
 }
 
+// patchPool merge-patches the GPUPool of the scenario, without setPoolSpec's
+// restore.
+func patchPool(pool, body string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return k8sClient.Patch(ctx, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, client.RawPatch(types.MergePatchType, []byte(body)))
+}
+
+// closePoolOfInterruptedRun turns off what an interrupted run left on: the
+// pool open to OpenShift AI and the switch of the profiles. The label on the
+// pool, set before both and taken off after both, says that it was the
+// scenario. A pool that somebody else opened is not touched.
+func closePoolOfInterruptedRun(t *testing.T, pool string) {
+	t.Helper()
+	var gp v1alpha1.GPUPool
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: pool}, &gp); err != nil {
+		t.Fatalf("read the pool %s: %v", pool, err)
+	}
+	if gp.Labels[fixtureLabel] != "true" {
+		if gp.Spec.OpenShiftAI {
+			t.Fatalf("the pool %s is open to OpenShift AI already, and not by this scenario: close it first (nothing was changed)", pool)
+		}
+		return
+	}
+	t.Log("an interrupted run left the pool open: closing it first")
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: policyParams}}
+	if err := k8sClient.Patch(opContext(t), cm, client.RawPatch(types.MergePatchType, []byte(`{"data":{"`+hwprofile.ParamProfiles+`":"false"}}`))); err != nil {
+		t.Fatalf("switch the profiles off: %v", err)
+	}
+	if err := patchPool(pool, `{"metadata":{"labels":{"`+fixtureLabel+`":null}},"spec":{"openshiftAI":null}}`); err != nil {
+		t.Fatalf("close the pool %s: %v", pool, err)
+	}
+}
+
 // TestOpenShiftAIOption runs the OpenShift AI option (decision 101) on a
 // cluster without OpenShift AI, against stand-ins of its kinds: what only a
 // real cluster shows, the API server's type check of the policies, the
@@ -234,8 +268,9 @@ func claimOf(t *testing.T, wb *unstructured.Unstructured) string {
 //
 // It refuses to run on a cluster with the real OpenShift AI, or with the
 // option installed (liveFixture). A run interrupted at any point leaves
-// objects with fixtureLabel only; the next run deletes them first. The
-// user namespaces are those of newTestNamespace. Five to eight minutes, the
+// objects with fixtureLabel, which the next run deletes first, and, under the
+// same label on the pool, the pool open and the profiles switched on, which it
+// turns off first (closePoolOfInterruptedRun). The user namespaces are those of newTestNamespace. Five to eight minutes, the
 // first scrape of the metrics included.
 func TestOpenShiftAIOption(t *testing.T) {
 	requireAssignmentAPI(t)
@@ -259,6 +294,7 @@ func TestOpenShiftAIOption(t *testing.T) {
 	for _, u := range slices.Concat(crds, option, probes, []*unstructured.Unstructured{crdObject("datascienceclusters.datasciencecluster.opendatahub.io")}) {
 		leftover = liveFixture(t, u) || leftover
 	}
+	closePoolOfInterruptedRun(t, firstPool())
 	all := slices.Concat(option, probes, crds) // the kinds go last, with every object of theirs
 	if leftover {
 		t.Log("an interrupted run left its objects: deleting them first")
@@ -404,6 +440,15 @@ func TestOpenShiftAIOption(t *testing.T) {
 		ga.Spec.OpenShiftAI = true
 		if !opened {
 			markable(ga, false)
+			pool := ga.Spec.Pool
+			if err := patchPool(pool, `{"metadata":{"labels":{"`+fixtureLabel+`":"true"}}}`); err != nil {
+				t.Fatalf("label the pool %s: %v", pool, err)
+			}
+			t.Cleanup(func() { // after those of setPoolSpec and setParam below
+				if err := patchPool(pool, `{"metadata":{"labels":{"`+fixtureLabel+`":null}}}`); err != nil {
+					t.Errorf("COULD NOT TAKE THE LABEL OFF the pool %s: %v", pool, err)
+				}
+			})
 			setPoolSpec(t, ga.Spec.Pool, map[string]any{"openshiftAI": true})
 			opened = true
 		}

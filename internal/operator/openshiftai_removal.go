@@ -139,10 +139,15 @@ const objectsLeft = "; until then nothing of the option is removed"
 
 // judgeOption judges the live objects of the option's rendered ones, objs,
 // and of the copies of its policies. A binding that would be left is held
-// when what it binds goes: it would lose it.
+// when what it binds goes: it would lose it. So is the fence of the
+// controller's right on the hardware profiles when that right goes: the
+// removal closes the fence first, and closes nothing that is not ours.
 func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstructured, namespace string) (optionRemoval, error) {
 	var out optionRemoval
-	type left struct{ binds, why string }
+	type left struct {
+		binds, why string
+		fence      bool
+	}
 	var leave []left
 	goes := map[string]bool{}
 	for _, u := range slices.Concat(objs, typeCheckCopies(objs)) {
@@ -160,15 +165,18 @@ func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstr
 			out.remove = append(out.remove, live)
 			goes[live.GetKind()+"/"+live.GetName()] = true
 		case verdictLeave:
-			leave = append(leave, left{binds(live), why})
+			leave = append(leave, left{binds(live), why, live.GetName() == profileFence})
 		case verdictHold:
 			out.hold = append(out.hold, why)
 		}
 	}
 	for _, l := range leave {
-		if goes[l.binds] {
+		switch {
+		case goes[l.binds]:
 			out.hold = append(out.hold, l.why+", but it binds "+l.binds+", which is removed with the option: check who made it, then delete it")
-		} else {
+		case l.fence && goes[profileRight]:
+			out.hold = append(out.hold, l.why+", but it narrows the controller's right on the hardware profiles, and the operator has to close it before that right goes: check who changed it, then delete it, and the operator writes its own")
+		default:
 			out.leave = append(out.leave, l.why)
 		}
 	}
@@ -222,11 +230,15 @@ func (r *Reconciler) revivedBindings(ctx context.Context, objs []*unstructured.U
 // Service, its owner.
 //
 // The hardware profiles go first: while OpenShift AI offers one, or may be
-// told to, offered says so and nothing is deleted. anyway deletes the rest all
-// the same, but for the controller's right and its fence, which take the
-// profiles back. These two go last in any case, after a second look: an API
-// server of several may have learned of the closed fence later than the one
-// that was asked, and what it let through is then still taken back.
+// told to, offered says so and nothing is deleted. A second look follows the
+// deletion of the webhook: an API server of several may have learned of the
+// closed fence later than the one that was asked. What it let through is then
+// taken back with the controller's right, and meanwhile the policies refuse a
+// workload that would start without its GPU.
+//
+// anyway, for a policy that could refuse every workload, deletes the rest all
+// the same, also when nobody can tell what is offered, but for the
+// controller's right and its fence, which take the profiles back.
 func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, anyway bool) (held, offered string, err error) {
 	objs, err := openShiftAIObjects(s)
 	if err != nil {
@@ -239,7 +251,11 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, anyway b
 	if len(found.hold) > 0 {
 		return strings.Join(found.hold, "; ") + objectsLeft, "", nil
 	}
-	if offered, err = r.withdrawProfiles(ctx, s, objs, found); err != nil || (offered != "" && !anyway) {
+	offered, err = r.withdrawProfiles(ctx, s, objs, found)
+	if err != nil && anyway {
+		offered, err = err.Error(), nil
+	}
+	if err != nil || (offered != "" && !anyway) {
 		return "", offered, err
 	}
 	// Again: the fence is not the object that was judged any more.
@@ -260,22 +276,21 @@ func (r *Reconciler) removeOpenShiftAI(ctx context.Context, s Settings, anyway b
 		return slices.Index(kinds, "Namespace") // the uninstall removes it with the namespace
 	}
 	slices.SortStableFunc(found.remove, func(a, b *unstructured.Unstructured) int { return cmp.Compare(place(a), place(b)) })
-	var last []*unstructured.Unstructured
-	for _, u := range found.remove {
-		if ofProfiles(u) {
-			last = append(last, u)
-		}
-	}
-	if err := r.deleteLive(ctx, slices.DeleteFunc(found.remove, ofProfiles)); err != nil {
+	if err := r.deleteLive(ctx, found.of("MutatingWebhookConfiguration")); err != nil {
 		return "", "", err
 	}
 	if offered == "" {
 		offered, err = r.offeredProfiles(ctx)
+		if err != nil && anyway {
+			offered, err = err.Error(), nil
+		}
+		if err != nil || (offered != "" && !anyway) {
+			return "", offered, err
+		}
 	}
-	if err != nil || offered != "" {
-		return "", offered, err
-	}
-	return "", "", r.deleteLive(ctx, last)
+	return "", offered, r.deleteLive(ctx, slices.DeleteFunc(found.remove, func(u *unstructured.Unstructured) bool {
+		return u.GetKind() == "MutatingWebhookConfiguration" || (offered != "" && ofProfiles(u))
+	}))
 }
 
 // withdrawProfiles takes the hardware profiles out of OpenShift AI, and says
@@ -288,16 +303,12 @@ func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings, objs []*u
 	if err := r.switchProfiles(ctx, s, false); err != nil {
 		return "", fmt.Errorf("switch the hardware profiles off: %w", err)
 	}
-	fence := slices.DeleteFunc(slices.Clone(objs), func(u *unstructured.Unstructured) bool { return u.GetName() != profileFence })
-	foreign, err := r.foreignObjects(ctx, fence)
-	if err != nil {
-		return "", err
-	}
-	// Without its right the controller offers nothing. A fence that is not
-	// ours any more is not ours to close: then the look alone decides.
-	if len(foreign) == 0 && slices.ContainsFunc(found.remove, func(u *unstructured.Unstructured) bool {
-		return u.GetKind() == "ClusterRoleBinding" && u.GetName() == profileRole
+	// Without its right the controller offers nothing. With it, the fence is
+	// ours, or the removal is held (judgeOption).
+	if slices.ContainsFunc(found.remove, func(u *unstructured.Unstructured) bool {
+		return u.GetKind()+"/"+u.GetName() == profileRight
 	}) {
+		fence := slices.DeleteFunc(slices.Clone(objs), func(u *unstructured.Unstructured) bool { return u.GetName() != profileFence })
 		if err := r.closeFence(ctx, fence); err != nil {
 			return "", err
 		}
@@ -305,7 +316,7 @@ func (r *Reconciler) withdrawProfiles(ctx context.Context, s Settings, objs []*u
 		case apierrors.IsForbidden(err) && strings.Contains(err.Error(), hwprofile.OffRefusal):
 		case apierrors.IsNotFound(err) || meta.IsNoMatchError(err): // the kind is gone, and every profile with it
 		case err != nil:
-			return "", fmt.Errorf("ask whether a hardware profile can still be offered: %w", err)
+			return "OpenShift AI or the API server refused the question whether a hardware profile can still be offered, so nobody can tell: " + err.Error(), nil
 		default:
 			return "the API server does not refuse new offers of hardware profiles yet", nil
 		}
@@ -355,7 +366,7 @@ func (r *Reconciler) offeredProfiles(ctx context.Context) (string, error) {
 			named++
 			continue
 		}
-		if !ga.Spec.OpenShiftAI || ga.Status.ClaimName == "" {
+		if ga.Status.ClaimName == "" { // marked or not: the mark may have gone since
 			continue
 		}
 		live := &unstructured.Unstructured{}
@@ -380,6 +391,10 @@ func (r *Reconciler) offeredProfiles(ctx context.Context) (string, error) {
 	}
 	return strings.Join(out, "; "), nil
 }
+
+// profileRight is the binding that gives the controller its right on the
+// hardware profiles.
+const profileRight = "ClusterRoleBinding/" + profileRole
 
 // ofProfiles tells the controller's right on the hardware profiles and its
 // fence from the option's other objects.

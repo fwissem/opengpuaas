@@ -15,6 +15,7 @@ const (
 	optionGrant   = "ClusterRoleBinding/opengpuaas-openshift-ai"
 	optionRight   = "ClusterRoleBinding/opengpuaas-controller-openshift-ai"
 	optionFence   = "ValidatingAdmissionPolicy/controller-restrictions-profiles"
+	optionFencing = "ValidatingAdmissionPolicyBinding/controller-restrictions-profiles"
 )
 
 // optionStub is a cluster that holds $STUB_LIVE of the option, where the
@@ -32,6 +33,8 @@ const optionStub = `case "$*" in
 *" create --dry-run=server -f -")
   cat > /dev/null
   [ -f "$STUB_DIR/closed" ] || exit 0
+  [ "$STUB_FAIL" != question ] || { echo 'Error from server (InternalError): failed calling webhook' >&2; exit 1; }
+  [ "$STUB_FAIL" != stale ] || { echo 'Error from server (NotFound): the server could not find the requested resource' >&2; exit 1; }
   echo x >> "$STUB_DIR/probed"
   [ "$(wc -l < "$STUB_DIR/probed")" -gt "${STUB_BEHIND:-0}" ] || exit 0
   echo 'Error from server (Forbidden): the hardware profiles of reservations are switched off: none may be offered' >&2; exit 1 ;;
@@ -86,11 +89,9 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 	ours := func(o, ns string) string {
 		return liveOption(o, "opengpuaas", "openshift-ai", "<no value>", ns)
 	}
-	installed := ours(optionPolicy, "") + ours(optionGrant, "opengpuaas") + ours(optionRight, "opengpuaas") + ours(optionBinding, "") + ours(optionHook, "opengpuaas")
-	all := []string{optionHook, optionGrant, optionRight, optionBinding, optionPolicy}
-	// With the policy that narrows the controller's right, which the removal
-	// closes first.
-	fenced, allFenced := installed+ours(optionFence, ""), append(slices.Clone(all), optionFence)
+	installed := ours(optionPolicy, "") + ours(optionGrant, "opengpuaas") + ours(optionRight, "opengpuaas") + ours(optionBinding, "") + ours(optionHook, "opengpuaas") +
+		ours(optionFence, "") + ours(optionFencing, "")
+	all := []string{optionHook, optionGrant, optionRight, optionBinding, optionFencing, optionPolicy, optionFence}
 	list := optionList(t)
 	for name, c := range map[string]struct {
 		overlay, live, fail string
@@ -165,13 +166,24 @@ func TestUninstallRemovesOpenShiftAI(t *testing.T) {
 		"the switch is refused":   {exampleOverlay(t), installed, "switch", nil, true, "could not switch the hardware profiles off"},
 		"the reservations unread": {exampleOverlay(t), installed, "reservations", nil, true, "could not read the reservations"},
 		// Nobody asks for profiles before the API server refuses a new one.
-		"the API server learns late":      {exampleOverlay(t), fenced, "none", allFenced, false, ""},
-		"the API server never refuses":    {exampleOverlay(t), fenced, "none", nil, true, "does not refuse new offers of hardware profiles yet"},
-		"the policy does not close":       {exampleOverlay(t), fenced, "close", nil, true, "could not close the policy"},
-		"a profile that nobody names":     {exampleOverlay(t), fenced, "none", nil, true, "no reservation names any more (team-a/gpur-x)"},
-		"a profile turns up, then no end": {exampleOverlay(t), fenced, "none", []string{optionHook}, true, "only the webhook configuration was removed"},
+		"the API server learns late":   {exampleOverlay(t), installed, "none", all, false, ""},
+		"the API server never refuses": {exampleOverlay(t), installed, "none", nil, true, "does not refuse new offers of hardware profiles yet"},
+		"the question fails":           {exampleOverlay(t), installed, "question", nil, true, "refused the question"},
+		"the policy does not close":    {exampleOverlay(t), installed, "close", nil, true, "could not close the policy"},
+		// OpenShift AI removed a moment ago: the client still knows its kind.
+		"the kind just went": {exampleOverlay(t), installed, "stale", all, false, ""},
+		"the policy is not ours": {
+			exampleOverlay(t), strings.Replace(installed, ours(optionFence, ""), liveOption(optionFence, "", "", "", ""), 1),
+			"none", nil, true, optionFence + " narrows",
+		},
+		// Deleted by hand it closes nothing, and while the controller has its
+		// right a look alone proves nothing.
+		"the policy is missing":           {exampleOverlay(t), strings.Replace(installed, ours(optionFence, ""), "", 1), "none", nil, true, optionFence + " is missing"},
+		"the policy is not bound":         {exampleOverlay(t), strings.Replace(installed, ours(optionFencing, ""), "", 1), "none", nil, true, optionFencing + " is missing"},
+		"a profile that nobody names":     {exampleOverlay(t), installed, "none", nil, true, "no reservation names any more (team-a/gpur-x)"},
+		"a profile turns up, then no end": {exampleOverlay(t), installed, "none", []string{optionHook}, true, "only the webhook configuration was removed"},
 		"no right, no profile": {exampleOverlay(t), strings.Replace(installed, ours(optionRight, "opengpuaas"), "", 1), "switch",
-			[]string{optionHook, optionGrant, optionBinding, optionPolicy}, false, ""},
+			[]string{optionHook, optionGrant, optionBinding, optionFencing, optionPolicy, optionFence}, false, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("STUB_OFFERED", map[string]string{"profiles for a while": "3", "profiles for good": "1000"}[name])

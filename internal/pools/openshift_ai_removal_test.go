@@ -124,14 +124,8 @@ func TestScriptRemovalTable(t *testing.T) {
 	}
 	var cells []cell
 	for _, c := range cases {
-		if len(c.Objects) == 2 {
-			cells = append(cells, cell{c, c.Objects})
-			continue
-		}
-		for _, o := range option {
-			if strings.HasPrefix(o, c.Objects[0]+"/") {
-				cells = append(cells, cell{c, []string{o}})
-			}
+		for _, objects := range removaltest.Subjects(cases, c, option) {
+			cells = append(cells, cell{c, objects})
 		}
 	}
 	number := 0

@@ -408,7 +408,9 @@ func TestSteady(t *testing.T) {
 }
 
 // TestNameTaken: a profile somebody else made, or of another reservation, is
-// left exactly as it is, on the way in and on the way out.
+// left exactly as it is, on the way in and on the way out. One that has lost
+// the product's label is not repaired, but taken out of OpenShift AI: its owner
+// says whose it is.
 func TestNameTaken(t *testing.T) {
 	other := reservation()
 	other.UID = "uid-2"
@@ -440,6 +442,12 @@ func TestNameTaken(t *testing.T) {
 			t.Fatal(err)
 		}
 		want(t, what+", unmarked", r, "", "", "")
+		if what == "without the label" {
+			if c.enabled("gpur-training") {
+				t.Errorf("%s: still offered, and no reservation names it", what)
+			}
+			continue
+		}
 		if c.writes != 0 {
 			t.Errorf("%s: %d writes on somebody else's profile", what, c.writes)
 		}

@@ -13,7 +13,10 @@
 #     count, claim template, queue or node selector. An update that leaves
 #     the spec as it was is not judged by it: a profile must be disabled
 #     whatever it holds, also with a toleration that is no longer, or not
-#     yet, in this policy.
+#     yet, in this policy. For the same reason rules 2 and 3 pass over an
+#     update that disables a GPUReservation's profile and leaves its spec, its
+#     labels, its owners and its finalizers as they were: an administrator may
+#     have added a finalizer or an owner, or taken the label off.
 #  5. offered (not disabled) only while the variable mayOffer is true. The
 #     removal of the option closes it first and rests on it: a controller that
 #     has not read the option's switch yet, or an old one that still runs, can
@@ -22,8 +25,8 @@
 #     opengpuaas-switch-probe, which this rule judges whoever sends it, until
 #     it is refused; only then does "no reservation has a profile" mean that
 #     none will.
-# Nobody else's write is refused, but for the probe's. A stolen controller token could still
-# change or disable the profiles the controller itself keeps.
+# Nobody else's write is refused, but for the probe's. A stolen controller
+# token could still change or disable the profiles the controller itself keeps.
 #
 # spec is read as dyn: the claim template (dra) is not in the schema of
 # OpenShift AI 3.5, where a typed read would fail the type check.
@@ -81,6 +84,17 @@ spec:
         namespaceObject.metadata.labels[variables.teamLabel] != ""
     - name: owners
       expression: "has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+    - name: onlyDisables
+      expression: >-
+        request.operation == "UPDATE" && variables.disabled &&
+        variables.owners.exists(o, o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/") &&
+          has(o.controller) && o.controller) &&
+        has(oldObject.metadata.ownerReferences) && variables.owners == oldObject.metadata.ownerReferences &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+          (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+        dyn(object.spec) == dyn(oldObject.spec)
     - name: spec
       expression: dyn(object.spec)
     - name: identifiers
@@ -105,7 +119,7 @@ spec:
       message: "the GPU portal controller may create a hardware profile only in a namespace with a team"
       reason: Forbidden
     - expression: >-
-        !variables.isController || (
+        !variables.isController || variables.onlyDisables || (
           size(variables.owners) == 1 && variables.owners[0].kind == "GPUReservation" &&
           variables.owners[0].apiVersion.startsWith("opengpuaas.io/") &&
           has(variables.owners[0].controller) && variables.owners[0].controller &&
@@ -115,7 +129,7 @@ spec:
       message: "a hardware profile of the GPU portal controller must belong to one GPUReservation, carry the product's label and no finalizer"
       reason: Forbidden
     - expression: >-
-        !variables.isController || request.operation != "UPDATE" || (
+        !variables.isController || request.operation != "UPDATE" || variables.onlyDisables || (
           has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) == 1 &&
           size(variables.owners) == 1 && oldObject.metadata.ownerReferences[0].uid == variables.owners[0].uid &&
           has(oldObject.metadata.labels) && "app.kubernetes.io/part-of" in oldObject.metadata.labels &&

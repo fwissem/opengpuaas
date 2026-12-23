@@ -69,8 +69,12 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 		waits("the API server does not know the closed fence yet", ReasonDisablingProfiles, "does not refuse new offers")
 		waits("nor now", ReasonDisablingProfiles, "does not refuse new offers")
 		k.unasked = apierrors.NewForbidden(schema.GroupResource{Resource: "hardwareprofiles"}, "opengpuaas-switch-probe", errors.New("no right"))
-		waits("another refusal proves nothing", "RemoveFailed", "no right")
+		waits("another refusal proves nothing", ReasonDisablingProfiles, "refused the question")
+		waits("and is told", ReasonDisablingProfiles, "no right")
 		k.unasked = nil
+		k.unmarked = true
+		waits("offered for a reservation without the mark", ReasonDisablingProfiles, "team-a/gpur-late")
+		k.unmarked = false
 		k.named = 2
 		waits("two profiles", ReasonDisablingProfiles, "2 ")
 		waits("still two profiles", ReasonDisablingProfiles, "2 ")
@@ -99,37 +103,54 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 		t.Errorf("on again, and the fence is closed: %v", err)
 	}
 
-	// A policy in force that no longer fits.
-	k.warn = "openshift-ai-workbenches"
+	// A policy in force that no longer fits goes at once, whatever is known of
+	// the profiles: they are still offered, or nobody can tell.
 	want := []string{
 		"ClusterRole/" + profileRole, "ClusterRoleBinding/" + profileRole,
 		"ValidatingAdmissionPolicy/" + profileFence, "ValidatingAdmissionPolicyBinding/" + profileFence,
 	}
-	for range 2 {
-		if _, c := onePass(r, cr, true); c.Reason != ReasonExpressionError || k.profilesOn() {
-			t.Errorf("a policy that does not fit: %+v, profiles on %v", c, k.profilesOn())
+	for name, tc := range map[string]struct{ set, clear func(k *aiKube) }{
+		"one profile left": {func(k *aiKube) { k.named = 1 }, func(k *aiKube) { k.named = 0 }},
+		"one turns up":     {func(k *aiKube) { k.late = 1 }, func(k *aiKube) { k.named = 0 }},
+		"the question fails": {
+			func(k *aiKube) { k.unasked = apierrors.NewInternalError(errors.New("failed calling webhook")) },
+			func(k *aiKube) { k.unasked = nil },
+		},
+		"the reservations cannot be read": {func(k *aiKube) { k.noCount = errors.New("timeout") }, func(k *aiKube) { k.noCount = nil }},
+	} {
+		k := newAIKube()
+		r, cr := aiReconciler(k, all), readyCR()
+		onePass(r, cr, true)
+		k.warn = "openshift-ai-workbenches"
+		tc.set(k)
+		for range 2 {
+			if _, c := onePass(r, cr, true); c.Reason != ReasonExpressionError || k.profilesOn() {
+				t.Errorf("a policy that does not fit, %s: %+v, profiles on %v", name, c, k.profilesOn())
+			}
+			if left := k.optional(); !slices.Equal(left, want) {
+				t.Errorf("a policy that does not fit, %s: left %v, want the controller's right and its fence", name, left)
+			}
 		}
-		if left := k.optional(); !slices.Equal(left, want) {
-			t.Errorf("a policy that does not fit, one profile left: %v, want the controller's right and its fence", left)
+		tc.clear(k)
+		if _, c := onePass(r, cr, true); c.Reason != ReasonExpressionError || len(k.optional()) > 0 {
+			t.Errorf("a policy that does not fit, no more %s: %+v, %v", name, c, k.optional())
 		}
-	}
-	k.named = 0
-	if _, c := onePass(r, cr, true); c.Reason != ReasonExpressionError || len(k.optional()) > 0 {
-		t.Errorf("a policy that does not fit, no profile left: %+v, %v", c, k.optional())
 	}
 
 	// A profile that another API server let through turns up during the
-	// removal: the controller keeps its right, and takes it back.
+	// removal: the controller keeps its right, and takes it back; the policies
+	// stay meanwhile, and refuse a workload that would start without its GPU.
 	k = newAIKube()
 	r, cr = aiReconciler(k, all), readyCR()
 	onePass(r, cr, true)
+	want = slices.DeleteFunc(k.optional(), func(key string) bool { return key == "MutatingWebhookConfiguration/"+OpenShiftAIName })
 	k.late = 1
 	for range 2 {
 		if _, c := onePass(r, cr, false); c.Reason != ReasonDisablingProfiles || !strings.HasPrefix(c.Message, "the option is off; 1 ") {
 			t.Errorf("a profile that turned up: %+v", c)
 		}
 		if left := k.optional(); !slices.Equal(left, want) {
-			t.Errorf("a profile that turned up: left %v, want the controller's right and its fence", left)
+			t.Errorf("a profile that turned up: left %v, want all but the webhook", left)
 		}
 	}
 	k.named = 0

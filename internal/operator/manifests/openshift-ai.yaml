@@ -248,7 +248,7 @@ spec:
       with a team
     reason: Forbidden
   - expression: |-
-      !variables.isController || (
+      !variables.isController || variables.onlyDisables || (
 
         size(variables.owners) == 1 && variables.owners[0].kind == "GPUReservation" &&
         variables.owners[0].apiVersion.startsWith("opengpuaas.io/") &&
@@ -260,7 +260,7 @@ spec:
       carry the product's label and no finalizer
     reason: Forbidden
   - expression: |-
-      !variables.isController || request.operation != "UPDATE" || (
+      !variables.isController || request.operation != "UPDATE" || variables.onlyDisables || (
 
         has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) == 1 &&
         size(variables.owners) == 1 && oldObject.metadata.ownerReferences[0].uid == variables.owners[0].uid &&
@@ -305,6 +305,18 @@ spec:
   - expression: 'has(object.metadata.ownerReferences) ? object.metadata.ownerReferences
       : []'
     name: owners
+  - expression: |-
+      request.operation == "UPDATE" && variables.disabled && variables.owners.exists(o, o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/") &&
+
+        has(o.controller) && o.controller) &&
+      has(oldObject.metadata.ownerReferences) && variables.owners == oldObject.metadata.ownerReferences && (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+
+        (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+      (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+
+        (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+      dyn(object.spec) == dyn(oldObject.spec)
+    name: onlyDisables
   - expression: dyn(object.spec)
     name: spec
   - expression: 'has(variables.spec.identifiers) ? variables.spec.identifiers : []'

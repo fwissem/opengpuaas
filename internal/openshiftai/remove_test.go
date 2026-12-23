@@ -75,17 +75,18 @@ exec "$KUBECTL" "$@"
 			t.Fatal(err)
 		}
 	}
-	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "openshift-ai.sh"))
+	path, err := filepath.Abs(filepath.Join("..", "..", "scripts", "openshift-ai.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	try := func(ns string) (string, error) {
-		cmd := exec.CommandContext(ctx, bash, "-c", `set -u; . "$1"; oa_load && oa_remove "$2"`, "remove", filepath.ToSlash(script), ns)
+	script := func(command string) (string, error) {
+		cmd := exec.CommandContext(ctx, bash, "-c", `set -u; . "$1"; `+command, "remove", filepath.ToSlash(path)) //nolint:gosec // the test's own commands
 		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 			"KUBECTL="+filepath.ToSlash(kubectl), "KUBECONFIG="+filepath.Join(dir, "kubeconfig"))
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
+	try := func(ns string) (string, error) { return script("oa_load && oa_remove " + ns) }
 	remove := func(ns string) string {
 		t.Helper()
 		out, err := try(ns)
@@ -308,6 +309,32 @@ exec "$KUBECTL" "$@"
 	}
 	if out := remove("opengpuaas"); !strings.Contains(out, "is not installed") {
 		t.Errorf("with nothing left:\n%s", out)
+	}
+
+	// The look at the profiles: those of a reservation that are offered, by
+	// their owner, also when somebody took the product's label off.
+	for name, change := range map[string]func(u *unstructured.Unstructured){
+		"gpur-mine": func(*unstructured.Unstructured) {},
+		"gpur-disabled": func(u *unstructured.Unstructured) {
+			u.SetAnnotations(map[string]string{hwprofile.DisabledAnnotation: "true"})
+		},
+		"by-hand": func(u *unstructured.Unstructured) { u.SetOwnerReferences(nil) },
+		"of-a-pod": func(u *unstructured.Unstructured) {
+			u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: "p", UID: "u", Controller: ptr.To(true)}})
+		},
+	} {
+		u := hwprofile.Probe()
+		u.SetNamespace("late-writer")
+		u.SetName(name)
+		u.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation", Name: "late", UID: late.UID, Controller: ptr.To(true)}})
+		change(u)
+		if err := kube.Create(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = kube.Delete(context.Background(), u) })
+	}
+	if got, err := script("oa_unnamed"); err != nil || strings.TrimSpace(got) != "late-writer/gpur-mine" {
+		t.Errorf("the profiles that are offered: %v, %q", err, got)
 	}
 
 	// The option off, then another profile: nobody is left to take the claim

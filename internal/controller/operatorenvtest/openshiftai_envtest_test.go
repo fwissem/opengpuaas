@@ -389,6 +389,10 @@ func testLateWriter(t *testing.T, namespace string) {
 			t.Fatal(err)
 		}
 	}
+	lost.Spec.OpenShiftAI = false // no mark says where to look either
+	if err := admin.Update(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
 	lost.Status.OpenShiftAIProfile = ""
 	if err := admin.Status().Update(ctx, lost); err != nil {
 		t.Fatal(err)
