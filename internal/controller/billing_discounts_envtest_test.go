@@ -57,6 +57,15 @@ func wantPercents(t *testing.T, rec billing.Record, want ...string) {
 	}
 }
 
+// pricedPoolNow gives the suite's pool a price that is in force: hours without
+// one are not split at a discount.
+func pricedPoolNow(t *testing.T) {
+	t.Helper()
+	setPricing(t, testDeviceClass, v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "1"})
+	waitForPool(t, testDeviceClass, "the price applied", func(p *v1alpha1.GPUPool) bool { return len(p.Status.AppliedPricing) == 1 })
+	nextSecond()
+}
+
 // TestBillingDiscountDate: a discount with a date to come splits the open
 // interval exactly there: nothing else happens then, so the record wakes by
 // itself. One of a team that has moved away since the admission still wakes
@@ -64,6 +73,7 @@ func wantPercents(t *testing.T, rec billing.Record, want ...string) {
 func TestBillingDiscountDate(t *testing.T) { forEachStore(t, billingDiscountDate) }
 
 func billingDiscountDate(t *testing.T, store billing.Store) {
+	pricedPoolNow(t)
 	ns := newNamespace(t, true) // its team has its name
 	other := "moved-" + randomSuffix(t)
 	newGPUTeam(t, other, other, true)
@@ -99,6 +109,7 @@ func billingDiscountDate(t *testing.T, store billing.Store) {
 func TestBillingDiscountOfTwoGPUTeams(t *testing.T) { forEachStore(t, billingDiscountOfTwo) }
 
 func billingDiscountOfTwo(t *testing.T, store billing.Store) {
+	pricedPoolNow(t)
 	team := "Team_" + randomSuffix(t) // no valid object name: two GPUTeams can name it
 	first, second := "a."+randomSuffix(t), "b."+randomSuffix(t)
 	newGPUTeam(t, first, team, true)
