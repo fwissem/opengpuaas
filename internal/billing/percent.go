@@ -39,3 +39,11 @@ func (p Percent) left() *big.Rat { return big.NewRat(wholePercent-int64(p), whol
 func (p Percent) String() string {
 	return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%d.%02d", p/percentScale, p%percentScale), "0"), ".")
 }
+
+// SmallerDiscount tells whether a takes less off than b, percents as the CRD
+// writes them; "" is nothing off.
+func SmallerDiscount(a, b string) bool {
+	x, _ := ParsePercent(a) // 0 for one that cannot be read: nothing off
+	y, _ := ParsePercent(b)
+	return x < y
+}

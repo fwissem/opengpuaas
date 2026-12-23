@@ -18,6 +18,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -349,15 +350,17 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 // A write of prices without an answer may still land, on the version of obj
 // only (the optimistic lock): that version is kept for livePrices.
 //
-// Nothing of the applied prices changes while this node's clock and the API
-// server's differ, not even an entry that is not in force yet: dated by a
-// clock that is behind, a price would count for hours before it was written.
-// All is seen once they agree, as after a controller that was away.
+// Nothing new is applied while this node's clock and the API server's differ:
+// dated by a clock that is behind, a price would count for hours before it was
+// written. All is seen once they agree, as after a controller that was away.
+// Until then an announced price that the change takes back starts only when
+// nobody can pay more by it (heldBack).
 func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GPUPool, want v1alpha1.GPUPoolStatus) error {
 	p.pricing.Lock()
 	defer p.pricing.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, pricingTimeout)
 	defer cancel()
+	began := p.now()
 	now := p.datingTime(obj.Name)
 	var date time.Time // of the answer that brought the currency
 	var site pricingSite
@@ -368,12 +371,20 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 		site.levels = p.levels()
 	}
 	waits := applyPricing(obj, &want, now, site) > 0
-	if (!equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) ||
-		newlyIgnored(obj.Status.Conditions, want.Conditions, v1alpha1.PoolConditionPricingApplied, v1alpha1.PoolReasonAppliedWeightChanged)) &&
-		!p.clocksAgree(ctx, date) {
-		waits, want.AppliedPricing = true, obj.Status.AppliedPricing
-		setPricingApplied(obj, &want, poolCondition(v1alpha1.PoolConditionPricingApplied, false, "", v1alpha1.PoolReasonClocksDiffer,
-			"the change of spec.pricing waits: "+clocksDiffer+"; the hours until then keep the price before", obj.Generation))
+	changed := !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing)
+	if changed || len(want.AppliedPricing) > 0 && unjudged(obj.Status.Conditions, v1alpha1.PoolConditionPricingApplied, obj.Generation) {
+		if agree, come := p.clocks(ctx, began, date); !agree {
+			spec, stored := datedPrices(obj)
+			entries, left := heldBack(spec, stored, come, sameEntry, billing.Dearer)
+			held := pricesOf(entries)
+			if waits || left || !equality.Semantic.DeepEqual(held, want.AppliedPricing) || saysIgnored(want.Conditions, v1alpha1.PoolReasonAppliedWeightChanged) {
+				waits = true
+				setPricingApplied(obj, &want, poolCondition(v1alpha1.PoolConditionPricingApplied, false, "", v1alpha1.PoolReasonClocksDiffer,
+					"the change of spec.pricing waits: "+clocksDiffer+"; until then the prices stay as applied, "+announcedStays+"; hours without a price stay without one",
+					obj.Generation))
+			}
+			want.AppliedPricing = held
+		}
 	}
 	err := p.writePoolStatus(ctx, obj, want)
 	if err != nil && !refused(err) && !equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) {
@@ -392,29 +403,56 @@ var errPricesWait = errors.New("changed prices wait for the currency or the righ
 // clocksDiffer is what the conditions say of a change that waits.
 const clocksDiffer = "the clocks of the controller's node and of the API server differ by more than a minute, or the API server's is not known"
 
-// newlyIgnored tells whether the condition typ of want says for the first time,
-// for this edit, that it is ignored (reason): by a clock that is ahead, an
-// entry looks in force that is not yet.
-func newlyIgnored(stored, want []metav1.Condition, typ, reason string) bool {
-	old, c := meta.FindStatusCondition(stored, typ), meta.FindStatusCondition(want, typ)
-	return c != nil && c.Reason == reason && (old == nil || old.Reason != reason || old.ObservedGeneration != c.ObservedGeneration)
+// announcedStays is what the conditions say of a price announced for a date
+// that a change that waits edits or removes.
+const announcedStays = "and one announced for a date that the change edits or removes still starts on it, unless somebody would pay more"
+
+// unjudged tells whether the condition typ is not of this generation, or says
+// that a change waits: a clock far ahead can take an announced entry for one
+// in force, or for one superseded since, and see nothing to do in an edit.
+func unjudged(conds []metav1.Condition, typ string, generation int64) bool {
+	c := meta.FindStatusCondition(conds, typ)
+	return c == nil || c.ObservedGeneration != generation || c.Reason == v1alpha1.PoolReasonClocksDiffer
 }
 
-// clocksAgree tells whether this node's clock can date what is seen now: it is
-// at most clockTolerance from date, the API server's time in an answer just
-// had, or in one it asks for when there is none.
-func (p *SizesPublisher) clocksAgree(ctx context.Context, date time.Time) bool {
+// saysIgnored tells whether a condition has the reason of an edit that is
+// ignored.
+func saysIgnored(conds []metav1.Condition, reason string) bool {
+	return slices.ContainsFunc(conds, func(c metav1.Condition) bool { return c.Reason == reason })
+}
+
+// clocks tells whether this node's clock can date what is seen now: at began,
+// before the API server was asked, and now it is at most clockTolerance from
+// date, the time in the answer just had, or in one it asks for when there is
+// none. When it cannot, come is the time that has come by both clocks: the
+// earlier; without a date the last one that the API server gave a reservation.
+func (p *SizesPublisher) clocks(ctx context.Context, began, date time.Time) (agree bool, come time.Time) {
 	if p.serverDate == nil {
-		return true
+		return true, began
 	}
 	if date.IsZero() {
 		var err error
 		if date, err = p.serverDate(ctx); err != nil {
 			logf.FromContext(ctx).Error(err, "changed prices wait: the clocks cannot be compared")
-			return false
 		}
 	}
-	return p.now().Round(0).Sub(date).Abs() <= clockTolerance // no date: the year 1
+	now := p.now()
+	off := func(at time.Time) bool { return at.Round(0).Sub(date).Abs() > clockTolerance } // no date: the year 1
+	if !off(began) && !off(now) {
+		return true, now
+	}
+	if date.IsZero() {
+		var all v1alpha1.GPUReservationList
+		if err := p.reader.List(ctx, &all); err != nil {
+			logf.FromContext(ctx).Error(err, "every price of a date counts as still to come: no time of the API server is known")
+		}
+		for _, ga := range all.Items {
+			if at := ga.CreationTimestamp.Time; at.After(date) {
+				date = at
+			}
+		}
+	}
+	return false, slices.MinFunc([]time.Time{began, now, date}, time.Time.Compare)
 }
 
 // datingTime is the time a first sighting of a price, or of a discount, gets
@@ -493,6 +531,30 @@ type pricingSite struct {
 	levels teams.Levels
 }
 
+// datedPrices are the prices of obj's spec and those stored as applied.
+func datedPrices(obj *v1alpha1.GPUPool) (spec, stored []datedEntry[v1alpha1.AppliedPriceWeight]) {
+	for _, p := range obj.Spec.Pricing {
+		spec = append(spec, datedEntry[v1alpha1.AppliedPriceWeight]{from: p.From.Time, value: v1alpha1.AppliedPriceWeight{PriceWeight: p}})
+	}
+	for _, a := range obj.Status.AppliedPricing {
+		stored = append(stored, datedEntry[v1alpha1.AppliedPriceWeight]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a})
+	}
+	return spec, stored
+}
+
+// pricesOf are entries as the status has them.
+func pricesOf(entries []datedEntry[v1alpha1.AppliedPriceWeight]) []v1alpha1.AppliedPriceWeight {
+	var out []v1alpha1.AppliedPriceWeight
+	for _, d := range entries {
+		d.value.From, d.value.EffectiveFrom = metav1.NewTime(d.from), metav1.NewTime(d.effective)
+		out = append(out, d.value)
+	}
+	return out
+}
+
+// sameEntry tells whether two entries of one date price the same.
+func sameEntry(a, b v1alpha1.AppliedPriceWeight) bool { return samePrice(a.PriceWeight, b.PriceWeight) }
+
 // applyPricing sets st.appliedPricing from obj's spec.pricing and the stored
 // applied entries, seen at now (applyDated), and the PricingApplied condition
 // (only for a pool that has or had pricing), False when an edit of a price in
@@ -501,19 +563,13 @@ type pricingSite struct {
 // An entry gets the currency of the site when it is first seen, and again
 // when it is edited before it is in force: another currency later never
 // renames a number. While the site's currency is not known, a new or edited
-// entry is not applied; waits counts them. A factor for a level the site does
-// not have prices nothing: the condition says so.
+// entry is not applied; waits counts them. The entry that an edit replaces then
+// stays, unless somebody would pay more by it than by the price before. A
+// factor for a level the site does not have prices nothing: the condition says
+// so.
 func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, site pricingSite) int {
-	spec := make([]datedEntry[v1alpha1.AppliedPriceWeight], 0, len(obj.Spec.Pricing))
-	for _, p := range obj.Spec.Pricing {
-		spec = append(spec, datedEntry[v1alpha1.AppliedPriceWeight]{from: p.From.Time, value: v1alpha1.AppliedPriceWeight{PriceWeight: p}})
-	}
-	stored := make([]datedEntry[v1alpha1.AppliedPriceWeight], 0, len(obj.Status.AppliedPricing))
-	for _, a := range obj.Status.AppliedPricing {
-		stored = append(stored, datedEntry[v1alpha1.AppliedPriceWeight]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a})
-	}
-	out, ignored, waits := applyDated(spec, stored, now,
-		func(a, b v1alpha1.AppliedPriceWeight) bool { return samePrice(a.PriceWeight, b.PriceWeight) },
+	spec, stored := datedPrices(obj)
+	out, ignored, waits := applyDated(spec, stored, now, sameEntry, billing.Dearer,
 		func(p v1alpha1.AppliedPriceWeight, seen *v1alpha1.AppliedPriceWeight) (v1alpha1.AppliedPriceWeight, bool) {
 			known := true
 			if seen != nil {
@@ -523,11 +579,7 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 			}
 			return p, known
 		})
-	st.AppliedPricing = nil
-	for _, d := range out {
-		d.value.From, d.value.EffectiveFrom = metav1.NewTime(d.from), metav1.NewTime(d.effective)
-		st.AppliedPricing = append(st.AppliedPricing, d.value)
-	}
+	st.AppliedPricing = pricesOf(out)
 	if len(out) == 0 && len(obj.Spec.Pricing) == 0 {
 		return waits
 	}
@@ -545,7 +597,7 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	if waits > 0 {
 		c = poolCondition(v1alpha1.PoolConditionPricingApplied, false, "", v1alpha1.PoolReasonCurrencyUnread,
 			fmt.Sprintf("%d new or edited weights of spec.pricing wait: billingCurrency cannot be read from the policy parameters, or is no currency; "+
-				"the hours until then keep the price before", waits), obj.Generation)
+				"until then the prices stay as applied, %s; hours without a price stay without one", waits, announcedStays), obj.Generation)
 	}
 	setPricingApplied(obj, st, c)
 	return waits
