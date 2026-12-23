@@ -736,7 +736,7 @@ What is not saved is lost: a daily backup loses at most a day of bills.
 
    Keep your overlay or your `OpenGPUaaS` object too: the installation needs it.
 4. Copy the folder off the cluster, and keep the two checksum files in another place too. Whoever changes a file changes the bills.
-5. Each month, export the month that ended from **Usage and billing** and keep the file: it proves a restore.
+5. Each month, export the month that ended from **Usage and billing** and keep the file: it proves a restore. When **Usage and billing** shows a warning for the current month, export that month with the backup too: some hours that are set aside are charged again after a restore (step 10 below).
 
 ### Restore them
 
@@ -826,7 +826,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    INTERVALS='{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}}{{"\n"}}{{end}}'
    by_hand() {
      echo "BY HAND  $rns/$rname: $1"
-     oc create --dry-run=client -f one.json -o go-template='{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{"\n"}}{{end}}' >> by-hand.txt
+     oc create --dry-run=client -f one.json -o go-template='{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{if .undated}}, NOT CHARGED: undated{{end}}{{if .wrongEnd}}, NOT CHARGED: wrong end{{end}}{{"\n"}}{{end}}{{range .spec.overruns}}  NOT CHARGED after {{.possibleEnd}}: the hours that start {{.start}}{{"\n"}}{{end}}' >> by-hand.txt
    }
    : > by-hand.txt
    if ! grep -q '/end-month: open$' billing-records.yaml; then echo "DONE: the backup has no record that had not ended"; exit 0; fi
@@ -852,7 +852,9 @@ Only a cluster administrator can. These steps only add records that are missing.
          end=$END; if [[ "$end" < "$start" ]]; then end=$start; fi
          close="{\"op\":\"add\",\"path\":\"/spec/intervals/$i/end\",\"value\":\"$end\"},{\"op\":\"add\",\"path\":\"/spec/intervals/$i/closeReason\",\"value\":\"Orphaned\"},"
        fi
-       oc patch --local -f one.json --type=json -o json -p "[$close{\"op\":\"add\",\"path\":\"/spec/endReason\",\"value\":\"Orphaned\"},{\"op\":\"replace\",\"path\":\"/metadata/labels/billing.opengpuaas.io~1end-month\",\"value\":\"${end:0:7}\"}]" > closed.json
+       # The end month is that of the latest end: with a wrong clock it need not be the last one.
+       latest=$( { printf '%s\n' $rest | awk 'NR % 2 == 0 && $0 != "open"'; echo "$end"; } | sort | tail -n 1)
+       oc patch --local -f one.json --type=json -o json -p "[$close{\"op\":\"add\",\"path\":\"/spec/endReason\",\"value\":\"Orphaned\"},{\"op\":\"replace\",\"path\":\"/metadata/labels/billing.opengpuaas.io~1end-month\",\"value\":\"${latest:0:7}\"}]" > closed.json
        oc create --validate=strict -f closed.json > /dev/null
        echo "closed   $rns/$rname at $end, record $name"
      elif [ "$last" = open ] && { [ "$held" != True ] || [[ "$since" > "$END" ]]; }; then
@@ -873,7 +875,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    ```
 
    Keep what it shows: the records it "added" or "closed". If you find later that the backup was the wrong one, leave these records as they are: they can hold new hours by then. Compare them with the right backup in the export of **Usage and billing**, and correct the amounts in your billing system.
-7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price.
+7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price.
 8. Restart the controller, so that the metrics count the records:
 
    ```sh
@@ -890,7 +892,9 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash restore-open.sh
    ```
 
-10. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup.
+10. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup, and by the column `flag`: it says `not_checked` for a restored record, because the time its bill was closed is not kept. Its hours are charged as recorded. **A row that said `impossible_hours` in the file you kept can be charged now: leave it out in your billing system.** What the record itself says (undated, a wrong end, a finding kept in it) stays not charged.
+
+   One hold can have several parts with a gap of time between them, when the clocks of two controllers differed. The hours of the gap belong to nobody. The restore keeps the parts as they are; do not join them or fill the gap in your billing system either.
 11. On a new cluster, set the team, level and organisation labels of the namespaces now. Users can reserve again.
 
 A large file takes time: about 1,000 ended records in 13 seconds on our test machine, and a few seconds for each record that had not ended.

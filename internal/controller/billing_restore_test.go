@@ -163,8 +163,14 @@ func (s restoredRecords) restoreOpen(t *testing.T, name string, backup time.Time
 		if err := unstructured.SetNestedField(obj.Object, string(v1alpha1.UsageEndOrphaned), "spec", "endReason"); err != nil {
 			t.Fatal(err)
 		}
+		latest := end // with a wrong clock an earlier part can end later
+		for _, iv := range was.Spec.Intervals {
+			if iv.End != nil && iv.End.After(latest) {
+				latest = iv.End.Time
+			}
+		}
 		labels := obj.GetLabels()
-		labels[billing.LabelEndMonth] = billing.MonthOf(end).String()
+		labels[billing.LabelEndMonth] = billing.MonthOf(latest).String()
 		obj.SetLabels(labels)
 	} else if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); last.End == nil &&
 		(c == nil || c.Status != metav1.ConditionTrue || c.LastTransitionTime.After(backup)) {
@@ -201,7 +207,8 @@ func reports(t *testing.T, store billing.Store, m billing.Month, now time.Time, 
 	}
 	totals = map[string]string{}
 	for _, l := range billing.Figures(mine, m, now, func(k billing.Key) billing.Key { return billing.Key{Team: k.Team} }) {
-		totals[l.Team] = fmt.Sprintf("%s GB-hours, %s card-hours, %s units", billing.Decimal(l.GBHours()), billing.Decimal(l.CardHours()), billing.Decimal(l.Cost))
+		totals[l.Team] = fmt.Sprintf("%s GB-hours, %s card-hours, %s units, %s GB-hours not charged", billing.Decimal(l.GBHours()), billing.Decimal(l.CardHours()),
+			billing.Decimal(l.Cost), billing.Decimal(l.NotChargedGBHours()))
 	}
 	return b.String(), totals
 }
@@ -227,15 +234,53 @@ func billedInterval(team string, start, end time.Time, why v1alpha1.UsageCloseRe
 func billedRecord(t *testing.T, store billing.Store, name string, cards int32, end v1alpha1.UsageEndReason, ivs ...billing.Interval) types.UID {
 	t.Helper()
 	uid := types.UID(name + "-" + randomSuffix(t))
-	r := billing.Record{UID: uid, Namespace: "gone", Name: name, Pool: testDeviceClass, Model: testModelA, Node: "node-a",
-		Memory: 20 << 30, Cards: cards, QuotaTeam: "red", EndReason: end, Intervals: ivs}
-	if _, err := store.Put(testCtx(t), r); err != nil {
+	keepRecord(t, store, billing.Record{UID: uid, Namespace: "gone", Name: name, Pool: testDeviceClass, Model: testModelA, Node: "node-a",
+		Memory: 20 << 30, Cards: cards, QuotaTeam: "red", EndReason: end, Intervals: ivs})
+	return uid
+}
+
+// keepRecord stores r and deletes it at the end of the test.
+func keepRecord(t *testing.T, store billing.Store, r billing.Record) billing.Record {
+	t.Helper()
+	r, err := store.Put(testCtx(t), r)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = adminClient.Delete(testCtx(t), &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: string(uid)}})
+		_ = adminClient.Delete(testCtx(t), &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: "opengpuaas", Name: string(r.UID)}})
 	})
-	return uid
+	return r
+}
+
+// markedRecord stores a record with every finding of the clock guard
+// (decision 103) from start on: a part charged; after a gap of 90 seconds,
+// whose hours are nobody's, the next part of the same hold; an undated hold;
+// and one with a wrong end, whose finding is kept. As the controller does,
+// it writes the record open, then ended: the time of that second write is
+// what a restore loses.
+func markedRecord(t *testing.T, store billing.Store, start time.Time) billing.Record {
+	t.Helper()
+	const h = time.Hour
+	gap := start.Add(2*h + 90*time.Second)
+	charged := billedInterval("red", start, start.Add(2*h), v1alpha1.UsageCloseTeamChanged)
+	next := billedInterval("blue", gap, start.Add(5*h), v1alpha1.UsageCloseAllocationLost)
+	undated := billedInterval("blue", start.Add(6*h), start.Add(8*h), v1alpha1.UsageCloseAllocationLost)
+	undated.Undated = true
+	wrong := billedInterval("blue", start.Add(9*h), start.Add(9*h), v1alpha1.UsageCloseReleased)
+	wrong.WrongEnd = true
+	r := billing.Record{UID: types.UID("marked-" + randomSuffix(t)), Namespace: "gone", Name: "marked", Pool: testDeviceClass, Model: testModelA, Node: "node-a",
+		Memory: 20 << 30, QuotaTeam: "red", Created: start.Add(-time.Minute), Overruns: []billing.Overrun{{Start: wrong.Start, PossibleEnd: start.Add(10 * h)}}}
+	for _, iv := range []billing.Interval{charged, next, undated, wrong} {
+		iv.ClaimCreated = iv.Start.Add(-10 * time.Second)
+		r.Intervals = append(r.Intervals, iv)
+	}
+	r = keepRecord(t, store, r)
+	r.EndReason = v1alpha1.UsageEndDeleted
+	r, err := store.Put(testCtx(t), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 // fieldPaths adds the JSON paths of the fields of typ, a list's items under
@@ -272,7 +317,9 @@ func valuePaths(v any, path string, into map[string]bool) {
 
 // TestBillingRestoreFullLoss: every record is lost and created again from
 // the backup. Each comes back equal, field by field; the export of a past
-// month is the same file and this month's totals are the same; the records
+// month is the same file, but for the flag not_checked, and the totals are
+// the same: what the record says is not charged stays so, a gap in a hold
+// stays a gap; the records
 // still there are refused, not changed.
 func TestBillingRestoreFullLoss(t *testing.T) {
 	store := crStore(t)
@@ -288,6 +335,8 @@ func TestBillingRestoreFullLoss(t *testing.T) {
 		billedRecord(t, store, "cards", 2, v1alpha1.UsageEndExpired,
 			billedInterval("red", p.Add(20*24*time.Hour), now, v1alpha1.UsageCloseReleased)),
 	}
+	marked := markedRecord(t, store, p.Add(40*time.Hour))
+	uids = append(uids, marked.UID)
 	saved := saveRecords(t, uids...)
 
 	want, have := map[string]bool{}, map[string]bool{}
@@ -318,7 +367,19 @@ func TestBillingRestoreFullLoss(t *testing.T) {
 			t.Errorf("record %s restored as\n%v %v\nwant\n%v %v", name, got.GetLabels(), got.Object["spec"], was.GetLabels(), was.Object["spec"])
 		}
 	}
-	if csv, totals := reports(t, store, prev, now, uids...); csv != pastCSV || !maps.Equal(totals, pastTotals) {
+	got, _, err := store.Get(testCtx(t), marked.UID)
+	if err != nil || !reflect.DeepEqual(got.Intervals, marked.Intervals) || !reflect.DeepEqual(got.Overruns, marked.Overruns) || !got.Created.Equal(marked.Created) {
+		t.Errorf("the marked record restored as %+v (err %v), want %+v", got, err, marked)
+	}
+	// Checked before, not any more: the restore loses the time of the last
+	// write. The five charged parts say so, the two not charged keep their
+	// flags.
+	csv, totals := reports(t, store, prev, now, uids...)
+	if a, b := strings.Count(csv, ",not_checked,"), strings.Count(pastCSV, ",not_checked,"); a != 5 || b != 0 {
+		t.Errorf("%d rows not checked after the restore and %d before, want 5 and 0", a, b)
+	}
+	unflagged := func(s string) string { return strings.ReplaceAll(s, ",not_checked,", ",,") }
+	if unflagged(csv) != unflagged(pastCSV) || !maps.Equal(totals, pastTotals) {
 		t.Errorf("last month after the restore: %v\n%s\nwant %v\n%s", totals, csv, pastTotals, pastCSV)
 	}
 	if _, totals := reports(t, store, cur, now, uids...); !maps.Equal(totals, curTotals) {
@@ -409,7 +470,9 @@ func TestBillingRestoreWrongEnd(t *testing.T) {
 
 // TestBillingRestorePartialLoss: some records are lost, others are in the
 // cluster, one of them with hours the backup does not have. The restore
-// adds the lost ones and changes no other, also when it is repeated; the
+// adds the lost ones and changes no other, also when it is repeated; one
+// closed at the backup keeps its earlier parts, the gap between them and its
+// marks; the
 // controller goes on with the record of a reservation that still exists.
 func TestBillingRestorePartialLoss(t *testing.T) {
 	store := crStore(t)
@@ -423,7 +486,14 @@ func TestBillingRestorePartialLoss(t *testing.T) {
 	newer, newerNS := hold("newer")
 	nextSecond()
 	backup := time.Now().UTC().Truncate(time.Second)
-	lostOpen := billedRecord(t, store, "lost-open", 0, "", billedInterval("red", backup.Add(-time.Hour), time.Time{}, ""))
+	// An open hold in parts, undated, with a gap. The first part ends last, by
+	// a clock that was ahead: the finding is kept.
+	first := billedInterval("red", backup.Add(-3*time.Hour), backup.AddDate(0, 1, 0), v1alpha1.UsageClosePriceChanged)
+	second := billedInterval("red", backup.Add(-time.Hour), time.Time{}, "")
+	first.Undated, second.Undated = true, true
+	parts := keepRecord(t, store, billing.Record{UID: types.UID("lost-open-" + randomSuffix(t)), Namespace: "gone", Name: "lost-open", Pool: testDeviceClass, Model: testModelA,
+		Memory: 20 << 30, QuotaTeam: "red", Intervals: []billing.Interval{first, second}, Overruns: []billing.Overrun{{Start: first.Start, PossibleEnd: backup.Add(-2 * time.Hour)}}})
+	lostOpen := parts.UID
 	lostEnded := billedRecord(t, store, "lost-ended", 0, v1alpha1.UsageEndDeleted,
 		billedInterval("red", backup.Add(-3*time.Hour), backup.Add(-2*time.Hour), v1alpha1.UsageCloseReleased))
 	lost := saveRecords(t, lostLive.UID, lostOpen, lostEnded)
@@ -451,16 +521,28 @@ func TestBillingRestorePartialLoss(t *testing.T) {
 	if got, want := restore(), (map[types.UID]string{lostLive.UID: restoreAdded, lostOpen: restoreClosed, newer.UID: restoreKept}); !maps.Equal(got, want) {
 		t.Errorf("restore: %v, want %v", got, want)
 	}
-	first := saveRecords(t, lostLive.UID, lostOpen, lostEnded)
+	restored := saveRecords(t, lostLive.UID, lostOpen, lostEnded)
 	if got, want := restore(), (map[types.UID]string{lostLive.UID: restoreKept, lostOpen: restoreKept, newer.UID: restoreKept}); !maps.Equal(got, want) {
 		t.Errorf("a second restore: %v, want %v", got, want)
 	}
-	for _, records := range []restoredRecords{before, first} {
+	for _, records := range []restoredRecords{before, restored} {
 		for name, raw := range records {
 			if again := saveRecords(t, types.UID(name)); !bytes.Equal(again[name], raw) {
 				t.Errorf("the restore changed record %s:\n%s\nwas\n%s", name, again[name], raw)
 			}
 		}
+	}
+
+	closed, _, err := store.Get(testCtx(t), lostOpen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second.End, second.CloseReason = backup, v1alpha1.UsageCloseOrphaned
+	if !reflect.DeepEqual(closed.Intervals, []billing.Interval{first, second}) || !reflect.DeepEqual(closed.Overruns, parts.Overruns) {
+		t.Errorf("the record closed at the backup: %+v, want its two parts and the gap as they were, the second closed at %s", closed, backup)
+	}
+	if got, want := readRecord(t, string(lostOpen)).GetLabels()[billing.LabelEndMonth], billing.MonthOf(first.End).String(); got != want {
+		t.Errorf("its end month %q, want %s, of its latest end", got, want)
 	}
 
 	was := lost.typed(t, string(lostLive.UID))
