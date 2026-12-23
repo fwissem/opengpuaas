@@ -286,6 +286,9 @@ func restartManager(t *testing.T) {
 // manages (useManagedPool); none by default.
 var testManagedPools []string
 
+// testClient wraps the client of the next controller started; nil: as it is.
+var testClient func(client.Client) client.Client
+
 // startManager runs the reconciler as main does, with a short unschedulable
 // delay so the test does not wait two minutes.
 func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error) {
@@ -321,6 +324,9 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	})
 	if err != nil {
 		return nil, err
+	}
+	if testClient != nil {
+		r.client = testClient(r.client)
 	}
 	testReconciler = r
 	// The demand status follows each publication, not once a minute: the
