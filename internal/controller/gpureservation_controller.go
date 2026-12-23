@@ -415,6 +415,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if src != nil {
 		a := r.cfg.Activity
 		p := newUsagePoller(mgr.GetCache(), src, activityAttributes(a), a.Interval, r.idleSettings, r.usageChanged)
+		p.ready = func() bool { ok, _ := r.fresh.passed(); return ok }
 		p.history = r.history
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
@@ -696,6 +697,14 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.client.Get(ctx, req.NamespacedName, &ga); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	complete, again := r.fresh.passed()
+	if !complete {
+		if act, err := r.whileBehind(ctx, &ga); err != nil {
+			return ctrl.Result{}, err
+		} else if !act {
+			return ctrl.Result{RequeueAfter: again}, nil
+		}
+	}
 	r.wake.saw(&ga)
 
 	if !ga.DeletionTimestamp.IsZero() {
@@ -762,6 +771,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		reason, rejection, err := r.admit(ctx, &ga)
 		if err != nil {
 			return ctrl.Result{}, err
+		}
+		if rejection != "" && !complete {
+			// Not refused on a copy that is behind: its namespace may have
+			// changed, its claim may exist. Judged again once it can be.
+			return ctrl.Result{RequeueAfter: again}, nil
 		}
 		if rejection != "" {
 			orig := ga.DeepCopy()
@@ -1166,11 +1180,6 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 	created := false
 	switch {
 	case apierrors.IsNotFound(err):
-		if expired {
-			// Do not take a device for an assignment that has already ended.
-			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a claim was created")
-			return nil, false, 0, nil
-		}
 		// No queue for quota (O1), nor past the waiting-list bound (decision
 		// 80): a refusal stays until the reservation is deleted and requested
 		// again.
@@ -1179,7 +1188,21 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// limit, decision 32, and the stock, F3).
 		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
 			reason == v1alpha1.ReasonOverWaitingLimit || slices.Contains(finalRefusals, reason)
-		if ga.Status.Phase == v1alpha1.PhaseFailed && refused {
+		if ga.Status.Phase == v1alpha1.PhaseFailed && refused && !expired {
+			return nil, false, 0, nil
+		}
+		// A controller that has just started decides nothing on a copy that is
+		// behind, and says nothing: the claim may exist. Asked here, before the
+		// reads below, so that the requests that wait cost next to nothing;
+		// enterPool asks again.
+		if err := r.decide(ctx); errors.Is(err, errCopyBehind) {
+			return nil, false, r.copyBehind(ctx, ga, err), nil
+		} else if err != nil {
+			return nil, false, 0, err
+		}
+		if expired {
+			// Do not take a device for an assignment that has already ended.
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a claim was created")
 			return nil, false, 0, nil
 		}
 		// Without team access no new placement: a team switched off waits for
@@ -1214,14 +1237,6 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if !rules.access.Open {
 			r.poolNotOpen(ga, rules.access, rules.facts)
 			return nil, false, 0, nil
-		}
-		// A controller that has just started decides nothing on a copy that is
-		// behind. Asked here, before the reads below, so that the requests that
-		// wait cost next to nothing; enterPool asks again.
-		if err := r.fresh.check(ctx); errors.Is(err, errCopyBehind) {
-			return nil, false, r.copyBehind(ga, err), nil
-		} else if err != nil {
-			return nil, false, 0, err
 		}
 		// The pool's mode decides the shape a new request must have: a
 		// size on a sliced pool, whole cards on a whole-card pool. Checked
@@ -1312,7 +1327,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// its old usage.
 		turn, v, err := r.enterPool(ctx, ga, className, cardMemory)
 		if errors.Is(err, errCopyBehind) {
-			return nil, false, r.copyBehind(ga, err), nil
+			return nil, false, r.copyBehind(ctx, ga, err), nil
 		}
 		if errors.Is(err, errCardMemoryUnknown) {
 			// Whole cards held in the pool cannot be counted (its cards

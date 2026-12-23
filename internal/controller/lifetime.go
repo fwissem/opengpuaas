@@ -107,7 +107,7 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 			setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable,
 				"approved: it becomes Lifetime as soon as the GPU controller, which has just started, sees the whole cluster; until then "+timed)
 		}
-		return lifetimeOutcome{requeue: freshCopyRetry}, nil
+		return lifetimeOutcome{requeue: copyRetry(err)}, nil
 	case errors.Is(err, errCardMemoryUnknown):
 		return notYet(fmt.Sprintf("approved, but the card memory of pool %s is not known: %s", ga.Spec.Pool, timed))
 	case err != nil:
@@ -262,7 +262,7 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	if !access.Open {
 		return access, req, quota.Decision{}, nil
 	}
-	if err := r.fresh.check(ctx); err != nil {
+	if err := r.decide(ctx); err != nil {
 		return access, req, quota.Decision{}, err
 	}
 	keys, known := r.teamPublisher.Keys()

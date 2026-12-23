@@ -57,6 +57,11 @@ type usagePoller struct {
 	history *historyWriter
 
 	// mu guards figures and lastPoll; it is never held across I/O.
+	// ready tells whether the copy can be counted on (freshCopy.passed); nil:
+	// always. A claim it lacks would make the use of a running reservation
+	// unknown.
+	ready func() bool
+
 	mu sync.Mutex
 	// figures are the measured reservations' figures, seeded from their
 	// status at the first poll that sees them.
@@ -180,8 +185,12 @@ func measured(ga *v1alpha1.GPUReservation) bool {
 // poll reads the source once and folds the readings into the figures of
 // every measured reservation. A failed read makes them all unknown and is
 // returned as a *sourceError; a failed cache read changes nothing; a signal
-// that misses the deadline is returned as errSignal.
+// that misses the deadline is returned as errSignal. While the copy is behind
+// it does nothing.
 func (p *usagePoller) poll(ctx context.Context) (err error) {
+	if p.ready != nil && !p.ready() {
+		return nil
+	}
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, usagePollTimeout)
 	defer cancel()
