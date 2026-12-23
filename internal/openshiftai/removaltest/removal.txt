@@ -264,20 +264,22 @@ pair Service/opengpuaas-openshift-ai Deployment/opengpuaas-openshift-ai
 #   go      it installs
 #   repair  the operator installs, and writes the binding over; the script
 #           refuses
-#   refuse  nothing is installed, and the binding is named
+#   refuse  nothing is installed, and the binding is named. So it is with a role
+#           binding of another role: Kubernetes lets nobody write that over
 
 install ClusterRoleBinding/opengpuaas-openshift-ai ClusterRole/opengpuaas-openshift-ai
-                    there   missing
-  ours:here         go      go
-  ours:here+here    go      go
-  ours:else         repair  refuse
-  ours:here+else    repair  refuse
-  ours:?            repair  refuse
-  ours:here+?       repair  refuse
-  theirs:here       refuse  refuse
-  theirs:else       refuse  refuse
-  theirs:here+else  refuse  refuse
-  theirs:?          refuse  refuse
+                       there   missing
+  ours:here            go      go
+  ours:here+here       go      go
+  ours:else            repair  refuse
+  ours:here+else       repair  refuse
+  ours:?               repair  refuse
+  ours:here+?          repair  refuse
+  ours:here>unrelated  refuse  refuse
+  theirs:here          refuse  refuse
+  theirs:else          refuse  refuse
+  theirs:here+else     refuse  refuse
+  theirs:?             refuse  refuse
 
 install ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-workbenches
                                      there   missing

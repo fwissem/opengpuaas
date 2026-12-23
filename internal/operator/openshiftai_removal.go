@@ -169,13 +169,15 @@ func (r *Reconciler) judgeOption(ctx context.Context, objs []*unstructured.Unstr
 	return out, nil
 }
 
-// revivedBindings says which live bindings of the option, by the rendered
-// objects objs, are not ours alone (judge) and bind one of objs that is
-// missing: an install that writes it gives them their effect back, until it
-// reaches the binding, or for good when it stops before. A binding cannot be
-// written first: the API server refuses one to a role that is not there.
-// While what it binds is there, the install writes such a binding over.
-func (r *Reconciler) revivedBindings(ctx context.Context, objs []*unstructured.Unstructured, namespace string) ([]string, error) {
+// changedBindings says which live bindings of the option, by the rendered
+// objects objs, an install cannot write over. One is not ours alone (judge) and
+// binds one of objs that is missing: an install that writes that gives the
+// binding its effect back, until it reaches the binding, or for good when it
+// stops before. A binding cannot be written first: the API server refuses one
+// to a role that is not there. While what it binds is there, the install writes
+// such a binding over, but for a role binding that binds another role: the API
+// server refuses every change of that.
+func (r *Reconciler) changedBindings(ctx context.Context, objs []*unstructured.Unstructured, namespace string) ([]string, error) {
 	live := map[string]*unstructured.Unstructured{} // nil: missing
 	for _, u := range objs {
 		if binds(u) == "" && u.GetKind() != "ClusterRole" && u.GetKind() != "ValidatingAdmissionPolicy" {
@@ -197,12 +199,17 @@ func (r *Reconciler) revivedBindings(ctx context.Context, objs []*unstructured.U
 		if l == nil {
 			continue
 		}
-		bound := binds(l)
-		if there, rendered := live[bound]; !rendered || there != nil {
+		v, why := judge(l, namespace)
+		if v == verdictRemove {
 			continue
 		}
-		if v, why := judge(l, namespace); v != verdictRemove {
-			out = append(out, why+" ("+bound+", which it binds, is missing)")
+		bound := binds(l)
+		there, rendered := live[bound]
+		switch {
+		case l.GetKind() == "ClusterRoleBinding" && bound != binds(u):
+			out = append(out, why+" (it binds "+bound+", and Kubernetes lets nobody change the role of a binding: delete it)")
+		case rendered && there == nil:
+			out = append(out, why+" ("+bound+", which it binds, is missing: the install would give the binding its effect back)")
 		}
 	}
 	return out, nil
