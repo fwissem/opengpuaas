@@ -118,6 +118,19 @@ func newSlotController(t *testing.T, pool string) *slotController {
 	return sc
 }
 
+// enter is poolSlots.enter, tried again while the copy is behind, as the
+// controller does: an object of another test deleted between the two lists of
+// the first look counts as missing until the next look.
+func (c *slotController) enter(ctx context.Context, st *slotState, pool string, reservation types.UID) (*v1alpha1.GPUPoolClass, error) {
+	for {
+		class, err := c.poolSlots.enter(ctx, st, pool, reservation)
+		if !errors.Is(err, errCopyBehind) || ctx.Err() != nil {
+			return class, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // take enters the pool and takes its slot for ga.
 func (c *slotController) take(ctx context.Context, pool string, ga *v1alpha1.GPUReservation) (*v1alpha1.GPUPoolClass, error) {
 	class, err := c.enter(ctx, &c.state, pool, ga.UID)
@@ -413,7 +426,7 @@ func TestPoolSlotLateCopy(t *testing.T) {
 	c := newSlotController(t, pool)
 	late := &lateReader{Client: c.client, hidden: client.ObjectKeyFromObject(claim)}
 	c.client = late
-	if _, err := c.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
+	if _, err := c.poolSlots.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
 		t.Fatalf("while the copy is behind: %v, want %v", err, errCopyBehind)
 	}
 	late.show()
@@ -427,7 +440,7 @@ func TestPoolSlotLateCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	late.hide(client.ObjectKeyFromObject(claimOf(t, reservationOf(t, ns, "between", pool))))
-	if _, err := c.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
+	if _, err := c.poolSlots.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
 		t.Fatalf("back after another controller: %v, want %v", err, errCopyBehind)
 	}
 	if got := managedClass(t, pool).Status.Allocation; got == nil || got.Controller != c.id {
