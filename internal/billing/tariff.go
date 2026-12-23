@@ -204,12 +204,15 @@ func (t *Tariff) priceChanges(a Attrs, to time.Time) []change {
 // discountChanges are the discounts of the team of a, as priceChanges. They
 // close an interval for PriceChanged: another reason would tell a user that
 // a discount exists. One that leaves the percent as it is changes nothing,
-// and neither does one of a team the interval has left by then.
+// and neither does one of a team the interval has left by then. One dated in
+// the very second of the discount the interval has counts: that of a GPUTeam
+// made again in the second it was seen gone, or dated there because the clock
+// was set back (datingTime of the publisher).
 func (t *Tariff) discountChanges(a Attrs, to time.Time) []change {
 	var changes []change
 	team := a.Team
 	for _, d := range t.discounts[team] {
-		if d.From.After(a.Weights.DiscountFrom) && d.From.Before(to) {
+		if !d.From.Before(a.Weights.DiscountFrom) && d.From.Before(to) {
 			changes = append(changes, change{at: d.From, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) bool {
 				w := d.weights()
 				if a.Team != team || samePercent(a.Weights.Discount, w.Discount) {

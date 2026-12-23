@@ -93,6 +93,11 @@ func TestNextDiscounts(t *testing.T) {
 		{"made again with a discount to come (D2)", []step{{0, "red", discountWorld{red: list(off("50", h(-1)))}},
 			{2, "red", discountWorld{red: list(off("20", h(3)))}}, {4, "red", discountWorld{red: list(off("20", h(3)))}}},
 			[]string{"2 50", "1 ", "1 20"}, "56"},
+		{"made again in the second it was seen gone", []step{{0, "red", discountWorld{red: list(off("50", h(-1)))}}, {2, "red", discountWorld{}},
+			{3, "red", discountWorld{red: list(off("20", h(2)))}}, {4, "red", discountWorld{red: list(off("20", h(2)))}}},
+			[]string{"2 50", "2 20"}, "52"},
+		{"made again in that second, seen at the release", []step{{0, "red", discountWorld{red: list(off("50", h(-1)))}}, {2, "red", discountWorld{}},
+			{4, "red", discountWorld{red: list(off("20", h(2)))}}}, []string{"2 50", "2 20"}, "52"},
 		{"0 % after a discount keeps its date (D1)", []step{{0, "red", discountWorld{red: list(off("50", h(-1)), off("0", h(1)))}},
 			{3, "red", discountWorld{red: list(off("50", h(-1)), off("0", h(1)))}}}, []string{"1 50", "2 "}, "50"},
 		{"the same percent again does not split (M9)", []step{{0, "red", discountWorld{red: list(off("50", h(-1)), off("50.00", h(1)), off("10", h(2)))}},
@@ -127,6 +132,34 @@ func TestNextDiscounts(t *testing.T) {
 				t.Errorf("cost %v, want %s", sum, tc.cost)
 			}
 		})
+	}
+}
+
+// TestDiscountOfHoursWithoutAPrice: a discount splits no hours that have no
+// price, since a user would see that something changed; the price that comes
+// later still has it.
+func TestDiscountOfHoursWithoutAPrice(t *testing.T) {
+	h := discountHour
+	seen := func(now float64) Observation {
+		o := holding(t0, h(now), teamAttrs("red"), applied("1", h(3)))
+		o.Tariff.SetDiscounts("red", time.Time{}, []v1alpha1.AppliedTeamDiscount{off("50", h(1)), off("20", h(2))})
+		return o
+	}
+	for name, looks := range map[string][]float64{"seen at each date": {0, 1, 2, 3, 4}, "seen once": {4}, "seen late": {0, 4}} {
+		r := newRecord()
+		for _, now := range looks {
+			r, _ = next(t, r, seen(now))
+			r = stored(t, r)
+		}
+		end := seen(5)
+		end.Holding, end.Released, end.HeldSince = false, true, end.Now
+		r, _ = next(t, r, end)
+		if n := len(r.Intervals); n != 2 || !r.Intervals[0].End.Equal(h(3)) || percentText(r.Intervals[1].Weights) != "20" {
+			t.Errorf("%s: %+v, want one split, at the price, then 20 %% off", name, r.Intervals)
+		}
+		if sum, free := reported(r, end.Now); !equalRat(sum[""], rat(t, "32")) || free != 3*time.Hour {
+			t.Errorf("%s: cost %v and %s without a price, want 32 and 3h", name, sum, free)
+		}
 	}
 }
 

@@ -282,6 +282,61 @@ func TestDiscountDatesNeverGoBack(t *testing.T) {
 	}
 }
 
+// TestDiscountOfAGPUTeamMadeAgain: a record that saw the GPUTeam gone takes
+// the discount of the new one, also when that is dated in the same second: the
+// clock was set back in between, or the two were as close.
+func TestDiscountOfAGPUTeamMadeAgain(t *testing.T) {
+	t0 := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	price := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: "1"}, EffectiveFrom: metav1.NewTime(t0.Add(-time.Hour))}
+	for _, back := range []time.Duration{0, 5 * time.Second, 10 * time.Minute} {
+		for _, inLedger := range []bool{true, false} { // the record can be on its way to it
+			now := t0
+			made := func() *v1alpha1.GPUTeam { return discountedTeam("red", percentFrom("20", t0.Add(-time.Hour))) }
+			s := newTeamServer(made())
+			p := discountPublisher(s, &now)
+			ledger := &billing.Ledger{}
+			p.prices.lastPrice = lastTaken(ledger)
+			rec := billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30}
+			look := func(at time.Time) {
+				t.Helper()
+				now = at
+				tariff := billing.NewTariff([]v1alpha1.AppliedPriceWeight{price})
+				if err := p.prices.readDiscounts(context.Background(), s, tariff, now, true, "red"); err != nil {
+					t.Fatal(err)
+				}
+				rec, _ = billing.Next(rec, billing.Observation{Now: now, Holding: true, HeldSince: t0, AttrsKnown: true,
+					Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Tariff: tariff})
+				if inLedger {
+					ledger.Set(rec)
+				}
+			}
+			pass := func(at time.Time) {
+				t.Helper()
+				now = at
+				if err := passOf(p, s.teams["red"]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pass(t0)
+			look(t0.Add(time.Minute))
+			delete(s.teams, "red")
+			gone := t0.Add(time.Hour)
+			look(gone)
+			s.teams["red"] = made()
+			s.teams["red"].ResourceVersion = "new"
+			pass(gone.Add(-back))
+			if !inLedger && back > 0 {
+				continue // dated before the record's date: nothing knew that date then
+			}
+			pass(gone.Add(time.Hour))
+			look(gone.Add(time.Hour))
+			if got := rec.Intervals[len(rec.Intervals)-1].Weights; got.Discount == nil || got.Discount.String() != "20" {
+				t.Errorf("clock back %s, record in the ledger %v: %+v, want the 20 %% of the new GPUTeam", back, inLedger, rec.Intervals)
+			}
+		}
+	}
+}
+
 // TestReadDiscounts: what a billing record waits for before it takes the
 // discounts of a team, and what it takes.
 func TestReadDiscounts(t *testing.T) {

@@ -42,6 +42,9 @@ func (w *Weights) setPrice(p Weights) {
 // setDiscount gives w the discount of d and keeps its price.
 func (w *Weights) setDiscount(d Weights) { w.Discount, w.DiscountFrom = d.Discount, d.DiscountFrom }
 
+// priced tells whether w has a price at all.
+func (w Weights) priced() bool { return w.PerGBHour != nil || w.PerCardHour != nil }
+
 // Attrs are what an interval is billed as; a change of any of them splits it.
 type Attrs struct {
 	Team, Organisation, Level string
@@ -516,7 +519,8 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 // splitAt closes the open interval and opens the next at each of changes,
 // which are in time order. An instant is never before the open interval's
 // start nor after hi; a change at the start changes the open interval in
-// place, and one that changes nothing is left out. It tells whether the
+// place, as does a discount without a price, and one that changes nothing is
+// left out. It tells whether the
 // record changed.
 func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) (changed bool) {
 	if len(changes) == 0 || r.Intervals[len(r.Intervals)-1].CloseReason == v1alpha1.UsageCloseSplitsExhausted {
@@ -535,7 +539,9 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) (cha
 		for at.After(last.Start) && slices.ContainsFunc(r.Intervals, func(iv Interval) bool { return iv.Start.Equal(at) }) {
 			at = at.Add(-time.Second)
 		}
-		if !at.After(last.Start) {
+		// A discount of hours without a price is not worth an interval, which
+		// would tell a user that something changed.
+		if !at.After(last.Start) || !last.Weights.priced() && !attrs.Weights.priced() && c.reason == v1alpha1.UsageClosePriceChanged {
 			last.Attrs = attrs
 			continue
 		}
