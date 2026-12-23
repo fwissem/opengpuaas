@@ -64,9 +64,9 @@ func (e *slotWaitError) Error() string { return e.why }
 // slotState is what one controller knows of a pool's slot. It is guarded by
 // the pool's lock (poolQueue).
 type slotState struct {
-	// ready: the class names this controller, and this controller's copy has
-	// shown every claim that was made in the pool before.
-	ready bool
+	// fresh holds the controller back, once it has written its name, until its
+	// copy shows all that was done in the pool before; nil before that.
+	fresh *freshCopy
 	// left is the slot found taken by someone else, and since when.
 	left  types.UID
 	since time.Time
@@ -134,10 +134,10 @@ func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string, reser
 		return nil, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
 	}
 	if class.Status.Allocation == nil || class.Status.Allocation.Controller != s.id {
-		st.ready = false
 		if err := s.write(ctx, class, func(a *v1alpha1.PoolAllocation) { a.Controller = s.id }); err != nil {
 			return nil, err
 		}
+		st.fresh = newFreshCopy(s.client, s.live)
 		logf.FromContext(ctx).Info("this controller now makes the claims of the pool", "pool", pool, "controller", s.id)
 	}
 	if slot := class.Status.Allocation.Slot; slot != nil && slot.UID != reservation {
@@ -148,11 +148,8 @@ func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string, reser
 	if !class.DeletionTimestamp.IsZero() {
 		return nil, errPoolRemoved
 	}
-	if !st.ready {
-		if err := s.seesEveryClaim(ctx, pool); err != nil {
-			return nil, err
-		}
-		st.ready = true
+	if err := st.fresh.check(ctx); err != nil {
+		return nil, err
 	}
 	return class, nil
 }
@@ -187,28 +184,6 @@ func (s *poolSlots) settle(ctx context.Context, st *slotState, class *v1alpha1.G
 			"pool", class.Name, "assignment", slot.Name, "namespace", slot.Namespace)
 	}
 	return s.write(ctx, class, func(a *v1alpha1.PoolAllocation) { a.Slot = nil })
-}
-
-// seesEveryClaim waits, with a slotWaitError, until the controller's copy
-// shows every claim of the pool that the API server has now. A quota decided
-// before that would miss what a team holds. No claim can be added meanwhile
-// but by this controller: the class names it.
-func (s *poolSlots) seesEveryClaim(ctx context.Context, pool string) error {
-	var claims resourcev1.ResourceClaimList
-	if err := s.live.List(ctx, &claims, client.MatchingLabels{LabelPartOf: PartOfValue}); err != nil {
-		return fmt.Errorf("list the claims: %w", err)
-	}
-	for i := range claims.Items {
-		if claimClass(&claims.Items[i]) != pool {
-			continue
-		}
-		if shown, err := s.shows(ctx, &claims.Items[i]); err != nil {
-			return err
-		} else if !shown {
-			return &slotWaitError{after: slotRequeue, why: "the GPU controller has just started; the request goes on in a moment"}
-		}
-	}
-	return nil
 }
 
 // shows tells whether the controller's copy has the claim and the

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -86,6 +87,18 @@ func slotOf(t *testing.T, pool string) types.UID {
 	return ""
 }
 
+// slotFree is a condition for eventually: nobody holds the slot of the pool.
+func slotFree(pool string) func(context.Context) (bool, string) {
+	return func(ctx context.Context) (bool, string) {
+		var class v1alpha1.GPUPoolClass
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil {
+			return false, err.Error()
+		}
+		a := class.Status.Allocation
+		return a == nil || a.Slot == nil, fmt.Sprintf("%+v", a)
+	}
+}
+
 // slotController is one controller process as far as the slot goes, with the
 // controller's own identity and rights.
 type slotController struct {
@@ -132,7 +145,7 @@ func claimOf(t *testing.T, ga *v1alpha1.GPUReservation) *resourcev1.ResourceClai
 	return claim
 }
 
-func wantWait(t *testing.T, what string, err error) *slotWaitError {
+func wantWait(t *testing.T, what string, err error) {
 	t.Helper()
 	var wait *slotWaitError
 	if !errors.As(err, &wait) {
@@ -141,7 +154,6 @@ func wantWait(t *testing.T, what string, err error) *slotWaitError {
 	if wait.after <= 0 {
 		t.Errorf("%s: waits %s, want a time to look again", what, wait.after)
 	}
-	return wait
 }
 
 func slotPool(t *testing.T) string {
@@ -363,6 +375,18 @@ type lateReader struct {
 
 func (l *lateReader) show() { l.mu.Lock(); l.hidden = types.NamespacedName{}; l.mu.Unlock() }
 
+// List shows every claim but the hidden one.
+func (l *lateReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	l.mu.Lock()
+	hidden := l.hidden
+	l.mu.Unlock()
+	err := l.Client.List(ctx, list, opts...)
+	if claims, ok := list.(*resourcev1.ResourceClaimList); ok {
+		claims.Items = slices.DeleteFunc(claims.Items, func(c resourcev1.ResourceClaim) bool { return client.ObjectKeyFromObject(&c) == hidden })
+	}
+	return err
+}
+
 func (l *lateReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	l.mu.Lock()
 	hidden := l.hidden
@@ -388,14 +412,6 @@ func TestPoolSlotLateCopy(t *testing.T) {
 	late.show()
 	if _, err := c.enter(testCtx(t), &c.state, pool, ""); err != nil {
 		t.Fatalf("once the copy shows every claim: %v", err)
-	}
-	// A claim of another pool, or one whose reservation is gone, is no reason
-	// to wait.
-	other := newSlotController(t, pool)
-	gone := claimOf(t, reservationOf(t, ns, "elsewhere", "other.example.com"))
-	other.client = &lateReader{Client: other.client, hidden: client.ObjectKeyFromObject(gone)}
-	if _, err := other.enter(testCtx(t), &other.state, pool, ""); err != nil {
-		t.Errorf("a claim of another pool holds this one: %v", err)
 	}
 }
 
@@ -552,10 +568,7 @@ func TestManagedPoolRemovedUnderACrowd(t *testing.T) {
 		return n >= 3, fmt.Sprintf("claims %d, %v", n, err)
 	})
 	removeManagedClass(t, testDeviceClass)
-	eventually(t, waitTimeout, "the slot free", func(context.Context) (bool, string) {
-		uid := slotOf(t, testDeviceClass)
-		return uid == "", string(uid)
-	})
+	eventually(t, waitTimeout, "the slot free", slotFree(testDeviceClass))
 	// In this order, as the operator will: the slot, then the claims.
 	atRemoval, err := claimsOf(testCtx(t), ct)
 	if err != nil {
@@ -600,8 +613,5 @@ func TestManagedPoolCrowd(t *testing.T) {
 	restartManager(t)
 	testReconciler.setSerializePerPool(false)
 	checkCrowd(t, crowd, waitDecided(t, sent), stop())
-	eventually(t, waitTimeout, "the slot free", func(context.Context) (bool, string) {
-		uid := slotOf(t, testDeviceClass)
-		return uid == "", string(uid)
-	})
+	eventually(t, waitTimeout, "the slot free", slotFree(testDeviceClass))
 }

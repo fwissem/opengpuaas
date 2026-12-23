@@ -256,6 +256,9 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	if !access.Open {
 		return access, req, quota.Decision{}, nil
 	}
+	if err := r.fresh.check(ctx); err != nil {
+		return access, req, quota.Decision{}, err
+	}
 	keys, known := r.teamPublisher.Keys()
 	if !known {
 		return access, req, quota.Decision{}, fmt.Errorf("the team label key is not known")

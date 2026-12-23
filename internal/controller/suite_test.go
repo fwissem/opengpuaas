@@ -327,6 +327,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	}
 	if testClient != nil {
 		r.client = testClient(r.client)
+		r.fresh = newFreshCopy(r.client, r.apiReader)
 	}
 	testReconciler = r
 	// The demand status follows each publication, not once a minute: the
