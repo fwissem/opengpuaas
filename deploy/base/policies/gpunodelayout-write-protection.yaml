@@ -1,0 +1,56 @@
+# GPUNodeLayout requests are cluster-admin-owned; only the controller writes
+# the status subresource. A widened role must not create another writer.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpunodelayout-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["gpunodelayouts", "gpunodelayouts/status"]
+  variables:
+    # The example overlay patches this first literal when the namespace changes.
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+  validations:
+    - expression: >-
+        request.subResource == "status" ||
+        (!variables.isController && authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed())
+      message: "only cluster administrators may write GPUNodeLayout requests"
+      reason: Forbidden
+    - expression: 'request.subResource != "status" || (variables.isController && request.operation == "UPDATE")'
+      message: "only the controller may write GPUNodeLayout status"
+      reason: Forbidden
+    - expression: >-
+        request.operation == "DELETE" ||
+        (!has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
+      message: "GPUNodeLayout must not have owner references or finalizers"
+      reason: Forbidden
+    - expression: >-
+        request.subResource != "status" ||
+        (has(object.spec) == has(oldObject.spec) &&
+        (!has(object.spec) || object.spec == oldObject.spec) &&
+        has(object.metadata.labels) == has(oldObject.metadata.labels) &&
+        (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
+        has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+        (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))
+      message: "the controller may change only GPUNodeLayout status"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpunodelayout-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpunodelayout-write-protection
+  validationActions: ["Deny"]

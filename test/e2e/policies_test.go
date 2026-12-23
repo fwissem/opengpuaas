@@ -55,6 +55,7 @@ var policyNames = []string{
 	"gpureservation-orphan-delete",
 	"gpureservation-ended-claim",
 	"gpupool-write-protection",
+	"gpunodelayout-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",
 	// Matches two kinds: the type checker checks its expressions for both
