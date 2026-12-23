@@ -153,9 +153,12 @@ func TestPolicyGPUNodeLayoutGarbageCollector(t *testing.T) {
 				`{"metadata":{"finalizers":null,"labels":{"extra":"yes"}}}`,
 				`{"metadata":{"finalizers":null,"annotations":{"extra":"yes"}}}`,
 				`{"metadata":{"finalizers":null},"spec":{"cards":[]}}`,
-				`{"metadata":{"finalizers":["example.com/hold"]}}`,
 			} {
 				wantDeniedWith(t, "collector cannot change other data", gc.Patch(ctx, stored.DeepCopy(), patch(body), client.DryRunAll), denied)
+			}
+			// The API server rejects new finalizers before admission on a deleting object.
+			if err := gc.Patch(ctx, stored.DeepCopy(), patch(`{"metadata":{"finalizers":["example.com/hold"]}}`), client.DryRunAll); !apierrors.IsInvalid(err) {
+				t.Fatalf("expected invalid finalizer replacement, got %v", err)
 			}
 			wantAllowed(t, "collector removes its deletion finalizer", gc.Patch(ctx, stored.DeepCopy(), remove))
 			eventually(t, waitTimeout, "layout deleted after collector removal", func(ctx context.Context) (bool, string) {
