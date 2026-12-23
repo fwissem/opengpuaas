@@ -200,7 +200,7 @@
     <table class="table table-compact">
       <thead><tr><th scope="col">Name</th><th scope="col">GPU</th><th scope="col">From</th><th scope="col">To</th><th scope="col">Ended</th></tr></thead>
       <tbody>
-      {{range .Rows}}<tr><th scope="row"><span class="nowrap">{{.Name}}</span></th><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{template "endedcell" .Ended}}</td></tr>
+      {{range .Rows}}<tr><th scope="row"><span class="nowrap">{{.Name}}</span></th><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}{{if .WrongDates}} <span class="label label-yellow">Wrong dates</span>{{end}}</td><td>{{template "endedcell" .Ended}}</td></tr>
       {{end}}
       </tbody>
     </table>

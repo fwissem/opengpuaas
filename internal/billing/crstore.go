@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,7 +25,10 @@ import (
 const (
 	LabelStartMonth = "billing.opengpuaas.io/start-month"
 	// LabelEndMonth is EndMonthOpen until the record has its end reason,
-	// then the month of its last interval's end.
+	// then the month of its last interval's end, or of the write before when
+	// that is later (a clock behind). The start month is at most the month of
+	// that write, of the first hold's claim and of the kept findings (a clock
+	// ahead).
 	LabelEndMonth = "billing.opengpuaas.io/end-month"
 	EndMonthOpen  = "open"
 )
@@ -62,6 +66,10 @@ func (s *CRStore) Get(ctx context.Context, uid types.UID) (Record, bool, error) 
 	return r, err == nil, err
 }
 
+// FieldManager is the name the store writes under. The API server keeps the
+// time of its last write in the entry of that name (lastWrite).
+const FieldManager = "opengpuaas-billing"
+
 // Put creates the record (Version "") or updates it at its Version. An
 // update replaces the whole object: labels or annotations another writer
 // added go, the record being the controller's alone.
@@ -69,9 +77,9 @@ func (s *CRStore) Put(ctx context.Context, r Record) (Record, error) {
 	obj := s.toObject(r)
 	var err error
 	if r.Version == "" {
-		err = s.Writer.Create(ctx, obj)
+		err = s.Writer.Create(ctx, obj, client.FieldOwner(FieldManager))
 	} else {
-		err = s.Writer.Update(ctx, obj)
+		err = s.Writer.Update(ctx, obj, client.FieldOwner(FieldManager))
 	}
 	switch {
 	case r.Version != "" && apierrors.IsNotFound(err):
@@ -83,8 +91,33 @@ func (s *CRStore) Put(ctx context.Context, r Record) (Record, error) {
 		return Record{}, fmt.Errorf("write billing record %s: %w", r.UID, err)
 	}
 	r = clone(r)
-	r.Version = obj.ResourceVersion
+	r.Version, r.Written = obj.ResourceVersion, lastWrite(obj)
 	return r, nil
+}
+
+// lastWrite is when the store last wrote obj, by the API server's clock (its
+// managedFields). Zero when it does not say: after a restore the intervals
+// belong to whoever restored them, and the time of that says nothing. The
+// entry of anyone else is never taken.
+func lastWrite(obj *v1alpha1.GPUUsageRecord) time.Time {
+	for _, f := range obj.ManagedFields {
+		if f.Manager == FieldManager && f.Operation == metav1.ManagedFieldsOperationUpdate && f.Time != nil && f.FieldsV1 != nil &&
+			strings.Contains(f.FieldsV1.GetRawString(), `"f:intervals"`) {
+			return f.Time.UTC()
+		}
+	}
+	return time.Time{}
+}
+
+// pastMonths are the months before m, the latest first, as many as the
+// longest retention keeps.
+func pastMonths(m Month) []string {
+	out := make([]string, 0, MaxRetentionMonths)
+	for range MaxRetentionMonths {
+		m = m.Prev()
+		out = append(out, m.String())
+	}
+	return out
 }
 
 // List reads the records q selects, in pages, with label selectors that
@@ -95,19 +128,16 @@ func (s *CRStore) List(ctx context.Context, q Query) ([]Record, error) {
 	case q.NotEnded:
 		sel = sel.Add(mustRequirement(LabelEndMonth, selection.Equals, EndMonthOpen))
 	case q.Month != nil:
-		// Not ended, or ended in the month or later; and not started after
-		// it, so that an old month does not read every record since. A record
-		// without the start label is read too: NotIn matches an absent label.
-		ends := []string{EndMonthOpen}
+		// Not ended before the month, and not started after it, so that an old
+		// month does not read every record since. Both as what is left out: a
+		// record without a label, or with a month no right clock gives, is
+		// read too, or no report would show it.
 		var later []string
 		now := MonthOf(s.now())
-		for m := *q.Month; !m.Start().After(now.Start()); m = MonthOf(m.End()) {
-			ends = append(ends, m.String())
-			if m != *q.Month {
-				later = append(later, m.String())
-			}
+		for m := MonthOf(q.Month.End()); !m.Start().After(now.Start()); m = MonthOf(m.End()) {
+			later = append(later, m.String())
 		}
-		sel = sel.Add(mustRequirement(LabelEndMonth, selection.In, ends...))
+		sel = sel.Add(mustRequirement(LabelEndMonth, selection.NotIn, pastMonths(*q.Month)...))
 		if len(later) > 0 {
 			sel = sel.Add(mustRequirement(LabelStartMonth, selection.NotIn, later...))
 		}
@@ -236,16 +266,37 @@ func (s *CRStore) toObject(r Record) *v1alpha1.GPUUsageRecord {
 			Intervals: make([]v1alpha1.UsageInterval, 0, len(r.Intervals)),
 		},
 	}
-	end := EndMonthOpen
 	for _, iv := range r.Intervals {
 		obj.Spec.Intervals = append(obj.Spec.Intervals, toInterval(iv))
-		if r.Ended() && !iv.End.IsZero() {
-			end = MonthOf(iv.End).String()
-		}
 	}
-	obj.Labels = map[string]string{LabelEndMonth: end}
+	for _, o := range r.Overruns {
+		obj.Spec.Overruns = append(obj.Spec.Overruns, v1alpha1.UsageOverrun{Start: metav1.NewTime(o.Start), PossibleEnd: metav1.NewTime(o.PossibleEnd)})
+	}
+	if !r.Created.IsZero() {
+		obj.Spec.Reservation.Created = &metav1.Time{Time: r.Created}
+	}
+	// The labels cover the times the API server dated too: under the months of
+	// a wrong clock alone the reports of the months the record was held in
+	// would not read it.
+	obj.Labels = map[string]string{LabelEndMonth: EndMonthOpen}
 	if len(r.Intervals) > 0 {
-		obj.Labels[LabelStartMonth] = MonthOf(r.Intervals[0].Start).String()
+		start := r.Intervals[0].Start
+		dated := []time.Time{r.Written}
+		for _, iv := range r.Intervals {
+			dated = append(dated, iv.Start, iv.ClaimCreated)
+		}
+		for _, o := range r.Overruns {
+			dated = append(dated, o.PossibleEnd)
+		}
+		for _, at := range dated {
+			if !at.IsZero() && at.Before(start) {
+				start = at
+			}
+		}
+		obj.Labels[LabelStartMonth] = MonthOf(start).String()
+		if r.Ended() {
+			obj.Labels[LabelEndMonth] = MonthOf(r.lastSeen()).String()
+		}
 	}
 	return obj
 }
@@ -258,6 +309,10 @@ func toInterval(iv Interval) v1alpha1.UsageInterval {
 	if !iv.End.IsZero() {
 		out.End = &metav1.Time{Time: iv.End}
 	}
+	if !iv.ClaimCreated.IsZero() {
+		out.ClaimCreated = &metav1.Time{Time: iv.ClaimCreated}
+	}
+	out.WrongEnd, out.Undated = iv.WrongEnd, iv.Undated
 	if w := iv.Weights; w.PerGBHour != nil || w.PerCardHour != nil {
 		out.CostPerGBHour, out.CostPerCardHour = weightString(w.PerGBHour), weightString(w.PerCardHour)
 		out.PriceFrom = &metav1.Time{Time: w.From}
@@ -278,7 +333,13 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 	r := Record{
 		UID: sp.Reservation.UID, Namespace: sp.Reservation.Namespace, Name: sp.Reservation.Name,
 		Pool: sp.Pool, Model: sp.Model, Node: sp.Node, Memory: sp.Memory.Value(), Cards: sp.Cards, QuotaTeam: sp.QuotaTeam,
-		EndReason: sp.EndReason, Version: obj.ResourceVersion,
+		EndReason: sp.EndReason, Version: obj.ResourceVersion, Written: lastWrite(obj),
+	}
+	if c := sp.Reservation.Created; c != nil {
+		r.Created = c.UTC()
+	}
+	for _, o := range sp.Overruns {
+		r.Overruns = append(r.Overruns, Overrun{Start: o.Start.UTC(), PossibleEnd: o.PossibleEnd.UTC()})
 	}
 	for _, in := range sp.Intervals {
 		iv := Interval{
@@ -289,6 +350,10 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 		if in.End != nil {
 			iv.End = in.End.UTC()
 		}
+		if in.ClaimCreated != nil {
+			iv.ClaimCreated = in.ClaimCreated.UTC()
+		}
+		iv.WrongEnd, iv.Undated = in.WrongEnd, in.Undated
 		var errs []error
 		iv.Weights.PerGBHour, errs = parseOptional(in.CostPerGBHour, errs)
 		iv.Weights.PerCardHour, errs = parseOptional(in.CostPerCardHour, errs)

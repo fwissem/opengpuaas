@@ -175,6 +175,85 @@ func TestFiguresGroupAndUsed(t *testing.T) {
 	}
 }
 
+// TestImpossibleHours: an interval with more hours than its reservation can
+// have held, by the API server's own times, is flagged and not charged. The
+// other intervals of the reservation are.
+func TestImpossibleHours(t *testing.T) {
+	hour := func(n float64) time.Time { return t0.Add(time.Duration(n * float64(time.Hour))) }
+	iv := func(start, end float64) Interval {
+		a := redAttrs()
+		a.Weights = Weights{PerGBHour: weight(t, "0.5"), From: hour(-2000)}
+		out := Interval{Attrs: a, Start: hour(start), CloseReason: v1alpha1.UsageClosePriceChanged}
+		if end != 0 {
+			out.End = hour(end)
+		}
+		return out
+	}
+	ended := v1alpha1.UsageEndDeleted
+	for _, tc := range []struct {
+		name               string
+		created, written   time.Time
+		end                v1alpha1.UsageEndReason
+		now                float64
+		intervals          []Interval
+		charged, flagged   float64 // hours in the months of the report
+		recorded, possible float64 // of the flagged interval
+	}{
+		{name: "3 hours billed as 721, the clock 30 days ahead at a price change", created: hour(0), written: hour(3), end: ended, now: 1000,
+			intervals: []Interval{iv(0, 721), iv(721, 721)}, flagged: 721, recorded: 721, possible: 3},
+		{name: "the same, still running: up to now", created: hour(0), written: hour(1), now: 2,
+			intervals: []Interval{iv(0, 721), iv(721, 0)}, charged: 2},
+		{name: "it did run past the wrong time", created: hour(-0.01), written: hour(730), end: ended, now: 1000,
+			intervals: []Interval{iv(0, 721), iv(721, 730)}, charged: 730},
+		{name: "the clock behind at the start", created: hour(0), written: hour(3), end: ended, now: 10,
+			intervals: []Interval{iv(-24, 3)}, flagged: 27, recorded: 27, possible: 3},
+		{name: "good months before a bad interval stay charged", created: hour(-0.01), written: hour(103), end: ended, now: 1000,
+			intervals: []Interval{iv(0, 100), iv(100, 800)}, charged: 100, flagged: 700, recorded: 700, possible: 3},
+		{name: "a clock a few minutes off", created: hour(0.05), written: hour(2.95), end: ended, now: 10,
+			intervals: []Interval{iv(0, 3)}, charged: 3},
+		{name: "written late, after an outage", created: hour(0), written: hour(9), end: ended, now: 10, intervals: []Interval{iv(0, 3)}, charged: 3},
+		{name: "times not known", end: ended, now: 1, intervals: []Interval{iv(0, 721)}, charged: 721},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRecord()
+			r.Created, r.Written, r.EndReason, r.Intervals = tc.created, tc.written, tc.end, tc.intervals
+			var charged, flagged, recorded, possible int64
+			total := NewLine(Key{})
+			for m := MonthOf(t0).Prev(); m.Start().Before(hour(1000)); m = MonthOf(m.End()) {
+				for _, row := range Rows([]Record{r}, m, hour(tc.now)) {
+					charged += row.Seconds
+					if row.Impossible {
+						flagged += row.Recorded
+						recorded += row.Recorded
+						possible += row.Possible
+						if row.Seconds != 0 || row.Cost == nil || row.Cost.Sign() != 0 || row.UsedGPUSeconds != nil {
+							t.Errorf("a flagged row is charged: %+v", row)
+						}
+					}
+				}
+				for _, l := range Figures([]Record{r}, m, hour(tc.now), func(Key) Key { return Key{} }) {
+					total.Add(l)
+				}
+			}
+			secs := func(h float64) int64 { return int64(h * 3600) }
+			if charged != secs(tc.charged) || flagged != secs(tc.flagged) || recorded != secs(tc.recorded) || possible != secs(tc.possible) {
+				t.Errorf("charged %d s, flagged %d s, recorded %d s, possible %d s; want %v h, %v h, %v h, %v h",
+					charged, flagged, recorded, possible, tc.charged, tc.flagged, tc.recorded, tc.possible)
+			}
+			gb := func(h float64) *big.Rat { return new(big.Rat).SetFrac64(20*secs(h), 3600) }
+			cost := total.Cost
+			if cost == nil {
+				cost = new(big.Rat)
+			}
+			if total.GBHours().Cmp(gb(tc.charged)) != 0 || total.NotChargedGBHours().Cmp(gb(tc.flagged)) != 0 || (total.NotCharged > 0) != (tc.flagged > 0) ||
+				cost.Cmp(new(big.Rat).Mul(gb(tc.charged), big.NewRat(1, 2))) != 0 {
+				t.Errorf("figures: %s GB-hours, %s cost, %s GB-hours not charged in %d intervals", decimal(total.GBHours()), decimal(total.Cost),
+					decimal(total.NotChargedGBHours()), total.NotCharged)
+			}
+		})
+	}
+}
+
 func TestRows(t *testing.T) {
 	midnight := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
 	a := redAttrs()
