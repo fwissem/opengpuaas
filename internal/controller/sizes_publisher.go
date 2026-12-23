@@ -103,6 +103,10 @@ type SizesPublisher struct {
 	// levels gives the configured service levels (the TeamPublisher's), which
 	// the factors of the prices name; nil, or none: not known.
 	levels func() teams.Levels
+	// serverDate is the API server's time, zero when its answer had none: a
+	// price is seen only while this node's clock agrees with it (clocksAgree).
+	// Nil: one clock (tests).
+	serverDate func(context.Context) (time.Time, error)
 	// history receives the cards and the pool figures of each publish (the
 	// usage histories, decision 38); nil: none.
 	history *historyWriter
@@ -261,6 +265,9 @@ func (r *GPUReservationReconciler) newSizesPublisher(c cache.Cache) *SizesPublis
 	p.newPoolsDefault = tp.NewPoolsDefault
 	p.currency = liveCurrency(r.apiReader, tp.params)
 	p.levels = func() teams.Levels { return tp.Settings().Levels }
+	if r.serverTime != nil {
+		p.serverDate = func(ctx context.Context) (time.Time, error) { return r.serverTime(ctx, tp.params) }
+	}
 	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
 	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
 	return p
