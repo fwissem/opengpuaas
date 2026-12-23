@@ -134,6 +134,9 @@ type GPUReservationReconciler struct {
 	warned *sync.Map
 	// queues is the per-pool gate of --serialize-per-pool.
 	queues *poolQueues
+	// fresh holds a new controller's first decision back until its copy of the
+	// cluster is complete (freshcopy.go); nil: never.
+	fresh *freshCopy
 	// wakes are the waiting-list members a change of their pool woke, and
 	// wakeNext the channel a member that did not place passes the wake on
 	// through (decision 81); shared by the copies. wake is the per-reconcile
@@ -210,6 +213,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
+		fresh:    newFreshCopy(mgr.GetClient(), mgr.GetAPIReader()),
 		wakes:    newWakeSet(),
 		wakeNext: make(chan event.GenericEvent),
 
@@ -1295,6 +1299,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// created under this lock, so two requests of a team cannot both see
 		// its old usage.
 		turn, v, err := r.enterPool(ctx, ga, className, cardMemory)
+		if errors.Is(err, errCopyBehind) {
+			return nil, false, freshCopyRetry, nil
+		}
 		if errors.Is(err, errCardMemoryUnknown) {
 			// Whole cards held in the pool cannot be counted (its cards
 			// differ in memory): no quota decision on a guess.

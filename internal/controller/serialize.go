@@ -358,6 +358,9 @@ func queueRequeue(d queueDecision) time.Duration {
 // (nil: not known), which a reservation of whole cards counts per card.
 func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.GPUReservation,
 	pool string, cardMemory *resource.Quantity) (queueTurn, queueView, error) {
+	if err := r.fresh.check(ctx); err != nil {
+		return queueTurn{}, queueView{}, err
+	}
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	v, err := r.readQueue(ctx, ga, pool, cardMemory, q, r.queueLimit(time.Now()))
