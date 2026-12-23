@@ -26,6 +26,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -438,5 +439,19 @@ func TestLeaseGivenUpAfterTheLastDecision(t *testing.T) {
 	defer mu.Unlock()
 	if want := []string{"the first ends its work", "the second starts"}; !slices.Equal(order, want) {
 		t.Errorf("order %q, want %q", order, want)
+	}
+}
+
+// TestLifetimeWaitsForTheCopy: the Lifetime limit is counted from the same
+// copy, so a new controller activates nothing on one that is behind.
+func TestLifetimeWaitsForTheCopy(t *testing.T) {
+	cluster := &memCluster{}
+	old := cluster.copyNow()
+	cluster.put(&v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "active", UID: "active"}})
+	r := freshReconciler(old, cluster)
+	ga := queueAssignment("asks", "gate.example.com", 0, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	_, _, d, err := r.decideLifetime(t.Context(), &ga, poolRulesState{team: "gate-team", access: pools.Access{Open: true}})
+	if !errors.Is(err, errCopyBehind) || d.Allowed {
+		t.Errorf("allowed %v, %v; want %v", d.Allowed, err, errCopyBehind)
 	}
 }
