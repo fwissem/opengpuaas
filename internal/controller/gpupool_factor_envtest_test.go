@@ -81,6 +81,7 @@ func billingLevelFactor(t *testing.T, store billing.Store) {
 	if iv := rec.Intervals[1]; iv.CloseReason != v1alpha1.UsageCloseLevelChanged {
 		t.Errorf("the second interval closed for %s", iv.CloseReason)
 	}
+	releaseAndWait(t, ga)
 }
 
 // TestGPUUsageRecordLevelFactor: the factor of an interval is a decimal, and

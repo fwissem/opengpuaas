@@ -101,6 +101,7 @@ func billingDiscountDate(t *testing.T, store billing.Store) {
 	if iv := rec.Intervals[3]; iv.Start.Before(deleted) {
 		t.Errorf("the discount ended at %s, before the GPUTeam went at %s", iv.Start, deleted)
 	}
+	releaseAndWait(t, ga)
 }
 
 // TestBillingDiscountOfTwoGPUTeams: of two GPUTeams of one team, one with
@@ -136,6 +137,7 @@ func billingDiscountOfTwo(t *testing.T, store billing.Store) {
 	if got := percents(rec); got[n] != "" || got[n+1] != "20" || rec.Intervals[n+1].Start.Before(before) {
 		t.Errorf("without the second GPUTeam: %q from %s, want 20 from %s at the earliest", got, rec.Intervals[n+1].Start, before)
 	}
+	releaseAndWait(t, ga)
 }
 
 // TestAppliedDiscountsSurvivePublishes: the applied discounts stay through
