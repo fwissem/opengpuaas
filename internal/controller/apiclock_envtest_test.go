@@ -39,13 +39,15 @@ func readDatesUnless(hc *http.Client, off *atomic.Bool) {
 }
 
 // TestBillingAPIServerDatesTurns: through the real API server, a controller
-// whose node is hours off dates each start and end of a hold right, with one
-// status write each, and charges the time held. An ordinary editor of the
+// whose node is hours off dates no start too early and no end too late, with
+// one status write each, and charges no hour that was not held: these holds of
+// seconds are shorter than the difference, so nothing is charged and all is
+// flagged. With a right clock each is right. An ordinary editor of the
 // namespace who forges or strips the reservation's metadata in between,
 // managedFields included, changes none of it, and cannot write the status.
 func TestBillingAPIServerDatesTurns(t *testing.T) {
 	store := crStore(t)
-	for _, ahead := range []time.Duration{-3 * time.Hour, 3 * time.Hour} {
+	for _, ahead := range []time.Duration{0, -3 * time.Hour, 3 * time.Hour} {
 		t.Run(ahead.String(), func(t *testing.T) {
 			ns := newNamespace(t, true)
 			bindClusterRole(t, ns, gpuReservationsEditRole, userSubject(aliceIdentity.UserName))
@@ -53,17 +55,25 @@ func TestBillingAPIServerDatesTurns(t *testing.T) {
 			alice := clientAs(t, aliceIdentity)
 			nodeAhead.Store(int64(ahead))
 			t.Cleanup(func() { nodeAhead.Store(0) })
-			right := func(what string, at, from time.Time) {
+			right := func(what string, at, from time.Time, off time.Duration) {
 				t.Helper()
-				if at.Before(from.Add(-2*time.Second)) || at.After(time.Now().Add(time.Second)) {
-					t.Errorf("%s dated %s, want from %s to now", what, at, from.UTC())
+				if at.Before(from.Add(off-2*time.Second)) || at.After(time.Now().Add(off+time.Second)) {
+					t.Errorf("%s dated %s, want from %s to now, and %s", what, at, from.UTC(), off)
 				}
+			}
+			started := func(what string, at, from time.Time) {
+				t.Helper()
+				right(what, at, from, max(ahead, 0))
+			}
+			ended := func(what string, at, from time.Time) {
+				t.Helper()
+				right(what, at, from, min(ahead, 0))
 			}
 
 			before := time.Now()
 			ga := reserve(t, createAssignment(t, ns, "dated", time.Hour))
 			start := transition(t, ga, v1alpha1.ConditionReserved)
-			right("the start", start, before)
+			started("the start", start, before)
 			waitForRecord(t, store, ga, "one open interval", intervals(1, true))
 			edit := func() {
 				t.Helper()
@@ -94,18 +104,32 @@ func TestBillingAPIServerDatesTurns(t *testing.T) {
 			edit()
 			before = time.Now()
 			lost, placed := loseAndPlaceAgain(t, ga)
-			right("the end", lost, before)
-			right("the next start", placed, lost)
+			ended("the end", lost, before)
+			started("the next start", placed, before)
 			edit()
 			waitForRecord(t, store, ga, "two intervals", intervals(2, true))
 
 			before = time.Now()
 			deleteAndRelease(t, ga)
 			rec := waitForRecord(t, store, ga, "an ended record", func(r billing.Record) bool { return r.Ended() })
-			if iv := rec.Intervals; len(iv) != 2 || !iv[0].Start.Equal(start) || !iv[0].End.Equal(lost) || !iv[1].Start.Equal(placed) || rec.Impossible() {
-				t.Fatalf("intervals %+v, want [%s, %s) and from %s, none impossible", iv, start, lost, placed)
+			iv := rec.Intervals
+			if len(iv) != 2 || !iv[0].Start.Equal(start) || !iv[1].Start.Equal(placed) || rec.Impossible() != (ahead != 0) {
+				t.Fatalf("intervals %+v, want from %s and from %s, impossible %v", iv, start, placed, ahead != 0)
 			}
-			right("the release", rec.Intervals[1].End, before)
+			if ahead == 0 {
+				if !iv[0].End.Equal(lost) {
+					t.Errorf("the first ends %s, want %s", iv[0].End, lost)
+				}
+				ended("the release", iv[1].End, before)
+				return
+			}
+			for m := billing.MonthOf(before.AddDate(0, 0, -1)); !m.Start().After(before.AddDate(0, 0, 1)); m = billing.MonthOf(m.End()) {
+				for _, row := range billing.Rows([]billing.Record{rec}, m, time.Now()) {
+					if row.Seconds != 0 || !row.Impossible {
+						t.Errorf("row %+v, want nothing charged and flagged", row)
+					}
+				}
+			}
 		})
 	}
 }

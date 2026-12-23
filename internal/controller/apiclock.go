@@ -15,8 +15,9 @@ import (
 
 const (
 	// clockTolerance is how far the clock of this node may be from the API
-	// server's before the turns of a hold are written with the latter's time.
-	// It is below billing's margin, and a clock that is right is never touched.
+	// server's before the turns of a hold count as dated by two clocks that
+	// differ (turnClock.at). It is below billing's margin, and below it this
+	// node's time is written as it is.
 	clockTolerance = time.Minute
 	// slowAnswer is how long a request may take for its date to count: the
 	// server wrote it at some moment in between.
@@ -97,8 +98,8 @@ type turnClock struct {
 	now func() time.Time // this node's clock
 
 	asked bool
-	// ahead is how far this node's clock is ahead of the API server's, 0
-	// within clockTolerance; known is false when the answer had no date.
+	// ahead is how far this node's clock is ahead of the API server that
+	// answered, 0 within clockTolerance; known is false when the answer had no date.
 	ahead time.Duration
 	known bool
 	err   error
@@ -117,9 +118,11 @@ func (r *GPUReservationReconciler) newTurnClock(ctx context.Context, key client.
 }
 
 // at is the time of a turn that happens now: this node's while it agrees with
-// the API server's, else the latter. Not known: the answer had no date. An
-// error, no answer, stays (failed).
-func (c *turnClock) at() (at time.Time, known bool, err error) {
+// the API server's. When they differ nothing says which one is wrong, so what
+// starts a stretch of billed time (starts) takes the later of the two, and all
+// else the earlier: while one of them is right, no stretch is longer than it
+// was. Not known: the answer had no date. An error, no answer, stays (failed).
+func (c *turnClock) at(starts bool) (at time.Time, known bool, err error) {
 	if c == nil {
 		return time.Now(), true, nil
 	}
@@ -133,24 +136,31 @@ func (c *turnClock) at() (at time.Time, known bool, err error) {
 			}
 		}
 	}
-	return c.onServer(c.now()), c.known, c.err
+	at = c.now()
+	if starts {
+		return at.Add(max(-c.ahead, 0)), c.known, c.err
+	}
+	return c.earlier(at), c.known, c.err
 }
 
-// onServer is at, a time by this node's clock, by the API server's, and
-// onThisNode the other way round. It is at itself while the clocks agree, and
-// before at() asked.
-func (c *turnClock) onServer(at time.Time) time.Time {
+// earlier is now, a time by this node's clock, by the clock that is behind.
+func (c *turnClock) earlier(now time.Time) time.Time {
 	if c == nil {
-		return at
+		return now
 	}
-	return at.Add(-c.ahead)
+	return now.Add(-max(c.ahead, 0))
 }
 
-func (c *turnClock) onThisNode(at time.Time) time.Time {
-	if c == nil {
-		return at
+// startOnThisNode is start, when a hold began, by this node's clock, now: at
+// the latest it can have been, since the idle time counts from it.
+func (c *turnClock) startOnThisNode(start, now time.Time) time.Time {
+	if c == nil || c.ahead == 0 {
+		return start
 	}
-	return at.Add(c.ahead)
+	if start = start.Add(max(c.ahead, 0)); start.After(now) {
+		return now
+	}
+	return start
 }
 
 // failed is the error of a turn that could not be dated: finish then writes
@@ -162,11 +172,14 @@ func (c *turnClock) failed() error {
 	return c.err
 }
 
+// differs tells that the two clocks do.
+func (c *turnClock) differs() bool { return c != nil && c.ahead != 0 }
+
 // unknown tells that the API server's answer had no date.
 func (c *turnClock) unknown() bool { return c != nil && c.asked && c.err == nil && !c.known }
 
 // turn is setCondition for the conditions the billing follows. What can begin
-// or end a hold is dated by the API server's clock (turnClock): each change of
+// or end a hold is dated by both clocks (turnClock): each change of
 // CardHealthy, and one of another condition to or from True.
 func (r *GPUReservationReconciler) turn(ga *v1alpha1.GPUReservation, condType string, status metav1.ConditionStatus, reason, msg string) bool {
 	c := meta.FindStatusCondition(ga.Status.Conditions, condType)
@@ -174,7 +187,9 @@ func (r *GPUReservationReconciler) turn(ga *v1alpha1.GPUReservation, condType st
 		status != metav1.ConditionTrue && (c == nil || c.Status != metav1.ConditionTrue) {
 		return setCondition(ga, condType, status, reason, msg)
 	}
-	at, known, _ := r.clock.at() // finish returns the error
+	// An activated Lifetime starts nothing: the hold is split there.
+	starts := status == metav1.ConditionTrue && condType != v1alpha1.ConditionLifetime
+	at, known, _ := r.clock.at(starts) // finish returns the error
 	return setConditionAt(ga, at, known, condType, status, reason, msg)
 }
 
