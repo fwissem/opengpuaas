@@ -27,7 +27,9 @@ const durationPattern = `r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'`
 //
 // It is applied only where there is a managed pool: its parameter kind is
 // not installed by the Kustomize install, and a policy whose parameter kind
-// is missing would refuse every reservation.
+// is missing would refuse every reservation. So does, for a moment, one that
+// was just created: until the API server has read the classes, it answers "not
+// yet synced". Hence it is installed before the first pool, not at each change.
 func PoolClosing() []*unstructured.Unstructured {
 	variable := func(name, expression string) any { return map[string]any{"name": name, "expression": expression} }
 	return []*unstructured.Unstructured{

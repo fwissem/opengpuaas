@@ -19,6 +19,9 @@ import (
 // frees or shortens passes, other pools do not notice, and without any
 // GPUPoolClass nothing is refused.
 func TestPoolClosingPolicy(t *testing.T) {
+	ns := newNamespace(t, true)
+	pool, other := "closing-"+randomSuffix(t)+".example.com", "open-"+randomSuffix(t)+".example.com"
+	running := reservationOf(t, ns, "running", pool)
 	for _, u := range operator.PoolClosing() {
 		if err := adminClient.Create(testCtx(t), u); err != nil {
 			t.Fatal(err)
@@ -29,8 +32,6 @@ func TestPoolClosingPolicy(t *testing.T) {
 			_ = adminClient.Delete(ctx, u)
 		})
 	}
-	ns := newNamespace(t, true)
-	pool, other := "closing-"+randomSuffix(t)+".example.com", "open-"+randomSuffix(t)+".example.com"
 	try := func(ctx context.Context, pool string) error {
 		return k8sClient.Create(ctx, &v1alpha1.GPUReservation{
 			ObjectMeta: metav1.ObjectMeta{GenerateName: "try-", Namespace: ns},
@@ -38,12 +39,14 @@ func TestPoolClosingPolicy(t *testing.T) {
 				Duration: &metav1.Duration{Duration: time.Hour}, Requester: "tester"},
 		}, client.DryRunAll)
 	}
-	if err := try(testCtx(t), pool); err != nil {
-		t.Fatalf("without any GPUPoolClass: %v", err)
-	}
+	// Just installed, a policy refuses every request until the API server has
+	// read the objects it is judged by ("not yet synced").
+	eventually(t, waitTimeout, "a reservation without any GPUPoolClass", func(ctx context.Context) (bool, string) {
+		err := try(ctx, pool)
+		return err == nil, fmt.Sprint(err)
+	})
 	newManagedClass(t, pool)
 	newManagedClass(t, other)
-	running := reservationOf(t, ns, "running", pool)
 	removeManagedClass(t, pool)
 	eventuallyDenied(t, "a new reservation", func(ctx context.Context) error { return try(ctx, pool) },
 		"pool "+pool+" is being removed: choose another pool")

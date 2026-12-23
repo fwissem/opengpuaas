@@ -72,7 +72,7 @@ type countedKind struct {
 // and teams (the limits).
 var countedKinds = []countedKind{
 	{resourcev1.SchemeGroupVersion.WithKind("ResourceClaim"), func() client.ObjectList { return &resourcev1.ResourceClaimList{} },
-		[]client.ListOption{client.MatchingLabels{LabelPartOf: PartOfValue}}}, // the copy holds no other
+		[]client.ListOption{client.MatchingLabels{LabelPartOf: PartOfValue}}}, // the others are not ours
 	{v1alpha1.GroupVersion.WithKind("GPUReservation"), func() client.ObjectList { return &v1alpha1.GPUReservationList{} }, nil},
 	{corev1.SchemeGroupVersion.WithKind("Namespace"), func() client.ObjectList { return &corev1.NamespaceList{} }, nil},
 	{v1alpha1.GroupVersion.WithKind("GPUPool"), func() client.ObjectList { return &v1alpha1.GPUPoolList{} }, nil},
@@ -182,7 +182,7 @@ func (f *freshCopy) look(ctx context.Context) (string, error) {
 			}
 		}
 		list := k.list()
-		if err := f.copied.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
+		if err := f.copied.List(ctx, list, append([]client.ListOption{client.UnsafeDisableDeepCopy}, k.opts...)...); err != nil {
 			return "", fmt.Errorf("list %s in the copy: %w", k.kind.Kind, err)
 		}
 		copied := map[types.UID]metav1.Object{}
