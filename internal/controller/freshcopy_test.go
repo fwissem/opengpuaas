@@ -57,6 +57,9 @@ func (m *memCluster) put(objs ...client.Object) {
 		m.version++
 		o = o.DeepCopyObject().(client.Object)
 		o.SetResourceVersion(strconv.Itoa(m.version))
+		if o.GetUID() == "" { // the API server gives each object its own
+			o.SetUID(types.UID(memKey(o)))
+		}
 		m.objs[memKey(o)] = o
 	}
 }
