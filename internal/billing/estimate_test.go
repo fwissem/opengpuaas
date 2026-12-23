@@ -154,6 +154,8 @@ func TestCostSoFar(t *testing.T) {
 	early.Created = h(1)
 	ahead := record(closed(open("blue", 24*40, "EUR"), 24*40+1, v1alpha1.UsageCloseReleased)) // the clock was 40 days ahead
 	ahead.Written = h(1)
+	undated := record(open("blue", 0, "EUR"))
+	undated.Intervals[0].Undated = true
 	moved := record(red, open("blue", 2, "EUR")) // the first team's hours cannot be right
 	moved.Overruns = []Overrun{{Start: h(0), PossibleEnd: h(0.5)}}
 	for _, tc := range []struct {
@@ -176,6 +178,7 @@ func TestCostSoFar(t *testing.T) {
 			map[string]string{"EUR": "10"}, 0, 3, false},
 		{"hours set aside", flagged, "blue", map[string]string{"EUR": "20"}, 0, -1, true},
 		{"hours set aside while it runs", early, "blue", map[string]string{"EUR": "0"}, 0, -1, true},
+		{"no known time, still running", undated, "blue", map[string]string{"EUR": "0"}, 0, -1, true},
 		{"hours set aside, dated in a month to come", ahead, "blue", map[string]string{}, 0, -1, true},
 		{"the old team's hours set aside are not told", moved, "blue", map[string]string{"EUR": "20"}, 0, 2, false},
 	} {
