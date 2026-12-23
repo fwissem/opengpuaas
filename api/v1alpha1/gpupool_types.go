@@ -104,6 +104,7 @@ const (
 	PoolReasonPricingApplied       = "PricingApplied"
 	PoolReasonAppliedWeightChanged = "AppliedWeightChanged"
 	PoolReasonCurrencyUnread       = "CurrencyUnread"
+	PoolReasonClocksDiffer         = "ClocksDiffer"
 	PoolReasonCardsHealthy         = "Healthy"
 	PoolReasonCardsUnhealthy       = "Unhealthy"
 )

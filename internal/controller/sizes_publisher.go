@@ -99,6 +99,10 @@ type SizesPublisher struct {
 	// currency gives the currency a price seen now gets (the TeamPublisher's);
 	// known false: not read yet, and a new price waits. Nil: cost units.
 	currency func(context.Context) (currency string, known bool)
+	// serverDate is the API server's time, zero when its answer had none: a
+	// price is seen only while this node's clock agrees with it (clocksAgree).
+	// Nil: one clock (tests).
+	serverDate func(context.Context) (time.Time, error)
 	// history receives the cards and the pool figures of each publish (the
 	// usage histories, decision 38); nil: none.
 	history *historyWriter
@@ -256,6 +260,9 @@ func (r *GPUReservationReconciler) newSizesPublisher(c cache.Cache) *SizesPublis
 	p, tp := NewSizesPublisher(c, r.client, r.cfg), r.teamPublisher
 	p.newPoolsDefault = tp.NewPoolsDefault
 	p.currency = liveCurrency(r.apiReader, tp.params)
+	if r.serverTime != nil {
+		p.serverDate = func(ctx context.Context) (time.Time, error) { return r.serverTime(ctx, tp.params) }
+	}
 	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
 	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
 	return p
