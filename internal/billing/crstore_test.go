@@ -375,14 +375,20 @@ func TestCRStoreListSelectsAndPages(t *testing.T) {
 		}
 	}
 	// A record without the start label is still found: NotIn matches an
-	// absent label on the API server.
-	var unlabelled v1alpha1.GPUUsageRecord
-	if err := c.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: "c-closed"}, &unlabelled); err != nil {
-		t.Fatal(err)
-	}
-	delete(unlabelled.Labels, LabelStartMonth)
-	if err := c.Update(ctx, &unlabelled); err != nil {
-		t.Fatal(err)
+	// absent label on the API server. The times of these writes, all of
+	// today, go: the records are of other months.
+	for _, r := range records {
+		var obj v1alpha1.GPUUsageRecord
+		if err := c.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: string(r.UID)}, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if r.UID == "c-closed" {
+			delete(obj.Labels, LabelStartMonth)
+		}
+		obj.ManagedFields = []metav1.ManagedFieldsEntry{{}}
+		if err := c.Update(ctx, &obj); err != nil {
+			t.Fatal(err)
+		}
 	}
 	oct2026, nov2026, dec2026 := MonthOf(oct), MonthOf(nov), MonthOf(t0)
 	for _, tc := range []struct {
@@ -421,5 +427,215 @@ func TestCRStoreListSelectsAndPages(t *testing.T) {
 	}
 	if _, found, _ := s.Get(ctx, "a-oct"); found {
 		t.Error("the deleted record is still there")
+	}
+}
+
+// TestCRStoreTimesOfTheAPIServer: a record carries its reservation's
+// creation, and the time the API server took the last write of its
+// intervals, from a write, a read and a list alike; a change of the labels
+// alone does not move it. Impossible hours are found again after a read, in
+// the report of the month of the write although they end in a later month.
+func TestCRStoreTimesOfTheAPIServer(t *testing.T) {
+	ctx := context.Background()
+	c := envClient(t)
+	s := storeIn(t, c, 0)
+	began := time.Now().UTC().Truncate(time.Second)
+	s.Now = func() time.Time { return began }
+	r := newRecord()
+	r.UID, r.Created = "times", began.Add(-time.Minute)
+	r.Intervals = []Interval{{Attrs: redAttrs(), Start: began.Add(-30 * time.Second)}}
+	first, err := s.Put(ctx, r)
+	if err != nil || first.Written.Before(began) {
+		t.Fatalf("created: written %s, want from %s (err %v)", first.Written, began, err)
+	}
+	time.Sleep(1100 * time.Millisecond) // the API server's times are in seconds
+	first.Intervals[0].End, first.Intervals[0].CloseReason = began.AddDate(0, 2, 0), v1alpha1.UsageClosePriceChanged
+	first.EndReason = v1alpha1.UsageEndDeleted
+	last, err := s.Put(ctx, first)
+	if err != nil || !last.Written.After(first.Written) || last.Written.After(time.Now()) {
+		t.Fatalf("updated: written %s, before %s (err %v)", last.Written, first.Written, err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	obj := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{Namespace: s.Namespace, Name: "times"}}
+	if err := c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"seen":"true"}}}`)),
+		client.FieldOwner("an-administrator")); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.Get(ctx, "times")
+	if err != nil || !got.Written.Equal(last.Written) || !got.Created.Equal(r.Created) {
+		t.Errorf("read: written %s created %s, want %s and %s (err %v)", got.Written, got.Created, last.Written, r.Created, err)
+	}
+	month := MonthOf(began)
+	listed, err := s.List(ctx, Query{Month: &month})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("the report of %s reads %d records, want the one that ends in a later month (err %v)", month, len(listed), err)
+	}
+	if rows := Rows(listed, month, began.Add(time.Hour)); len(rows) != 1 || !rows[0].Impossible || rows[0].Seconds != 0 {
+		t.Errorf("rows %+v, want one, not charged", rows)
+	}
+
+	// Restored from a backup, the object as saved, created again: the
+	// controller's time is gone and the restore's is not taken for it, so the
+	// record says that nothing can check it. Its creation stays.
+	restored := restore(t, s, c, "times")
+	if !restored.Created.Equal(r.Created) || !restored.Written.IsZero() {
+		t.Errorf("restored: created %s, want %s; written %s, want not known", restored.Created, r.Created, restored.Written)
+	}
+	if rows := Rows([]Record{restored}, month, began.Add(time.Hour)); len(rows) != 1 || !rows[0].NotChecked || rows[0].Seconds == 0 {
+		t.Errorf("restored rows %+v, want one, charged and not checked", rows)
+	}
+}
+
+// restore deletes the record uid and creates it again as it was saved, as a
+// backup tool does, and reads it.
+func restore(t *testing.T, s *CRStore, c client.Client, uid types.UID) Record {
+	t.Helper()
+	ctx := context.Background()
+	saved := &v1alpha1.GPUUsageRecord{}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: s.Namespace, Name: string(uid)}, saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, saved.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	saved.ResourceVersion, saved.UID = "", ""
+	if err := c.Create(ctx, saved, client.FieldOwner("a-backup-tool")); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range saved.ManagedFields {
+		t.Logf("restored: managed by %s, %s, at %v", f.Manager, f.Operation, f.Time)
+	}
+	r, found, err := s.Get(ctx, uid)
+	if err != nil || !found {
+		t.Fatalf("restored record: found %v, err %v", found, err)
+	}
+	return r
+}
+
+// TestCRStoreKeepsTheOverrun: an interval that ends after its write is marked
+// by the next write, and the mark is still there after a later write, an
+// administrator's change, an unchanged apply (an entry without a time) and a
+// restore. Nobody can take it away. A record without the creation takes the
+// write too, and never gets one.
+func TestCRStoreKeepsTheOverrun(t *testing.T) {
+	ctx := context.Background()
+	c := envClient(t)
+	s := storeIn(t, c, 0)
+	began := time.Now().UTC().Truncate(time.Second)
+	s.Now = func() time.Time { return began }
+	put := func(r Record, o Observation) Record {
+		t.Helper()
+		o.Attrs, o.AttrsKnown, o.Tariff = redAttrs(), true, &Tariff{}
+		out, err := Apply(ctx, s, r, o)
+		if err != nil || out.Version == r.Version {
+			t.Fatalf("no write (err %v)", err)
+		}
+		return out
+	}
+	r := newRecord() // no creation: a record of before the field
+	r.UID = "overrun"
+	claim := began.Add(-time.Minute)
+	r = put(r, Observation{Now: began, Holding: true, HeldSince: began, ClaimCreated: claim})
+	wrong := began.Add(30 * day)
+	r = put(r, Observation{Now: wrong, HeldSince: wrong, Released: true})
+	closed := r.Written
+	time.Sleep(1100 * time.Millisecond)
+	r = put(r, Observation{Now: began, HeldSince: wrong, Released: true, Ending: true, EndReason: v1alpha1.UsageEndDeleted})
+	if len(r.Overruns) != 1 || !r.Overruns[0].PossibleEnd.Equal(closed) || !r.Written.After(closed) {
+		t.Fatalf("overruns %+v, written %s; want one until %s, then a later write", r.Overruns, r.Written, closed)
+	}
+
+	key := client.ObjectKey{Namespace: s.Namespace, Name: "overrun"}
+	check := func(what string, r Record) {
+		t.Helper()
+		month := MonthOf(began)
+		rows := Rows([]Record{r}, month, began.Add(90*day))
+		if len(rows) != 1 || !rows[0].Impossible || rows[0].Possible > 90 || !r.Created.IsZero() || !r.Intervals[0].ClaimCreated.Equal(claim) {
+			t.Errorf("%s: record %+v, rows %+v; want one row, not charged", what, r, rows)
+		}
+	}
+	get := func() Record {
+		t.Helper()
+		r, _, err := s.Get(ctx, "overrun")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	check("ended", get())
+	obj := &v1alpha1.GPUUsageRecord{}
+	if err := c.Get(ctx, key, obj); err != nil {
+		t.Fatal(err)
+	}
+	same := obj.DeepCopy()
+	same.ManagedFields, same.ResourceVersion, same.UID, same.CreationTimestamp = nil, "", "", metav1.Time{}
+	same.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUUsageRecord"))
+	if err := c.Patch(ctx, same, client.Apply, client.FieldOwner("an-administrator"), client.ForceOwnership); err != nil { //nolint:staticcheck // the typed object is at hand
+		t.Fatal(err)
+	}
+	for _, f := range same.ManagedFields {
+		t.Logf("applied unchanged: managed by %s, %s, at %v", f.Manager, f.Operation, f.Time)
+	}
+	check("applied unchanged", get())
+	check("restored", restore(t, s, c, "overrun"))
+
+	// An end before the start is stored as wrong, and stays so.
+	w := newRecord()
+	w.UID, w.Created = "wrong-end", claim
+	w = put(w, Observation{Now: began, Holding: true, HeldSince: began, ClaimCreated: claim})
+	early := began.Add(-day)
+	w = put(w, Observation{Now: early, HeldSince: early, Released: true,
+		PendingCloses: []Hold{{Start: began, End: early, Reason: v1alpha1.UsageCloseReleased}}})
+	put(w, Observation{Now: began, HeldSince: early, Released: true, Ending: true, EndReason: v1alpha1.UsageEndDeleted})
+	w, _, err := s.Get(ctx, "wrong-end")
+	if err != nil || !w.Intervals[0].WrongEnd || !w.Intervals[0].End.Equal(began) || len(w.Overruns) != 1 {
+		t.Errorf("a wrong end: %+v (err %v), want it kept, 0 hours", w, err)
+	}
+
+	// The mark is as final as the interval, while the record is open too.
+	r = newRecord()
+	r.UID = "open"
+	r.Intervals = []Interval{{Attrs: redAttrs(), Start: began, End: wrong, CloseReason: v1alpha1.UsageCloseReleased}}
+	r.Overruns = []Overrun{{Start: began, PossibleEnd: closed}}
+	if r, err = s.Put(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	for what, overruns := range map[string][]Overrun{"removed": nil, "changed": {{Start: began, PossibleEnd: wrong}}} {
+		bad := clone(r)
+		bad.Overruns = overruns
+		if _, err := s.Put(ctx, bad); err == nil {
+			t.Errorf("an overrun is %s", what)
+		}
+	}
+}
+
+// TestLastWrite: only the store's own entry counts, and one without a time
+// says nothing.
+func TestLastWrite(t *testing.T) {
+	at := metav1.NewTime(t0)
+	fields := &metav1.FieldsV1{}
+	fields.SetRawString(`{"f:spec":{"f:intervals":{}}}`)
+	entry := func(manager string, op metav1.ManagedFieldsOperationType, at *metav1.Time, f *metav1.FieldsV1) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{Manager: manager, Operation: op, Time: at, FieldsV1: f}
+	}
+	update := metav1.ManagedFieldsOperationUpdate
+	for _, tc := range []struct {
+		name    string
+		entries []metav1.ManagedFieldsEntry
+		want    time.Time
+	}{
+		{"none", nil, time.Time{}},
+		{"the store's", []metav1.ManagedFieldsEntry{entry("kubectl", update, &at, fields), entry("opengpuaas-billing", update, &at, fields)}, t0},
+		{"somebody else's", []metav1.ManagedFieldsEntry{entry("kubectl", update, &at, fields)}, time.Time{}},
+		{"an apply", []metav1.ManagedFieldsEntry{entry("opengpuaas-billing", metav1.ManagedFieldsOperationApply, &at, fields)}, time.Time{}},
+		{"without a time", []metav1.ManagedFieldsEntry{entry("opengpuaas-billing", update, nil, fields)}, time.Time{}},
+		{"without fields", []metav1.ManagedFieldsEntry{entry("opengpuaas-billing", update, &at, nil)}, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obj := &v1alpha1.GPUUsageRecord{ObjectMeta: metav1.ObjectMeta{ManagedFields: tc.entries}}
+			if got := lastWrite(obj); !got.Equal(tc.want) {
+				t.Errorf("lastWrite = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }

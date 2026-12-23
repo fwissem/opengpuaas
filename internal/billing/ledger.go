@@ -79,15 +79,15 @@ func (l *Ledger) Forget(uid types.UID) {
 	delete(l.records, uid)
 }
 
-// Prune drops the ended records whose last interval ended before the
-// instant before (the start of the previous month): the ledger holds the
+// Prune drops the ended records whose last interval ended, and was written,
+// before the instant before (the start of the previous month): the ledger holds the
 // current and previous month only. It returns how many it dropped.
 func (l *Ledger) Prune(before time.Time) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n := 0
 	for uid, r := range l.records {
-		if last := len(r.Intervals) - 1; r.Ended() && last >= 0 && r.Intervals[last].End.Before(before) {
+		if r.Ended() && len(r.Intervals) > 0 && r.lastSeen().Before(before) {
 			delete(l.records, uid)
 			n++
 		}
@@ -121,6 +121,21 @@ func (l *Ledger) Open() map[string]int {
 		}
 	}
 	return out
+}
+
+// LastPrice is when the latest price that a record of the pool took came
+// into force; zero: none did. It proves that this time was reached, even
+// when the clock was set back since.
+func (l *Ledger) LastPrice(pool string) time.Time {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	var last time.Time
+	for _, r := range l.records {
+		if n := len(r.Intervals); r.Pool == pool && n > 0 && r.Intervals[n-1].Weights.From.After(last) {
+			last = r.Intervals[n-1].Weights.From
+		}
+	}
+	return last
 }
 
 // Set stores a copy of r, as written to the store.

@@ -98,11 +98,13 @@ func TestAdminPageLoadBounded(t *testing.T) {
 				t.Error("the page is not complete")
 			}
 			// The API calls do not grow with the rows: the assignments, the
-			// namespaces (one list), the policy parameters, the history (one
-			// list per kind: assignments, pools, teams, the install object);
-			// the CSRF and admin checks are not kube calls.
+			// namespaces (one list), the policy parameters, the history (of
+			// each kind, assignments, pools, teams, the install object, at
+			// most 500 events, ten a list: the fake gives every kind them
+			// all); the CSRF and admin checks are not kube calls.
+			historyLists := max(min(tc.events, maxHistoryEvents)/eventPageHeld, 1)
 			lists1, gets1 := s.kube.apiCalls()
-			if lists, gets := lists1-lists0, gets1-gets0; lists > 6 || gets > namespaceGetMax+1 {
+			if lists, gets := lists1-lists0, gets1-gets0; lists > 2+4*historyLists || gets > namespaceGetMax+1 {
 				t.Errorf("GET /admin made %d lists and %d gets", lists, gets)
 			}
 			if rows := strings.Count(body, `<th scope="row">`); rows != tc.wantRows {
@@ -132,12 +134,12 @@ func TestAdminPageLoadBounded(t *testing.T) {
 					t.Error("the history is not the newest events")
 				}
 			}
-			if n := s.kube.eventLists(); n != 1 {
-				t.Errorf("the history took %d list calls, want 1", n)
+			if n := s.kube.eventLists(); n != historyLists {
+				t.Errorf("the history took %d list calls, want %d", n, historyLists)
 			}
 			for _, o := range s.kube.listOpts {
-				if o.FieldSelector != nil && (o.Limit != eventPageSize || o.Continue != "") {
-					t.Errorf("events listed with limit %d continue %q, want one page of %d", o.Limit, o.Continue, eventPageSize)
+				if o.FieldSelector != nil && o.Limit != eventPageHeld {
+					t.Errorf("events listed with limit %d, want %d", o.Limit, eventPageHeld)
 				}
 			}
 		})
@@ -174,6 +176,11 @@ func TestAdminHistoryCached(t *testing.T) {
 		t.Fatal("the history lacks the event")
 	}
 	s.kube.mu.Lock()
+	// Pools, teams and the install object: where no team writes events, so
+	// that none uses up their share.
+	if n := s.kube.listKinds["*v1.EventList/default"]; n != 3 {
+		t.Errorf("%d lists of events in the default namespace, want 3", n)
+	}
 	s.kube.events = append(s.kube.events, assignmentEvent("team-a", "x", "Second", "m", now.Add(time.Second)))
 	s.kube.mu.Unlock()
 	// Within the cache's life: no new list call, the same history.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -179,8 +180,13 @@ func TestBillingReservedThenDeleted(t *testing.T) {
 				t.Errorf("open interval %+v, want from %s for team %s", iv, start, ns)
 			}
 			if rec.Namespace != ns || rec.Name != ga.Name || rec.Pool != testDeviceClass || rec.Memory != 20<<30 || rec.Cards != 0 ||
-				rec.QuotaTeam != ns || rec.Model != testModelA {
+				rec.QuotaTeam != ns || rec.Model != testModelA || !rec.Created.Equal(ga.CreationTimestamp.Time) {
 				t.Errorf("record %+v", rec)
+			}
+			var claim resourcev1.ResourceClaim
+			if err := k8sClient.Get(testCtx(t), client.ObjectKey{Namespace: ns, Name: ClaimName(ga.Name)}, &claim); err != nil ||
+				!iv.ClaimCreated.Equal(claim.CreationTimestamp.Time) {
+				t.Errorf("claim created %s in the record, %s in the cluster (err %v)", iv.ClaimCreated, claim.CreationTimestamp, err)
 			}
 
 			updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, testHoldFinalizer) })
@@ -446,10 +452,20 @@ func TestBillingKeysUnknownAtRelease(t *testing.T) {
 		tp.readMu.Unlock()
 	})
 	t.Cleanup(keysRead)
-	faulty.failPuts.Store(false)
 	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
+	// A reconcile that read the keys before they were forgotten may still be
+	// on its way to the store: were puts back before it ends, it would record
+	// the hold and the release would rightly go on. The deletion raises the
+	// generation, so a status of that generation is from a reconcile that
+	// started after it, and a reservation is never reconciled twice at once:
+	// every reconcile that knew the keys has ended by then.
+	waitForAssignment(t, ga, "a status written after the deletion", func(g *v1alpha1.GPUReservation) bool {
+		return g.DeletionTimestamp != nil && g.Status.ObservedGeneration == g.Generation
+	})
+	faulty.failPuts.Store(false)
+	poke(t, ga) // the release is asked again, with a store that takes the record
 	time.Sleep(2 * time.Second)
 	held, err := getAssignment(testCtx(t), ga)
 	if err != nil || !meta.IsStatusConditionTrue(held.Status.Conditions, v1alpha1.ConditionReserved) {
@@ -884,6 +900,272 @@ func billingPricing(t *testing.T, store billing.Store) {
 	}
 }
 
+// TestBillingPriceDatesPassWhileStopped: two price dates pass while the
+// controller is stopped, and the first price is removed from the spec
+// meanwhile. The controller that starts keeps both in the pool's status, and
+// the record prices each stretch as it was.
+func TestBillingPriceDatesPassWhileStopped(t *testing.T) {
+	store := crStore(t)
+	ga := reserve(t, createAssignment(t, newNamespace(t, true), "stopped", time.Hour))
+	start := transition(t, ga, v1alpha1.ConditionReserved)
+	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+
+	first := time.Now().UTC().Truncate(time.Second).Add(20 * time.Second)
+	second := first.Add(2 * time.Second)
+	one := v1alpha1.PriceWeight{From: metav1.NewTime(first), CostPerGBHour: "1"}
+	two := v1alpha1.PriceWeight{From: metav1.NewTime(second), CostPerGBHour: "2"}
+	setPricing(t, testDeviceClass, one, two)
+	both := func(p *v1alpha1.GPUPool) bool {
+		a := p.Status.AppliedPricing
+		return len(a) == 2 && a[0].EffectiveFrom.Time.Equal(first) && a[1].EffectiveFrom.Time.Equal(second)
+	}
+	waitForPool(t, testDeviceClass, "both prices in the status", both)
+
+	if err := stopManager(); err != nil {
+		t.Fatalf("stop the manager: %v", err)
+	}
+	stopManager = func() error { return nil } // restartManager stops it again
+	late := time.Now().After(first)
+	time.Sleep(time.Until(second.Add(time.Second)))
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = []v1alpha1.PriceWeight{two} })
+	restartManager(t)
+	if late {
+		t.Fatal("the manager took more than 20 s to stop: the first date passed while it ran, so this proves nothing")
+	}
+
+	rec := waitForRecord(t, crStore(t), ga, "three intervals, the last open", intervals(3, true))
+	for i, want := range []struct {
+		start, end time.Time
+		gb         string
+	}{{start, first, ""}, {first, second, "1"}, {second, time.Time{}, "2"}} {
+		iv, gb := rec.Intervals[i], ""
+		if iv.Weights.PerGBHour != nil {
+			gb = iv.Weights.PerGBHour.String()
+		}
+		if !iv.Start.Equal(want.start) || !iv.End.Equal(want.end) || gb != want.gb {
+			t.Errorf("interval %d %+v, want [%s, %s) at %q", i, iv, want.start, want.end, want.gb)
+		}
+	}
+	waitForPool(t, testDeviceClass, "the removed price kept, nothing ignored", func(p *v1alpha1.GPUPool) bool {
+		return both(p) && meta.IsStatusConditionTrue(p.Status.Conditions, v1alpha1.PoolConditionPricingApplied) && len(p.Spec.Pricing) == 1
+	})
+}
+
+// poolView answers the Gets of a GPUPool with get, when set: the pool as the
+// cache, or the API server, shows it.
+type poolView struct {
+	client.Client
+	get func(*v1alpha1.GPUPool) error
+}
+
+func (c *poolView) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if pool, ok := obj.(*v1alpha1.GPUPool); ok && c.get != nil {
+		return c.get(pool)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+func unreadPool(*v1alpha1.GPUPool) error { return errors.New("injected read failure") }
+
+func missingPool(*v1alpha1.GPUPool) error {
+	return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gpupools").GroupResource(), testDeviceClass)
+}
+
+func pricedPool(prices ...v1alpha1.AppliedPriceWeight) func(*v1alpha1.GPUPool) error {
+	return func(p *v1alpha1.GPUPool) error {
+		p.Status.AppliedPricing = prices
+		return nil
+	}
+}
+
+// TestBillingWritesAtTheLivePrices: a closed interval is final, so a record
+// is written from the prices the API server has, whatever the cache still
+// shows: an older list, none yet, or no pool. Price A, then B an hour before
+// now; the hold ended half an hour ago. While it still runs nothing is taken
+// back, and when the live read fails nothing is written.
+func TestBillingWritesAtTheLivePrices(t *testing.T) {
+	ctx := testCtx(t)
+	base := time.Now().UTC().Truncate(time.Second)
+	at := base.Add
+	applied := func(gb string, from time.Time) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: gb}, EffectiveFrom: metav1.NewTime(from)}
+	}
+	a, b := applied("1", at(-10*time.Hour)), applied("3", at(-time.Hour))
+	start, end := at(-3*time.Hour), at(-30*time.Minute)
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{testTeamLabel: "red", testLevelLabel: testLevel}}}
+	one, _ := billing.ParseWeight("1")
+	// setup is a reconciler with its own store, a reservation known to no
+	// other, and its record open since start at price A.
+	setup := func(t *testing.T, cached, live func(*v1alpha1.GPUPool) error) (*GPUReservationReconciler, *billing.Memory, *v1alpha1.GPUReservation, billing.Record) {
+		t.Helper()
+		store := &billing.Memory{}
+		rec, err := store.Put(ctx, billing.Record{UID: types.UID("live-" + randomSuffix(t)), Namespace: "ns-gone", Name: "gone", Pool: testDeviceClass, Memory: 20 << 30,
+			Intervals: []billing.Interval{{Start: start, Attrs: billing.Attrs{Team: "red", Level: testLevel, Kind: v1alpha1.KindTimed,
+				Weights: billing.Weights{PerGBHour: &one, From: a.EffectiveFrom.UTC()}}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger := &billing.Ledger{}
+		if err := ledger.Rebuild(ctx, store, base); err != nil {
+			t.Fatal(err)
+		}
+		r := *testReconciler
+		buf := &eventBuffer{}
+		r.recorder, r.events = buf, buf
+		r.client, r.apiReader = &poolView{Client: testReconciler.client, get: cached}, &poolView{Client: adminClient, get: live}
+		r.billing = &atomic.Pointer[billingBackend]{}
+		r.billing.Store(&billingBackend{store: store, ledger: ledger})
+		ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{UID: rec.UID, Namespace: rec.Namespace, Name: rec.Name},
+			Spec: v1alpha1.GPUReservationSpec{Pool: testDeviceClass, Memory: sliceOf("20Gi")}}
+		ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(start)}}
+		return &r, store, ga, rec
+	}
+	release := func(ga *v1alpha1.GPUReservation) {
+		ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse,
+			Reason: v1alpha1.ReasonWaitingForClaimDeletion, LastTransitionTime: metav1.NewTime(end)}}
+		ga.Status.PendingCloses = []v1alpha1.PendingClose{{Start: metav1.NewTime(start), End: metav1.NewTime(end), Reason: string(v1alpha1.UsageCloseReleased)}}
+	}
+	closes := map[string]func(*GPUReservationReconciler, *v1alpha1.GPUReservation) error{
+		"release": func(r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) error {
+			_, err := r.bill(ctx, ga, ns)
+			return err
+		},
+		"finalizer": func(r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) error { return r.endBilling(ctx, ga) },
+		"keeper": func(r *GPUReservationReconciler, _ *v1alpha1.GPUReservation) error {
+			(&billingKeeper{r: r, now: func() time.Time { return end }}).run(ctx)
+			return nil
+		},
+	}
+	caches := map[string]func(*v1alpha1.GPUPool) error{"an older list": pricedPool(a), "no price yet": pricedPool(), "no pool": missingPool}
+	for cache, cached := range caches {
+		for path, finish := range closes {
+			t.Run(cache+", closed by the "+path, func(t *testing.T) {
+				r, store, ga, before := setup(t, cached, pricedPool(a, b))
+				release(ga)
+				if err := finish(r, ga); err != nil {
+					t.Fatal(err)
+				}
+				rec, _, err := store.Get(ctx, before.UID)
+				if err != nil || len(rec.Intervals) != 2 {
+					t.Fatalf("record %+v (err %v), want split at %s", rec.Intervals, err, b.EffectiveFrom.UTC())
+				}
+				first, second := rec.Intervals[0], rec.Intervals[1]
+				if !first.End.Equal(b.EffectiveFrom.Time) || first.Weights.PerGBHour.String() != "1" ||
+					!second.End.Equal(end) || second.Weights.PerGBHour == nil || second.Weights.PerGBHour.String() != "3" {
+					t.Errorf("intervals %+v, want 1 until %s, then 3 until %s", rec.Intervals, b.EffectiveFrom.UTC(), end)
+				}
+
+				r, store, ga, before = setup(t, cached, unreadPool)
+				release(ga)
+				if err := finish(r, ga); err == nil && path != "keeper" { // the keeper logs it
+					t.Error("no error when the live prices cannot be read")
+				}
+				if rec, _, err := store.Get(ctx, before.UID); err != nil || !reflect.DeepEqual(rec, before) {
+					t.Errorf("written without the live prices: %+v (err %v)", rec, err)
+				}
+			})
+		}
+		t.Run(cache+", still held", func(t *testing.T) {
+			r, store, ga, before := setup(t, cached, pricedPool(a))
+			if _, err := r.bill(ctx, ga, ns); err != nil {
+				t.Fatal(err)
+			}
+			if rec, _, err := store.Get(ctx, before.UID); err != nil || !reflect.DeepEqual(rec, before) {
+				t.Errorf("the price was taken back: %+v (err %v)", rec, err)
+			}
+		})
+	}
+	t.Run("the pool is really gone: unpriced from now", func(t *testing.T) {
+		r, store, ga, before := setup(t, missingPool, missingPool)
+		if _, err := r.bill(ctx, ga, ns); err != nil {
+			t.Fatal(err)
+		}
+		if rec, _, err := store.Get(ctx, before.UID); err != nil || len(rec.Intervals) != 2 || rec.Intervals[0].Weights.PerGBHour == nil ||
+			rec.Intervals[0].End.Before(base) || rec.Intervals[1].Weights.PerGBHour != nil {
+			t.Errorf("record %+v (err %v)", rec.Intervals, err)
+		}
+	})
+}
+
+// TestBillingWaitsForPrices: while the pool cannot be read the record is
+// left as it is and looked at again after billingRetry, the finalizer waits
+// at the end of a hold and an orphan stays open: a record closed at a wrong
+// price would stay wrong. Once the pool is read each closes at the prices of
+// its hours. A reservation that never held a GPU waits for nothing.
+func TestBillingWaitsForPrices(t *testing.T) {
+	ctx := testCtx(t)
+	store := &billing.Memory{}
+	useBillingStore(t, store)
+	name := newNamespace(t, true)
+	ga := reserve(t, createAssignment(t, name, "unread", time.Hour))
+	before := waitForRecord(t, store, ga, "one open interval", intervals(1, true))
+	pools, live := &poolView{Client: testReconciler.client, get: unreadPool}, &poolView{Client: adminClient, get: unreadPool}
+	r := *testReconciler
+	r.client, r.apiReader = pools, live
+
+	moved := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{testTeamLabel: "other", testLevelLabel: testLevel}}}
+	if wait, err := r.bill(ctx, ga, moved); err != nil || wait != billingRetry {
+		t.Errorf("bill = %s, %v, want a new look after %s", wait, err, billingRetry)
+	}
+	ended := ga.DeepCopy()
+	setCondition(ended, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForClaimDeletion, "released")
+	if err := r.endBilling(ctx, ended); err == nil {
+		t.Error("the record ended without the prices")
+	}
+	never := ended.DeepCopy()
+	never.UID, never.Status = types.UID("never-"+randomSuffix(t)), v1alpha1.GPUReservationStatus{}
+	if err := r.endBilling(ctx, never); err != nil {
+		t.Errorf("a reservation that never held a GPU waits for the prices: %v", err)
+	}
+	if rec, _, err := store.Get(ctx, ga.UID); err != nil || !reflect.DeepEqual(rec, before) {
+		t.Errorf("the record changed without the prices: %+v (err %v), want %+v", rec, err, before)
+	}
+
+	nextSecond()
+	setPricing(t, testDeviceClass, v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "3"})
+	pool := waitForPool(t, testDeviceClass, "the price applied", func(p *v1alpha1.GPUPool) bool { return len(p.Status.AppliedPricing) == 1 })
+	since := pool.Status.AppliedPricing[0].EffectiveFrom.UTC()
+	found := since.Add(time.Minute)
+	orphan := billing.Record{UID: types.UID("orphan-" + randomSuffix(t)), Namespace: "ns-gone", Name: "gone", Pool: testDeviceClass, Memory: 20 << 30,
+		Intervals: []billing.Interval{{Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Start: since.Add(-time.Hour)}}}
+	if _, err := store.Put(ctx, orphan); err != nil {
+		t.Fatal(err)
+	}
+	keeper := &billingKeeper{r: &r, first: time.Minute, every: time.Hour, now: func() time.Time { return found }}
+	if failed := keeper.run(ctx); failed != 1 || keeper.wait(failed) != keeper.first {
+		t.Errorf("%d failures, next run in %s, want 1 and %s: the orphan is billed meanwhile", failed, keeper.wait(failed), keeper.first)
+	}
+	if reason, passing := r.unrecordedReason(ctx, ga, moved, nil, before, true, fmt.Errorf("write: %w", errPricesUnread)); reason != holdAttrsUnknown || !passing {
+		t.Errorf("prices not read are reported as %s (passing %v), want %s", reason, passing, holdAttrsUnknown)
+	}
+	if rec, _, err := store.Get(ctx, orphan.UID); err != nil || rec.Ended() || !rec.Intervals[0].Open() {
+		t.Errorf("the orphan closed without the prices: %+v (err %v)", rec, err)
+	}
+
+	pools.get, live.get = nil, nil
+	eventually(t, waitTimeout, "the price in the controller's cache", func(ctx context.Context) (bool, string) {
+		pool, err := readPricedPool(ctx, r.client, testDeviceClass)
+		return err == nil && len(pool.Status.AppliedPricing) == 1, fmt.Sprint(err)
+	})
+	if failed := keeper.run(ctx); failed != 0 || keeper.wait(failed) != keeper.every {
+		t.Errorf("%d failures, next run in %s, want none and %s", failed, keeper.wait(failed), keeper.every)
+	}
+	rec, _, err := store.Get(ctx, orphan.UID)
+	if err != nil || rec.EndReason != v1alpha1.UsageEndOrphaned || len(rec.Intervals) != 2 || !rec.Intervals[0].End.Equal(since) ||
+		rec.Intervals[0].Weights.PerGBHour != nil || rec.Intervals[1].Weights.PerGBHour == nil || !rec.Intervals[1].End.Equal(found) {
+		t.Errorf("orphan %+v (err %v), want unpriced until %s, then priced until %s", rec, err, since, found)
+	}
+	if tariff, err := r.livePrices(ctx, "no-such-pool", found); err != nil || tariff == nil {
+		t.Errorf("a pool that does not exist: %v, %v, want no price and no error", tariff, err)
+	}
+	if err := r.endBilling(ctx, ended); err != nil {
+		t.Errorf("end once the prices are read: %v", err)
+	}
+	if rec, _, err := store.Get(ctx, ga.UID); err != nil || !rec.Ended() {
+		t.Errorf("record %+v (err %v), want it ended", rec, err)
+	}
+}
+
 // TestBillingLifetimeActivation: an approved Lifetime request activated
 // while reserved splits at the stored Lifetime=True time.
 func TestBillingLifetimeActivation(t *testing.T) { forEachStore(t, billingLifetimeActivation) }
@@ -1223,9 +1505,12 @@ func TestBilledHold(t *testing.T) {
 		{"setting off: a recovery changes nothing", []metav1.Condition{reserved, healthy}, nil, true, start, false},
 		{"paused", []metav1.Condition{reserved, sick}, at(paused), false, paused, true},
 		{"held again from the recovery", []metav1.Condition{reserved, healthy}, at(paused), true, recovered, true},
-		{"a pause of a past hold", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
-			v1alpha1.ReasonReserved, end), sick}, at(paused), true, end, false},
-		{"a pause in the second of the start is not this hold's", []metav1.Condition{reserved, sick}, at(start), true, start, false},
+		{"a pause dated before the start: the clock went back", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
+			v1alpha1.ReasonReserved, end), sick}, at(paused), false, paused, true},
+		{"a recovery dated before the pause", []metav1.Condition{reserved, healthy}, at(end), true, recovered, true},
+		{"a pause in the second of the start", []metav1.Condition{reserved, sick}, at(start), false, start, true},
+		{"a recovery in the second of the start: a second later, a stretch of its own", []metav1.Condition{reserved,
+			cond(v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, start)}, at(start), true, start.Add(time.Second), true},
 		{"released", []metav1.Condition{released, sick}, at(paused), false, end, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1262,6 +1547,14 @@ func TestSetConditionAfterPause(t *testing.T) {
 	want := []v1alpha1.PendingClose{{Start: recovered, End: ended, Reason: string(v1alpha1.UsageCloseReleased)}}
 	if !equality.Semantic.DeepEqual(ga.Status.PendingCloses, want) || !ga.Status.HoldEndedAt.Equal(&ended) {
 		t.Errorf("held again: pendingCloses %+v, holdEndedAt %v; want %+v and %v", ga.Status.PendingCloses, ga.Status.HoldEndedAt, want, ended)
+	}
+	// The pause is the last hold's: the next one starts without it.
+	if ga.Status.BillingPausedAt == nil {
+		t.Error("the pause went with the end of its hold")
+	}
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "given again")
+	if held, _, afterPause := billedHold(ga); !held || afterPause || ga.Status.BillingPausedAt != nil {
+		t.Errorf("the next hold: held %v, after a pause %v, pausedAt %v", held, afterPause, ga.Status.BillingPausedAt)
 	}
 }
 
@@ -1335,6 +1628,9 @@ func TestBillingPendingClosesBound(t *testing.T) {
 	g, err := getAssignment(testCtx(t), ga)
 	if err != nil || len(g.Status.PendingCloses) != v1alpha1.MaxPendingCloses {
 		t.Fatalf("pending closes %v %d, want %d", err, len(g.Status.PendingCloses), v1alpha1.MaxPendingCloses)
+	}
+	if slices.ContainsFunc(g.Status.PendingCloses, func(p v1alpha1.PendingClose) bool { return p.ClaimCreated == nil || p.Undated }) {
+		t.Errorf("pending closes %+v, want each with its claim and none undated", g.Status.PendingCloses)
 	}
 	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 	faulty.failPuts.Store(false)
@@ -1567,6 +1863,19 @@ func billingKeeperRun(t *testing.T, m billing.Store) {
 		stored, err := m.Put(ctx, r)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// The API server dates these writes today, and the retention counts
+		// from the write when it is later: the records are of other months.
+		obj := &v1alpha1.GPUUsageRecord{}
+		err = testReconciler.apiReader.Get(ctx, client.ObjectKey{Namespace: "opengpuaas", Name: string(r.UID)}, obj)
+		if err == nil { // the CR store
+			obj.ManagedFields = []metav1.ManagedFieldsEntry{{}}
+			if err := testReconciler.client.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			if stored, _, err = m.Get(ctx, r.UID); err != nil || !stored.Written.IsZero() {
+				t.Fatalf("written %s, want not known (err %v)", stored.Written, err)
+			}
 		}
 		ledger.Set(stored)
 	}

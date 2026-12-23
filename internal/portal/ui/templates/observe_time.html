@@ -4,7 +4,7 @@
 {{with .ObserveTime}}{{$teams := .Form.Team}}
 <div class="page-header">
   <h1>Over time</h1>
-  <p class="muted">Each pool’s use over the last 30 UTC days, today included. A card’s last 24 hours and 14 days are on its own page, from <a href="{{.CardsLink}}">Cards</a>. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
+  <p class="muted">Each pool’s use and demand over the last 30 UTC days, today included. A card’s last 24 hours and 14 days are on its own page, from <a href="{{.CardsLink}}">Cards</a>. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
   <p class="muted">These are shares of memory, not of compute. Held memory is found idle once its reservation has shown no GPU activity for the idle threshold, with readings all along, so the real idle share can be higher. “Not found idle” is no proof of use.</p>
   {{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
   {{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
@@ -13,13 +13,23 @@
 </div>
 {{template "observetabs" .}}
 {{template "observefilters" .Form}}
-{{if .Form.Chosen}}<p class="muted">The filters choose the pools. The figures and charts of a pool are those of all its cards{{if and $teams (not .NoRecords)}}; its top consumers show {{$teams}} alone{{end}}.{{if and $teams .NoRecords}} Without the billing records the team filter cannot narrow the pools.{{end}}</p>{{end}}
+{{if .Form.Chosen}}<p class="muted">The filters choose the pools. The figures and charts of a pool are those of all its cards and teams{{if and $teams (not .NoRecords)}}; its top consumers show {{$teams}} alone{{end}}.{{if and $teams .NoRecords}} Without the billing records the team filter cannot narrow the pools.{{end}}</p>{{end}}
+<p><strong>Demand of all pools, last 24 hours:</strong> {{.Demand}}</p>
+{{if .Pools}}<ul class="observe-files" aria-label="Tables of the pools shown">
+  <li>Capacity by the hour: <a href="{{.HoursFile}}" download aria-label="Download CSV of the capacity by the hour">Download CSV</a></li>
+  <li>Idle share and demand by the day: <a href="{{.DaysFile}}" download aria-label="Download CSV of the idle share and demand by the day">Download CSV</a></li>
+  <li>Top consumers: <a href="{{.TeamsFile}}" download aria-label="Download CSV of the top consumers">Download CSV</a></li>
+</ul>{{end}}
 {{range .Pools}}
 <section class="card" id="{{.Anchor}}">
   <div class="card-title"><h2>{{.Title}}</h2></div>
   <div class="observe-tiles">{{template "tiles" .Tiles}}</div>
   {{if or .NoData .Unmeasured}}<p class="muted">{{.NoData}} {{.Unmeasured}}</p>{{end}}
   {{template "poolcapacity" .}}
+  <h3>Demand</h3>
+  <p class="muted">Requests refused and the wait of those that got a GPU, of every team. The last 24 hours of a pool are on <a href="/admin/pools">Pools and cards</a>.{{with .Refused.Note}} {{.}}{{end}}</p>
+  <div class="chart-pair overview-charts">{{template "overviewchart" .Refused}}{{template "overviewchart" .Wait}}</div>
+  {{.Refused.Table}}{{.Wait.Table}}
   <h3>Top consumers</h3>
   {{with .Teams.Note}}<p class="muted">{{.}}</p>{{end}}
   <div class="chart-pair overview-charts">{{template "overviewchart" .Teams}}</div>

@@ -34,6 +34,8 @@ type pastRow struct {
 	// Ended is how it ended, in words; Duration is To - From, as the "Ends
 	// in" chip writes a time.
 	Ended, Duration string
+	// WrongDates: the dates came from a wrong clock (decision 103).
+	WrongDates bool
 }
 
 // recordTeam is the team of r's last interval, the quota team without one.
@@ -97,7 +99,7 @@ func pastRows(cat *pools.Catalog, months ...[]billing.Record) []pastRow {
 			rows = append(rows, pastRow{
 				Namespace: r.Namespace, Name: r.Name, Team: recordTeam(r),
 				Pool: r.Pool, PoolSize: poolTitle(cat, r.Pool) + ", " + size, From: first.Start, To: last.End,
-				Ended: endedWord(r.EndReason), Duration: leftText(last.End.Sub(first.Start)),
+				Ended: endedWord(r.EndReason), Duration: leftText(last.End.Sub(first.Start)), WrongDates: r.Impossible(),
 			})
 		}
 	}

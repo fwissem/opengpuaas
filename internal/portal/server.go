@@ -149,7 +149,9 @@ type Server struct {
 	publicOrigin string
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
-	// eventTurn is held by the one event list the Observe pages read at a time
+	// historyTime bounds the wait for the history, less than a request's.
+	historyTime time.Duration
+	// eventTurn is held by the one event list the portal reads at a time
 	// (observe_events.go).
 	eventTurn chan struct{}
 	// waiting is the count of the Lifetime requests waiting for a decision,
@@ -201,7 +203,8 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		return nil, err
 	}
 	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: markingKube{Kube: kube},
-		now: time.Now, pages: pages, static: ui.Static(), log: log, eventTurn: make(chan struct{}, 1)}
+		now: time.Now, pages: pages, static: ui.Static(), log: log, eventTurn: make(chan struct{}, 1),
+		history: historyCache{turn: make(chan struct{}, 1)}, historyTime: historyReadTime}
 	// One reader of the team label keys: a finder made without keys lists
 	// by the server's.
 	if namespaces != nil && namespaces.keys == nil {
@@ -232,7 +235,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:                s.handleAdminPage,
 		routeAdminHome:            s.handleAdminHomePage,
-		routeAdminOverview:        redirectTo(routeAdminUsage + "#capacity"),
+		routeAdminOverview:        redirectTo(routeObserveTime),
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
 		routeAdminReclaim:         s.handleAdminReclaimConfirm,
 		routeAdminFragmentation:   redirectTo(routeObserveCards),
@@ -264,6 +267,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeObserveProblemsCSV: s.handleObserveFile(observeTableProblems),
 		routeObserveSlicesCSV:   s.handleObserveFile(observeTableSlices),
 		routeObserveEventsCSV:   s.handleObserveFile(observeTableEvents),
+		// Those of Over time (observe_time_files.go).
+		routeObserveHoursCSV: s.handleObserveTimeFile(observeTableHours),
+		routeObserveDaysCSV:  s.handleObserveTimeFile(observeTableDays),
+		routeObserveTeamsCSV: s.handleObserveTimeFile(observeTableTeams),
+		routeObserveUsageCSV: s.handleObserveUsageFile,
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,

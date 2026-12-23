@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
@@ -31,20 +33,44 @@ func newRecord() Record {
 	return Record{UID: "uid-1", Namespace: "ns-a", Name: "r1", Pool: "gpu-a", Model: "SIM-A", Memory: 20 * gi, QuotaTeam: "red"}
 }
 
-// holding is the reservation Reserved since start, seen at now.
-func holding(start, now time.Time, a Attrs) Observation {
-	return Observation{Now: now, Holding: true, HeldSince: start, Attrs: a, AttrsKnown: true, GPUSeconds: i64(7)}
+// applied is a price per GB-hour in force from from.
+func applied(gb string, from time.Time) v1alpha1.AppliedPriceWeight {
+	return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: gb}, EffectiveFrom: metav1.NewTime(from)}
 }
 
-// next applies Next and checks that applying it again changes nothing.
+// holding is the reservation Reserved since start, seen at now, in a pool
+// with the given prices.
+func holding(start, now time.Time, a Attrs, prices ...v1alpha1.AppliedPriceWeight) Observation {
+	return Observation{Now: now, Holding: true, HeldSince: start, Attrs: a, AttrsKnown: true, Tariff: NewTariff(prices), GPUSeconds: i64(7)}
+}
+
+// next applies Next and checks that applying it again changes nothing. An
+// observation without a tariff is of a pool without prices.
 func next(t *testing.T, r Record, o Observation) (Record, bool) {
 	t.Helper()
+	if o.Tariff == nil {
+		o.Tariff = &Tariff{}
+	}
 	got, changed := Next(r, o)
 	again, changedAgain := Next(got, o)
 	if changedAgain || !reflect.DeepEqual(again, got) {
 		t.Fatalf("Next is not idempotent:\nonce  %+v\ntwice %+v", got, again)
 	}
 	return got, changed
+}
+
+// gbPrice is the price per GB-hour of iv, "none" when unpriced.
+func gbPrice(iv Interval) string {
+	if iv.Weights.PerGBHour == nil {
+		return "none"
+	}
+	return iv.Weights.PerGBHour.String()
+}
+
+func sameAttrs(a, b Attrs) bool {
+	same := func(a, b *Weight) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+	return a.Team == b.Team && a.Organisation == b.Organisation && a.Level == b.Level && a.Kind == b.Kind &&
+		same(a.Weights.PerGBHour, b.Weights.PerGBHour) && same(a.Weights.PerCardHour, b.Weights.PerCardHour) && a.Weights.From.Equal(b.Weights.From)
 }
 
 // opened is a record with one interval open since t0 with redAttrs.
@@ -98,15 +124,18 @@ func TestNextSplits(t *testing.T) {
 		{"kind at KindSince", func(o *Observation) { o.Attrs.Kind, o.KindSince = v1alpha1.KindLifetime, kindAt }, kindAt, v1alpha1.UsageCloseKindChanged},
 		{"kind without a time at the observation", func(o *Observation) { o.Attrs.Kind = v1alpha1.KindLifetime }, now, v1alpha1.UsageCloseKindChanged},
 		{"weights at their effective time", func(o *Observation) {
-			o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: priceAt}
+			o.Tariff = NewTariff([]v1alpha1.AppliedPriceWeight{applied("0.5", priceAt)})
 		}, priceAt, v1alpha1.UsageClosePriceChanged},
 		{"a weight value at its effective time", func(o *Observation) {
-			o.Attrs.Weights = Weights{PerCardHour: weight(t, "2"), From: priceAt}
+			card := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{CostPerCardHour: "2"}, EffectiveFrom: metav1.NewTime(priceAt)}
+			o.Tariff = NewTariff([]v1alpha1.AppliedPriceWeight{card})
 		}, priceAt, v1alpha1.UsageClosePriceChanged},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			o := holding(t0, now.Add(400*time.Millisecond), redAttrs())
 			tc.change(&o)
+			want := o.Attrs
+			want.Weights, _ = o.Tariff.At(now)
 			r, changed := next(t, opened(t), o)
 			if !changed || len(r.Intervals) != 2 {
 				t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
@@ -115,8 +144,8 @@ func TestNextSplits(t *testing.T) {
 			if !first.Start.Equal(t0) || !first.End.Equal(tc.at) || first.CloseReason != tc.reason || first.Attrs != redAttrs() {
 				t.Errorf("closed interval %+v, want end %v reason %s", first, tc.at, tc.reason)
 			}
-			if !second.Start.Equal(tc.at) || !second.End.IsZero() || !sameAttrs(second.Attrs, o.Attrs) || second.CloseReason != "" {
-				t.Errorf("new interval %+v, want start %v attrs %+v", second, tc.at, o.Attrs)
+			if !second.Start.Equal(tc.at) || !second.End.IsZero() || !sameAttrs(second.Attrs, want) || second.CloseReason != "" {
+				t.Errorf("new interval %+v, want start %v attrs %+v", second, tc.at, want)
 			}
 			if *first.GPUSecondsAtEnd != 7 || *second.GPUSecondsAtStart != 7 {
 				t.Errorf("gpu seconds not carried over: %+v %+v", first, second)
@@ -128,17 +157,16 @@ func TestNextSplits(t *testing.T) {
 func TestNextSplitEdges(t *testing.T) {
 	now := t0.Add(2 * time.Hour)
 	t.Run("weights effective before the start change the open interval in place", func(t *testing.T) {
-		o := holding(t0, now, redAttrs())
-		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(-time.Hour)}
-		r, changed := next(t, opened(t), o)
-		if !changed || len(r.Intervals) != 1 || !sameAttrs(r.Intervals[0].Attrs, o.Attrs) || !r.Intervals[0].Start.Equal(t0) {
+		want := redAttrs()
+		want.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(-time.Hour)}
+		r, changed := next(t, opened(t), holding(t0, now, redAttrs(), applied("0.5", t0.Add(-time.Hour))))
+		if !changed || len(r.Intervals) != 1 || !sameAttrs(r.Intervals[0].Attrs, want) || !r.Intervals[0].Start.Equal(t0) {
 			t.Fatalf("changed %v, intervals %+v", changed, r.Intervals)
 		}
 	})
 	t.Run("two changes split in time order", func(t *testing.T) {
-		o := holding(t0, now, redAttrs())
+		o := holding(t0, now, redAttrs(), applied("0.5", t0.Add(time.Hour)))
 		o.Attrs.Team = "blue"
-		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(time.Hour)}
 		r, _ := next(t, opened(t), o)
 		if len(r.Intervals) != 3 {
 			t.Fatalf("intervals %+v", r.Intervals)
@@ -167,8 +195,7 @@ func TestNextSplitEdges(t *testing.T) {
 		}
 	})
 	t.Run("sub-second times are taken to the second", func(t *testing.T) {
-		o := holding(t0, now, redAttrs())
-		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: t0.Add(time.Hour + 300*time.Millisecond)}
+		o := holding(t0, now, redAttrs(), applied("0.5", t0.Add(time.Hour+300*time.Millisecond)))
 		r, _ := next(t, opened(t), o)
 		if len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(t0.Add(time.Hour)) || !r.Intervals[1].Weights.From.Equal(t0.Add(time.Hour)) {
 			t.Fatalf("intervals %+v", r.Intervals)
@@ -340,9 +367,8 @@ func TestNextPendingCloses(t *testing.T) {
 	placedB, lostB := t0.Add(25*time.Minute), t0.Add(40*time.Minute)
 	placedC, lostC := t0.Add(45*time.Minute), t0.Add(50*time.Minute)
 	placedD := t0.Add(55 * time.Minute)
-	price := Weights{PerGBHour: weight(t, "0.5"), From: t0}
 	a := Hold{Start: t0, End: lostA, Reason: v1alpha1.UsageCloseAllocationLost}
-	b := Hold{Start: placedB, End: lostB, Reason: v1alpha1.UsageCloseAllocationLost, Weights: price}
+	b := Hold{Start: placedB, End: lostB, Reason: v1alpha1.UsageCloseAllocationLost}
 	c := Hold{Start: placedC, End: lostC.Add(300 * time.Millisecond), Reason: v1alpha1.UsageCloseReleased}
 	type span struct {
 		start, end time.Time // end zero: open
@@ -364,7 +390,7 @@ func TestNextPendingCloses(t *testing.T) {
 	pending := func(held time.Time, holds ...Hold) Observation {
 		o := holding(held, placedD.Add(time.Minute), redAttrs())
 		if held.IsZero() {
-			o = Observation{Now: placedD, HeldSince: lostC, Released: true, Attrs: redAttrs(), AttrsKnown: true}
+			o = Observation{Now: placedD, HeldSince: lostC, Released: true, Attrs: redAttrs(), AttrsKnown: true, Tariff: &Tariff{}}
 		}
 		o.PendingCloses = holds
 		for _, h := range holds { // the controller writes the latest end there
@@ -383,11 +409,13 @@ func TestNextPendingCloses(t *testing.T) {
 		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, time.Time{}, ""}})
 	})
 	t.Run("two entries close A, open and close B, then C opens", func(t *testing.T) {
-		r, _ := next(t, opened(t), pending(placedC, b, a)) // any order: written in start order
+		o := pending(placedC, b, a) // any order: written in start order
+		o.Tariff = NewTariff([]v1alpha1.AppliedPriceWeight{applied("0.5", placedB), applied("0.75", placedC)})
+		r, _ := next(t, opened(t), o)
 		check(t, r, []span{{t0, lostA, v1alpha1.UsageCloseAllocationLost}, {placedB, lostB, v1alpha1.UsageCloseAllocationLost},
 			{placedC, time.Time{}, ""}})
-		if !r.Intervals[1].Weights.equal(price) || r.Intervals[2].Weights.PerGBHour != nil {
-			t.Errorf("weights %+v %+v, want the hold's own weights for B, the observation's for C", r.Intervals[1].Weights, r.Intervals[2].Weights)
+		if a, b, c := gbPrice(r.Intervals[0]), gbPrice(r.Intervals[1]), gbPrice(r.Intervals[2]); a != "none" || b != "0.5" || c != "0.75" {
+			t.Errorf("prices %s, %s, %s, want each hold at the price of its own hours: none, 0.5, 0.75", a, b, c)
 		}
 	})
 	t.Run("three entries, released last, not holding", func(t *testing.T) {
@@ -544,7 +572,7 @@ func TestNextCardUnhealthy(t *testing.T) {
 		"from the status": paused,
 		"from the pending close": func() Observation {
 			p := paused
-			p.PendingCloses = []Hold{{t0, sick, v1alpha1.UsageCloseCardUnhealthy, Weights{}}}
+			p.PendingCloses = []Hold{{Start: t0, End: sick, Reason: v1alpha1.UsageCloseCardUnhealthy}}
 			return p
 		}(),
 		"to the second of the time": func() Observation { p := paused; p.HeldSince = sick.Add(400 * time.Millisecond); return p }(),
@@ -689,9 +717,8 @@ func TestNextIntervalCap(t *testing.T) {
 	blue.Attrs.Team = "blue"
 
 	t.Run("a split that crosses 127", func(t *testing.T) {
-		o := holding(t0, now, redAttrs())
+		o := holding(t0, now, redAttrs(), applied("0.5", now.Add(-time.Hour)))
 		o.Attrs.Team = "blue"
-		o.Attrs.Weights = Weights{PerGBHour: weight(t, "0.5"), From: now.Add(-time.Hour)}
 		r, changed := next(t, full(MaxIntervals-2, true), o)
 		if !changed || len(r.Intervals) != MaxIntervals-1 {
 			t.Fatalf("changed %v, %d intervals", changed, len(r.Intervals))
