@@ -373,7 +373,13 @@ type lateReader struct {
 	hidden types.NamespacedName
 }
 
-func (l *lateReader) show() { l.mu.Lock(); l.hidden = types.NamespacedName{}; l.mu.Unlock() }
+func (l *lateReader) show() { l.hide(types.NamespacedName{}) }
+
+func (l *lateReader) hide(claim types.NamespacedName) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.hidden = claim
+}
 
 // List shows every claim but the hidden one.
 func (l *lateReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -407,11 +413,29 @@ func TestPoolSlotLateCopy(t *testing.T) {
 	c := newSlotController(t, pool)
 	late := &lateReader{Client: c.client, hidden: client.ObjectKeyFromObject(claim)}
 	c.client = late
-	_, err := c.enter(testCtx(t), &c.state, pool, "")
-	wantWait(t, "while the copy is behind", err)
+	if _, err := c.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
+		t.Fatalf("while the copy is behind: %v, want %v", err, errCopyBehind)
+	}
 	late.show()
 	if _, err := c.enter(testCtx(t), &c.state, pool, ""); err != nil {
 		t.Fatalf("once the copy shows every claim: %v", err)
+	}
+
+	// Another controller works on the pool in between and makes a claim: the
+	// first one takes the pool back, and must see that claim before it decides.
+	if _, err := newSlotController(t, pool).enter(testCtx(t), &slotState{}, pool, ""); err != nil {
+		t.Fatal(err)
+	}
+	late.hide(client.ObjectKeyFromObject(claimOf(t, reservationOf(t, ns, "between", pool))))
+	if _, err := c.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
+		t.Fatalf("back after another controller: %v, want %v", err, errCopyBehind)
+	}
+	if got := managedClass(t, pool).Status.Allocation; got == nil || got.Controller != c.id {
+		t.Errorf("allocation %+v, want the pool taken back by %s", got, c.id)
+	}
+	late.show()
+	if _, err := c.enter(testCtx(t), &c.state, pool, ""); err != nil {
+		t.Errorf("once it sees that claim too: %v", err)
 	}
 }
 
@@ -614,4 +638,38 @@ func TestManagedPoolCrowd(t *testing.T) {
 	testReconciler.setSerializePerPool(false)
 	checkCrowd(t, crowd, waitDecided(t, sent), stop())
 	eventually(t, waitTimeout, "the slot free", slotFree(testDeviceClass))
+}
+
+// TestPoolSlotAnswerOfTheClaim: the slot is freed only when it is certain
+// what became of the claim. Without an answer, or after a server error, the
+// claim may still be made.
+func TestPoolSlotAnswerOfTheClaim(t *testing.T) {
+	ns := newNamespace(t, true)
+	claims := resourcev1.Resource("resourceclaims")
+	for _, tc := range []struct {
+		name   string
+		answer error
+		free   bool
+	}{
+		{"made", nil, true},
+		{"refused", apierrors.NewForbidden(claims, "x", errors.New("a quota")), true},
+		{"there already", apierrors.NewAlreadyExists(claims, "x"), true},
+		{"no answer", context.DeadlineExceeded, false},
+		{"server timeout", apierrors.NewTimeoutError("etcd", 1), false},
+		{"server error", apierrors.NewInternalError(errors.New("x")), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := slotPool(t)
+			ga := reservationOf(t, ns, "answer-"+randomSuffix(t), pool)
+			c := newSlotController(t, pool)
+			class, err := c.take(testCtx(t), pool, ga)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.claimAnswered(testCtx(t), class, ga, tc.answer)
+			if free := slotOf(t, pool) == ""; free != tc.free {
+				t.Errorf("slot free %v, want %v", free, tc.free)
+			}
+		})
+	}
 }
