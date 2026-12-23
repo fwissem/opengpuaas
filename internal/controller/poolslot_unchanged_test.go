@@ -66,8 +66,8 @@ func (l *requestLog) report() (map[string]int, int) {
 // writesOfOneReservation are the controller's writes for one reservation from
 // its creation to its release, least and most, as counted on the code before
 // the slot of the managed pools existed. Two of them vary with the moment the
-// controller sees its own last write. Events are left out: they are sent in
-// the background.
+// controller sees its own last write (25 runs on that code: 2 to 3 and 4 to
+// 6). Events are left out: they are sent in the background.
 var writesOfOneReservation = map[string][2]int{
 	"POST resourceclaims":          {1, 1},
 	"PATCH resourceclaims/status":  {3, 3},
@@ -75,7 +75,7 @@ var writesOfOneReservation = map[string][2]int{
 	"POST pods":                    {1, 1},
 	"DELETE pods":                  {1, 1},
 	"PATCH gpureservations":        {2, 3},
-	"PATCH gpureservations/status": {4, 5},
+	"PATCH gpureservations/status": {4, 6},
 }
 
 // TestReservationRequestsWithoutManagedPools: on a site without managed pools
