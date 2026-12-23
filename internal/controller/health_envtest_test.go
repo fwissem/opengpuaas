@@ -30,6 +30,12 @@ import (
 // CardRecovered event, and the GPUPool counts none. The driver changes the
 // taint in place, without a new generation, as drivers do.
 func TestCardHealthFlagsAndClears(t *testing.T) {
+	if initialParams[billing.ParamPauseWhileCardUnhealthy] != "true" {
+		t.Fatal("expected billing pause enabled in the installed 0.3 parameters")
+	}
+	eventually(t, waitTimeout, "the installed billing pause", func(context.Context) (bool, string) {
+		return testReconciler.teamPublisher.Settings().PauseWhileCardUnhealthy, "pause not enabled"
+	})
 	held := staticDevice("gpu-0-mig-h0", testCardA, "20Gi")
 	sibling := staticDevice("gpu-0-mig-h1", testCardA, "20Gi")
 	other := staticDevice("gpu-1-mig-h0", "GPU-A-1", "20Gi")
@@ -72,8 +78,11 @@ func TestCardHealthFlagsAndClears(t *testing.T) {
 	got := waitForAssignment(t, ga, "CardHealthy False (MemoryErrors)", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryErrors)
 	})
-	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCardHealthy); c.Message != cardUnhealthyMessage(reserved.Status.ReadableDevice, inventory.HealthMemoryErrors, false, false) {
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCardHealthy); c.Message != cardUnhealthyMessage(reserved.Status.ReadableDevice, inventory.HealthMemoryErrors, false, true) {
 		t.Errorf("message %q", c.Message)
+	}
+	if got.Status.BillingPausedAt == nil || !got.Status.BillingPausedAt.Time.Equal(transition(t, got, v1alpha1.ConditionCardHealthy)) || !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("health fault pause %v, expiry %v; want pause at fault and original expiry %v", got.Status.BillingPausedAt, got.Status.ExpiresAt, reserved.Status.ExpiresAt)
 	}
 	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != held.Name || !got.DeletionTimestamp.IsZero() {
 		t.Errorf("reservation on the unhealthy card: %s, want kept Reserved on %s", describe(got), held.Name)
