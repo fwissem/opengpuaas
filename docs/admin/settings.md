@@ -21,7 +21,7 @@ Billing normally pauses when a held card becomes unhealthy with the setting on a
 - the usage figures of a reservation (peak and average use, peak memory, last activity) and the size hint;
 - the Idle condition and the Idle chip;
 - idle release;
-- the usage histories of reservations and cards, and the idle part of the Overview chart "Capacity and idle memory" and its idle share.
+- the usage histories of reservations and cards, and the idle part of the capacity chart of each pool (Observe, Over time) and its idle share.
 
 Without a source none of these is shown, and a release already scheduled is withdrawn with an event. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). In the charts of a pool, the memory held meanwhile is **no data**: it has its own band, "Held, no data", and there is no idle share when over half of what was held has none. An empty chart, "no data" or "–" never means that nothing was idle. **0 % is a measurement**: in the hours counted, no memory was found idle, which takes the idle threshold without activity. Hours recorded by an older version do not say what was measured, and the page says so. Without a source, and while it does not answer, an idle release never fires: nothing is released for inactivity while the usage is unknown, however long that lasts and however long the reservation has been idle before.
 

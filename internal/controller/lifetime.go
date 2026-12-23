@@ -77,7 +77,7 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 	a := ga.Spec.Approval
 	switch {
 	case a == nil:
-		setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval,
+		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval,
 			"runs as Timed until "+expiryText(ga)+" unless an administrator approves it")
 		return lifetimeOutcome{}, nil
 	case a.Decision == v1alpha1.DecisionRefused:
@@ -89,7 +89,7 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		r.recorder.Eventf(ga, corev1.EventTypeNormal, eventLifetimeApproved, "Lifetime request approved by %s", a.By)
 	}
 	notYet := func(msg string) (lifetimeOutcome, error) {
-		setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable, msg)
+		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable, msg)
 		return lifetimeOutcome{}, nil
 	}
 	if blocked != "" {
@@ -117,7 +117,7 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		r.lifetimeWaits(ga, v1alpha1.ReasonOverLifetimeLimit, d.Message(req))
 		return lifetimeOutcome{requeue: createdClaimTTL}, nil
 	}
-	setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, fmt.Sprintf(
+	r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive, fmt.Sprintf(
 		"an administrator approved it and it fits the lifetime limit of team %s in pool %s: it never expires", req.Team, req.Pool))
 	r.applyExpiry(ga, false)
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, v1alpha1.ReasonLifetimeActive,
@@ -139,7 +139,7 @@ func (r *GPUReservationReconciler) lifetimeWaits(ga *v1alpha1.GPUReservation, re
 	if lifetimeReason(ga) != reason {
 		r.recorder.Event(ga, corev1.EventTypeWarning, reason, msg)
 	}
-	setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, reason, msg)
+	r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, reason, msg)
 }
 
 // closeLifetimeRequest closes a Lifetime request, not active and not
@@ -162,7 +162,7 @@ func (r *GPUReservationReconciler) closeLifetimeRequest(ga *v1alpha1.GPUReservat
 	if lifetimeReason(ga) != v1alpha1.ReasonRequestClosed {
 		r.recorder.Event(ga, corev1.EventTypeNormal, v1alpha1.ReasonRequestClosed, msg)
 	}
-	setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonRequestClosed, msg)
+	r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonRequestClosed, msg)
 }
 
 // lifetimeReason is the reason of the Lifetime condition, or "".

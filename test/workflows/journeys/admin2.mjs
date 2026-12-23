@@ -238,7 +238,7 @@ export const journeys = [
       await w.goto('/admin/billing', { label: 'open the old address /admin/billing' });
       w.must(new URL(page.url()).pathname === '/admin/usage', `/admin/billing led to ${new URL(page.url()).pathname}, not /admin/usage`);
       await w.see(h1(w), 'Usage and billing', 'the page heading');
-      for (const title of ['Capacity and idle memory', 'GB-hours this month', 'Demand', 'Reservations started and ended']) {
+      for (const title of ['GB-hours this month', 'Reservations started and ended']) {
         w.check((await page.getByRole('heading', { name: title }).count()) === 1, `no card "${title}"`);
       }
       await w.see(page.getByRole('heading', { name: /Usage and cost/ }), 'all teams', 'the report heading');
@@ -270,6 +270,10 @@ export const journeys = [
       await w.click(tab('Over time'), 'open Over time');
       await w.see(h1(w), 'Over time', 'the page heading');
       await w.see(page.locator('#pool-0'), 'Hours recorded', 'the figures of the first pool');
+      await w.see(page.locator('#pool-0').getByRole('heading', { name: 'Demand', exact: true }), 'Demand', 'its demand');
+      await w.act('Download CSV of the days', () => page.getByRole('link', { name: 'Download CSV of the idle share and demand by the day' }).click(), { scan: false });
+      await w.goto('/admin/overview', { label: 'open the old address /admin/overview' });
+      w.must(new URL(page.url()).pathname === '/admin/observe/time', `/admin/overview led to ${new URL(page.url()).pathname}, not /admin/observe/time`);
 
       await w.click(tab('Problems'), 'open the Problems');
       await w.see(h1(w), 'Problems', 'the page heading');
