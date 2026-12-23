@@ -1157,11 +1157,12 @@ func testInstall(t *testing.T) {
 	// decision 70's controller-restrictions-quotas, decision 79's
 	// gpureservation-static-policy, decision 88's unmanaged-node-claims,
 	// decision 90's gpu-stack-node-writes, managed-label-protection and
-	// managed-node-delete-protection), the write protection and decision
-	// 84's operator-restrictions-secrets; one binding more, decision 79's
+	// managed-node-delete-protection), the write protection, decision
+	// 84's operator-restrictions-secrets and decision 110's
+	// gpupoolclass-write-protection; one binding more, decision 79's
 	// gpureservation-policy-updates.
-	if len(vaps.Items) != 28 || len(bindings.Items) != 29 {
-		t.Errorf("%d policies and %d bindings, want 28 policies (26, the write protection and %s) and 29 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
+	if len(vaps.Items) != 29 || len(bindings.Items) != 30 {
+		t.Errorf("%d policies and %d bindings, want 29 policies (26, the write protection, %s and %s) and 30 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
@@ -1462,7 +1463,7 @@ func testDeleteInOrder(t *testing.T) {
 		left = append(left, b.Name)
 	}
 	slices.Sort(left)
-	if want := []string{operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy}; !slices.Equal(left, want) {
+	if want := []string{operator.PoolClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy}; !slices.Equal(left, want) {
 		t.Errorf("policy bindings left %v, want only %v", left, want)
 	}
 	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {

@@ -1,0 +1,129 @@
+package operator
+
+import (
+	"context"
+	"fmt"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+)
+
+// PoolClassFinalizer holds a GPUPoolClass being deleted until the operator
+// has removed what it made for the pool. Only the operator may add it or take
+// it off.
+const PoolClassFinalizer = "opengpuaas.io/pool"
+
+// PoolClassProtectionPolicy names the ValidatingAdmissionPolicy and binding
+// that guard the GPUPoolClasses. A GPUPoolClass decides which cards users can
+// reserve, and OLM gives every verb on an owned kind to whoever holds the
+// cluster's admin or edit role cluster-wide, so RBAC alone would let them
+// write it. Its limits are those of WriteProtectionPolicy: defence in depth,
+// not a boundary against such a holder, nor against the operator, which may
+// change this policy.
+const PoolClassProtectionPolicy = "gpupoolclass-write-protection"
+
+// poolClassWriters says who may write a GPUPoolClass:
+//   - a request with the portal's role scope, whoever its user is, meets only
+//     the first branch: the user must hold the marker administer on
+//     gpupoolclasses/admin, and may change the spec and the trail annotation,
+//     and delete. The scope hides the right to escalate, which tells a cluster
+//     administrator elsewhere; the marker takes its place: no role holds it
+//     but one with every right on everything, and OLM's roles name the main
+//     resource only;
+//   - the status: the operator alone;
+//   - the main resource: a cluster administrator. The operator changes only
+//     its own finalizer. Anybody may write what changes nothing, or take the
+//     garbage collector's finalizers off a class being deleted: without that
+//     a delete in the foreground would never end.
+const poolClassWriters = `variables.isPortalToken ? (variables.subResource == "" && ` +
+	`authorizer.group("opengpuaas.io").resource("gpupoolclasses").subresource("admin").check("administer").allowed() && ` +
+	`(request.operation == "DELETE" || (variables.labelsKept && variables.finalizersKept && variables.trailOnly))) : (` +
+	`variables.subResource != "" ? variables.isOperator : (variables.isClusterAdmin || (` +
+	`request.operation == "UPDATE" && object.spec == oldObject.spec && variables.labelsKept && variables.newAnnotations == variables.oldAnnotations && ` +
+	`(variables.finalizersKept || variables.collectorDone || (variables.isOperator && variables.othersKept)))))`
+
+// PoolClassProtection returns the policy and the binding that guard the
+// GPUPoolClasses, for the operator's identity. Like the write protection of
+// the OpenGPUaaS they are the operator's own, not a part of the application:
+// the kind is there before the application is installed and after it is
+// removed, and an uninstall keeps them.
+func PoolClassProtection(id Identity) []*unstructured.Unstructured {
+	variable := func(name, expression string) any { return map[string]any{"name": name, "expression": expression} }
+	validation := func(expression, message string) any {
+		return map[string]any{"expression": expression, "message": message, "reason": "Forbidden"}
+	}
+	// field is a metadata field of one of the two objects, empty when it is
+	// absent or when the operation has no such object.
+	field := func(object, name, absentOn, empty string) string {
+		return fmt.Sprintf("request.operation != %q && has(%[2]s.metadata.%[3]s) ? %[2]s.metadata.%[3]s : %[4]s", absentOn, object, name, empty)
+	}
+	variables := []any{
+		variable("operatorServiceAccount", celString(id.User)),
+		variable("operatorServiceAccountUID", celString(id.UID)),
+		variable("isOperator", isOperatorExpression),
+		variable("isClusterAdmin", isClusterAdminExpression),
+		variable("subResource", subResourceExpression),
+		variable("isPortalToken", isPortalTokenExpression),
+	}
+	for _, f := range []struct{ name, field, empty string }{
+		{"Labels", "labels", "{}"}, {"Annotations", "annotations", "{}"}, {"Finalizers", "finalizers", "[]"}, {"Owners", "ownerReferences", "[]"},
+	} {
+		variables = append(variables, variable("new"+f.name, field("object", f.field, "DELETE", f.empty)), variable("old"+f.name, field("oldObject", f.field, "CREATE", f.empty)))
+	}
+	variables = append(variables,
+		variable("labelsKept", "variables.newLabels == variables.oldLabels"),
+		variable("finalizersKept", "variables.newFinalizers == variables.oldFinalizers"),
+		variable("othersKept", fmt.Sprintf("variables.newFinalizers.filter(f, f != %[1]q) == variables.oldFinalizers.filter(f, f != %[1]q)", PoolClassFinalizer)),
+		variable("collectorDone", `has(oldObject.metadata.deletionTimestamp) && variables.newFinalizers == variables.oldFinalizers.filter(f, f in variables.newFinalizers) && `+
+			`variables.oldFinalizers.all(f, f in variables.newFinalizers || f in ["foregroundDeletion", "orphan"])`),
+		variable("trailOnly", trailOnlyExpression),
+	)
+	return []*unstructured.Unstructured{
+		{Object: map[string]any{
+			"apiVersion": "admissionregistration.k8s.io/v1",
+			"kind":       "ValidatingAdmissionPolicy",
+			"metadata":   map[string]any{"name": PoolClassProtectionPolicy, "labels": managedLabels("operator")},
+			"spec": map[string]any{
+				"failurePolicy": "Fail",
+				"matchConstraints": map[string]any{
+					"resourceRules": []any{map[string]any{
+						"apiGroups":   []any{opengpuaasGroup},
+						"apiVersions": []any{"*"},
+						"operations":  []any{"CREATE", "UPDATE", "DELETE"},
+						"resources":   []any{"gpupoolclasses", "gpupoolclasses/*"},
+					}},
+				},
+				"variables": variables,
+				"validations": []any{
+					validation(poolClassWriters,
+						"a GPUPoolClass may be written only by cluster administrators (who may escalate ClusterRoles), its status only by the OpenGPUaaS operator; "+
+							"a portal token of a cluster administrator may change only the spec and the trail"),
+					validation(`variables.isOperator || request.operation == "DELETE" || `+
+						`variables.newFinalizers.filter(f, f.startsWith("opengpuaas.io/")) == variables.oldFinalizers.filter(f, f.startsWith("opengpuaas.io/"))`,
+						"only the OpenGPUaaS operator adds or removes the finalizer "+PoolClassFinalizer+": it holds the pool until nothing uses it any more"),
+					validation(`request.operation == "DELETE" || variables.newOwners.size() == 0 || variables.newOwners == variables.oldOwners`,
+						"a GPUPoolClass has no owner: with one, the garbage collector could remove the pool"),
+				},
+			},
+		}},
+		{Object: map[string]any{
+			"apiVersion": "admissionregistration.k8s.io/v1",
+			"kind":       "ValidatingAdmissionPolicyBinding",
+			"metadata":   map[string]any{"name": PoolClassProtectionPolicy, "labels": managedLabels("operator")},
+			"spec":       map[string]any{"policyName": PoolClassProtectionPolicy, "validationActions": []any{"Deny"}},
+		}},
+	}
+}
+
+// ProtectPoolClasses applies the policy and binding that guard the
+// GPUPoolClasses. cmd/operator calls it at start and the reconciler on every
+// pass. It repairs what is missing or changed but does not tell a class
+// written meanwhile from another: before the operator acts on a class it must
+// check that too.
+func (r *Reconciler) ProtectPoolClasses(ctx context.Context) error {
+	for _, u := range PoolClassProtection(r.identity()) {
+		if err := r.Kube.Apply(ctx, u); err != nil {
+			return fmt.Errorf("apply %s %s: %w", u.GetKind(), u.GetName(), err)
+		}
+	}
+	return nil
+}

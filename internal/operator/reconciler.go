@@ -190,6 +190,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
 		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
 	}
+	if err := r.ProtectPoolClasses(ctx); err != nil {
+		return ctrl.Result{}, err
+	}
 	// Trust is decided on the OpenGPUaaS as the API server holds it after
 	// the record was read, not on the cache: a record settled with no
 	// OpenGPUaaS trusts any that appears later, which a stale copy of one

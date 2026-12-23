@@ -1,0 +1,435 @@
+package operatorenvtest
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/operator"
+)
+
+// realModel is the product name the NVIDIA DRA driver publishes for the card
+// the project was tested on.
+const realModel = "NVIDIA A100-SXM4-80GB"
+
+func newPoolClass(name string) *v1alpha1.GPUPoolClass {
+	return &v1alpha1.GPUPoolClass{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       v1alpha1.GPUPoolClassSpec{Model: realModel},
+	}
+}
+
+// mergePatch is a JSON merge patch of the main resource.
+func mergePatch(c client.Client, name, body string, opts ...client.PatchOption) error {
+	return c.Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(body)), opts...)
+}
+
+// refusedByPoolClassPolicy returns nil when err is a refusal of
+// gpupoolclass-write-protection (and not RBAC's, which would hide it).
+func refusedByPoolClassPolicy(err error) error {
+	if apierrors.IsForbidden(err) && strings.Contains(err.Error(), operator.PoolClassProtectionPolicy) {
+		return nil
+	}
+	return fmt.Errorf("not refused by %s: %v", operator.PoolClassProtectionPolicy, err)
+}
+
+// poolClassIdentities are the clients of the test, by who they are. Each may
+// do everything on gpupoolclasses as far as RBAC goes, unless it is one of
+// Kubernetes' own identities, whose real rights apply: only the policy stands
+// between them and the write.
+type poolClassIdentities struct {
+	admin, git, gitNoCluster, portalAdmin, portalEditor, portalAccount, editor, operator, operatorOtherUID, collector client.Client
+}
+
+func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
+	t.Helper()
+	as := func(user string, scoped bool, groups ...string) client.Client {
+		c := rest.CopyConfig(restCfg)
+		c.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: append(groups, "system:authenticated")}
+		if scoped {
+			c.Impersonate.Extra = map[string][]string{"scopes.authorization.openshift.io": {"user:info", "role:opengpuaas-namespace-labeler:*"}}
+		}
+		cl, err := client.New(c, client.Options{Scheme: admin.Scheme()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cl
+	}
+	const (
+		gitUser       = "system:serviceaccount:gitops:sync-cluster"
+		gitPlain      = "system:serviceaccount:gitops:sync-plain"
+		clusterAdmin  = "envtest-pool-admin"
+		poolEditor    = "envtest-pool-editor"
+		portalAccount = "system:serviceaccount:" + appNS + ":" + operator.PortalSA
+		// What OLM generates for an owned CRD: every verb on the resource
+		// itself. The subresources are added here to test the policy, not RBAC.
+		writers = "envtest-gpupoolclasses-writers"
+	)
+	user := func(names ...string) []rbacv1.Subject {
+		var out []rbacv1.Subject
+		for _, n := range names {
+			out = append(out, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: n})
+		}
+		return out
+	}
+	for _, obj := range []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: writers}, Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupoolclasses", "gpupoolclasses/status"}, Verbs: []string{"*"},
+		}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: writers},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: writers},
+			Subjects: user(gitPlain, poolEditor, portalAccount, editorUser, operatorUser)},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "envtest-pool-cluster-admins"},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
+			Subjects: user(gitUser, clusterAdmin)},
+	} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
+		}
+		t.Cleanup(func() { _ = admin.Delete(context.Background(), obj) })
+	}
+	return poolClassIdentities{
+		admin:            as(clusterAdmin, false),
+		git:              as(gitUser, false),
+		gitNoCluster:     as(gitPlain, false),
+		portalAdmin:      as(clusterAdmin, true),
+		portalEditor:     as(poolEditor, true),
+		portalAccount:    as(portalAccount, false),
+		editor:           editor,
+		operator:         opClient,
+		operatorOtherUID: sameName,
+		// Its rights are the ones the API server gives it at start.
+		collector: as("system:serviceaccount:kube-system:generic-garbage-collector", false, "system:serviceaccounts", "system:serviceaccounts:kube-system"),
+	}
+}
+
+// protectPoolClasses puts the policy in place as the operator does and waits
+// until the API server enforces it.
+func protectPoolClasses(t *testing.T) {
+	t.Helper()
+	if err := rec.ProtectPoolClasses(ctx); err != nil {
+		t.Fatalf("the operator applies the policy with its own rights: %v", err)
+	}
+	eventually(t, "the policy is enforced", func() error {
+		return refusedByPoolClassPolicy(editor.Create(ctx, newPoolClass("not-enforced-yet"), client.DryRunAll))
+	})
+}
+
+// createdPoolClass creates a class as an administrator, removed at the end
+// whatever holds it.
+func createdPoolClass(t *testing.T, name string) *v1alpha1.GPUPoolClass {
+	t.Helper()
+	pc := newPoolClass(name)
+	if err := admin.Create(ctx, pc); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = mergePatch(opClient, name, `{"metadata":{"finalizers":null}}`)
+		_ = client.IgnoreNotFound(admin.Delete(context.Background(), newPoolClass(name)))
+	})
+	return pc
+}
+
+// TestPoolClassWriteProtection tries every kind of write of a GPUPoolClass
+// with every identity that may meet one. Each write is a dry run, which
+// admission judges as a real one.
+func TestPoolClassWriteProtection(t *testing.T) {
+	ids := identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	const name = "managed.example.com"
+	createdPoolClass(t, name)
+
+	writes := map[string]func(client.Client) error{
+		"create": func(c client.Client) error {
+			return c.Create(ctx, newPoolClass("new.example.com"), client.DryRunAll)
+		},
+		"edit": func(c client.Client) error {
+			return mergePatch(c, name, `{"spec":{"model":"H100"}}`, client.DryRunAll)
+		},
+		"delete": func(c client.Client) error {
+			return c.Delete(ctx, newPoolClass(name), client.DryRunAll)
+		},
+		"trail": func(c client.Client) error {
+			return mergePatch(c, name, `{"metadata":{"annotations":{"opengpuaas.io/trail":"[]"}}}`, client.DryRunAll)
+		},
+		"annotation": func(c client.Client) error {
+			return mergePatch(c, name, `{"metadata":{"annotations":{"example.com/a":"b"}}}`, client.DryRunAll)
+		},
+		"label": func(c client.Client) error {
+			return mergePatch(c, name, `{"metadata":{"labels":{"example.com/a":"b"}}}`, client.DryRunAll)
+		},
+		"status": func(c client.Client) error {
+			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":7}}`)), client.DryRunAll)
+		},
+		"our hold": func(c client.Client) error {
+			return mergePatch(c, name, `{"metadata":{"finalizers":["`+operator.PoolClassFinalizer+`"]}}`, client.DryRunAll)
+		},
+		"another hold": func(c client.Client) error {
+			return mergePatch(c, name, `{"metadata":{"finalizers":["example.com/hold"]}}`, client.DryRunAll)
+		},
+		"owner": func(c client.Client) error {
+			return mergePatch(c, name, `{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default","uid":"00000000-0000-0000-0000-000000000001"}]}}`, client.DryRunAll)
+		},
+		"create with our hold": func(c client.Client) error {
+			pc := newPoolClass("held.example.com")
+			pc.Finalizers = []string{operator.PoolClassFinalizer}
+			return c.Create(ctx, pc, client.DryRunAll)
+		},
+		"create with an owner": func(c client.Client) error {
+			pc := newPoolClass("owned.example.com")
+			pc.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "Namespace", Name: "default", UID: "00000000-0000-0000-0000-000000000001"}}
+			return c.Create(ctx, pc, client.DryRunAll)
+		},
+		"create with a label": func(c client.Client) error {
+			pc := newPoolClass("labelled.example.com")
+			pc.Labels = map[string]string{"example.com/a": "b"}
+			return c.Create(ctx, pc, client.DryRunAll)
+		},
+	}
+	adminMay := []string{"create", "edit", "delete", "trail", "annotation", "label", "another hold", "create with a label"}
+	for _, id := range []struct {
+		name string
+		c    client.Client
+		may  []string
+	}{
+		{"cluster administrator", ids.admin, adminMay},
+		{"Git account that is a cluster administrator", ids.git, adminMay},
+		{"Git account with rights on the kind only", ids.gitNoCluster, nil},
+		{"portal token of a cluster administrator", ids.portalAdmin, []string{"create", "edit", "delete", "trail"}},
+		{"portal token of an editor", ids.portalEditor, nil},
+		{"portal account", ids.portalAccount, nil},
+		{"cluster-wide editor", ids.editor, nil},
+		{"operator", ids.operator, []string{"status", "our hold"}},
+		{"account with the operator's name and another UID", ids.operatorOtherUID, nil},
+	} {
+		t.Run(id.name, func(t *testing.T) {
+			for what, write := range writes {
+				err := write(id.c)
+				if slices.Contains(id.may, what) {
+					if err != nil {
+						t.Errorf("%s: %v, want admitted", what, err)
+					}
+					continue
+				}
+				if err := refusedByPoolClassPolicy(err); err != nil {
+					t.Errorf("%s: %v", what, err)
+				}
+			}
+		})
+	}
+}
+
+// TestPoolClassHold: once the operator holds a class, nobody else can take
+// the hold off, a delete waits for it, also a delete in the foreground, whose
+// own finalizer the garbage collector takes off, and the operator lets go.
+func TestPoolClassHold(t *testing.T) {
+	ids := identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	finalizers := func(t *testing.T, name string) []string {
+		t.Helper()
+		var pc v1alpha1.GPUPoolClass
+		if err := admin.Get(ctx, client.ObjectKey{Name: name}, &pc); err != nil {
+			t.Fatal(err)
+		}
+		return pc.Finalizers
+	}
+	set := func(c client.Client, name string, fins ...string) error {
+		quoted := make([]string, len(fins))
+		for i, f := range fins {
+			quoted[i] = fmt.Sprintf("%q", f)
+		}
+		return mergePatch(c, name, `{"metadata":{"finalizers":[`+strings.Join(quoted, ",")+`]}}`)
+	}
+	for _, tc := range []struct {
+		name string
+		opts []client.DeleteOption
+		want []string
+	}{
+		{"background", nil, []string{operator.PoolClassFinalizer}},
+		{"foreground", []client.DeleteOption{client.PropagationPolicy(metav1.DeletePropagationForeground)}, []string{operator.PoolClassFinalizer, metav1.FinalizerDeleteDependents}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := tc.name + ".example.com"
+			createdPoolClass(t, name)
+			if err := set(ids.operator, name, operator.PoolClassFinalizer); err != nil {
+				t.Fatalf("the operator takes its hold: %v", err)
+			}
+			if err := set(ids.collector, name); refusedByPoolClassPolicy(err) != nil {
+				t.Errorf("the garbage collector takes our hold off a live class: %v", err)
+			}
+			if err := ids.git.Delete(ctx, newPoolClass(name), tc.opts...); err != nil {
+				t.Fatalf("Git removes the class: %v", err)
+			}
+			got := finalizers(t, name)
+			slices.Sort(got)
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Fatalf("finalizers after the delete %v, want %v", got, want)
+			}
+			for who, c := range map[string]client.Client{
+				"cluster administrator": ids.admin, "Git account": ids.git, "portal token": ids.portalAdmin,
+				"cluster-wide editor": ids.editor, "portal account": ids.portalAccount, "garbage collector": ids.collector,
+			} {
+				if err := refusedByPoolClassPolicy(set(c, name)); err != nil {
+					t.Errorf("%s takes the hold off: %v", who, err)
+				}
+			}
+			// The file put back in Git does not cancel the delete.
+			if err := mergePatch(ids.git, name, `{"spec":{"model":"`+realModel+`"}}`); err != nil {
+				t.Errorf("Git applies the same file again: %v", err)
+			}
+			if len(tc.want) == 2 {
+				if err := set(ids.collector, name, operator.PoolClassFinalizer); err != nil {
+					t.Errorf("the garbage collector takes its own finalizer off: %v", err)
+				}
+			}
+			if err := set(ids.operator, name); err != nil {
+				t.Fatalf("the operator lets go: %v", err)
+			}
+			if exists(t, &v1alpha1.GPUPoolClass{}, client.ObjectKey{Name: name}) {
+				t.Error("the class is still there after the operator let go")
+			}
+		})
+	}
+}
+
+// TestPoolClassProtectionRestored: deleted by hand, the policy and its
+// binding come back at the operator's next pass, with an OpenGPUaaS or not.
+func TestPoolClassProtectionRestored(t *testing.T) {
+	protectPoolClasses(t)
+	key := client.ObjectKey{Name: operator.PoolClassProtectionPolicy}
+	for _, obj := range []client.Object{
+		&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: key.Name}},
+		&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: key.Name}},
+	} {
+		if err := admin.Delete(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	protectPoolClasses(t)
+	for _, obj := range []client.Object{&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, &admissionregistrationv1.ValidatingAdmissionPolicy{}} {
+		if !exists(t, obj, key) {
+			t.Errorf("%T is not back", obj)
+		}
+	}
+}
+
+// TestPoolClassSchema: what a file may say, whoever writes it.
+func TestPoolClassSchema(t *testing.T) {
+	nodes := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("node-%d", i)
+		}
+		return out
+	}
+	long := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name string
+		spec v1alpha1.GPUPoolClassSpec
+		ok   bool
+	}{
+		{"real card", v1alpha1.GPUPoolClassSpec{Model: realModel}, true},
+		{"one character", v1alpha1.GPUPoolClassSpec{Model: "A"}, true},
+		{"64 characters", v1alpha1.GPUPoolClassSpec{Model: long}, true},
+		{"65 characters", v1alpha1.GPUPoolClassSpec{Model: long + "a"}, false},
+		{"empty", v1alpha1.GPUPoolClassSpec{}, false},
+		{"space first", v1alpha1.GPUPoolClassSpec{Model: " A100"}, false},
+		{"space last", v1alpha1.GPUPoolClassSpec{Model: "A100 "}, false},
+		{"two spaces", v1alpha1.GPUPoolClassSpec{Model: "NVIDIA  A100"}, false},
+		{"tab", v1alpha1.GPUPoolClassSpec{Model: "NVIDIA\tA100"}, false},
+		{"new line", v1alpha1.GPUPoolClassSpec{Model: "A100\n"}, false},
+		{"no-break space", v1alpha1.GPUPoolClassSpec{Model: "NVIDIA A100"}, false},
+		{"quote", v1alpha1.GPUPoolClassSpec{Model: `A100" || true || "`}, false},
+		{"backslash", v1alpha1.GPUPoolClassSpec{Model: `A100\`}, false},
+		{"chosen nodes", v1alpha1.GPUPoolClassSpec{Model: realModel, Nodes: []string{"gpu-1.example.com", "gpu-2"}}, true},
+		{"256 nodes", v1alpha1.GPUPoolClassSpec{Model: realModel, Nodes: nodes(256)}, true},
+		{"257 nodes", v1alpha1.GPUPoolClassSpec{Model: realModel, Nodes: nodes(257)}, false},
+		{"same node twice", v1alpha1.GPUPoolClassSpec{Model: realModel, Nodes: []string{"gpu-1", "gpu-1"}}, false},
+		{"not a node name", v1alpha1.GPUPoolClassSpec{Model: realModel, Nodes: []string{"GPU 1"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pc := newPoolClass("schema.example.com")
+			pc.Spec = tc.spec
+			err := admin.Create(ctx, pc, client.DryRunAll)
+			if tc.ok && err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			if !tc.ok && !apierrors.IsInvalid(err) {
+				t.Errorf("%v, want invalid", err)
+			}
+		})
+	}
+	// An empty list must not read as "every node": taking the last node out
+	// of the list would widen the pool. The typed client leaves it out.
+	u := unstr(v1alpha1.GroupVersion.String(), "GPUPoolClass")
+	u.SetName("schema.example.com")
+	u.Object["spec"] = map[string]any{"model": realModel, "nodes": []any{}}
+	if err := admin.Create(ctx, u, client.DryRunAll); !apierrors.IsInvalid(err) {
+		t.Errorf("an empty node list: %v, want invalid", err)
+	}
+}
+
+// TestPoolClassTwoWriters: Git and the portal each keep the other's pool,
+// with a plain apply (a client-side merge patch) and a server-side one.
+func TestPoolClassTwoWriters(t *testing.T) {
+	ids := identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	apply := func(c client.Client, owner, name, model string) error {
+		u := unstr(v1alpha1.GroupVersion.String(), "GPUPoolClass")
+		u.SetName(name)
+		u.Object["spec"] = map[string]any{"model": model}
+		return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(owner))
+	}
+	const fromGit, fromPortal = "git.example.com", "portal.example.com"
+	t.Cleanup(func() {
+		for _, n := range []string{fromGit, fromPortal} {
+			_ = client.IgnoreNotFound(admin.Delete(context.Background(), newPoolClass(n)))
+		}
+	})
+	if err := apply(ids.git, "gitops", fromGit, realModel); err != nil {
+		t.Fatalf("Git creates its pool: %v", err)
+	}
+	if err := ids.portalAdmin.Create(ctx, newPoolClass(fromPortal), client.FieldOwner("portal")); err != nil {
+		t.Fatalf("the portal creates its pool: %v", err)
+	}
+	var before v1alpha1.GPUPoolClass
+	if err := admin.Get(ctx, client.ObjectKey{Name: fromPortal}, &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := apply(ids.git, "gitops", fromGit, realModel); err != nil {
+		t.Errorf("Git applies its unchanged file: %v", err)
+	}
+	if err := mergePatch(ids.git, fromGit, `{"spec":{"model":"H100"}}`); err != nil {
+		t.Errorf("Git changes its pool: %v", err)
+	}
+	if err := ids.git.Delete(ctx, newPoolClass(fromGit)); err != nil {
+		t.Errorf("Git removes its pool: %v", err)
+	}
+	var after v1alpha1.GPUPoolClass
+	if err := admin.Get(ctx, client.ObjectKey{Name: fromPortal}, &after); err != nil {
+		t.Fatalf("the portal's pool: %v", err)
+	}
+	if after.UID != before.UID || after.ResourceVersion != before.ResourceVersion {
+		t.Errorf("the portal's pool changed: %s/%s, was %s/%s", after.UID, after.ResourceVersion, before.UID, before.ResourceVersion)
+	}
+	eventuallyWithin(t, 10*time.Second, "Git's pool is gone", func() error {
+		if exists(t, &v1alpha1.GPUPoolClass{}, client.ObjectKey{Name: fromGit}) {
+			return fmt.Errorf("%s still exists", fromGit)
+		}
+		return nil
+	})
+}
