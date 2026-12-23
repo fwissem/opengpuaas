@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"testing"
@@ -54,11 +55,46 @@ func TestCardNumbers(t *testing.T) {
 }
 
 func TestPrometheusCardNumbers(t *testing.T) {
-	const query = `timestamp(DCGM_FI_SYSTEM_DRIVER_VERSION{namespace="nvidia-gpu-operator",hostname="node-a"})`
+	const query = `max by (hostname, UUID, pci_bus_id, gpu) (timestamp({__name__=~"DCGM_FI_DEV_GPU_TEMP_CELSIUS|DCGM_FI_DEV_GPU_TEMP|DCGM_FI_DEV_FB_USED_BYTES|DCGM_FI_DEV_FB_USED",namespace="nvidia-gpu-operator",hostname="node-a"}))`
 	q := &querier{bodies: map[string]string{query: vectorBody(sample(`{"hostname":"node-a","UUID":"GPU-a","pci_bus_id":"00000000:0A:00.0","gpu":"0"}`, strconv.FormatInt(time.Now().Unix(), 10)))}}
 	p, _ := newTestPrometheus(t, q)
 	got, err := p.CardNumbers(t.Context(), "node-a", time.Now().Add(-time.Hour), map[string]string{"GPU-a": "0000:0a:00.0"})
 	if err != nil || len(got) != 1 || got[0].UUID != "GPU-a" {
 		t.Fatal("expected scoped inventory", err)
+	}
+}
+
+// The captured fixture omits host, PCI and index. Supply those three
+// labels explicitly and model the grouping used by the instant query.
+func TestCardNumbersRecordedSlices(t *testing.T) {
+	rows := evidenceSeries(t, "DCGM_FI_DEV_FB_USED_BYTES", 1)
+	if len(rows) != 4 {
+		t.Fatal("expected four captured slices")
+	}
+	ids := map[string]bool{}
+	for _, row := range rows {
+		var r struct{ Metric map[string]string }
+		if err := json.Unmarshal([]byte(row), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Metric["GPU_I_ID"] == "" || r.Metric["UUID"] == "" {
+			t.Fatal("missing captured slice identity")
+		}
+		ids[r.Metric["UUID"]] = true
+	}
+	if len(ids) != 1 {
+		t.Fatal("expected one physical card")
+	}
+	for id := range ids {
+		now := time.Unix(10000, 0)
+		labels := fmt.Sprintf(`{"hostname":"node-a","UUID":%q,"gpu":"0","pci_bus_id":"00000000:0A:00.0"}`, id)
+		row := sample(labels, "9999")
+		cards := map[string]string{id: "0000:0a:00.0"}
+		if got, err := parseCardNumbers([]byte(vectorBody(row)), "node-a", now.Add(-time.Hour), now, cards); err != nil || len(got) != 1 || got[0].UUID != id {
+			t.Fatal("grouped card refused")
+		}
+		if _, err := parseCardNumbers([]byte(vectorBody(row, row)), "node-a", now.Add(-time.Hour), now, cards); err == nil {
+			t.Fatal("duplicate groups accepted")
+		}
 	}
 }

@@ -1,10 +1,13 @@
 package controller
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -89,6 +92,76 @@ func TestGPUNodeLayoutRequestValidation(t *testing.T) {
 			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %s", err, tc.want)
 			}
+		})
+	}
+}
+
+// Foreground and orphan propagation are API-server-owned finalizers, not
+// permission for other writers to modify a layout request.
+func TestPolicyGPUNodeLayoutGarbageCollector(t *testing.T) {
+	ctx := testCtx(t)
+	role := "envtest-gpunodelayout-collector"
+	const collector = "system:serviceaccount:kube-system:generic-garbage-collector"
+	const user = "layout-collector-editor"
+	const denied = "only cluster administrators may write GPUNodeLayout requests"
+	cr := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: role}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpunodelayouts", "gpunodelayouts/status"}, Verbs: []string{"*"}}}}
+	if err := adminClient.Create(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), cr) })
+	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role}, Subjects: []rbacv1.Subject{userSubject(collector), userSubject(user)}}
+	if err := adminClient.Create(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = adminClient.Delete(testCtx(t), binding) })
+	for _, who := range []string{collector, user} {
+		waitForAccess(t, who, "", "patch", v1alpha1.GroupVersion.Group, "gpunodelayouts")
+	}
+	gc := clientAs(t, rest.ImpersonationConfig{UserName: collector, Groups: []string{"system:authenticated"}})
+	editor := clientAs(t, rest.ImpersonationConfig{UserName: user, Groups: []string{"system:authenticated"}})
+	patch := func(body string) client.Patch { return client.RawPatch(types.MergePatchType, []byte(body)) }
+	for _, tc := range []struct {
+		propagation metav1.DeletionPropagation
+		finalizer   string
+	}{
+		{metav1.DeletePropagationForeground, metav1.FinalizerDeleteDependents},
+		{metav1.DeletePropagationOrphan, metav1.FinalizerOrphanDependents},
+	} {
+		t.Run(string(tc.propagation), func(t *testing.T) {
+			layout := &v1alpha1.GPUNodeLayout{ObjectMeta: metav1.ObjectMeta{Name: "collector-" + randomSuffix(t)}, Spec: v1alpha1.GPUNodeLayoutSpec{Cards: []v1alpha1.GPUNodeLayoutCard{{Index: 0, UUID: "GPU-test", Mode: "Whole"}}}}
+			if err := adminClient.Create(ctx, layout); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = adminClient.Patch(testCtx(t), layout.DeepCopy(), patch(`{"metadata":{"finalizers":null}}`))
+				_ = adminClient.Delete(testCtx(t), layout)
+			})
+			remove := patch(`{"metadata":{"finalizers":null}}`)
+			wantDeniedWith(t, "collector cannot update a live layout", gc.Patch(ctx, layout.DeepCopy(), remove, client.DryRunAll), denied)
+			if err := adminClient.Delete(ctx, layout, client.PropagationPolicy(tc.propagation)); err != nil {
+				t.Fatal(err)
+			}
+			stored := &v1alpha1.GPUNodeLayout{}
+			if err := adminClient.Get(ctx, client.ObjectKeyFromObject(layout), stored); err != nil {
+				t.Fatal(err)
+			}
+			if stored.DeletionTimestamp == nil || len(stored.Finalizers) != 1 || stored.Finalizers[0] != tc.finalizer {
+				t.Fatalf("expected deleting layout with %s", tc.finalizer)
+			}
+			wantDeniedWith(t, "user cannot remove collector finalizer", editor.Patch(ctx, stored.DeepCopy(), remove, client.DryRunAll), denied)
+			for _, body := range []string{
+				`{"metadata":{"finalizers":null,"labels":{"extra":"yes"}}}`,
+				`{"metadata":{"finalizers":null,"annotations":{"extra":"yes"}}}`,
+				`{"metadata":{"finalizers":null},"spec":{"cards":[]}}`,
+				`{"metadata":{"finalizers":["example.com/hold"]}}`,
+			} {
+				wantDeniedWith(t, "collector cannot change other data", gc.Patch(ctx, stored.DeepCopy(), patch(body), client.DryRunAll), denied)
+			}
+			wantAllowed(t, "collector removes its deletion finalizer", gc.Patch(ctx, stored.DeepCopy(), remove))
+			eventually(t, waitTimeout, "layout deleted after collector removal", func(ctx context.Context) (bool, string) {
+				err := adminClient.Get(ctx, client.ObjectKeyFromObject(stored), &v1alpha1.GPUNodeLayout{})
+				return apierrors.IsNotFound(err), fmt.Sprint(err)
+			})
 		})
 	}
 }

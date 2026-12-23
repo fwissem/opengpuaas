@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"strconv"
@@ -20,16 +21,16 @@ import (
 // write a layout. timestamp() returns scrape time, not query evaluation time.
 func (p *Prometheus) CardNumbers(ctx context.Context, node string, created time.Time, cards map[string]string) ([]miglayout.CardNumber, error) {
 	if len(validation.IsDNS1123Subdomain(node)) != 0 || len(cards) == 0 || created.IsZero() {
-		return nil, errors.New("node inventory is incomplete")
+		return nil, cardNumberError("node inventory is incomplete")
 	}
 	raw, err := os.ReadFile(p.tokenFile)
 	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
-		return nil, errors.New("monitoring identity unavailable")
+		return nil, cardNumberError("monitoring identity unavailable")
 	}
-	q := fmt.Sprintf("timestamp(DCGM_FI_SYSTEM_DRIVER_VERSION{namespace=%q,hostname=%q})", p.namespace, node)
+	q := fmt.Sprintf("max by (hostname, UUID, pci_bus_id, gpu) (timestamp({__name__=~\"DCGM_FI_DEV_GPU_TEMP_CELSIUS|DCGM_FI_DEV_GPU_TEMP|DCGM_FI_DEV_FB_USED_BYTES|DCGM_FI_DEV_FB_USED\",namespace=%q,hostname=%q}))", p.namespace, node)
 	body, err := p.queryBody(ctx, strings.TrimSpace(string(raw)), q, time.Now())
 	if err != nil {
-		return nil, errors.New("card inventory query failed")
+		return nil, cardNumberError("card inventory query failed")
 	}
 	return parseCardNumbers(body, node, created, time.Now(), cards)
 }
@@ -41,7 +42,7 @@ var pciAddress = regexp.MustCompile(`^(?:0000)?([0-9a-f]{4}:[0-9a-f]{2}:[01][0-9
 func parseCardNumbers(body []byte, node string, created, now time.Time, cards map[string]string) ([]miglayout.CardNumber, error) {
 	var v vector
 	if json.Unmarshal(body, &v) != nil || v.Status != "success" || v.Error != "" || len(v.Warnings) != 0 || v.Data.ResultType != "vector" || len(cards) == 0 || len(v.Data.Result) != len(cards) {
-		return nil, errors.New("monitoring did not return a complete card list")
+		return nil, cardNumberError("monitoring did not return a complete card list")
 	}
 	result := make([]miglayout.CardNumber, len(cards))
 	seen := make(map[string]bool, len(cards))
@@ -49,21 +50,21 @@ func parseCardNumbers(body []byte, node string, created, now time.Time, cards ma
 	for _, r := range v.Data.Result {
 		var stamp string
 		if len(r.Value) != 2 || json.Unmarshal(r.Value[1], &stamp) != nil {
-			return nil, errors.New("missing card timestamp")
+			return nil, cardNumberError("missing card timestamp")
 		}
 		ts, err := strconv.ParseFloat(stamp, 64)
 		if err != nil || !finite(ts) || ts < 0 || ts > float64(now.UnixMilli())/1000 || ts < float64(now.Add(-2*ScrapeSlack).UnixMilli())/1000 || ts < float64(created.UnixMilli())/1000 {
-			return nil, errors.New("card observation is stale or outside the node lifetime")
+			return nil, cardNumberError("card observation is stale or outside the node lifetime")
 		}
 		uuid := r.Metric[labelUUID]
 		index, err := strconv.Atoi(r.Metric["gpu"])
 		if err != nil || index < 0 || index >= len(result) || strconv.Itoa(index) != r.Metric["gpu"] || result[index].UUID != "" || uuid == "" || seen[uuid] || r.Metric["hostname"] != node {
-			return nil, errors.New("card identities or indices are inconsistent")
+			return nil, cardNumberError("card identities or indices are inconsistent")
 		}
 		addr := pciAddress.FindStringSubmatch(strings.ToLower(r.Metric["pci_bus_id"]))
 		driver := pciAddress.FindStringSubmatch(strings.ToLower(cards[uuid]))
 		if addr == nil || driver == nil || addr[1] != driver[1] {
-			return nil, errors.New("card PCI address disagrees with the driver")
+			return nil, cardNumberError("card PCI address disagrees with the driver")
 		}
 		seen[uuid] = true
 		buses[index] = addr[1]
@@ -72,8 +73,24 @@ func parseCardNumbers(body []byte, node string, created, now time.Time, cards ma
 	// Every index must equal the rank of that card in strict PCI order.
 	for i := 1; i < len(buses); i++ {
 		if buses[i-1] >= buses[i] {
-			return nil, errors.New("card indices disagree with PCI ordering")
+			return nil, cardNumberError("card indices disagree with PCI ordering")
 		}
 	}
 	return result, nil
+}
+
+type cardNumberError string
+
+func (e cardNumberError) Error() string { return string(e) }
+
+// CardNumberReason only exposes fixed inventory diagnostics. Never forward
+// arbitrary upstream errors, query responses or authentication details.
+func CardNumberReason(err error) string {
+	var safe cardNumberError
+	reason := "card number evidence is unavailable"
+	if errors.As(err, &safe) {
+		reason = safe.Error()
+	}
+	slog.Debug("Card numbering refused", "reason", reason)
+	return "Cannot number cards: " + reason + "."
 }

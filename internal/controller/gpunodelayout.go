@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,6 +24,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/miglayout"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 const (
@@ -80,9 +80,7 @@ func (r *gpuNodeLayoutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	// Leave room for spec and metadata in the API server's object limit.
 	// An oversized observation must replace any previously ready status,
 	// not leave a truncated or stale usable plan.
-	if data, err := json.Marshal(layout.Status); err != nil || len(data) > mib {
-		layout.Status = v1alpha1.GPUNodeLayoutStatus{ObservedGeneration: layout.Generation, NodeUID: layout.Status.NodeUID, Phase: "Refused", Reason: "The complete observation exceeds the status size limit."}
-	}
+	layout.Status = boundedLayoutStatus(layout.Status)
 	if !equality.Semantic.DeepEqual(before.Status, layout.Status) {
 		// The observed generation and UID must refer to this object. If its
 		// spec changed during the reads, repeat rather than publishing a stale plan.
@@ -94,6 +92,13 @@ func (r *gpuNodeLayoutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 	return ctrl.Result{RequeueAfter: layoutRefresh}, nil
+}
+
+func boundedLayoutStatus(status v1alpha1.GPUNodeLayoutStatus) v1alpha1.GPUNodeLayoutStatus {
+	if data, err := json.Marshal(status); err != nil || len(data) > mib {
+		return v1alpha1.GPUNodeLayoutStatus{ObservedGeneration: status.ObservedGeneration, NodeUID: status.NodeUID, Phase: "Refused", Reason: "The complete observation exceeds the status size limit."}
+	}
+	return status
 }
 
 func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.GPUNodeLayout) v1alpha1.GPUNodeLayoutStatus {
@@ -125,7 +130,7 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 	if raw := node.Labels["nvidia.com/gpu.count"]; raw != "" {
 		count, err := strconv.Atoi(raw)
 		if err != nil || count != len(cards) {
-			status.Reason = "The published GPU count differs from the physical cards in the driver inventory."
+			status.Reason = fmt.Sprintf("Node %s reports GPU count %q but the driver publishes %d physical cards. Check the driver inventory, including cards with MIG enabled and no slices cut.", node.Name, raw, len(cards))
 			return status
 		}
 	}
@@ -134,8 +139,12 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		addresses[uuid] = card.pci
 	}
 	numbers, err := r.numbers.CardNumbers(ctx, node.Name, node.CreationTimestamp.Time, addresses)
-	if err != nil || len(numbers) != len(cards) {
-		status.Reason = "Fresh, complete card numbering evidence is unavailable."
+	if err != nil {
+		status.Reason = usage.CardNumberReason(err)
+		return status
+	}
+	if len(numbers) != len(cards) {
+		status.Reason = fmt.Sprintf("Card numbering returned %d rows for %d published physical cards. Check the exporter and driver inventory.", len(numbers), len(cards))
 		return status
 	}
 	seenNumbers, seenCards := map[int]bool{}, map[string]bool{}
@@ -219,19 +228,10 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		NumbersVerified: true, NumbersFresh: true, Numbers: numbers, HoldsComplete: true,
 	}
 	if modeChange {
-		// A mode switch may restart the entire node. The manager's pod cache
-		// also has a label selector; read all bound pods through the API.
-		var pods corev1.PodList
-		if err := r.reader.List(ctx, &pods, client.MatchingFields{"spec.nodeName": node.Name}); err != nil {
-			status.Reason = "The node's workloads cannot be read."
-			return status
-		}
+		// A mode switch may restart the node. The owner's refusal rule is
+		// based on all card holders on that node, observed above; ordinary
+		// pods (including the exporter itself) do not hold a GPU by existing.
 		evidence.RestartEvidenceComplete = true
-		for _, pod := range pods.Items {
-			if pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
-				evidence.RestartBlockers = append(evidence.RestartBlockers, pod.Namespace+"/"+pod.Name)
-			}
-		}
 	}
 	// There is no saved desired file in this status-only part. This is a
 	// simulation from the complete observed layout, never an apply baseline.
@@ -291,7 +291,7 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		}
 		status.Plan = append(status.Plan, projected)
 	}
-	status.Phase, status.Reason = "Ready", "Read-only plan estimate from the observed layout. No layout is being applied."
+	status.Phase, status.Reason = "Ready", "Read-only plan estimate from the observed layout (sizes not checked). No layout is being applied."
 	return status
 }
 
@@ -325,12 +325,66 @@ type layoutDevice struct{ node, card string }
 // as availability, but reads physical identity attributes without inferring
 // card numbers from device names or publication order.
 func layoutInventory(node string, published []resourcev1.ResourceSlice) (map[string]*layoutCard, map[layoutDeviceKey]layoutDevice, error) {
-	current, err := inventory.NewestSlices(published, layoutDriver)
-	if err != nil {
-		return nil, nil, errors.New("the current ResourceSlice generation is incomplete")
-	}
 	cards := map[string]*layoutCard{}
 	devices := map[layoutDeviceKey]layoutDevice{}
+	// A pool may span device-selected nodes. Require complete evidence for
+	// every pool that could publish here, including an older generation which
+	// did so. Other pools are only used to locate allocated devices elsewhere.
+	pools := map[string][]resourcev1.ResourceSlice{}
+	for _, sl := range published {
+		if sl.Spec.Driver == layoutDriver {
+			pools[sl.Spec.Pool.Name] = append(pools[sl.Spec.Pool.Name], sl)
+		}
+	}
+	var current []*resourcev1.ResourceSlice
+	for _, pool := range slices.Sorted(maps.Keys(pools)) {
+		group := pools[pool]
+		relevant := false
+		latest := group[0].Spec.Pool.Generation
+		for _, sl := range group {
+			latest = max(latest, sl.Spec.Pool.Generation)
+			if sl.Spec.PerDeviceNodeSelection != nil && *sl.Spec.PerDeviceNodeSelection {
+				for _, dev := range sl.Spec.Devices {
+					relevant = relevant || dev.NodeName == nil || *dev.NodeName == "" || *dev.NodeName == node
+				}
+			} else {
+				relevant = relevant || sl.Spec.NodeName == nil || *sl.Spec.NodeName == "" || *sl.Spec.NodeName == node
+			}
+		}
+		if relevant {
+			slicesForPool, err := inventory.NewestSlices(group, layoutDriver)
+			if err != nil {
+				return nil, nil, fmt.Errorf("resource pool %s has an incomplete current ResourceSlice generation", pool)
+			}
+			current = append(current, slicesForPool...)
+			continue
+		}
+		// Do not use prior generation locations or guess missing allocations.
+		// A duplicated key is ambiguous and must be resolved from claim evidence.
+		ambiguous := map[layoutDeviceKey]bool{}
+		for _, sl := range group {
+			if sl.Spec.Pool.Generation != latest {
+				continue
+			}
+			for _, dev := range sl.Spec.Devices {
+				nodeName := sl.Spec.NodeName
+				if sl.Spec.PerDeviceNodeSelection != nil && *sl.Spec.PerDeviceNodeSelection {
+					nodeName = dev.NodeName
+				}
+				if nodeName == nil || *nodeName == "" {
+					continue
+				}
+				key := layoutDeviceKey{layoutDriver, pool, dev.Name}
+				if _, exists := devices[key]; exists {
+					delete(devices, key)
+					ambiguous[key] = true
+				}
+				if !ambiguous[key] {
+					devices[key] = layoutDevice{node: *nodeName}
+				}
+			}
+		}
+	}
 	deviceUUIDs := map[string]bool{}
 	for _, sl := range current {
 		for _, device := range sl.Spec.Devices {
@@ -456,12 +510,12 @@ func layoutHolders(node string, cards map[string]*layoutCard, devices map[layout
 			if !exists {
 				other := nodeOf(nil, result, alloc)
 				if other == "" || other == node || nodePools[result.Pool] {
-					return errors.New("an allocated NVIDIA claim has an unresolved card identity")
+					return fmt.Errorf("allocated NVIDIA claim %s has an unresolved card identity (pool %s, device %s)", ref, result.Pool, result.Device)
 				}
 				continue
 			}
 			if other := nodeOf(nil, result, alloc); other != "" && other != location.node {
-				return errors.New("an allocated NVIDIA claim has a conflicting node identity")
+				return fmt.Errorf("allocated NVIDIA claim %s has a conflicting node identity", ref)
 			}
 			if location.node != node {
 				continue
@@ -490,7 +544,7 @@ func layoutHolders(node string, cards map[string]*layoutCard, devices map[layout
 			}
 		}
 		if !found {
-			return errors.New("a reserved GPUReservation has an unresolved card allocation")
+			return fmt.Errorf("reserved GPUReservation %s has an unresolved card allocation", ref)
 		}
 	}
 	for _, card := range cards {

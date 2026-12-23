@@ -22,9 +22,30 @@ spec:
       expression: request.userInfo.username == variables.controllerServiceAccount
     - name: isStatus
       expression: has(request.subResource) && request.subResource == "status"
+    # Kubernetes sets one of these finalizers when DELETE requests foreground
+    # or orphan propagation. Only its collector may remove that finalizer,
+    # only from an already deleting object, and without any other change.
+    - name: collectorRemoval
+      expression: >-
+        request.userInfo.username == "system:serviceaccount:kube-system:generic-garbage-collector" &&
+        request.operation == "UPDATE" && !variables.isStatus &&
+        has(oldObject.metadata.deletionTimestamp) && has(object.metadata.deletionTimestamp) &&
+        object.metadata.deletionTimestamp == oldObject.metadata.deletionTimestamp &&
+        has(oldObject.metadata.finalizers) && size(oldObject.metadata.finalizers) == 1 &&
+        oldObject.metadata.finalizers[0] in ["foregroundDeletion", "orphan"] &&
+        (!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+        !has(oldObject.metadata.ownerReferences) && !has(object.metadata.ownerReferences) &&
+        has(object.metadata.deletionGracePeriodSeconds) == has(oldObject.metadata.deletionGracePeriodSeconds) &&
+        (!has(object.metadata.deletionGracePeriodSeconds) || object.metadata.deletionGracePeriodSeconds == oldObject.metadata.deletionGracePeriodSeconds) &&
+        has(object.metadata.labels) == has(oldObject.metadata.labels) &&
+        (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
+        has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
+        (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations) &&
+        has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec) &&
+        has(object.status) == has(oldObject.status) && (!has(object.status) || object.status == oldObject.status)
   validations:
     - expression: >-
-        variables.isStatus ||
+        variables.isStatus || variables.collectorRemoval ||
         (!variables.isController && authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed())
       message: "only cluster administrators may write GPUNodeLayout requests"
       reason: Forbidden
@@ -32,7 +53,7 @@ spec:
       message: "only the controller may write GPUNodeLayout status"
       reason: Forbidden
     - expression: >-
-        request.operation == "DELETE" ||
+        request.operation == "DELETE" || variables.collectorRemoval ||
         (!has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
       message: "GPUNodeLayout must not have owner references or finalizers"
       reason: Forbidden
