@@ -277,3 +277,15 @@ func (r layoutReader) List(_ context.Context, list client.ObjectList, _ ...clien
 	}
 	return nil
 }
+
+func TestGPUNodeLayoutProjectionBounds(t *testing.T) {
+	for _, tc := range []struct {
+		index, count int
+		valid        bool
+	}{{0, 1, true}, {255, 128, true}, {256, 1, false}, {-1, 1, false}, {0, 129, false}, {0, 0, false}} {
+		_, ok := apiLayoutCard(miglayout.CardLayout{Index: tc.index, Profiles: map[string]int{"1g.10gb": tc.count}})
+		if ok != tc.valid {
+			t.Fatalf("projection bounds: %+v", tc)
+		}
+	}
+}

@@ -172,8 +172,14 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 	observed := make([]miglayout.ObservedCard, 0, len(cards))
 	baseline := make([]miglayout.CardLayout, 0, len(cards))
 	for _, card := range ordered {
+		projected, ok := apiLayoutCard(card.Layout)
+		if !ok {
+			status.Cards = nil
+			status.Reason = "The observed card is outside the reporting limits."
+			return status
+		}
 		status.Cards = append(status.Cards, v1alpha1.GPUNodeLayoutObservedCard{
-			GPUNodeLayoutCard: apiLayoutCard(card.Layout), Model: card.model,
+			GPUNodeLayoutCard: projected, Model: card.model,
 			Reservations: card.Holders, Claims: card.Claims,
 		})
 		observed = append(observed, card.ObservedCard)
@@ -277,21 +283,33 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		status.ModeChanges = append(status.ModeChanges, int32(index))
 	}
 	for _, card := range plan.Cards {
-		status.Plan = append(status.Plan, apiLayoutCard(card))
+		projected, ok := apiLayoutCard(card)
+		if !ok {
+			status.Plan = nil
+			status.Reason = "The planned card is outside the reporting limits."
+			return status
+		}
+		status.Plan = append(status.Plan, projected)
 	}
 	status.Phase, status.Reason = "Ready", "Read-only plan estimate from the observed layout. No layout is being applied."
 	return status
 }
 
-func apiLayoutCard(card miglayout.CardLayout) v1alpha1.GPUNodeLayoutCard {
+func apiLayoutCard(card miglayout.CardLayout) (v1alpha1.GPUNodeLayoutCard, bool) {
+	if card.Index < 0 || card.Index > 255 {
+		return v1alpha1.GPUNodeLayoutCard{}, false
+	}
 	out := v1alpha1.GPUNodeLayoutCard{Index: int32(card.Index), UUID: card.UUID, Mode: string(card.Mode)}
 	if len(card.Profiles) > 0 {
 		out.Profiles = make(map[string]int32, len(card.Profiles))
 		for profile, count := range card.Profiles {
+			if count < 1 || count > 128 {
+				return v1alpha1.GPUNodeLayoutCard{}, false
+			}
 			out.Profiles[profile] = int32(count)
 		}
 	}
-	return out
+	return out, true
 }
 
 type layoutCard struct {
@@ -333,38 +351,38 @@ func layoutInventory(node string, published []resourcev1.ResourceSlice) (map[str
 			}
 			uuid, ok := layoutString(device, "uuid")
 			if !ok || uuid == "" || deviceUUIDs[uuid] {
-				return nil, nil, errors.New("A device UUID is missing, duplicated or ambiguous.")
+				return nil, nil, errors.New("a device UUID is missing, duplicated or ambiguous")
 			}
 			deviceUUIDs[uuid] = true
 			parent, parentOK := layoutString(device, "parentUUID")
 			if !parentOK {
-				return nil, nil, errors.New("A card UUID is ambiguous.")
+				return nil, nil, errors.New("a card UUID is ambiguous")
 			}
 			profile, profileOK := layoutString(device, "profile")
 			kind, kindOK := layoutString(device, "type")
 			pci, pciOK := layoutString(device, "pciBusID")
 			model, modelOK := layoutString(device, "productName")
 			if !profileOK || !kindOK || !pciOK || pci == "" || !modelOK || model == "" || len(model) > 128 {
-				return nil, nil, errors.New("A card has missing or ambiguous PCI, model or layout attributes.")
+				return nil, nil, errors.New("a card has missing or ambiguous PCI, model or layout attributes")
 			}
 			mode, physical := miglayout.Whole, uuid
 			if parent != "" {
 				mode, physical = miglayout.Mig, parent
 				if profile == "" || len(profile) > 64 || (kind != "" && kind != "mig") || parent == uuid {
-					return nil, nil, errors.New("A MIG device has an invalid physical identity or profile.")
+					return nil, nil, errors.New("a MIG device has an invalid physical identity or profile")
 				}
 			} else if profile != "" || (kind != "" && kind != "gpu") {
-				return nil, nil, errors.New("A whole-card device has contradictory layout attributes.")
+				return nil, nil, errors.New("a whole-card device has contradictory layout attributes")
 			}
 			if len(physical) > 128 || !strings.HasPrefix(physical, "GPU-") {
-				return nil, nil, errors.New("A physical GPU UUID is invalid.")
+				return nil, nil, errors.New("a physical GPU UUID is invalid")
 			}
 			card := cards[physical]
 			if card == nil {
 				card = &layoutCard{ObservedCard: miglayout.ObservedCard{Layout: miglayout.CardLayout{UUID: physical, Mode: mode}}, model: model, pci: pci}
 				cards[physical] = card
 			} else if card.Layout.Mode != mode || card.pci != pci || card.model != model || mode == miglayout.Whole {
-				return nil, nil, errors.New("A physical card has contradictory or overlapping device publications.")
+				return nil, nil, errors.New("a physical card has contradictory or overlapping device publications")
 			}
 			if mode == miglayout.Mig {
 				if card.Layout.Profiles == nil {
@@ -372,14 +390,14 @@ func layoutInventory(node string, published []resourcev1.ResourceSlice) (map[str
 				}
 				card.Layout.Profiles[profile]++
 				if len(card.Layout.Profiles) > 32 || card.Layout.Profiles[profile] > 128 {
-					return nil, nil, errors.New("A card has more MIG profiles or instances than can be reported.")
+					return nil, nil, errors.New("a card has more MIG profiles or instances than can be reported")
 				}
 			}
 			devices[key] = layoutDevice{node: node, card: physical}
 		}
 	}
 	if len(cards) == 0 || len(cards) > 64 {
-		return nil, nil, errors.New("No complete physical card inventory is available within the layout reporting limit.")
+		return nil, nil, errors.New("no complete physical card inventory is available within the layout reporting limit")
 	}
 	return cards, devices, nil
 }
@@ -438,12 +456,12 @@ func layoutHolders(node string, cards map[string]*layoutCard, devices map[layout
 			if !exists {
 				other := nodeOf(nil, result, alloc)
 				if other == "" || other == node || nodePools[result.Pool] {
-					return errors.New("An allocated NVIDIA claim has an unresolved card identity.")
+					return errors.New("an allocated NVIDIA claim has an unresolved card identity")
 				}
 				continue
 			}
 			if other := nodeOf(nil, result, alloc); other != "" && other != location.node {
-				return errors.New("An allocated NVIDIA claim has a conflicting node identity.")
+				return errors.New("an allocated NVIDIA claim has a conflicting node identity")
 			}
 			if location.node != node {
 				continue
@@ -472,7 +490,7 @@ func layoutHolders(node string, cards map[string]*layoutCard, devices map[layout
 			}
 		}
 		if !found {
-			return errors.New("A reserved GPUReservation has an unresolved card allocation.")
+			return errors.New("a reserved GPUReservation has an unresolved card allocation")
 		}
 	}
 	for _, card := range cards {
@@ -481,7 +499,7 @@ func layoutHolders(node string, cards map[string]*layoutCard, devices map[layout
 		slices.Sort(card.Claims)
 		card.Claims = slices.Compact(card.Claims)
 		if len(card.Holders) > 256 || len(card.Claims) > 256 {
-			return errors.New("A card has more holders than can be reported.")
+			return errors.New("a card has more holders than can be reported")
 		}
 	}
 	return nil
