@@ -22,18 +22,18 @@ What is not saved is lost: a daily backup loses at most a day of bills.
    ```sh
    oc auth whoami -o jsonpath='{.metadata.creationTimestamp}' > backup-time.txt && grep -q 'Z$' backup-time.txt &&
    oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o yaml > billing-records.yaml &&
-   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t{\"spec\":"}{.spec}{"}\n"}{end}' > pools.txt &&
-   oc get gputeams.opengpuaas.io -o yaml > teams.yaml &&
-   sha256sum backup-time.txt billing-records.yaml pools.txt teams.yaml > checksums.txt &&
+   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.spec}{"\n"}{end}' > pools.txt &&
+   oc get gputeams.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec}{"\n"}{end}' > teams.txt &&
+   sha256sum backup-time.txt billing-records.yaml pools.txt teams.txt > checksums.txt &&
    echo "SAVED: $(grep -c '^  kind: GPUUsageRecord$' billing-records.yaml) records"
    ```
 
 3. As a cluster administrator, and again after each change of a setting or a namespace label:
 
    ```sh
-   oc get configmap opengpuaas-policy-params -n opengpuaas -o yaml > settings.yaml
-   oc get namespaces --show-labels > namespaces.txt
-   sha256sum settings.yaml namespaces.txt > checksums-settings.txt
+   oc get configmap opengpuaas-policy-params -n opengpuaas -o yaml > settings.yaml &&
+   oc get namespaces --show-labels > namespaces.txt &&
+   sha256sum settings.yaml namespaces.txt > checksums-settings.txt && echo "SAVED"
    ```
 
    Keep your overlay or your `OpenGPUaaS` object too: the installation needs it.
@@ -42,7 +42,7 @@ What is not saved is lost: a daily backup loses at most a day of bills.
 
 ### Restore them
 
-Only a cluster administrator can. These steps only add records that are missing. They never change, close or delete a record that is in the cluster, so you can repeat them. When a step does not say what is written here, stop and find out why. One message is no fault: "no objects passed to create" means that the backup has nothing of that kind (no team, or no record that had ended). Go on with the next step.
+Only a cluster administrator can. These steps only add records that are missing. They never change, close or delete a record that is in the cluster, also not one that they added, so you can repeat them. When a step does not say what is written here, stop and find out why. One message is no fault: "no objects passed to create" means that the backup has no record that had ended. Go on with the next step.
 
 1. On a new cluster, install the same version, in the same namespace, with the saved settings. **Do not set the team labels of the namespaces yet:** without them nobody can reserve a GPU while you restore.
 2. Compare the two checksum files with the copies you keep in the other place. Then, in the folder of the backup, check that this is the right cluster, that the files are the saved ones and that the records file holds billing records only. It must say "FILE OK", with the number of records of the backup.
@@ -60,11 +60,25 @@ Only a cluster administrator can. These steps only add records that are missing.
    oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.metadata.labels.billing\.opengpuaas\.io/end-month}{"\n"}' | sort | head -n 1
    ```
 
-4. Only when the pools and teams are lost too: the controller has made the pools again, without their price and quota. Put their settings back, then the teams. A price counts again only from this moment.
+4. Only when pools or teams are lost too. It must end with "DONE". The controller has made a lost pool again, without its price and quota: such a pool gets its saved settings back, and a missing team is added. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again only from this moment.
 
    ```sh
-   while IFS=$'\t' read -r name spec; do oc patch gpupools.opengpuaas.io "$name" --type=merge -p "$spec" < /dev/null || break; done < pools.txt
-   oc create --validate=strict -f teams.yaml
+   bash -euo pipefail <<'EOF'
+   while IFS=$'\t' read -r name uid saved; do
+     row=$(oc get gpupools.opengpuaas.io "$name" -o jsonpath='{.metadata.uid}{"\t"}{.metadata.generation}{"\t"}{.metadata.resourceVersion}{"\t"}{.spec}' < /dev/null)
+     IFS=$'\t' read -r now generation version spec <<< "$row"
+     if [ "$spec" = "$saved" ]; then echo "same       pool $name"
+     elif [ "$now" = "$uid" ] || [ "$generation" != 1 ]; then echo "DIFFERENT  pool $name: kept"
+     else oc patch gpupools.opengpuaas.io "$name" --type=merge -p "{\"metadata\":{\"resourceVersion\":\"$version\"},\"spec\":$saved}" < /dev/null > /dev/null; echo "put back   pool $name"; fi
+   done < pools.txt
+   while IFS=$'\t' read -r name saved; do
+     spec=$(oc get gputeams.opengpuaas.io "$name" --ignore-not-found -o jsonpath='{.spec}' < /dev/null)
+     if [ "$spec" = "$saved" ]; then echo "same       team $name"
+     elif [ -n "$spec" ]; then echo "DIFFERENT  team $name: kept"
+     else echo "{\"apiVersion\":\"opengpuaas.io/v1alpha1\",\"kind\":\"GPUTeam\",\"metadata\":{\"name\":\"$name\"},\"spec\":$saved}" | oc create --validate=strict -f - > /dev/null; echo "added      team $name"; fi
+   done < teams.txt
+   echo "DONE"
+   EOF
    ```
 
 5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
@@ -132,7 +146,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash restore-open.sh
    ```
 
-   Keep what it shows. If you find later that you used the wrong backup, only the records it "added" or "closed" may be taken back: `oc delete gpuusagerecords.opengpuaas.io <record> -n opengpuaas` for each, then run the script again with the right files. A closed record cannot be corrected in another way.
+   Keep what it shows: the records it "added" or "closed". If you find later that the backup was the wrong one, leave these records as they are: they can hold new hours by then. Compare them with the right backup in the export of **Usage and billing**, and correct the amounts in your billing system.
 7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price.
 8. Restart the controller, so that the metrics count the records:
 
@@ -160,4 +174,4 @@ A large file takes time: about 1,000 ended records in 13 seconds on our test mac
 - the hours after the last backup of a reservation that is gone: its record is closed at the time of the backup, and the report marks this end as estimated;
 - the hours from the backup until a reservation lost its GPU, when it still exists and its record was lost: they are neither in `by-hand.txt` nor in the export;
 - a change of team or price between the backup and the restore: for a reservation that still exists, it counts from the restore;
-- the reservations (users reserve again) and the usage charts.
+- the reservations (users reserve again), the usage charts, and the change history of pools and teams.

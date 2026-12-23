@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -378,9 +379,8 @@ func TestBillingRestoreOpenRecord(t *testing.T) {
 }
 
 // TestBillingRestoreWrongEnd: a record closed at a wrong time bills hours
-// nobody held and cannot be corrected. Deleted, it is restored from the
-// backup at the right time: why the page refuses a time later than now, and
-// how it is undone.
+// nobody held and cannot be corrected, by a second restore neither: why the
+// page refuses a time later than now.
 func TestBillingRestoreWrongEnd(t *testing.T) {
 	store := crStore(t)
 	backup := time.Now().UTC().Truncate(time.Second)
@@ -404,10 +404,6 @@ func TestBillingRestoreWrongEnd(t *testing.T) {
 	right := client.RawPatch(types.JSONPatchType, []byte(`[{"op":"replace","path":"/spec/intervals/0/end","value":"`+backup.Format(time.RFC3339)+`"}]`))
 	if err := adminClient.Patch(testCtx(t), readRecord(t, string(uid)), right); err == nil || !strings.Contains(err.Error(), "final") {
 		t.Errorf("a correction of the closed record: %v, want refused as final", err)
-	}
-	saved.lose(t)
-	if got := saved.restoreOpen(t, string(uid), backup); got != restoreClosed || !end().Equal(backup) {
-		t.Errorf("restored again: %s, end %s, want closed at %s", got, end(), backup)
 	}
 }
 
@@ -555,6 +551,52 @@ func TestBillingRestoreHeldAgain(t *testing.T) {
 	if !placed.After(backup) {
 		t.Errorf("held again at %s, want after the backup %s", placed, backup)
 	}
+}
+
+// TestBillingRestoreLostPool: how the page tells a lost pool, which it gives
+// its saved settings back, from one it leaves alone. The controller makes a
+// lost pool again as another object of generation 1; a pool that is only
+// changed stays the same object, and a new one that somebody changed has
+// another generation.
+func TestBillingRestoreLostPool(t *testing.T) {
+	read := func() *v1alpha1.GPUPool {
+		var p v1alpha1.GPUPool
+		if err := adminClient.Get(testCtx(t), client.ObjectKey{Name: testPoolB}, &p); err != nil {
+			t.Fatal(err)
+		}
+		return &p
+	}
+	was := waitForMadePool(t, testPoolB, "")
+	t.Cleanup(func() { updatePool(t, testPoolB, func(p *v1alpha1.GPUPool) { p.Spec = was.Spec }) })
+	name := "changed " + randomSuffix(t)
+	updatePool(t, testPoolB, func(p *v1alpha1.GPUPool) { p.Spec.DisplayName = name })
+	changed := read()
+	if changed.UID != was.UID {
+		t.Errorf("a changed pool has UID %s, want %s", changed.UID, was.UID)
+	}
+	if err := adminClient.Delete(testCtx(t), changed); err != nil {
+		t.Fatal(err)
+	}
+	made := waitForMadePool(t, testPoolB, changed.UID)
+	if made.Generation != 1 || made.Spec.DisplayName != "" {
+		t.Errorf("a pool made again: generation %d, spec %+v, want 1 and no saved setting", made.Generation, made.Spec)
+	}
+	updatePool(t, testPoolB, func(p *v1alpha1.GPUPool) { p.Spec.DisplayName = name })
+	if g := read().Generation; g == 1 {
+		t.Error("a pool made again and changed still has generation 1: the page would write over the change")
+	}
+}
+
+// waitForMadePool waits for the pool the controller makes in place of gone.
+func waitForMadePool(t *testing.T, pool string, gone types.UID) *v1alpha1.GPUPool {
+	t.Helper()
+	var p v1alpha1.GPUPool
+	eventually(t, waitTimeout, "the pool made again", func(ctx context.Context) (bool, string) {
+		p = v1alpha1.GPUPool{}
+		err := adminClient.Get(ctx, client.ObjectKey{Name: pool}, &p)
+		return err == nil && p.UID != gone, fmt.Sprintf("UID %s, err %v", p.UID, err)
+	})
+	return &p
 }
 
 // TestBillingRestoreRetention: a restored record keeps its age. One older
