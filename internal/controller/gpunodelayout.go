@@ -127,23 +127,26 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		status.Reason = err.Error()
 		return status
 	}
-	if raw := node.Labels["nvidia.com/gpu.count"]; raw != "" {
-		count, err := strconv.Atoi(raw)
-		if err != nil || count != len(cards) {
-			status.Reason = fmt.Sprintf("Node %s reports GPU count %q but the driver publishes %d physical cards. Check the driver inventory, including cards with MIG enabled and no slices cut.", node.Name, raw, len(cards))
-			return status
-		}
-	}
 	addresses := make(map[string]string, len(cards))
 	for uuid, card := range cards {
 		addresses[uuid] = card.pci
+	}
+	if raw := node.Labels["nvidia.com/gpu.count"]; raw != "" {
+		count, err := strconv.Atoi(raw)
+		if err != nil || count != len(cards) || count == 0 {
+			status.Reason = fmt.Sprintf("Node %s reports GPU count %q but the driver publishes %d physical cards. Check the driver inventory, including cards with MIG enabled and no slices cut.", node.Name, raw, len(cards))
+			if _, queryErr := r.numbers.CardNumbers(ctx, node.Name, node.CreationTimestamp.Time, addresses); queryErr != nil {
+				status.Reason += " " + usage.CardNumberReason(queryErr)
+			}
+			return status
+		}
 	}
 	numbers, err := r.numbers.CardNumbers(ctx, node.Name, node.CreationTimestamp.Time, addresses)
 	if err != nil {
 		status.Reason = usage.CardNumberReason(err)
 		return status
 	}
-	if len(numbers) != len(cards) {
+	if len(cards) == 0 || len(numbers) != len(cards) {
 		status.Reason = fmt.Sprintf("Card numbering returned %d rows for %d published physical cards. Check the exporter and driver inventory.", len(numbers), len(cards))
 		return status
 	}
@@ -450,7 +453,7 @@ func layoutInventory(node string, published []resourcev1.ResourceSlice) (map[str
 			devices[key] = layoutDevice{node: node, card: physical}
 		}
 	}
-	if len(cards) == 0 || len(cards) > 64 {
+	if len(cards) > 64 {
 		return nil, nil, errors.New("no complete physical card inventory is available within the layout reporting limit")
 	}
 	return cards, devices, nil

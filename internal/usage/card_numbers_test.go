@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,7 +56,7 @@ func TestCardNumbers(t *testing.T) {
 }
 
 func TestPrometheusCardNumbers(t *testing.T) {
-	const query = `max by (hostname, UUID, pci_bus_id, gpu) (timestamp({__name__=~"DCGM_FI_DEV_GPU_TEMP_CELSIUS|DCGM_FI_DEV_GPU_TEMP|DCGM_FI_DEV_FB_USED_BYTES|DCGM_FI_DEV_FB_USED",namespace="nvidia-gpu-operator",hostname="node-a"}))`
+	const query = `max by (hostname, UUID, pci_bus_id, gpu) (timestamp(DCGM_FI_DEV_GPU_TEMP_CELSIUS{namespace="nvidia-gpu-operator",hostname="node-a"})) or max by (hostname, UUID, pci_bus_id, gpu) (timestamp(DCGM_FI_DEV_GPU_TEMP{namespace="nvidia-gpu-operator",hostname="node-a"})) or max by (hostname, UUID, pci_bus_id, gpu) (timestamp(DCGM_FI_DEV_FB_USED_BYTES{namespace="nvidia-gpu-operator",hostname="node-a"})) or max by (hostname, UUID, pci_bus_id, gpu) (timestamp(DCGM_FI_DEV_FB_USED{namespace="nvidia-gpu-operator",hostname="node-a"}))`
 	q := &querier{bodies: map[string]string{query: vectorBody(sample(`{"hostname":"node-a","UUID":"GPU-a","pci_bus_id":"00000000:0A:00.0","gpu":"0"}`, strconv.FormatInt(time.Now().Unix(), 10)))}}
 	p, _ := newTestPrometheus(t, q)
 	got, err := p.CardNumbers(t.Context(), "node-a", time.Now().Add(-time.Hour), map[string]string{"GPU-a": "0000:0a:00.0"})
@@ -95,6 +96,17 @@ func TestCardNumbersRecordedSlices(t *testing.T) {
 		}
 		if _, err := parseCardNumbers([]byte(vectorBody(row, row)), "node-a", now.Add(-time.Hour), now, cards); err == nil {
 			t.Fatal("duplicate groups accepted")
+		}
+	}
+}
+
+func TestCardNumbersExtraPhysicalCard(t *testing.T) {
+	now := time.Unix(10000, 0)
+	for _, id := range []string{"GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "unexpected-label"} {
+		row := sample(fmt.Sprintf(`{"hostname":"node-a","UUID":%q,"gpu":"0","pci_bus_id":"00000000:0A:00.0"}`, id), "9999")
+		_, err := parseCardNumbers([]byte(vectorBody(row)), "node-a", now.Add(-time.Hour), now, map[string]string{})
+		if err == nil || strings.Contains(CardNumberReason(err), id) != strings.HasPrefix(id, "GPU-") {
+			t.Fatal("extra card must refuse and expose only a validated UUID")
 		}
 	}
 }
