@@ -239,8 +239,8 @@ func TestQuotaCrowdLimitLowered(t *testing.T) {
 	}
 	// The next crowd finds the new quota used up, also when the first one was
 	// decided wholly under the old one.
-	eventually(t, waitTimeout, "the controller knows the new quota", func(context.Context) (bool, string) {
-		access, _, err := testReconciler.poolAccess(testCtx(t), testReconciler.teamPublisher.Settings(), ct.pool, team, 0)
+	eventually(t, waitTimeout, "the controller knows the new quota", func(ctx context.Context) (bool, string) {
+		access, _, err := testReconciler.poolAccess(ctx,testReconciler.teamPublisher.Settings(), ct.pool, team, 0)
 		return err == nil && access.Limit != nil && access.Limit.Cmp(*sliceOf(times(ct.size, lowered))) == 0, fmt.Sprintf("%+v, %v", access.Limit, err)
 	})
 	if more := waitDecided(t, sendCrowd(t, "late", crowd))[team]; more != 0 {
