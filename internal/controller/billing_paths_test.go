@@ -544,6 +544,15 @@ var paths = []struct {
 		p.release(after, 6*time.Hour)
 		p.end(after, time.Minute)
 	}},
+	{"the pause switched on during a fault, after a new price", func(p *billedPath) {
+		switchedOnAfter(p, func() { p.price(after, time.Hour) })
+	}},
+	{"the pause switched on during a fault, after a new team", func(p *billedPath) {
+		switchedOnAfter(p, func() {
+			p.api.ns.Labels = map[string]string{teams.DefaultTeamKey: "blue", teams.DefaultLevelKey: "low"}
+			p.step(after, time.Hour, nil)
+		})
+	}},
 	{"Lifetime approved", func(p *billedPath) {
 		p.give(atStart, 0)
 		p.api.ga.Spec.Kind, p.api.ga.Spec.Approval = v1alpha1.KindLifetime, &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved}
@@ -697,6 +706,27 @@ var paths = []struct {
 	}},
 }
 
+// switchedOnAfter turns the pause on during a fault, after a change that split
+// the hold since. The part the change closed is final, so the hours until then
+// stay charged, as the setting was: the pause begins at the change.
+func switchedOnAfter(p *billedPath, change func()) {
+	p.pause(false)
+	p.give(atStart, 0)
+	p.health(atEnd, 2*time.Hour, "memoryErrors", cardWhole, false)
+	p.stop()
+	change()
+	// By a wrong clock the change may not have come yet: then the fault.
+	if iv := p.api.record.Spec.Intervals; len(iv) > 1 {
+		p.held[0][1] = iv[1].Start.Time
+	} else if p.clock == ([3]time.Duration{}) && !strings.HasPrefix(p.api.dates, "undated") {
+		p.t.Errorf("the change did not split the hold: %+v", iv)
+	}
+	p.pause(true)
+	p.step(after, time.Hour, func(ga *v1alpha1.GPUReservation) { p.applyHealth(ga, "memoryErrors", cardWhole) })
+	p.release(after, 6*time.Hour)
+	p.end(after, time.Minute)
+}
+
 // clocks are how the controller's clock can be wrong: how far ahead it is at
 // the start, at the first end and after it.
 var clocks = []struct {
@@ -731,7 +761,7 @@ var clocks = []struct {
 // start inside its claim's own wait, a recovery dated too early, or a late end
 // recorded after that time. The time of the turns is what stops them, or its
 // mark when it is not known (decision 103).
-const guardAlone = 28
+const guardAlone = 30
 
 // TestBilledPaths: each way a billed hour begins and ends, with each clock of
 // the controller, through its own steps. While the API server's answers have a

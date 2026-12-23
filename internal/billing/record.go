@@ -103,6 +103,14 @@ func (r Record) open() int {
 	return -1
 }
 
+// OpenSince is the start of the open interval; zero: none is open.
+func (r Record) OpenSince() time.Time {
+	if i := r.open(); i >= 0 {
+		return r.Intervals[i].Start
+	}
+	return time.Time{}
+}
+
 // Observation is the reservation as stored, seen at Now.
 type Observation struct {
 	Now time.Time
