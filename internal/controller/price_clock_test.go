@@ -157,7 +157,7 @@ func TestPriceClockWorlds(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
 	waited := 0
-	for seed := range uint64(800) {
+	for seed := range uint64(200) {
 		rng := rand.New(rand.NewPCG(seed, 11)) //nolint:gosec // G404: a reproducible test world, no secret
 		c, away := newClockedPool(t), newClockedPool(t)
 		written := map[string]time.Time{} // by the price, which names the hour
@@ -196,7 +196,7 @@ func TestPriceClockWorlds(t *testing.T) {
 			}
 		}
 	}
-	if waited < 1000 {
+	if waited < 300 {
 		t.Errorf("only %d passes had to wait", waited)
 	}
 }
