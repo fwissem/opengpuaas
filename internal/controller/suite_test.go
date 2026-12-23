@@ -325,6 +325,8 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		r.fresh = newFreshCopy(r.client, r.apiReader)
 	}
 	testReconciler = r
+	r.nodeNow = nodeNow // of the tests of a wrong clock; else time.Now
+	readDatesUnless(mgr.GetHTTPClient(), &noDates)
 	// The demand status follows each publication, not once a minute: the
 	// tests read it at once, and a refresh due later would write a GPUPool
 	// in the middle of a test that expects no write.

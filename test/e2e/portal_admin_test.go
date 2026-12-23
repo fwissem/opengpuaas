@@ -153,7 +153,7 @@ func TestPortalAdminPages(t *testing.T) {
 	// redirects, it does not follow them).
 	for old, want := range map[string]string{
 		"/admin/fragmentation":         "/admin/observe/cards",
-		"/admin/overview":              "/admin/usage#capacity",
+		"/admin/overview":              "/admin/observe/time",
 		"/admin/billing":               "/admin/usage#report",
 		"/admin/billing?month=2026-01": "/admin/usage?month=2026-01#report",
 		"/admin/teams":                 "/admin/teams-namespaces#teams",
@@ -225,7 +225,8 @@ func TestPortalAdminPages(t *testing.T) {
 		!strings.Contains(string(b), "<h1>Over time</h1>") || strings.Contains(string(b), "cannot be read now") {
 		t.Errorf("GET /admin/observe/time as the administrator: %d (%v), want the pools with nothing unread", code, err)
 	}
-	for _, p := range []string{"/admin/observe/models.csv", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/slices.csv", cardPage + "/events.csv"} {
+	for _, p := range []string{"/admin/observe/models.csv", "/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPage + "/slices.csv", cardPage + "/events.csv",
+		"/admin/observe/time/hours.csv", "/admin/observe/time/days.csv", "/admin/observe/time/teams.csv", cardPage + "/usage.csv"} {
 		code, hdr, b, err := portalDo(admin, http.MethodGet, host, p, nil)
 		if err != nil || code != http.StatusOK || hdr.Get("Content-Type") != "text/csv; charset=utf-8" || len(b) == 0 {
 			t.Errorf("GET %s as the administrator: %d %q, %d bytes (%v), want a CSV file", p, code, hdr.Get("Content-Type"), len(b), err)

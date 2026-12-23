@@ -22,7 +22,7 @@ func TestMetricNames(t *testing.T) {
 		fullCardOnlyCards, expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
 		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance, stateMetrics,
 		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched, nodesWithoutDevices, poolNodesWithDevicePluginGPUs,
-		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors,
+		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors, billingClockDifference,
 		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
 		requestsRejectedByPool, requestsWaited, demandMetrics, waitlistMetrics, historyWrites, historyBytes, reconcileConflicts, requestsHeld,
 		policyParamsPresent, unmanagedNodesReadFailures}

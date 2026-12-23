@@ -87,7 +87,7 @@ func TestPortalWaitingList(t *testing.T) {
 		text := textOfHTML(s.card(b))
 		// The status sentence of decision 42, once per reservation; the place
 		// is in the status word (F15 a, F9 wording M28).
-		return strings.Count(text, "All 40 GB slices are in use. Your reservation is waiting.") == 2 &&
+		return strings.Count(text, "No 40 GB slice is free for your dates. Your reservation is waiting.") == 2 &&
 			strings.Contains(text, "Waiting, place 1") && strings.Contains(text, "Waiting, place 2")
 	})
 	code, _, raw, err := portalDo(s.c, http.MethodGet, s.host, "/api/v1/namespaces/"+s.mine+"/assignments", nil)
