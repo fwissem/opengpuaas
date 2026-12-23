@@ -49,13 +49,13 @@ func lastTaken(ledger *billing.Ledger) func(key string) time.Time {
 // (only for a team that has or had one), False when an edit of a discount in
 // force is ignored.
 func applyDiscounts(gt *v1alpha1.GPUTeam, st *v1alpha1.GPUTeamStatus, now time.Time) {
-	spec := make([]dated[string], 0, len(gt.Spec.Discounts))
+	spec := make([]datedEntry[string], 0, len(gt.Spec.Discounts))
 	for _, d := range gt.Spec.Discounts {
-		spec = append(spec, dated[string]{from: d.From.Time, value: d.Percent})
+		spec = append(spec, datedEntry[string]{from: d.From.Time, value: d.Percent})
 	}
-	stored := make([]dated[string], 0, len(gt.Status.AppliedDiscounts))
+	stored := make([]datedEntry[string], 0, len(gt.Status.AppliedDiscounts))
 	for _, a := range gt.Status.AppliedDiscounts {
-		stored = append(stored, dated[string]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a.Percent})
+		stored = append(stored, datedEntry[string]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a.Percent})
 	}
 	out, ignored, _ := applyDated(spec, stored, now,
 		func(a, b string) bool { return a == b },

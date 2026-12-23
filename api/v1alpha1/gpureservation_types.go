@@ -711,19 +711,12 @@ type GPUReservationStatus struct {
 	// +optional
 	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
 
-	// HeldFrom is the earliest the billed hold can have begun (the turn of
-	// condition Reserved to True, or the card's recovery after a pause), by
-	// the API server's clock. It is set only when the controller's clock was
-	// more than a minute behind at that turn, which is then dated too early.
+	// Undated is true when the current or last billed hold began or ended while
+	// the controller had no time of the API server to check its own clock with
+	// (decision 103): its hours are not charged. Absent otherwise: when the
+	// controller's clock is wrong, the turns have the API server's time.
 	// +optional
-	HeldFrom *metav1.Time `json:"heldFrom,omitempty"`
-
-	// StartUndated is true from the status write that begins a billed hold
-	// until the next one: the API server's date of that write is still there
-	// to check the start with, also after a restart of the controller. It
-	// means nothing once the billing record shows the hold.
-	// +optional
-	StartUndated bool `json:"startUndated,omitempty"`
+	Undated bool `json:"undated,omitempty"`
 
 	// Consumers lists the pods currently using the claim.
 	// +optional
@@ -777,16 +770,12 @@ type PendingClose struct {
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
 	// ClaimCreated is the creation of the hold's claim (status.claimCreated),
-	// and HeldFrom the earliest the hold can have begun (status.heldFrom).
+	// and Undated tells that its start or its end is not sure
+	// (status.undated).
 	// +optional
 	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
 	// +optional
-	HeldFrom *metav1.Time `json:"heldFrom,omitempty"`
-	// StoredAt is a time of the API server's clock at which the end was
-	// stored: the hold was over by then. It is set only while the billing
-	// record cannot be written.
-	// +optional
-	StoredAt *metav1.Time `json:"storedAt,omitempty"`
+	Undated bool `json:"undated,omitempty"`
 }
 
 // GPUReservationWaiting is a place in a waiting list: Position 1 is the next

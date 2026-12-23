@@ -390,12 +390,26 @@ export const journeys = [
     needs: ['namespace', 'reservation'],
     async run(w) {
       const { page, fx } = w;
+      const form = () => row(w, fx.namespace, fx.reservation).locator('form.add-days');
       await w.goto('/namespaces', { label: 'open My reservations' });
-      const field = row(w, fx.namespace, fx.reservation).getByLabel('Days to add');
+      const field = form().getByLabel('Days to add');
       await page.evaluate(() => { window.__workflowMarker = 1; });
       await field.fill('2');
-      await page.waitForTimeout(16_000);
-      w.check(await page.evaluate(() => window.__workflowMarker === 1), 'the page reloaded while a field held input');
+      // A reload falls due only when a figure moves: the same user adds a day in a second tab.
+      const tab2 = await page.context().newPage();
+      await w.onPage(tab2, async () => {
+        await w.goto('/namespaces', { label: 'open My reservations in tab 2', scan: false });
+        await form().getByLabel('Days to add').fill('1');
+        await w.click(form().getByRole('button', { name: 'Add days' }), 'tab 2: Add days', { scan: false });
+        await toast(w, 'Days added.');
+      });
+      await tab2.close();
+      // The bar proves that a reload was due and held back; a page that reloaded has lost the marker.
+      const kept = () => page.evaluate(() => window.__workflowMarker === 1).catch(() => false);
+      const bar = page.locator('.live-bar');
+      await w.until('the page notices the new figures', async () => (await bar.count()) > 0 || !(await kept()), { timeout: 60_000, every: 500 });
+      w.must(await kept(), 'the page reloaded while a field held input');
+      await w.see(bar, 'New figures: reload', 'the bar that announces new figures');
       w.check((await field.inputValue()) === '2', 'the field lost its input');
     },
   },

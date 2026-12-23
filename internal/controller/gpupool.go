@@ -463,13 +463,13 @@ type pricingSite struct {
 // entry is not applied; waits counts them. A factor for a level the site does
 // not have prices nothing: the condition says so.
 func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, site pricingSite) int {
-	spec := make([]dated[v1alpha1.AppliedPriceWeight], 0, len(obj.Spec.Pricing))
+	spec := make([]datedEntry[v1alpha1.AppliedPriceWeight], 0, len(obj.Spec.Pricing))
 	for _, p := range obj.Spec.Pricing {
-		spec = append(spec, dated[v1alpha1.AppliedPriceWeight]{from: p.From.Time, value: v1alpha1.AppliedPriceWeight{PriceWeight: p}})
+		spec = append(spec, datedEntry[v1alpha1.AppliedPriceWeight]{from: p.From.Time, value: v1alpha1.AppliedPriceWeight{PriceWeight: p}})
 	}
-	stored := make([]dated[v1alpha1.AppliedPriceWeight], 0, len(obj.Status.AppliedPricing))
+	stored := make([]datedEntry[v1alpha1.AppliedPriceWeight], 0, len(obj.Status.AppliedPricing))
 	for _, a := range obj.Status.AppliedPricing {
-		stored = append(stored, dated[v1alpha1.AppliedPriceWeight]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a})
+		stored = append(stored, datedEntry[v1alpha1.AppliedPriceWeight]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a})
 	}
 	out, ignored, waits := applyDated(spec, stored, now,
 		func(a, b v1alpha1.AppliedPriceWeight) bool { return samePrice(a.PriceWeight, b.PriceWeight) },

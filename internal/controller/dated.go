@@ -10,10 +10,10 @@ import (
 // (the CRDs' MaxItems).
 const maxAppliedPricing = 64
 
-// dated is an entry of a list of the spec that counts from a date, or the
+// datedEntry is an entry of a list of the spec that counts from a date, or the
 // controller's copy of one in the status: from is its date, effective when it
 // took or takes effect (zero in the spec).
-type dated[T any] struct {
+type datedEntry[T any] struct {
 	from, effective time.Time
 	value           T
 }
@@ -34,13 +34,13 @@ type dated[T any] struct {
 // same tells whether two entries of one date say the same. take is what an
 // entry not frozen is stored as, given the stored one that says the same
 // (nil: new or edited); false: not now, and waits counts it.
-func applyDated[T any](spec, stored []dated[T], now time.Time, same func(a, b T) bool,
-	take func(value T, seen *T) (T, bool)) (out []dated[T], edited bool, waits int) {
+func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same func(a, b T) bool,
+	take func(value T, seen *T) (T, bool)) (out []datedEntry[T], edited bool, waits int) {
 	now = toSecond(now)
-	onDate := func(list []dated[T], from time.Time) int {
-		return slices.IndexFunc(list, func(d dated[T]) bool { return toSecond(d.from).Equal(toSecond(from)) })
+	onDate := func(list []datedEntry[T], from time.Time) int {
+		return slices.IndexFunc(list, func(d datedEntry[T]) bool { return toSecond(d.from).Equal(toSecond(from)) })
 	}
-	byTime := func(a, b dated[T]) int { return cmp.Or(a.effective.Compare(b.effective), a.from.Compare(b.from)) }
+	byTime := func(a, b datedEntry[T]) int { return cmp.Or(a.effective.Compare(b.effective), a.from.Compare(b.from)) }
 	for _, a := range stored {
 		// Effective later than its date: a first sighting, which happened
 		// even if this clock is behind the one that stored it.
@@ -49,14 +49,14 @@ func applyDated[T any](spec, stored []dated[T], now time.Time, same func(a, b T)
 		} // else not in force yet: it follows the spec below
 	}
 	first := now // the earliest an entry seen now takes effect
-	var inForce dated[T]
+	var inForce datedEntry[T]
 	if len(out) > 0 {
 		inForce = slices.MaxFunc(out, byTime)
 		if after := inForce.effective.Add(time.Second).UTC(); after.After(first) {
 			first = after
 		}
 	}
-	superseded := func(a dated[T]) bool { return onDate(spec, a.from) < 0 && byTime(a, inForce) < 0 }
+	superseded := func(a datedEntry[T]) bool { return onDate(spec, a.from) < 0 && byTime(a, inForce) < 0 }
 	for _, a := range out {
 		if j := onDate(spec, a.from); j >= 0 {
 			edited = edited || !same(spec[j].value, a.value)
@@ -87,7 +87,7 @@ func applyDated[T any](spec, stored []dated[T], now time.Time, same func(a, b T)
 	}
 	slices.SortStableFunc(out, byTime)
 	excess := len(out) - maxAppliedPricing
-	out = slices.DeleteFunc(out, func(a dated[T]) bool {
+	out = slices.DeleteFunc(out, func(a datedEntry[T]) bool {
 		drop := excess > 0 && superseded(a)
 		if drop {
 			excess--

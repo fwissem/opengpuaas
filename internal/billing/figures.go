@@ -179,18 +179,18 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 				row.End = end
 			}
 			switch {
-			case iv.WrongEnd:
+			case iv.WrongEnd, iv.empty():
 				row.Impossible, row.WrongEnd, row.Recorded = true, secs == 0, secs
 				row.Possible = int64(r.possible(i, m, end) / time.Second)
-				row.Seconds, row.UsedGPUSeconds = 0, nil
-				row.charge(cost(r, iv, 0))
-			case outside(start, end, from, to): // the part in m only: a right month stays right
+			case iv.Undated, outside(start, end, from, to): // the part in m only: a right month stays right
 				row.Impossible, row.Recorded = true, secs
 				row.Possible = min(secs, int64(r.possible(i, m, end)/time.Second))
-				row.Seconds, row.UsedGPUSeconds = 0, nil
-				row.charge(cost(r, iv, 0))
 			case r.Ended() && to.IsZero():
 				row.NotChecked = true
+			}
+			if row.Impossible { // the one place that sets a row aside, whatever the reason
+				row.Seconds, row.UsedGPUSeconds = 0, nil
+				row.charge(cost(r, iv, 0))
 			}
 			rows = append(rows, row)
 		}
