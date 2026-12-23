@@ -397,30 +397,63 @@ func TestNextPricesRandomWorlds(t *testing.T) {
 	}
 }
 
-// TestDearer: a price is dearer when one holding can pay more by it, whatever
-// another one saves.
-func TestDearer(t *testing.T) {
-	price := func(gb, card, currency string) v1alpha1.AppliedPriceWeight {
-		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: gb, CostPerCardHour: card}, Currency: currency}
-	}
-	for _, tc := range []struct {
-		name string
-		a, b v1alpha1.AppliedPriceWeight
-		want bool
-	}{
-		{"more a GB", price("1.000001", "", ""), price("1", "", ""), true},
-		{"the same", price("1.0", "2", "EUR"), price("1", "2.00", "EUR"), false},
-		{"less a GB", price("0.5", "", ""), price("1", "", ""), false},
-		{"less a GB, more a card", price("0.5", "3", ""), price("1", "2", ""), true},
-		{"less a GB, a card that was free", price("0.5", "3", ""), price("1", "", ""), true},
-		{"no price a card any more", price("1", "", ""), price("1", "2", ""), false},
-		{"after no price", price("1", "", ""), price("", "", ""), true},
-		{"free after no price", price("0", "", ""), price("", "", ""), false},
-		{"another currency, a smaller number", price("0.1", "", "EUR"), price("1", "", "USD"), true},
-		{"free in another currency", price("0", "0", "EUR"), price("1", "", "USD"), false},
-	} {
-		if got := Dearer(tc.a, tc.b); got != tc.want {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+// TestLowerOfTwoPlans: of the prices by two clocks each hour has the one by
+// which the holding pays less, against every hour of random lists: slices, and
+// cards with and without a card price. No price is the least.
+func TestLowerOfTwoPlans(t *testing.T) {
+	hour := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
+	for seed := range uint64(300) {
+		rng := rand.New(rand.NewPCG(seed, 23)) //nolint:gosec // G404: a reproducible test world, no secret
+		plan := func() (list []v1alpha1.AppliedPriceWeight) {
+			for h := rng.IntN(20); h < 60 && rng.IntN(8) != 0; h += 1 + rng.IntN(20) {
+				p := v1alpha1.AppliedPriceWeight{EffectiveFrom: metav1.NewTime(hour(h))}
+				if rng.IntN(5) != 0 {
+					p.CostPerGBHour = fmt.Sprint(rng.IntN(5))
+				}
+				if p.CostPerGBHour == "" || rng.IntN(2) == 0 {
+					p.CostPerCardHour = fmt.Sprint(rng.IntN(100))
+				}
+				list = append(list, p)
+			}
+			return list
+		}
+		a, b := plan(), plan()
+		pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: a, PricingByServerClock: &v1alpha1.PricingByClock{Applied: b}}}
+		for _, held := range []Record{{Memory: gi}, {Memory: 20 * gi, Cards: 1}, {Memory: 160 * gi, Cards: 2}} {
+			costAt := func(w Weights) string { return decimal(cost(held, Interval{Attrs: Attrs{Weights: w}}, 3600)) }
+			one := PoolTariff(pool).forHolding(held)
+			for h := range 70 {
+				x, _ := NewTariff(a).At(hour(h))
+				y, _ := NewTariff(b).At(hour(h))
+				got, _ := one.At(hour(h))
+				want := costAt(x)
+				if w := costAt(y); w == "" || want != "" && rat(t, w).Cmp(rat(t, want)) < 0 {
+					want = w
+				}
+				if costAt(got) != want {
+					t.Fatalf("seed %d, hour %d, %d cards: %q, want %q of %q and %q", seed, h, held.Cards, costAt(got), want, costAt(x), costAt(y))
+				}
+				if _, next := PoolTariff(pool).At(hour(h)); !next.Equal(nextDate(hour(h), a, b)) {
+					t.Fatalf("seed %d, hour %d: looks again at %s, want %s", seed, h, next, nextDate(hour(h), a, b))
+				}
+			}
 		}
 	}
+	eurs, usds := []v1alpha1.AppliedPriceWeight{eur("5", hour(1))}, []v1alpha1.AppliedPriceWeight{in("USD", "1", hour(3))}
+	pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: append(slices.Clone(eurs), usds...), PricingByServerClock: &v1alpha1.PricingByClock{Applied: eurs}}}
+	if w, _ := PoolTariff(pool).forHolding(Record{Memory: gi}).At(hour(9)); w.Currency != "EUR" {
+		t.Errorf("of 5 EUR and 1 USD: %+v, want the older price", w)
+	}
+}
+
+// nextDate is the first date of the lists after at; zero: none.
+func nextDate(at time.Time, lists ...[]v1alpha1.AppliedPriceWeight) (next time.Time) {
+	for _, l := range lists {
+		for _, p := range l {
+			if d := p.EffectiveFrom.UTC(); d.After(at) && (next.IsZero() || d.Before(next)) {
+				next = d
+			}
+		}
+	}
+	return next
 }

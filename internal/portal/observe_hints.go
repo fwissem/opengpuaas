@@ -135,8 +135,6 @@ var problemHints = map[string]problemHint{
 		Fix: "Turn off shared devices in the GPU driver once no reservation uses its cards: only MIG slices keep teams apart."},
 	v1alpha1.PoolReasonAppliedWeightChanged: {Level: levelWarning, What: "A price already in force was edited, and the change is ignored",
 		Fix: "Put the old price back, and add the new one from a later date."},
-	v1alpha1.PoolReasonClocksDiffer: {Level: levelError, What: "Changed prices wait: two clocks differ",
-		Fix: "Correct the clock of the controller's node or of the API server. The change counts from then on. Until then the prices stay as they are, and an announced one that it takes back starts only if nobody pays more by it."},
 	v1alpha1.PoolReasonCurrencyUnread: {Level: levelError, What: "New prices wait: the currency is not known",
 		Fix: "Set the currency of the installation to three capital letters, or to nothing for cost units. Until then the prices stay as they are, and hours without one stay without."},
 	problemPoolNotShown: {Level: levelError, What: "The pool cannot be read",

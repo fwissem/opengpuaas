@@ -624,7 +624,8 @@ func appliedPricingChangedPredicate() predicate.Predicate {
 		UpdateFunc: func(e event.UpdateEvent) bool {
 			o, ook := e.ObjectOld.(*v1alpha1.GPUPool)
 			n, nok := e.ObjectNew.(*v1alpha1.GPUPool)
-			return ook && nok && !equality.Semantic.DeepEqual(o.Status.AppliedPricing, n.Status.AppliedPricing)
+			return ook && nok && (!equality.Semantic.DeepEqual(o.Status.AppliedPricing, n.Status.AppliedPricing) ||
+				!equality.Semantic.DeepEqual(o.Status.PricingByServerClock, n.Status.PricingByServerClock))
 		},
 	}
 }
