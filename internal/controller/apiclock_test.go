@@ -17,6 +17,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/teams"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
@@ -290,11 +291,25 @@ func TestUndatedIsOfOneHold(t *testing.T) {
 // it, the hold is idle from now: later than it was, never sooner.
 func TestIdleByThisNodesClock(t *testing.T) {
 	for ahead, want := range map[time.Duration]time.Duration{3 * time.Hour: 10 * time.Minute, -3 * time.Hour: 0} {
-		t.Run(ahead.String(), func(t *testing.T) { idleByThisNodesClock(t, ahead, want) })
+		t.Run(ahead.String(), func(t *testing.T) { idleByThisNodesClock(t, ahead, want, false, nil) })
 	}
+	// Nothing says how far the start is off: now has no date, or the start had
+	// none. Then the hold is idle from now too.
+	t.Run("no date now", func(t *testing.T) {
+		idleByThisNodesClock(t, 3*time.Hour, 0, false, func() (time.Time, error) { return time.Time{}, nil })
+	})
+	t.Run("no answer now", func(t *testing.T) {
+		idleByThisNodesClock(t, 3*time.Hour, 0, false, func() (time.Time, error) { return time.Time{}, errors.New("injected") })
+	})
+	t.Run("no date at the start", func(t *testing.T) {
+		idleByThisNodesClock(t, 3*time.Hour, 0, true, func() (time.Time, error) { return time.Now(), nil })
+	})
 }
 
-func idleByThisNodesClock(t *testing.T, ahead, want time.Duration) {
+// idleByThisNodesClock: the start of the holds is ahead too early by this
+// node's clock; server answers for the time, nil: ahead behind it.
+func idleByThisNodesClock(t *testing.T, ahead, want time.Duration, undated bool, server func() (time.Time, error)) {
+	t.Helper()
 	now := time.Now()
 	device := func(name string) resourcev1.Device {
 		return resourcev1.Device{Name: name, Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{testCardAttribute: {StringValue: ptrTo("GPU-" + name)}}}
@@ -306,6 +321,7 @@ func idleByThisNodesClock(t *testing.T, ahead, want time.Duration) {
 		ga := v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "idle", Name: name, UID: types.UID(name)},
 			Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved, Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved,
 				Status: metav1.ConditionTrue, LastTransitionTime: metav1.NewTime(start.Add(-ahead))}}}}
+		ga.Status.Undated = undated && name == "new"
 		if name == "old" {
 			ga.Status.Usage = &v1alpha1.GPUReservationUsage{SampledAt: &metav1.Time{Time: now.Add(-5 * time.Hour)}}
 		}
@@ -320,11 +336,18 @@ func idleByThisNodesClock(t *testing.T, ahead, want time.Duration) {
 	p := newUsagePoller(reader, src, usage.Attributes{UUID: []string{testCardAttribute}}, time.Minute,
 		func() usage.Settings { return usage.Settings{Threshold: time.Hour} }, make(chan event.GenericEvent, 16))
 	p.now = func() time.Time { return now }
-	r := &GPUReservationReconciler{serverTime: func(context.Context, client.ObjectKey) (time.Time, error) { return now.Add(-ahead), nil },
-		nodeNow: func() time.Time { return now }}
+	r := &GPUReservationReconciler{serverTime: func(context.Context, client.ObjectKey) (time.Time, error) {
+		if server != nil {
+			return server()
+		}
+		return now.Add(-ahead), nil
+	}, nodeNow: func() time.Time { return now }}
 	p.clock = r.newTurnClock
 	if err := p.poll(testCtx(t)); err != nil {
 		t.Fatal(err)
+	}
+	if f, _ := p.get("old"); f.ObservedSeconds < 4*3600 {
+		t.Errorf("the other one, measured before: %+v, want its 5 hours", f)
 	}
 	f, _ := p.get("new")
 	if idle := now.Sub(f.IdleSince); f.SampledAt.IsZero() || (idle-want).Abs() > time.Minute {
@@ -358,5 +381,21 @@ func TestNoSplitWithoutATime(t *testing.T) {
 	p.end(after, time.Minute)
 	if charged, held, flagged := checkBilledPath(t, p); charged > held || !flagged {
 		t.Errorf("%.2f h charged, %.2f held, flagged %v", charged, held, flagged)
+	}
+}
+
+// TestFaultBeforeASplitIsFlagged: a fault that turns now, dated before the
+// last split of its hold, is dated by a wrong clock: hours are missing, and
+// the bill says so. Only a pause switched on later begins at the split.
+func TestFaultBeforeASplitIsFlagged(t *testing.T) {
+	p := newBilledPath(t, [3]time.Duration{0, 0, -150 * time.Minute})
+	p.give(atStart, 0)
+	p.api.ns.Labels = map[string]string{teams.DefaultTeamKey: "blue", teams.DefaultLevelKey: "low"}
+	p.step(atEnd, 2*time.Hour, nil)
+	p.health(after, time.Hour, "memoryErrors", cardWhole, true)
+	p.release(after, time.Hour)
+	p.end(after, time.Minute)
+	if charged, held, flagged := checkBilledPath(t, p); charged > held || !flagged {
+		t.Errorf("%.2f h charged, %.2f held, flagged %v; want it flagged", charged, held, flagged)
 	}
 }

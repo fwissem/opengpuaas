@@ -44,27 +44,38 @@ func lastTaken(ledger *billing.Ledger) func(key string) time.Time {
 	}
 }
 
+// datedDiscounts are the discounts of gt's spec and those stored as applied.
+func datedDiscounts(gt *v1alpha1.GPUTeam) (spec, stored []datedEntry[string]) {
+	for _, d := range gt.Spec.Discounts {
+		spec = append(spec, datedEntry[string]{from: d.From.Time, value: d.Percent})
+	}
+	for _, a := range gt.Status.AppliedDiscounts {
+		stored = append(stored, datedEntry[string]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a.Percent})
+	}
+	return spec, stored
+}
+
+// discountsOf are entries as the status has them.
+func discountsOf(entries []datedEntry[string]) []v1alpha1.AppliedTeamDiscount {
+	var out []v1alpha1.AppliedTeamDiscount
+	for _, d := range entries {
+		out = append(out, v1alpha1.AppliedTeamDiscount{
+			TeamDiscount: v1alpha1.TeamDiscount{From: metav1.NewTime(d.from), Percent: d.value}, EffectiveFrom: metav1.NewTime(d.effective)})
+	}
+	return out
+}
+
+func sameDiscount(a, b string) bool { return a == b }
+
 // applyDiscounts sets st.appliedDiscounts from gt's spec.discounts and the
 // stored applied entries, seen at now, and the DiscountsApplied condition
 // (only for a team that has or had one), False when an edit of a discount in
 // force is ignored.
 func applyDiscounts(gt *v1alpha1.GPUTeam, st *v1alpha1.GPUTeamStatus, now time.Time) {
-	spec := make([]datedEntry[string], 0, len(gt.Spec.Discounts))
-	for _, d := range gt.Spec.Discounts {
-		spec = append(spec, datedEntry[string]{from: d.From.Time, value: d.Percent})
-	}
-	stored := make([]datedEntry[string], 0, len(gt.Status.AppliedDiscounts))
-	for _, a := range gt.Status.AppliedDiscounts {
-		stored = append(stored, datedEntry[string]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a.Percent})
-	}
-	out, ignored, _ := applyDated(spec, stored, now,
-		func(a, b string) bool { return a == b },
+	spec, stored := datedDiscounts(gt)
+	out, ignored, _ := applyDated(spec, stored, now, sameDiscount, billing.SmallerDiscount,
 		func(percent string, _ *string) (string, bool) { return percent, true })
-	st.AppliedDiscounts = nil
-	for _, d := range out {
-		st.AppliedDiscounts = append(st.AppliedDiscounts, v1alpha1.AppliedTeamDiscount{
-			TeamDiscount: v1alpha1.TeamDiscount{From: metav1.NewTime(d.from), Percent: d.value}, EffectiveFrom: metav1.NewTime(d.effective)})
-	}
+	st.AppliedDiscounts = discountsOf(out)
 	if len(out) == 0 {
 		meta.RemoveStatusCondition(&st.Conditions, v1alpha1.GPUTeamDiscountsApplied)
 		return
@@ -84,9 +95,10 @@ func applyDiscounts(gt *v1alpha1.GPUTeam, st *v1alpha1.GPUTeamStatus, now time.T
 // as the prices of a pool are (writePricedStatus): under the lock that the
 // live read of a billing record shares, under the optimistic lock (a run from
 // a stale cache must not date a discount again), and kept as uncertain when
-// it gets no answer. As for a pool, nothing of them changes while this node's
-// clock and the API server's differ. Any other change, as every change of use,
-// takes no lock.
+// it gets no answer. As for a pool, nothing new is applied while this node's
+// clock and the API server's differ, and an announced discount that the change
+// takes back starts only when it is not smaller than the one before (heldBack).
+// Any other change, as every change of use, takes no lock.
 func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTeam, want v1alpha1.GPUTeamStatus) error {
 	key := teamPriceKey(gt.Spec.Team)
 	applyDiscounts(gt, &want, p.prices.datingTime(key))
@@ -95,7 +107,7 @@ func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTea
 	}
 	before := gt.DeepCopy()
 	if equality.Semantic.DeepEqual(gt.Status.AppliedDiscounts, want.AppliedDiscounts) &&
-		!newlyIgnored(gt.Status.Conditions, want.Conditions, v1alpha1.GPUTeamDiscountsApplied, v1alpha1.ReasonAppliedDiscountChanged) {
+		(len(want.AppliedDiscounts) == 0 || !unjudged(gt.Status.Conditions, v1alpha1.GPUTeamDiscountsApplied, gt.Generation)) {
 		gt.Status = want
 		return p.writer.Status().Patch(ctx, gt, client.MergeFrom(before))
 	}
@@ -103,24 +115,32 @@ func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTea
 	defer p.prices.pricing.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, pricingTimeout)
 	defer cancel()
+	began := p.prices.now()
 	applyDiscounts(before, &want, p.prices.datingTime(key))
-	if !p.prices.clocksAgree(ctx, time.Time{}) {
-		want.AppliedDiscounts = before.Status.AppliedDiscounts
-		want.Conditions = withCondition(before.Status.Conditions, want.Conditions, metav1.Condition{Type: v1alpha1.GPUTeamDiscountsApplied,
-			Status: metav1.ConditionFalse, Reason: v1alpha1.PoolReasonClocksDiffer, ObservedGeneration: gt.Generation,
-			Message: "the change of spec.discounts waits: " + clocksDiffer + "; the hours until then keep the discount before"})
-		if !equality.Semantic.DeepEqual(before.Status, want) {
-			gt.Status = want
-			if err := p.writer.Status().Patch(ctx, gt, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-				return err
-			}
+	waits := false
+	if agree, come := p.prices.clocks(ctx, began, time.Time{}); !agree {
+		spec, stored := datedDiscounts(before)
+		entries, left := heldBack(spec, stored, come, sameDiscount, billing.SmallerDiscount)
+		held := discountsOf(entries)
+		if left || !equality.Semantic.DeepEqual(held, want.AppliedDiscounts) || saysIgnored(want.Conditions, v1alpha1.ReasonAppliedDiscountChanged) {
+			waits = true
+			want.Conditions = withCondition(before.Status.Conditions, want.Conditions, metav1.Condition{Type: v1alpha1.GPUTeamDiscountsApplied,
+				Status: metav1.ConditionFalse, Reason: v1alpha1.PoolReasonClocksDiffer, ObservedGeneration: gt.Generation,
+				Message: "the change of spec.discounts waits: " + clocksDiffer + "; until then the discounts stay as applied, " + announcedStays})
 		}
-		return fmt.Errorf("%w: the discounts of team %s", errPricesWait, gt.Spec.Team) // the publisher tries again
+		want.AppliedDiscounts = held
+	}
+	waiting := fmt.Errorf("%w: the discounts of team %s", errPricesWait, gt.Spec.Team) // the publisher tries again
+	if waits && equality.Semantic.DeepEqual(before.Status, want) {
+		return waiting // said already
 	}
 	gt.Status = want
 	err := p.writer.Status().Patch(ctx, gt, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil && !refused(err) {
 		p.prices.uncertain(teamPriceKey(gt.Name), before.ResourceVersion)
+	}
+	if err == nil && waits {
+		return waiting
 	}
 	return err
 }

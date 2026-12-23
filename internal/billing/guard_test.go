@@ -722,3 +722,119 @@ func TestGuardUndatedInAllItsParts(t *testing.T) {
 		})
 	}
 }
+
+// TestSplitBetweenTwoClocks: when the clocks differ by 3 hours, a change of
+// the owner ends the old one's hours by the earlier clock and starts the new
+// one's by the later. The hold stays one: only its last part ends it.
+func TestSplitBetweenTwoClocks(t *testing.T) {
+	const h = time.Hour
+	type part struct {
+		team       string
+		start, end time.Duration
+		wrong      bool
+	}
+	// see is a look at a hold since 0 by team, at now by the clock behind.
+	see := func(c *clocks, team string, now, gap time.Duration, o Observation) {
+		c.t.Helper()
+		if len(o.PendingCloses) == 0 {
+			o = c.hold(0)
+		}
+		o.Now, o.NowLatest, o.Attrs, o.AttrsKnown, o.Tariff = t0.Add(now), t0.Add(now+gap), redAttrs(), true, c.tariff
+		o.Attrs.Team = team
+		next, changed := Next(c.r, o)
+		if !changed {
+			return
+		}
+		if again, twice := Next(next, o); twice {
+			c.t.Errorf("Next of its own result changes it: %+v", again.Intervals)
+		}
+		s := &CRStore{Namespace: "x"}
+		stored, err := toRecord(s.toObject(next))
+		if err != nil || !reflect.DeepEqual(stored.Intervals, next.Intervals) {
+			c.t.Errorf("not the same when stored (err %v): %+v, want %+v", err, stored.Intervals, next.Intervals)
+		}
+		c.r = next
+		c.r.Version, c.r.Written = "stored", toSecond(t0.Add(now+gap))
+	}
+	for name, tc := range map[string]struct {
+		run  func(c *clocks)
+		want []part
+	}{
+		"one move": {func(c *clocks) {
+			see(c, "blue", 1*h, 3*h, Observation{})
+			see(c, "blue", 12*h, 0, c.lost(0, 12*h))
+		}, []part{{"red", 0, 1 * h, false}, {"blue", 4 * h, 12 * h, false}}},
+		"clocks that agree": {func(c *clocks) {
+			see(c, "blue", 4*h, 0, Observation{})
+			see(c, "blue", 12*h, 0, c.lost(0, 12*h))
+		}, []part{{"red", 0, 4 * h, false}, {"blue", 4 * h, 12 * h, false}}},
+		"two moves": {func(c *clocks) {
+			see(c, "blue", 1*h, 3*h, Observation{})
+			see(c, "green", 2*h, 3*h, Observation{})
+			see(c, "green", 12*h, 0, c.lost(0, 12*h))
+		}, []part{{"red", 0, 1 * h, false}, {"blue", 4 * h, 4 * h, true}, {"green", 5 * h, 12 * h, false}}},
+		"a move after the clocks agree again, before the new part began": {func(c *clocks) {
+			see(c, "blue", 4*h, 3*h, Observation{})
+			see(c, "green", 5*h, 0, Observation{})
+			see(c, "green", 12*h, 0, c.lost(0, 12*h))
+		}, []part{{"red", 0, 4 * h, false}, {"green", 7 * h, 12 * h, false}}},
+		"a move before the start, by the clock that is behind": {func(c *clocks) {
+			see(c, "blue", -1*h, 3*h, Observation{})
+			see(c, "blue", 12*h, 0, c.lost(0, 12*h))
+		}, []part{{"red", 0, 0, true}, {"blue", 2 * h, 12 * h, false}}},
+		"a gap longer than the rest": {func(c *clocks) {
+			see(c, "blue", 4*h, 3*h, Observation{})
+			see(c, "blue", 5*h, 0, c.lost(0, 5*h))
+		}, []part{{"red", 0, 4 * h, false}, {"blue", 7 * h, 7 * h, true}}},
+		"a price in the gap": {func(c *clocks) {
+			c.price(2 * h)
+			see(c, "blue", 1*h, 3*h, Observation{})
+			see(c, "blue", 6*h, 0, Observation{})
+			see(c, "blue", 12*h, 0, c.lost(0, 12*h))
+		}, []part{{"red", 0, 1 * h, false}, {"blue", 4 * h, 12 * h, false}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClocks(t, 0, 0)
+			see(c, "red", 0, 0, Observation{})
+			tc.run(c)
+			var got []part
+			for _, iv := range c.r.Intervals {
+				got = append(got, part{iv.Team, iv.Start.Sub(t0), iv.End.Sub(t0), iv.WrongEnd})
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("%+v, want %+v", got, tc.want)
+			}
+			last := c.r.Intervals[len(c.r.Intervals)-1]
+			if name == "a price in the gap" && last.Weights.PerGBHour.String() != "3" {
+				t.Errorf("the new part has price %s, want the one since the gap", last.Weights.PerGBHour)
+			}
+			for i, iv := range c.r.Intervals {
+				if !c.r.owns(t0, i) {
+					t.Errorf("part %d is not of the hold: %+v", i, iv)
+				}
+			}
+			for _, row := range Rows([]Record{c.r}, MonthOf(t0), t0.Add(day)) {
+				if row.Impossible != row.WrongEnd {
+					t.Errorf("flagged: %+v", row)
+				}
+			}
+		})
+	}
+}
+
+// TestSplitKeepsStartsApart: the start is the key of an interval, and the API
+// server refuses two alike: a new owner's part that would start in the second
+// of an earlier hold starts a second later.
+func TestSplitKeepsStartsApart(t *testing.T) {
+	const h = time.Hour
+	c := newClocks(t, 0, 0)
+	c.r.Intervals = []Interval{{Attrs: redAttrs(), Start: t0.Add(4 * h), End: t0.Add(5 * h), CloseReason: v1alpha1.UsageCloseReleased},
+		{Attrs: redAttrs(), Start: t0}}
+	o := c.hold(0)
+	o.Now, o.NowLatest, o.Attrs, o.AttrsKnown, o.Tariff = t0.Add(h), t0.Add(4*h), redAttrs(), true, c.tariff
+	o.Attrs.Team = "blue"
+	r, _ := Next(c.r, o)
+	if n := len(r.Intervals); n != 3 || !r.Intervals[2].Start.Equal(t0.Add(4*h+time.Second)) || !r.Intervals[1].End.Equal(t0.Add(h)) {
+		t.Errorf("%+v, want blue from 4:00:01 and red until 1:00", r.Intervals)
+	}
+}

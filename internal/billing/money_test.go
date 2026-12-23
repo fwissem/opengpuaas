@@ -203,6 +203,76 @@ func TestPriceWaitsForAKnownTime(t *testing.T) {
 	}
 }
 
+// TestNoPriceBeforeItsTime: one clock is 3 hours ahead at 12:00, so a hold that
+// starts then is dated 15:00 (the later clock) and seen at 12:00. It takes no
+// price announced for 13:00: that one can still be taken back. Released before
+// its start, it has taken none either, and once its time comes it counts.
+func TestNoPriceBeforeItsTime(t *testing.T) {
+	hour := func(n float64) time.Time { return t0.Add(time.Duration((n - 12) * float64(time.Hour))) }
+	old, rise := eur("1", hour(1)), eur("3", hour(13))
+	start := func(now float64) Observation { return holding(hour(15), hour(now), redAttrs(), old, rise) }
+	release := func(end float64, prices ...v1alpha1.AppliedPriceWeight) Observation {
+		o := holding(hour(end), hour(end), redAttrs(), prices...)
+		o.Holding, o.Released = false, true
+		return o
+	}
+	pending := release(12.5, old, rise)
+	pending.PendingCloses = []Hold{{Start: hour(15), End: hour(12.5), Reason: v1alpha1.UsageCloseReleased}}
+	for _, tc := range []struct {
+		name  string
+		looks []Observation
+		want  string // EUR of 20 GB
+	}{
+		{"taken back at 12:30, released at 20:00", []Observation{start(12), holding(hour(15), hour(12.5), redAttrs(), old), release(20, old)}, "100"},
+		{"started, released at 20:00", []Observation{start(12), release(20, old, rise)}, "300"},
+		{"started, seen at 16:00, released at 20:00", []Observation{start(12), start(16), release(20, old, rise)}, "300"},
+		{"released at 12:30, before its start", []Observation{start(12), pending}, "0"},
+		{"recorded once it was released", []Observation{pending}, "0"},
+	} {
+		r := newRecord()
+		for i, o := range tc.looks {
+			if at := o.Latest(); at.After(o.Now) {
+				t.Errorf("%s: look %d says that it takes prices up to %s", tc.name, i, at)
+			}
+			r, _ = next(t, r, o)
+			for _, iv := range r.Intervals {
+				if iv.Weights.From.After(o.Now) {
+					t.Errorf("%s: at %s the record has a price from %s", tc.name, o.Now, iv.Weights.From)
+				}
+			}
+		}
+		l := one(t, []Record{r}, MonthOf(t0), hour(21))
+		if !sameAmounts(l.Amounts, map[string]*big.Rat{"EUR": rat(t, tc.want)}) {
+			t.Errorf("%s: %v, want %s", tc.name, l.Amounts, tc.want)
+		}
+	}
+}
+
+// TestOwnersBetweenTwoClocks: the namespace moves to another team at 12:00,
+// while one clock is 3 hours behind and the price rises at 10:00. Neither team
+// pays an hour of the other's, nor its own at a price of before or after.
+func TestOwnersBetweenTwoClocks(t *testing.T) {
+	hour := func(n int) time.Time { return t0.Add(time.Duration(n-8) * time.Hour) }
+	prices := []v1alpha1.AppliedPriceWeight{eur("1", hour(1)), eur("3", hour(10))}
+	blue := redAttrs()
+	blue.Team = "blue"
+	r, _ := next(t, newRecord(), holding(hour(8), hour(8), redAttrs(), prices...))
+	move := holding(hour(8), hour(9), blue, prices...)
+	move.NowLatest = hour(12)
+	r, _ = next(t, r, move)
+	r, _ = next(t, r, holding(hour(8), hour(15), blue, prices...))
+	end := holding(hour(20), hour(20), blue, prices...)
+	end.Holding, end.Released = false, true
+	r, _ = next(t, r, end)
+	got := map[string]string{}
+	for _, l := range Figures([]Record{r}, MonthOf(t0), hour(21), func(k Key) Key { return Key{Team: k.Team} }) {
+		got[l.Team] = decimal(l.Amounts["EUR"])
+	}
+	if got["red"] != "20.000000" || got["blue"] != "480.000000" || len(got) != 2 {
+		t.Errorf("%v for %+v, want 1 h at 1 for red and 8 h at 3 for blue, 20 GB", got, r.Intervals)
+	}
+}
+
 // readCSV is a CSV file as rows by column name, and its header.
 func readCSV(t *testing.T, raw string) (header []string, rows []map[string]string) {
 	t.Helper()
