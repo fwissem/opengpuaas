@@ -189,13 +189,13 @@ The suite applies these on every page it opens and after every action. They are 
 5. **Every destructive action goes through its confirmation page.** The suite keeps a list of the actions in section 2 marked "yes". For each, a click on the first control must not change the cluster: it lands on a confirmation page (heading names the object, text says what happens and whether it can be undone, a button with the verb, and **Cancel** or "Keep ..."), and only the button on that page writes. The suite checks by reading the object before and after the first click. The rule is held in code by `internal/portal/confirm_rule_test.go`; this check does it in the browser.
 6. **Page frame.** Each page has one `<h1>`, a `<title>` ending " - OpenGPUaaS", a working **Skip to content** link, and exactly one menu entry with `aria-current="page"` (an admin confirmation page belongs to Reservations).
 7. **Security headers.** The Content-Security-Policy of the response allows no inline script. The suite fails on a CSP violation report in the console.
-8. **Live reload.** Pages that reload by themselves (Free GPUs, My reservations, Reservations, Pools and cards, Usage and billing, Approvals) must not reload while a field has focus or holds input; the bar **New figures: reload** shows instead. The suite types into a field and waits 15 seconds to check this on My reservations.
+8. **Live reload.** Pages that reload by themselves (Free GPUs, My reservations, Reservations, Pools and cards, Usage and billing, Approvals) must not reload while a field has focus or holds input; the bar **New figures: reload** shows instead. The suite types into a field of My reservations, adds a day to the reservation in a second tab so that a reload is due, and requires the bar and the typed value.
 
 ## 4. How to run
 
 The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). The repository pins Playwright in `test/workflows/package-lock.json`. The package is installed only for tests. The lab runner also accepts a separate `node_modules` directory.
 
-**In CI.** For ready pull requests that change the portal or end-to-end tests, the verify job runs browser journeys after `make fast`. Each journey uses the portal handlers over local HTTPS with a fresh in-memory API and a test login. No cluster or real credentials are needed. The inventory in `internal/portal/journeys_list_test.go` accounts for every journey. The lab still runs all 67, including the 11 that need live services or controller behaviour.
+**In CI.** For ready pull requests that change the portal, a package it is built from (`go list -deps ./cmd/portal`), its dependencies, the end-to-end tests or the check itself, the verify job runs browser journeys after `make fast`; for the others its log and summary say `journeys: NOT RUN`. Each journey uses the portal handlers over local HTTPS with a fresh in-memory API and a test login. No cluster or real credentials are needed. The inventory in `internal/portal/journeys_list_test.go` accounts for every journey. The lab still runs all 67, including the 11 that need live services or controller behaviour.
 
 To run the CI suite locally with a Chromium-based browser already installed, start at the repository root and set `JOURNEYS_BROWSER` to the browser executable.
 
@@ -299,7 +299,7 @@ The race behind one early flake is not a defect the suite tags: an Approve sent 
 - Check 4 (axe): `axe`, in both themes, once per page of a journey (and again where a journey forces it, for an opened menu or a confirmation page). Only the impacts of `--axe-fail` fail; the catalogue's target of zero violations of every impact is read from the report.
 - Check 5 (confirmation): `confirmation`. `destructive()` opens a confirmation page, checks the heading, what it says, the verb's button and **Cancel**, and that the first click wrote nothing; only `confirm()` writes. Any POST to a release, delete or reclaim route that answers with a redirect without `confirm=yes` fails. The routes that ask only when a change reduces something (renew, team and pool saves, namespace moves) are for the journeys of part 2.
 - Check 6 (page frame): notes only. It stays so until a run against the lab shows that no note is a false alarm (the confirmation pages and message pages may legitimately have no current menu entry).
-- Checks 7 and 8: check 7 as above; check 8 (live reload while typing) has no journey yet.
+- Checks 7 and 8: check 7 as above; check 8 (live reload while typing) is the journey `U-no-reload-while-typing`.
 
 **Differences found while writing the journeys** (page wins, see section 5): after Reserved the status label reads **Ready to use**, not "Reserved"; the portal's Extend route is `/extend` and the button **Add days**.
 

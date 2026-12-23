@@ -452,10 +452,20 @@ func TestBillingKeysUnknownAtRelease(t *testing.T) {
 		tp.readMu.Unlock()
 	})
 	t.Cleanup(keysRead)
-	faulty.failPuts.Store(false)
 	if err := k8sClient.Delete(testCtx(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
+	// A reconcile that read the keys before they were forgotten may still be
+	// on its way to the store: were puts back before it ends, it would record
+	// the hold and the release would rightly go on. The deletion raises the
+	// generation, so a status of that generation is from a reconcile that
+	// started after it, and a reservation is never reconciled twice at once:
+	// every reconcile that knew the keys has ended by then.
+	waitForAssignment(t, ga, "a status written after the deletion", func(g *v1alpha1.GPUReservation) bool {
+		return g.DeletionTimestamp != nil && g.Status.ObservedGeneration == g.Generation
+	})
+	faulty.failPuts.Store(false)
+	poke(t, ga) // the release is asked again, with a store that takes the record
 	time.Sleep(2 * time.Second)
 	held, err := getAssignment(testCtx(t), ga)
 	if err != nil || !meta.IsStatusConditionTrue(held.Status.Conditions, v1alpha1.ConditionReserved) {
@@ -1619,13 +1629,9 @@ func TestBillingPendingClosesBound(t *testing.T) {
 	if err != nil || len(g.Status.PendingCloses) != v1alpha1.MaxPendingCloses {
 		t.Fatalf("pending closes %v %d, want %d", err, len(g.Status.PendingCloses), v1alpha1.MaxPendingCloses)
 	}
-	// The API server dates each one (decision 103): its claim, and its end
-	// once the record could not take it.
-	waitForAssignment(t, ga, "every ended hold dated by the API server", func(g *v1alpha1.GPUReservation) bool {
-		return !slices.ContainsFunc(g.Status.PendingCloses, func(p v1alpha1.PendingClose) bool {
-			return p.ClaimCreated == nil || p.StoredAt == nil || p.StoredAt.Before(p.ClaimCreated) || p.StoredAt.After(time.Now().Add(time.Second))
-		})
-	})
+	if slices.ContainsFunc(g.Status.PendingCloses, func(p v1alpha1.PendingClose) bool { return p.ClaimCreated == nil || p.Undated }) {
+		t.Errorf("pending closes %+v, want each with its claim and none undated", g.Status.PendingCloses)
+	}
 	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 	faulty.failPuts.Store(false)
 	var rec billing.Record
