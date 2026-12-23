@@ -736,7 +736,7 @@ What is not saved is lost: a daily backup loses at most a day of bills.
 
    Keep your overlay or your `OpenGPUaaS` object too: the installation needs it.
 4. Copy the folder off the cluster, and keep the two checksum files in another place too. Whoever changes a file changes the bills.
-5. Each month, export the month that ended from **Usage and billing** and keep the file: it proves a restore. When **Usage and billing** shows a warning for the current month, export that month with the backup too: some hours that are set aside are charged again after a restore (step 10 below).
+5. Each month, export the month that ended from **Usage and billing** and keep the file: it proves a restore. When **Usage and billing** shows a warning for the current month, export that month with the backup too: some hours that are set aside are charged again after a restore (step 11 below).
 
 ### Restore them
 
@@ -758,7 +758,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.metadata.labels.billing\.opengpuaas\.io/end-month}{"\n"}' | sort | head -n 1
    ```
 
-4. Only when pools or teams are lost too, and then before anything else: the controller has made a lost pool again, open and without its price and quota. The script closes such a pool, puts its settings and the missing teams back, checks them, and opens the pool last. While a pool is closed its running reservations go on, and new requests are refused or wait. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again only from this moment.
+4. Only when pools or teams are lost too, and then before anything else: the controller has made a lost pool again, open and without its price and quota. The script closes such a pool, puts its settings and the missing teams back, checks them, and opens the pool last. While a pool is closed its running reservations go on, and new requests are refused or wait. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again from the moment the controller sees it, while the pool is still closed; step 10 lists the hours without one.
 
    ```sh
    cat > restore-pools.sh <<'EOF'
@@ -806,7 +806,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash restore-pools.sh
    ```
 
-   It must end with "DONE". If it stops before, the pools it closed stay closed: nobody gets a new GPU there, and what runs goes on. Correct the error it shows and run it again; do not change these pools meanwhile. "CAME IN" lines, also in `came-in.txt`, are reservations made in a lost pool since the backup. Some may have come in without a quota or a right check while the pool was open: look at each one. Their hours before "DONE", like those of every reservation of the pool since the loss, have no price: bill them by hand at the saved price.
+   It must end with "DONE". If it stops before, the pools it closed stay closed: nobody gets a new GPU there, and what runs goes on. Correct the error it shows and run it again; do not change these pools meanwhile. "CAME IN" lines, also in `came-in.txt`, are reservations made in a lost pool since the backup. Some may have come in without a quota or a right check while the pool was open: look at each one.
 5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
 
    ```sh
@@ -875,7 +875,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    ```
 
    Keep what it shows: the records it "added" or "closed". If you find later that the backup was the wrong one, leave these records as they are: they can hold new hours by then. Compare them with the right backup in the export of **Usage and billing**, and correct the amounts in your billing system.
-7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price.
+7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price. In the export, cut a row that began before that time.
 8. Restart the controller, so that the metrics count the records:
 
    ```sh
@@ -892,18 +892,56 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash restore-open.sh
    ```
 
-10. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup, and by the column `flag`: it says `not_checked` for a restored record, because the time its bill was closed is not kept. Its hours are charged as recorded. **A row that said `impossible_hours` in the file you kept can be charged now: leave it out in your billing system.** What the record itself says (undated, a wrong end, a finding kept in it) stays not charged.
+10. Only when pools were lost: list the hours that have no price, because their pool had none for a while. First write this file, once:
+
+   ```sh
+   cat > unpriced.sh <<'EOF'
+   set -euo pipefail
+   END=$(cat backup-time.txt) NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}')
+   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\n"}{end}' > pools-now.txt
+   # The saved prices of each pool that was lost: it is another object now.
+   while IFS=$'\t' read -r name uid saved; do
+     if grep -qxF "$name"$'\t'"$uid" pools-now.txt; then continue; fi
+     { grep -o '{[^{}]*"from":"[^{}]*}' <<< "$saved" || true; } | while read -r p; do
+       field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" <<< "$p"; }
+       gb=$(field costPerGBHour) card=$(field costPerCardHour); echo "P $name $(field from) ${gb:-none} ${card:-none}"
+     done
+   done < pools.txt | sort > prices.txt
+   # The intervals without a price, but not those that are set aside.
+   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o go-template='{{range .items}}{{$r := .spec}}{{range .spec.intervals}}{{$start := .start}}{{$no := or .costPerGBHour .costPerCardHour .undated .wrongEnd}}{{range $r.overruns}}{{if eq .start $start}}{{$no = true}}{{end}}{{end}}{{if not $no}}I {{$r.pool}} {{.start}} {{or .end "open"}} {{$r.reservation.namespace}}/{{$r.reservation.name}} {{.team}} {{$r.memory}} {{or $r.cards 0}}{{"\n"}}{{end}}{{end}}{{end}}' > intervals.txt
+   cat prices.txt intervals.txt | awk -v backup="$END" -v now="$NOW" '
+     function sec(t, a, y, m) { split(t, a, /[-T:Z]/); y = a[1]; m = a[2] - 3; if (m < 0) { m += 12; y-- }
+       return (365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * m + 2) / 5) + a[3]) * 86400 + a[4] * 3600 + a[5] * 60 + a[6] }
+     $1 == "P" { i = ++n[$2]; from[$2, i] = $3; gb[$2, i] = $4; card[$2, i] = $5; next }
+     { a = $3 < backup ? backup : $3; b = $4 == "open" ? now : $4
+       for (i = 1; i <= n[$2]; i++) {
+         s = from[$2, i] > a ? from[$2, i] : a; e = i < n[$2] && from[$2, i + 1] < b ? from[$2, i + 1] : b
+         if (s >= e) continue
+         if ($4 == "open" && e == now) { print "NOT YET  " $5 ": still without a price, pool " $2; wait = 1; continue }
+         printf "BY HAND  %s, team %s: %s to %s, %.4f hours, memory %s, %s whole cards, saved price %s a GB-hour, %s a card-hour\n", $5, $6, s, e, (sec(e) - sec(s)) / 3600, $7, $8, gb[$2, i], card[$2, i]
+       } }
+     END { print wait ? "STOPPED: give these pools their price, or wait a minute, and run it again" : "DONE"; exit wait }' | tee unpriced.txt
+   EOF
+   ```
+
+   ```sh
+   bash unpriced.sh
+   ```
+
+   When it says "DONE", bill exactly these hours by hand, at the saved price shown, and no others: from the end of each line on, the product bills the hold itself. The export has the same hours as rows without a price. Leave a line out when its row in the export says `impossible_hours` or `wrong_dates`.
+11. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup, and by the column `flag`: it says `not_checked` for a restored record, because the time its bill was closed is not kept. Its hours are charged as recorded. **A row that said `impossible_hours` in the file you kept can be charged now: leave it out in your billing system.** What the record itself says (undated, a wrong end, a finding kept in it) stays not charged.
 
    One hold can have several parts with a gap of time between them, when the clocks of two controllers differed. The hours of the gap belong to nobody. The restore keeps the parts as they are; do not join them or fill the gap in your billing system either.
-11. On a new cluster, set the team, level and organisation labels of the namespaces now. Users can reserve again.
+12. On a new cluster, set the team, level and organisation labels of the namespaces now. Users can reserve again.
 
 A large file takes time: about 1,000 ended records in 13 seconds on our test machine, and a few seconds for each record that had not ended.
 
 **Not restored:**
 
 - the hours after the last backup of a reservation that is gone: its record is closed at the time of the backup, and the report marks this end as estimated;
+- a reservation that was made and ended after the last backup, when its record was lost: nothing shows it;
 - the hours from the backup until a reservation lost its GPU, when it still exists and its record was lost: they are neither in `by-hand.txt` nor in the export;
-- a change of team or price between the backup and the restore: for a reservation that still exists, it counts from the restore;
+- the moment of a change of team, organisation or service level between the backup and the restore, when the record was lost and added again: the new one counts from the restore, the hours before go to the old one. A new price counts from its own time;
 - the reservations (users reserve again), the usage charts, and the change history of pools and teams.
 
 ### The policy parameters

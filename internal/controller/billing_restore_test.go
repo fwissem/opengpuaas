@@ -672,7 +672,9 @@ func TestBillingRestoreLostPool(t *testing.T) {
 // TestBillingRestoreClosedPool: a pool lost while the cluster is in use. As
 // restore-pools.sh does, the pool made again is closed, gets its settings
 // back closed, and is opened last: what runs goes on and stays in its
-// record, a new request waits, and is served at the restored price.
+// record, a new request waits, and is served at the restored price. The hours
+// of the running one without a price end when the controller sees the
+// restored price, not when the pool opens: only those are billed by hand.
 func TestBillingRestoreClosedPool(t *testing.T) {
 	store := crStore(t)
 	setPricing(t, testDeviceClass, v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "0.5"})
@@ -689,6 +691,11 @@ func TestBillingRestoreClosedPool(t *testing.T) {
 	waitForMadePool(t, testDeviceClass, saved.UID)
 
 	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = false })
+	waitForRecord(t, store, running, "its hours have no price since the loss", func(r billing.Record) bool {
+		last := r.Intervals[len(r.Intervals)-1]
+		return last.Open() && last.Weights.PerGBHour == nil
+	})
+	nextSecond()
 	waiting := createAssignment(t, ns, "waiting", time.Hour)
 	waits := func(what string) {
 		t.Helper()
@@ -701,7 +708,12 @@ func TestBillingRestoreClosedPool(t *testing.T) {
 		p.Spec = *saved.Spec.DeepCopy()
 		p.Spec.Enabled = false
 	})
-	waitForPool(t, testDeviceClass, "the restored price applied", func(p *v1alpha1.GPUPool) bool { return len(p.Status.AppliedPricing) == 1 })
+	restored := waitForPool(t, testDeviceClass, "the restored price applied", func(p *v1alpha1.GPUPool) bool { return len(p.Status.AppliedPricing) == 1 })
+	waitForRecord(t, store, running, "its hours have the restored price", func(r billing.Record) bool {
+		last := r.Intervals[len(r.Intervals)-1]
+		return last.Open() && last.Weights.PerGBHour != nil && last.Start.Equal(restored.Status.AppliedPricing[0].EffectiveFrom.Time)
+	})
+	nextSecond()
 	waits("the new request still waits: the settings are back, the pool is closed")
 	got, err := getAssignment(testCtx(t), running)
 	if err != nil || !hasCondition(got, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved) || got.Status.Device != running.Status.Device {
@@ -712,8 +724,28 @@ func TestBillingRestoreClosedPool(t *testing.T) {
 		t.Errorf("its record while the pool is closed: %+v (err %v), want it open from %s", rec, err, before.Intervals[0].Start)
 	}
 
+	opened := time.Now()
 	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = true })
 	reserve(t, waiting)
+	rec, _, err = store.Get(testCtx(t), running.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpriced := 0
+	for i, iv := range rec.Intervals {
+		if i > 0 && !iv.Start.Equal(rec.Intervals[i-1].End) {
+			t.Errorf("the parts of the hold leave out or repeat time: %+v", rec.Intervals)
+		}
+		if iv.Weights.PerGBHour == nil {
+			unpriced++
+			if iv.Open() || !iv.End.Before(opened) {
+				t.Errorf("hours without a price until %s, want an end before the pool opened at %s", iv.End, opened)
+			}
+		}
+	}
+	if unpriced != 1 {
+		t.Errorf("%d parts without a price, want the one between the loss and the restored price: %+v", unpriced, rec.Intervals)
+	}
 	served := waitForRecord(t, store, waiting, "the request served", intervals(1, true))
 	if w := served.Intervals[0].Weights.PerGBHour; w == nil || w.String() != "0.5" {
 		t.Errorf("the request is billed at %+v, want the restored price 0.5", served.Intervals[0].Weights)
