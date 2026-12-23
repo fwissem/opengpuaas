@@ -143,6 +143,8 @@ func TestBillingCollectorSeries(t *testing.T) {
 			"opengpuaas_billing_cost_units{" + novL + "}=10",
 			"opengpuaas_billing_namespace_cost_units{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=10",
 			"opengpuaas_billing_namespace_reserved_gb_hours{month=2026-11,namespace=bill-red,pool=" + billTestPoolA + "}=20",
+			"opengpuaas_billing_not_charged_intervals{month=2026-11}=0",
+			"opengpuaas_billing_not_charged_intervals{month=2026-12}=0",
 			"opengpuaas_billing_open_intervals{pool=" + billTestPoolA + "}=0",
 			"opengpuaas_billing_open_intervals{pool=" + billTestPoolB + "}=1",
 			"opengpuaas_billing_records{state=ended}=2",
@@ -253,6 +255,36 @@ func (*brokenStore) Put(context.Context, billing.Record) (billing.Record, error)
 
 func (*brokenStore) Delete(context.Context, billing.Record) error {
 	return errors.New("injected delete failure")
+}
+
+// TestClockDifference: the clocks are compared at a write, whatever the
+// answer takes; a write the API server did not date changes nothing.
+func TestClockDifference(t *testing.T) {
+	sent := billTestNow.Add(300 * time.Millisecond)
+	for _, tc := range []struct {
+		name    string
+		took    time.Duration
+		written time.Time
+		want    time.Duration
+	}{
+		{"the same second", time.Millisecond, billTestNow, 0},
+		{"a slow answer", 9 * time.Second, billTestNow.Add(5 * time.Second), 0},
+		{"ahead", time.Second, billTestNow.Add(-91 * time.Second), 90*time.Second + 300*time.Millisecond},
+		{"behind", 700 * time.Millisecond, billTestNow.Add(121 * time.Second), -120 * time.Second},
+	} {
+		if got := clockDifference(sent, sent.Add(tc.took), tc.written); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	rec := billTestRecords(t)[0]
+	rec.Written = time.Now().Add(-time.Hour)
+	if _, err := (countedStore{Store: &billing.Memory{}}).Put(t.Context(), rec); err != nil {
+		t.Fatal(err)
+	}
+	ms := gather(t)[metricBillingClockDifference].GetMetric()
+	if len(ms) != 1 || ms[0].GetGauge().GetValue() < 3500 || ms[0].GetGauge().GetValue() > 3700 {
+		t.Errorf("the clock an hour ahead: %v", ms)
+	}
 }
 
 // TestCountedStore: each write of a record is counted by result, and each
@@ -409,5 +441,38 @@ func TestBillingRecordsCountCached(t *testing.T) {
 	now = now.Add(2 * time.Second)
 	if open(); calls != 2 {
 		t.Errorf("after %s: %d counts, want 2", recordsCountEvery, calls)
+	}
+}
+
+// TestBillingNotChargedMetric: an interval with impossible hours is in no
+// figure; the gauge of its month counts it.
+func TestBillingNotChargedMetric(t *testing.T) {
+	ledger := &billing.Ledger{}
+	if err := ledger.Rebuild(context.Background(), &billing.Memory{}, billTestNow); err != nil {
+		t.Fatal(err)
+	}
+	start := billing.MonthOf(billTestNow).Start()
+	half := billing.Weight(500_000)
+	ledger.Set(billing.Record{UID: "bad", Namespace: "bill-red", Name: "bad", Pool: billTestPoolA, Model: "SIM-A", Memory: 20 << 30,
+		EndReason: v1alpha1.UsageEndDeleted, Created: start, Written: start.Add(3 * time.Hour),
+		Intervals: []billing.Interval{{Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed, Weights: billing.Weights{PerGBHour: &half, From: start}},
+			Start: start, End: start.Add(721 * time.Hour), CloseReason: v1alpha1.UsageClosePriceChanged}}})
+	families, err := billingRegistry(t, billTestSource(ledger, true), billTestNow).Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	month := billing.MonthOf(billTestNow).String()
+	got := map[string]float64{}
+	for _, f := range families {
+		for _, m := range f.GetMetric() {
+			for _, l := range m.GetLabel() {
+				if l.GetName() == "month" && l.GetValue() == month {
+					got[f.GetName()] += m.GetGauge().GetValue()
+				}
+			}
+		}
+	}
+	if got[metricBillingNotCharged] != 1 || got[metricBillingReservedGBHours] != 0 || got[metricBillingCostUnits] != 0 || got[metricBillingNamespaceGBHours] != 0 {
+		t.Errorf("figures of the month %v, want one interval not charged and nothing reserved", got)
 	}
 }

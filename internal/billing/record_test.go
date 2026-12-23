@@ -572,7 +572,7 @@ func TestNextCardUnhealthy(t *testing.T) {
 		"from the status": paused,
 		"from the pending close": func() Observation {
 			p := paused
-			p.PendingCloses = []Hold{{t0, sick, v1alpha1.UsageCloseCardUnhealthy}}
+			p.PendingCloses = []Hold{{Start: t0, End: sick, Reason: v1alpha1.UsageCloseCardUnhealthy}}
 			return p
 		}(),
 		"to the second of the time": func() Observation { p := paused; p.HeldSince = sick.Add(400 * time.Millisecond); return p }(),
