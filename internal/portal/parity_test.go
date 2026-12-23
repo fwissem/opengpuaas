@@ -75,7 +75,7 @@ const (
 var parityNotes = []string{
 	"The portal writes it for a portal administrator. With `oc` or from Git it takes the right to write `gpupools` or `gputeams`, which the role `opengpuaas-admin` does not hold. A cluster administrator can give that right, and no more, to the Git tool's account.",
 	"With `oc` or from Git it takes a cluster administrator, and `spec.approval.by` must be the name of who writes it: a decision from Git carries the name of the Git tool's account. " +
-		"The portal lets nobody decide his own request, and refuses one that cannot take effect now (no room in the lifetime limit, a card in maintenance). No policy does.",
+		"Nobody decides his own request, or one that names no requester: the policy refuses it as the portal does. The portal also refuses one that cannot take effect now (no room in the lifetime limit, a card in maintenance); no policy does.",
 }
 
 // portalAdds are what the portal writes beside the fields of an entry, each
@@ -84,7 +84,7 @@ var portalAdds = map[string]string{
 	"metadata.annotations[" + annotationTrail + "]":       "the entry of the trail; after a change made otherwise the page says that settings changed since",
 	"metadata.labels[" + LabelManagedBy + "]":             "says that the portal made it",
 	"metadata.annotations[" + AnnotationRequestedBy + "]": "who asked for it",
-	"spec.requester": "who asked for it; without it the portal cannot decide its Lifetime request",
+	"spec.requester": "who asked for it; without it nobody can decide its Lifetime request",
 }
 
 // parityEntries are the entries of every POST route.
@@ -152,7 +152,7 @@ func parityEntries() map[string][]parityEntry {
 		routeAssign: {{Action: "Reserve a GPU", Object: "GPUReservation", Create: true,
 			Fields: []string{"spec.pool", "spec.memory", "spec.cards", "spec.duration", "spec.kind"},
 			Gap: "While its file is in Git, the tool makes the reservation again, for a new full duration, each time it has ended or was released, deleted or reclaimed: remove the file first. " +
-				"`spec.requester` must be the name of who writes it, or be left out: the portal then shows \"(created with oc)\" and offers no decision on its Lifetime request.",
+				"`spec.requester` must be the name of who writes it, or be left out: the portal then shows \"(created with oc)\", and nobody can decide its Lifetime request.",
 			posts: []parityPost{
 				func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 					s := newTestServer(t)
@@ -604,6 +604,7 @@ func TestParityGapsAreTheRules(t *testing.T) {
 		"!variables.approvalChanged || variables.isClusterAdmin || (!variables.isCreate && variables.isPortal)",
 		"!variables.approvalChanged || variables.isPortal || !has(object.spec.approval) || object.spec.approval.by == request.userInfo.username",
 		`!variables.isCreate || variables.requester == "" || variables.isPortal || variables.requester == request.userInfo.username`,
+		`!variables.approvalChanged || !has(object.spec.approval) || (!variables.isCreate && variables.requester != "" && variables.requester != object.spec.approval.by)`,
 		"!variables.reclaimSet || (!variables.isCreate && variables.isPortal) || variables.isClusterAdmin",
 	} {
 		if !slices.Contains(static, want) {
