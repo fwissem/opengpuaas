@@ -21,6 +21,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/notify"
 	poolcatalog "github.com/fwissem/opengpuaas/internal/pools"
@@ -97,6 +98,7 @@ type SizesPublisher struct {
 	pricing   sync.RWMutex
 	unsettled map[string]string
 	took      pricesTaken
+	discounts billing.SeenDiscounts // of the teams (readDiscounts)
 	lastPrice func(key string) time.Time
 	// currency gives the currency a price seen now gets (the TeamPublisher's);
 	// known false: not read yet, and a new price waits. Nil: cost units.

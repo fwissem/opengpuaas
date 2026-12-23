@@ -455,6 +455,19 @@ func (p *SizesPublisher) clocks(ctx context.Context, began, date time.Time) (agr
 	return false, slices.MinFunc([]time.Time{began, now, date}, time.Time.Compare)
 }
 
+// latestTime is now by the later of this node's clock and the API server's;
+// zero while the second is not known.
+func (p *SizesPublisher) latestTime(ctx context.Context) time.Time {
+	date := p.now()
+	if p.serverDate != nil {
+		date, _ = p.serverDate(ctx) // asked again at the next look
+	}
+	if now := p.now(); !date.IsZero() && now.After(date) {
+		return now
+	}
+	return date
+}
+
 // datingTime is the time a first sighting of a price, or of a discount, gets
 // now: this clock's, or a later one at which a billing record took one of key
 // (a pool, or a team: teamPriceKey), which is in force whatever the clock

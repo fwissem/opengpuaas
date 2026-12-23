@@ -166,6 +166,7 @@ func (p *SizesPublisher) readDiscounts(ctx context.Context, reader client.Reader
 		if err := tariff.SetTeam(team, gts); err != nil {
 			return fmt.Errorf("%w: discounts of team %s: %w", errPricesUnread, team, err)
 		}
+		p.discounts.Complete(tariff, team, len(gts) > 0, func() time.Time { return p.latestTime(ctx) })
 		if live {
 			w, _ := tariff.At(latest, billing.Attrs{Team: team})
 			p.took.note(teamPriceKey(team), w.DiscountFrom)
