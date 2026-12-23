@@ -52,6 +52,8 @@ type usagePoller struct {
 	settings func() usage.Settings // the live idle settings
 	changed  chan<- event.GenericEvent
 	now      func() time.Time
+	// clock is the clock of the turns of a reservation; nil: this node's.
+	clock func(context.Context, client.ObjectKey) *turnClock
 	// history receives each poll's samples (the usage histories, decision
 	// 38); nil: none.
 	history *historyWriter
@@ -216,6 +218,14 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		return fmt.Errorf("list GPUPools: %w", err)
 	}
 
+	// The first window can be hours long: the start of a hold, by the API
+	// server's clock, bounds it. The later ones are short.
+	var clock *turnClock
+	if p.clock != nil && p.lastPoll.IsZero() && len(gas.Items) > 0 {
+		clock = p.clock(ctx, client.ObjectKeyFromObject(&gas.Items[0]))
+		_, _, _ = clock.at() // without an answer: this node's
+	}
+
 	now := p.now()
 	p.mu.Lock()
 	window := p.window(gas.Items, now)
@@ -290,7 +300,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 				delete(p.unknownLogged, ga.UID)
 			}
 		}
-		f = f.Fold(rs, ok, window, now, reservedAt(ga))
+		f = f.Fold(rs, ok, window, now, clock.onThisNode(reservedAt(ga)))
 		p.figures[ga.UID] = f
 		want, cond, rel := desiredUsage(ga, f, sizes[ga.Spec.Pool], settings, now)
 		if usageDue(ga, want, cond, now) || rel.Release {

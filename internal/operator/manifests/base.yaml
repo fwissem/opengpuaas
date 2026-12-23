@@ -1368,14 +1368,6 @@ spec:
                 description: ExpiresAt is when the assignment ends.
                 format: date-time
                 type: string
-              heldFrom:
-                description: |-
-                  HeldFrom is the earliest the billed hold can have begun (the turn of
-                  condition Reserved to True, or the card's recovery after a pause), by
-                  the API server's clock. It is set only when the controller's clock was
-                  more than a minute behind at that turn, which is then dated too early.
-                format: date-time
-                type: string
               holdEndedAt:
                 description: |-
                   HoldEndedAt is when the reservation last stopped holding a device
@@ -1432,16 +1424,14 @@ spec:
                     claimCreated:
                       description: |-
                         ClaimCreated is the creation of the hold's claim (status.claimCreated),
-                        and HeldFrom the earliest the hold can have begun (status.heldFrom).
+                        and Undated tells that its start or its end is not sure
+                        (status.undated).
                       format: date-time
                       type: string
                     end:
                       description: |-
                         End is when condition Reserved turned from True, or when the billing
                         paused for an unhealthy card (status.billingPausedAt).
-                      format: date-time
-                      type: string
-                    heldFrom:
                       format: date-time
                       type: string
                     reason:
@@ -1456,13 +1446,8 @@ spec:
                         True before it ended, or the card's recovery after a pause.
                       format: date-time
                       type: string
-                    storedAt:
-                      description: |-
-                        StoredAt is a time of the API server's clock at which the end was
-                        stored: the hold was over by then. It is set only while the billing
-                        record cannot be written.
-                      format: date-time
-                      type: string
+                    undated:
+                      type: boolean
                   required:
                   - end
                   - reason
@@ -1519,13 +1504,6 @@ spec:
                   On assignments reserved before the field existed it fills in on their
                   next reconcile while reserved, which sets it every time.
                 type: string
-              startUndated:
-                description: |-
-                  StartUndated is true from the status write that begins a billed hold
-                  until the next one: the API server's date of that write is still there
-                  to check the start with, also after a restart of the controller. It
-                  means nothing once the billing record shows the hold.
-                type: boolean
               team:
                 description: |-
                   Team is the value of the namespace's team label when the controller
@@ -1534,6 +1512,13 @@ spec:
                   and they can then no longer be renewed (condition TeamAccess).
                 maxLength: 63
                 type: string
+              undated:
+                description: |-
+                  Undated is true when the current or last billed hold began or ended while
+                  the controller had no time of the API server to check its own clock with
+                  (decision 103): its hours are not charged. Absent otherwise: when the
+                  controller's clock is wrong, the turns have the API server's time.
+                type: boolean
               usage:
                 description: |-
                   Usage is what the reservation does with its GPU, as the controller's
@@ -2572,13 +2557,6 @@ spec:
                       format: int64
                       minimum: 0
                       type: integer
-                    heldFrom:
-                      description: |-
-                        HeldFrom is the earliest the hold can have begun, by the API server's
-                        clock (status.heldFrom of the reservation). Absent: the controller's
-                        clock was not seen behind.
-                      format: date-time
-                      type: string
                     kind:
                       description: Kind is Timed, or Lifetime while the Lifetime is
                         active.
@@ -2611,6 +2589,12 @@ spec:
                         are the namespace's labels as the controller saw them.
                       maxLength: 63
                       type: string
+                    undated:
+                      description: |-
+                        Undated is true when the hold began or ended while nothing said that the
+                        controller's clock was right (status.undated of the reservation): the
+                        interval is not charged.
+                      type: boolean
                     wrongEnd:
                       description: |-
                         WrongEnd is true when the end stored for the hold was before Start, or
@@ -2673,8 +2657,8 @@ spec:
                   properties:
                     possibleEnd:
                       description: |-
-                        PossibleEnd is the latest it can have ended: when its end was stored, on
-                        the record or before on the reservation, by the API server's clock.
+                        PossibleEnd is the latest it can have ended: when the record was
+                        written, by the API server's clock.
                       format: date-time
                       type: string
                     start:

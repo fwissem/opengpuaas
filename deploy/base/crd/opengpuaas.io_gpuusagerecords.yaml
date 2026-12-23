@@ -151,13 +151,6 @@ spec:
                       format: int64
                       minimum: 0
                       type: integer
-                    heldFrom:
-                      description: |-
-                        HeldFrom is the earliest the hold can have begun, by the API server's
-                        clock (status.heldFrom of the reservation). Absent: the controller's
-                        clock was not seen behind.
-                      format: date-time
-                      type: string
                     kind:
                       description: Kind is Timed, or Lifetime while the Lifetime is
                         active.
@@ -190,6 +183,12 @@ spec:
                         are the namespace's labels as the controller saw them.
                       maxLength: 63
                       type: string
+                    undated:
+                      description: |-
+                        Undated is true when the hold began or ended while nothing said that the
+                        controller's clock was right (status.undated of the reservation): the
+                        interval is not charged.
+                      type: boolean
                     wrongEnd:
                       description: |-
                         WrongEnd is true when the end stored for the hold was before Start, or
@@ -252,8 +251,8 @@ spec:
                   properties:
                     possibleEnd:
                       description: |-
-                        PossibleEnd is the latest it can have ended: when its end was stored, on
-                        the record or before on the reservation, by the API server's clock.
+                        PossibleEnd is the latest it can have ended: when the record was
+                        written, by the API server's clock.
                       format: date-time
                       type: string
                     start:

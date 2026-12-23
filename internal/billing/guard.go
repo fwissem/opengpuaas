@@ -8,7 +8,7 @@ import (
 )
 
 // The guard against hours nobody held (decision 103). An interval's own times
-// come from the controller's clock, which can be wrong; the creation of the
+// are the turns of its hold, whose clock can have been wrong; the creation of the
 // reservation and of its claim, and the writes of the record, are dated by
 // the API server. What the first says outside the second is not charged.
 
@@ -20,13 +20,13 @@ const clockMargin = 5 * time.Minute
 
 // window is the time in which interval i can have been held, by the API
 // server's clock: from the later creation, of the reservation or of the
-// hold's claim, or the start as the API server dated it (HeldFrom), until the write that showed its hold over. to is zero while
+// hold's claim, until the write that showed its hold over. to is zero while
 // nothing says it: the reservation goes on with the hold of an interval that
 // a change of price or label closed, maybe past that wrong time. A zero from
 // is not known.
 func (r Record) window(i int) (from, to time.Time) {
 	iv := r.Intervals[i]
-	from = later(later(r.Created, iv.ClaimCreated), iv.HeldFrom)
+	from = later(r.Created, iv.ClaimCreated)
 	for _, o := range r.Overruns {
 		if o.Start.Equal(iv.Start) {
 			return from, o.PossibleEnd
@@ -67,7 +67,7 @@ func outside(start, end, from, to time.Time) bool {
 // reservation can have held, or has a wrong end: the record's dates are wrong.
 func (r Record) Impossible() bool {
 	for i, iv := range r.Intervals {
-		if from, to := r.window(i); !iv.Open() && (iv.WrongEnd || outside(iv.Start, iv.End, from, to)) {
+		if from, to := r.window(i); !iv.Open() && (iv.WrongEnd || iv.Undated || outside(iv.Start, iv.End, from, to)) {
 			return true
 		}
 	}
@@ -99,14 +99,14 @@ func (r Record) possible(i int, m Month, end time.Time) time.Duration {
 }
 
 // strayIn tells whether m shows interval i though its own times have no hour
-// there. One with a wrong end has none at all: it is in each month it can
+// there. One with a wrong end, or undated and with no hour, has none at all: it is in each month it can
 // have been held in, or the month of its start when nothing says them. One
 // that lies wholly outside its window is in the month it was held in: its own
 // times are of another month, where nobody looks for it.
 func (r Record) strayIn(i int, m Month) bool {
 	iv := r.Intervals[i]
 	from, to := r.window(i)
-	if iv.WrongEnd {
+	if iv.WrongEnd || iv.empty() {
 		return r.possible(i, m, iv.End) > 0 || to.IsZero() && m == MonthOf(iv.Start)
 	}
 	if iv.Open() || !iv.End.After(iv.Start) || !outside(iv.Start, iv.End, from, to) {
@@ -121,6 +121,11 @@ func (r Record) strayIn(i int, m Month) bool {
 	return false
 }
 
+// empty tells whether iv is undated and has no hour: it can have had some.
+func (iv Interval) empty() bool {
+	return iv.Undated && !iv.Open() && !iv.End.After(iv.Start)
+}
+
 // keepOverruns adds to r the intervals of stored, the record as the API server
 // has it, that end after it was written: the write to come moves that time.
 // Only those of a hold that is over: another may really run past the wrong
@@ -129,15 +134,6 @@ func (r *Record) keepOverruns(stored Record) {
 	for i, iv := range stored.Intervals {
 		_, to := stored.window(i)
 		r.keepOverrun(iv, to)
-	}
-}
-
-// judge keeps the overruns of the hold just closed, when the API server says
-// that its end was stored by the time at: the write to come can be days later.
-func (r *Record) judge(at time.Time) {
-	last := len(r.Intervals) - 1
-	for _, iv := range r.Intervals[r.firstOf(last):] {
-		r.keepOverrun(iv, toSecond(at))
 	}
 }
 

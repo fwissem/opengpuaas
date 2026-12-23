@@ -124,6 +124,7 @@ func TestImpossibleHoursCostNothingInMoney(t *testing.T) {
 			r.Overruns = []Overrun{{Start: t0, PossibleEnd: t0.Add(10 * time.Minute)}}
 		},
 		"a wrong end after its start": func(r *Record) { r.Intervals[0].WrongEnd = true },
+		"a hold without a known time": func(r *Record) { r.Intervals[0].Undated = true },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := moneyRecords(t)[0]
@@ -137,6 +138,66 @@ func TestImpossibleHoursCostNothingInMoney(t *testing.T) {
 				t.Errorf("line %+v", l)
 			}
 		})
+	}
+}
+
+// TestUndatedHoldSplitByAPrice: a price that starts in the middle of a hold
+// whose times are not known splits it, live or at its end: each part keeps the
+// mark, so none of it is charged, in the currency of either price.
+func TestUndatedHoldSplitByAPrice(t *testing.T) {
+	hour := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
+	prices := []v1alpha1.AppliedPriceWeight{eur("1", hour(-1)), in("USD", "2", hour(2))}
+	for name, live := range map[string]bool{"seen while it runs": true, "seen at its end": false} {
+		o := holding(t0, t0, redAttrs(), prices[0])
+		o.Undated = true
+		r, _ := next(t, newRecord(), o)
+		if live {
+			o = holding(t0, hour(3), redAttrs(), prices...)
+			o.Undated = true
+			r, _ = next(t, r, o)
+		}
+		o = holding(hour(4), hour(4), redAttrs(), prices...)
+		o.Holding, o.Released, o.Undated = false, true, true
+		r, _ = next(t, r, o)
+		r = stored(t, r)
+		if len(r.Intervals) != 2 || !r.Intervals[0].Undated || !r.Intervals[1].Undated || !r.Intervals[1].Start.Equal(hour(2)) {
+			t.Fatalf("%s: %+v, want two parts, both marked", name, r.Intervals)
+		}
+		l := one(t, []Record{r}, MonthOf(t0), hour(5))
+		if !sameAmounts(l.Amounts, map[string]*big.Rat{"EUR": new(big.Rat), "USD": new(big.Rat)}) || l.Cost != nil ||
+			l.NotCharged != 2 || l.UnpricedByteSeconds.Sign() != 0 || l.ByteSeconds.Sign() != 0 {
+			t.Errorf("%s: %+v, want 0 EUR, 0 USD and two parts not charged", name, l)
+		}
+	}
+}
+
+// TestPriceWaitsForAKnownTime: while the time is not known a running hold is
+// not split at the date of a price; once it is, or when the hold ends, the
+// hours from that date have the new price.
+func TestPriceWaitsForAKnownTime(t *testing.T) {
+	hour := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
+	prices := []v1alpha1.AppliedPriceWeight{eur("1", hour(-1)), eur("3", hour(2))}
+	for name, seenAgain := range map[string]bool{"known later": true, "known at its end only": false} {
+		r, _ := next(t, newRecord(), holding(t0, hour(1), redAttrs(), prices[0]))
+		for _, wrong := range []int{3, 500, -20} { // whatever this clock says
+			o := holding(t0, hour(wrong), redAttrs(), prices...)
+			o.NowUnknown = true
+			if got, changed := next(t, r, o); changed {
+				t.Fatalf("%s: split at an unknown time: %+v", name, got.Intervals)
+			}
+		}
+		if seenAgain {
+			r, _ = next(t, r, holding(t0, hour(4), redAttrs(), prices...))
+		}
+		o := holding(hour(5), hour(5), redAttrs(), prices...)
+		o.Holding, o.Released = false, true
+		r, _ = next(t, r, o)
+		if len(r.Intervals) != 2 || !r.Intervals[1].Start.Equal(hour(2)) {
+			t.Fatalf("%s: %+v, want a split at the date of the price", name, r.Intervals)
+		}
+		if sum, _ := reported(r, hour(5)); !sameAmounts(sum, map[string]*big.Rat{"EUR": rat(t, "220")}) {
+			t.Errorf("%s: %v, want 2 h at 1 and 3 h at 3 for 20 GB, 220 EUR", name, sum)
+		}
 	}
 }
 
