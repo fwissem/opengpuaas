@@ -200,8 +200,8 @@ func TestObserveTimePools(t *testing.T) {
 	if fmt.Sprint(rows) != fmt.Sprint(want) {
 		t.Errorf("top consumers %q, want %q", rows, want)
 	}
-	if charts, tables := strings.Count(first, `<figure class="chart">`), strings.Count(first, `<details class="chart-table">`); charts != 3 || tables != 3 {
-		t.Errorf("%d charts and %d tables, want 3 each", charts, tables)
+	if charts, tables := strings.Count(first, `<figure class="chart">`), strings.Count(first, `<details class="chart-table">`); charts != 5 || tables != 5 {
+		t.Errorf("%d charts and %d tables, want 5 each", charts, tables)
 	}
 
 	// A pool without a history has no figure, and no 0.

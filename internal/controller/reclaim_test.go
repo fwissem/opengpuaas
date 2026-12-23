@@ -116,6 +116,10 @@ func reclaimEvents(rec *record.FakeRecorder) int {
 // the event and the metric come once. A date already passed is not moved; a
 // malformed annotation is ignored (the usual date).
 func TestReclaimStopDate(t *testing.T) {
+	// The controller reads the clock itself, after the test did, and stores
+	// whole seconds: a date is "now" when it is not after the clock of the
+	// moment, never compared with a clock read before the call.
+	isNow := func(at *metav1.Time) bool { return !at.After(time.Now()) }
 	claim := &resourcev1.ResourceClaim{
 		ObjectMeta: metav1.ObjectMeta{Name: "gpur-a", Namespace: "ns"},
 		Status: resourcev1.ResourceClaimStatus{
@@ -139,7 +143,7 @@ func TestReclaimStopDate(t *testing.T) {
 		if err != nil || done {
 			t.Fatalf("releaseClaim: done=%v err=%v", done, err)
 		}
-		if ga.Status.DeleteAfter == nil || ga.Status.DeleteAfter.After(now) || now.Sub(ga.Status.DeleteAfter.Time) > time.Second {
+		if ga.Status.DeleteAfter == nil || !isNow(ga.Status.DeleteAfter) || now.Sub(ga.Status.DeleteAfter.Time) > time.Second {
 			t.Fatalf("stop date %v, want now %s", ga.Status.DeleteAfter, now)
 		}
 		if res.RequeueAfter != publishedRequeue {
@@ -188,7 +192,7 @@ func TestReclaimStopDate(t *testing.T) {
 		if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 			t.Fatal(err)
 		}
-		if ga.Status.DeleteAfter.After(now) {
+		if !isNow(ga.Status.DeleteAfter) {
 			t.Errorf("stop date %s, want moved to now", ga.Status.DeleteAfter)
 		}
 	})
@@ -259,7 +263,7 @@ func TestReclaimStopDate(t *testing.T) {
 			if _, _, err := releaseAsRelease(r, ga, claim.DeepCopy()); err != nil {
 				t.Fatal(err)
 			}
-			moved := !ga.Status.DeleteAfter.After(now)
+			moved := isNow(ga.Status.DeleteAfter)
 			applied := meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReclaimed)
 			if moved != tc.moved || applied != tc.moved || (reclaimEvents(r.recorder.(*record.FakeRecorder)) == 1) != tc.moved {
 				t.Errorf("stop date %s (now %s), Reclaimed condition %v: want applied %v", ga.Status.DeleteAfter, now, applied, tc.moved)

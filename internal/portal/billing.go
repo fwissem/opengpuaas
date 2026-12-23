@@ -574,6 +574,15 @@ type billingPage struct {
 	Total                 *billingLine
 	Count, More           int
 	Unpriced              string
+	// NotCharged counts the intervals with impossible hours, which are in no
+	// figure of the page, NotChargedGBHours is what they recorded and
+	// NotChargedRows names them (administrators only).
+	NotCharged        int
+	NotChargedGBHours string
+	NotChargedRows    []notChargedView
+	// NotChecked counts the intervals nothing can check, for administrators:
+	// they are in the figures.
+	NotChecked int
 	// OrgOn tells the Admin view that the organisation key is set.
 	OrgOn bool
 	// Base is the API path of the files of the page.
@@ -582,6 +591,17 @@ type billingPage struct {
 	NoTeam bool
 	// AdminLink leads an administrator from /billing to every team's report.
 	AdminLink bool
+}
+
+// notChargedView is an interval with impossible hours on the
+// administrators' report: the hours it recorded in the month, and the most
+// the reservation can have held.
+type notChargedView struct {
+	Namespace, Reservation, Team string
+	Start, End                   time.Time // End zero: still open
+	Recorded, Possible           string
+	// Missing: its end is before its start, so its hours are not recorded.
+	Missing bool
 }
 
 func (s *Server) handleBillingPage(w http.ResponseWriter, r *http.Request) {
@@ -704,28 +724,43 @@ func (s *Server) billingPage(w http.ResponseWriter, r *http.Request, adminView b
 		if total.UnpricedByteSeconds.Sign() > 0 {
 			page.Unpriced = billing.Decimal(total.UnpricedGBHours())
 		}
+		if page.NotCharged = total.NotCharged; page.NotCharged > 0 {
+			page.NotChargedGBHours = billing.Decimal(total.NotChargedGBHours())
+		}
+		if adminView {
+			rows, _ := s.billingRows(m, rs, now)
+			page.NotChargedRows = notCharged(rows)
+			for _, r := range rows {
+				if r.NotChecked {
+					page.NotChecked++
+				}
+			}
+		}
 	}
 	s.renderBilling(w, r, c, page)
 }
 
 // sumLines is one line with the figures of lines added up.
 func sumLines(lines []billing.Line) billing.Line {
-	t := billing.Line{ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int), UsedMeasured: true}
+	t := billing.NewLine(billing.Key{})
 	for _, l := range lines {
-		t.ByteSeconds.Add(t.ByteSeconds, l.ByteSeconds)
-		t.CardSeconds.Add(t.CardSeconds, l.CardSeconds)
-		t.UnpricedByteSeconds.Add(t.UnpricedByteSeconds, l.UnpricedByteSeconds)
-		switch {
-		case l.Cost == nil:
-		case t.Cost == nil:
-			t.Cost = new(big.Rat).Set(l.Cost)
-		default:
-			t.Cost.Add(t.Cost, l.Cost)
-		}
-		t.UsedGPUSeconds += l.UsedGPUSeconds
-		t.UsedMeasured = t.UsedMeasured && l.UsedMeasured
+		t.Add(l)
 	}
 	return t
+}
+
+// notCharged are the intervals of rows with impossible hours, for the
+// administrators' report, at most adminTableCap of them.
+func notCharged(rows []billing.Row) []notChargedView {
+	hours := func(secs int64) string { return billing.Decimal(big.NewRat(secs, 3600)) }
+	var out []notChargedView
+	for _, r := range rows {
+		if r.Impossible && len(out) < adminTableCap {
+			out = append(out, notChargedView{Namespace: r.Namespace, Reservation: r.Reservation, Team: r.Team, Start: r.Start, End: r.End,
+				Recorded: hours(r.Recorded), Possible: hours(r.Possible), Missing: r.WrongEnd})
+		}
+	}
+	return out
 }
 
 // renderBilling renders the report page: /billing under the Billing entry

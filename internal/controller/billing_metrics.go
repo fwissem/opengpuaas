@@ -39,6 +39,7 @@ const (
 	metricBillingNamespaceCost     = "opengpuaas_billing_namespace_cost_units"
 	metricBillingOpenIntervals     = "opengpuaas_billing_open_intervals"
 	metricBillingRecords           = "opengpuaas_billing_records"
+	metricBillingNotCharged        = "opengpuaas_billing_not_charged_intervals"
 
 	// Values of the state label of metricBillingRecords.
 	recordsOpen  = "open"
@@ -98,6 +99,9 @@ var (
 	billingRecordsDesc = prometheus.NewDesc(metricBillingRecords,
 		"GPUUsageRecord objects in the application namespace: not ended yet (state=open, the reservation lives) and ended (kept until the retention). Their sum is every record. Counted at most every 30 s.",
 		[]string{"state"}, nil)
+	billingNotChargedDesc = prometheus.NewDesc(metricBillingNotCharged,
+		"Billed intervals of the month with more hours than the reservation can have held, by the API server's clock, or with an end before their start (the controller's clock was wrong). They are in no other figure and are not charged: an administrator settles them (Usage and billing page). Alert above 0. Month: the current and the previous one (UTC).",
+		[]string{"month"}, nil)
 
 	billingMetrics = &billingCollector{now: time.Now}
 )
@@ -151,7 +155,7 @@ func (c *billingCollector) setSource(src *billingSource) {
 func (c *billingCollector) Describe(ch chan<- *prometheus.Desc) {
 	d := billingWithOrg
 	for _, desc := range []*prometheus.Desc{d.gbHours, d.cardHours, d.cost, d.unpriced, d.used,
-		billingNamespaceGBHoursDesc, billingNamespaceCostDesc, billingOpenIntervalsDesc, billingRecordsDesc} {
+		billingNamespaceGBHoursDesc, billingNamespaceCostDesc, billingOpenIntervalsDesc, billingRecordsDesc, billingNotChargedDesc} {
 		ch <- desc
 	}
 }
@@ -246,6 +250,11 @@ func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch c
 		return k
 	})
 	for m, lines := range totals {
+		notCharged := 0
+		for _, l := range lines {
+			notCharged += l.NotCharged
+		}
+		ch <- prometheus.MustNewConstMetric(billingNotChargedDesc, prometheus.GaugeValue, float64(notCharged), m.String())
 		for _, l := range fold(lines, func(k billing.Key) billing.Key { k.Namespace = ""; return k }) {
 			labels := []string{l.Team}
 			if withOrg {
@@ -298,21 +307,11 @@ func fold(lines []billing.Line, group func(billing.Key) billing.Key) []billing.L
 		k := group(l.Key)
 		sum := byKey[k]
 		if sum == nil {
-			sum = &billing.Line{Key: k, ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int), UsedMeasured: true}
+			n := billing.NewLine(k)
+			sum = &n
 			byKey[k] = sum
 		}
-		sum.ByteSeconds.Add(sum.ByteSeconds, l.ByteSeconds)
-		sum.CardSeconds.Add(sum.CardSeconds, l.CardSeconds)
-		sum.UnpricedByteSeconds.Add(sum.UnpricedByteSeconds, l.UnpricedByteSeconds)
-		switch {
-		case l.Cost == nil:
-		case sum.Cost == nil:
-			sum.Cost = new(big.Rat).Set(l.Cost)
-		default:
-			sum.Cost.Add(sum.Cost, l.Cost)
-		}
-		sum.UsedGPUSeconds += l.UsedGPUSeconds
-		sum.UsedMeasured = sum.UsedMeasured && l.UsedMeasured
+		sum.Add(l)
 	}
 	out := make([]billing.Line, 0, len(byKey))
 	for _, l := range byKey {

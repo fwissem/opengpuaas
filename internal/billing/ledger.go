@@ -79,15 +79,15 @@ func (l *Ledger) Forget(uid types.UID) {
 	delete(l.records, uid)
 }
 
-// Prune drops the ended records whose last interval ended before the
-// instant before (the start of the previous month): the ledger holds the
+// Prune drops the ended records whose last interval ended, and was written,
+// before the instant before (the start of the previous month): the ledger holds the
 // current and previous month only. It returns how many it dropped.
 func (l *Ledger) Prune(before time.Time) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n := 0
 	for uid, r := range l.records {
-		if last := len(r.Intervals) - 1; r.Ended() && last >= 0 && r.Intervals[last].End.Before(before) {
+		if r.Ended() && len(r.Intervals) > 0 && r.lastSeen().Before(before) {
 			delete(l.records, uid)
 			n++
 		}
