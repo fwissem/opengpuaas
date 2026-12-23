@@ -104,9 +104,22 @@ func (r Record) open() int {
 	return -1
 }
 
+// OpenSince is the start of the open interval; zero: none is open.
+func (r Record) OpenSince() time.Time {
+	if i := r.open(); i >= 0 {
+		return r.Intervals[i].Start
+	}
+	return time.Time{}
+}
+
 // Observation is the reservation as stored, seen at Now.
 type Observation struct {
 	Now time.Time
+	// NowLatest is Now by the later of two clocks that differ, Now being by the
+	// earlier; zero: they agree. A change of the owner between them (split) ends
+	// the old one's hours at Now and starts the new one's at NowLatest: neither
+	// gets an hour of the other's.
+	NowLatest time.Time
 	// NowUnknown: Now can be wrong. A hold that goes on is not split then: the
 	// change waits for a time that is known.
 	NowUnknown bool
@@ -436,6 +449,7 @@ func (r *Record) start(o Observation) bool {
 // change is one attribute that differs from the open interval's.
 type change struct {
 	at     time.Time
+	from   time.Time // when the next interval starts, if later than at
 	reason v1alpha1.UsageCloseReason
 	apply  func(*Attrs)
 }
@@ -460,9 +474,11 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 		return t
 	}
 	var changes []change
+	// Between at and gap after it nobody knows whose the hours were.
+	gap := max(toSecond(o.NowLatest).Sub(now), 0)
 	add := func(differs bool, at time.Time, reason v1alpha1.UsageCloseReason, apply func(*Attrs)) {
 		if differs {
-			changes = append(changes, change{at: at, reason: reason, apply: apply})
+			changes = append(changes, change{at: at, from: at.Add(gap), reason: reason, apply: apply})
 		}
 	}
 	add(cur.Team != want.Team, now, v1alpha1.UsageCloseTeamChanged, func(a *Attrs) { a.Team = want.Team })
@@ -471,8 +487,9 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 	add(cur.Kind != want.Kind, atOrNow(o.KindSince), v1alpha1.UsageCloseKindChanged, func(a *Attrs) { a.Kind = want.Kind })
 	prices := priceChanges(o.Tariff, cur.Weights, now.Add(time.Second)) // one effective now counts
 	known, _ := o.Tariff.At(cur.Weights.From)
-	add(len(prices) == 0 && !cur.Weights.From.IsZero() && known.From.IsZero(), now, v1alpha1.UsageClosePriceChanged,
-		func(a *Attrs) { a.Weights = Weights{} })
+	if len(prices) == 0 && !cur.Weights.From.IsZero() && known.From.IsZero() {
+		changes = append(changes, change{at: now, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) { a.Weights = Weights{} }})
+	}
 	changes = append(changes, prices...)
 	slices.SortStableFunc(changes, func(a, b change) int { return a.at.Compare(b.at) })
 	return r.splitAt(changes, now, o.GPUSeconds)
@@ -490,7 +507,8 @@ func priceChanges(t *Tariff, w Weights, to time.Time) []change {
 // splitAt closes the open interval and opens the next at each of changes,
 // which are in time order. An instant is never before the open interval's
 // start nor after hi; a change at the start changes the open interval in
-// place. It tells whether the record changed.
+// place, unless the next starts later (change.from): the open one is then left
+// with no hour. It tells whether the record changed.
 func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool {
 	if len(changes) == 0 || r.Intervals[len(r.Intervals)-1].CloseReason == v1alpha1.UsageCloseSplitsExhausted {
 		return false
@@ -499,11 +517,23 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 		last := &r.Intervals[len(r.Intervals)-1]
 		at := clampTime(c.at, last.Start, hi)
 		// The start is the key of an interval. After a wrong clock another
-		// hold can have been split at the same price: a second before, then.
-		for at.After(last.Start) && slices.ContainsFunc(r.Intervals, func(iv Interval) bool { return iv.Start.Equal(at) }) {
-			at = at.Add(-time.Second)
+		// hold can have been split at the same price: a second before, then,
+		// or after when the next starts later.
+		taken := func(at time.Time) bool {
+			return slices.ContainsFunc(r.Intervals, func(iv Interval) bool { return iv.Start.Equal(at) })
 		}
-		if !at.After(last.Start) {
+		from := later(at, c.from)
+		if from.After(at) {
+			for from.After(last.Start) && taken(from) {
+				from = from.Add(time.Second)
+			}
+		} else {
+			for at.After(last.Start) && taken(at) {
+				at = at.Add(-time.Second)
+			}
+			from = at
+		}
+		if !from.After(last.Start) {
 			c.apply(&last.Attrs)
 			continue
 		}
@@ -511,9 +541,10 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 			last.CloseReason = v1alpha1.UsageCloseSplitsExhausted
 			return true
 		}
-		nextIv := Interval{Attrs: last.Attrs, Start: at, ClaimCreated: last.ClaimCreated, Undated: last.Undated, GPUSecondsAtStart: gpuSeconds}
+		nextIv := Interval{Attrs: last.Attrs, Start: from, ClaimCreated: last.ClaimCreated, Undated: last.Undated, GPUSecondsAtStart: gpuSeconds}
 		c.apply(&nextIv.Attrs)
 		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, gpuSeconds
+		last.WrongEnd = c.at.Before(last.Start) // by a clock that is behind: it had hours
 		r.Intervals = append(r.Intervals, nextIv)
 	}
 	return true

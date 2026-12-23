@@ -234,6 +234,31 @@ func TestNoPriceBeforeItsTime(t *testing.T) {
 	}
 }
 
+// TestOwnersBetweenTwoClocks: the namespace moves to another team at 12:00,
+// while one clock is 3 hours behind and the price rises at 10:00. Neither team
+// pays an hour of the other's, nor its own at a price of before or after.
+func TestOwnersBetweenTwoClocks(t *testing.T) {
+	hour := func(n int) time.Time { return t0.Add(time.Duration(n-8) * time.Hour) }
+	prices := []v1alpha1.AppliedPriceWeight{eur("1", hour(1)), eur("3", hour(10))}
+	blue := redAttrs()
+	blue.Team = "blue"
+	r, _ := next(t, newRecord(), holding(hour(8), hour(8), redAttrs(), prices...))
+	move := holding(hour(8), hour(9), blue, prices...)
+	move.NowLatest = hour(12)
+	r, _ = next(t, r, move)
+	r, _ = next(t, r, holding(hour(8), hour(15), blue, prices...))
+	end := holding(hour(20), hour(20), blue, prices...)
+	end.Holding, end.Released = false, true
+	r, _ = next(t, r, end)
+	got := map[string]string{}
+	for _, l := range Figures([]Record{r}, MonthOf(t0), hour(21), func(k Key) Key { return Key{Team: k.Team} }) {
+		got[l.Team] = decimal(l.Amounts["EUR"])
+	}
+	if got["red"] != "20.000000" || got["blue"] != "480.000000" || len(got) != 2 {
+		t.Errorf("%v for %+v, want 1 h at 1 for red and 8 h at 3 for blue, 20 GB", got, r.Intervals)
+	}
+}
+
 // readCSV is a CSV file as rows by column name, and its header.
 func readCSV(t *testing.T, raw string) (header []string, rows []map[string]string) {
 	t.Helper()

@@ -3,23 +3,59 @@ package portal
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/internal/billing"
 )
 
 // restoredRecords are records restored from a backup: the API server's times
-// of their writes are gone.
-type restoredRecords struct{ *billing.Memory }
+// of their writes are gone, but for those in kept.
+type restoredRecords struct {
+	*billing.Memory
+	kept []types.UID
+}
 
 func (m restoredRecords) List(ctx context.Context, q billing.Query) ([]billing.Record, error) {
 	rs, err := m.Memory.List(ctx, q)
 	for i := range rs {
-		rs[i].Written = time.Time{}
+		if !slices.Contains(m.kept, rs[i].UID) {
+			rs[i].Written = time.Time{}
+		}
 	}
 	return rs, err
+}
+
+// newNotChargedServer is a billing server with each warning of the report: a
+// bill set aside, one whose hours are missing, and bills that nothing can
+// check.
+func newNotChargedServer(t *testing.T) testServer {
+	t.Helper()
+	s, mem := newBillingServer(t)
+	half := billing.Weight(500_000)
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	aside, missing := billed("aside", "team-b", "team-b", 20, start, 721, &half), billed("missing", "team-b", "team-b", 20, start, 0, &half)
+	aside.Created, aside.Written = start, start.Add(3*time.Hour)
+	missing.Created, missing.Written, missing.Intervals[0].WrongEnd = start, start.Add(50*time.Hour), true
+	putRecords(t, mem, aside, missing)
+	s.srv.billing = restoredRecords{Memory: mem, kept: []types.UID{aside.UID, missing.UID}}
+	return s
+}
+
+// TestBillingWarningsTogether: the page that the accessibility check opens
+// (renderPagesToDir) really has all three.
+func TestBillingWarningsTogether(t *testing.T) {
+	t.Parallel()
+	admin := newNotChargedServer(t).do("GET", "/admin/usage?month=2026-01", "root").Body.String()
+	for _, want := range []string{"2 bills have hours that cannot be right.", "res-aside", ">Not charged<", "res-missing", ">Hours missing<", "3 bills cannot be checked"} {
+		if !strings.Contains(admin, want) {
+			t.Errorf("the page lacks %q", want)
+		}
+	}
 }
 
 // TestBillingNotChecked: bills that nothing can check stay charged, and the
@@ -27,7 +63,7 @@ func (m restoredRecords) List(ctx context.Context, q billing.Query) ([]billing.R
 func TestBillingNotChecked(t *testing.T) {
 	t.Parallel()
 	s, mem := newBillingServer(t)
-	s.srv.billing = restoredRecords{mem}
+	s.srv.billing = restoredRecords{Memory: mem}
 	admin := s.do("GET", "/admin/usage?month=2026-01", "root").Body.String()
 	if !strings.Contains(admin, "3 bills cannot be checked") || strings.Contains(admin, "cannot be right") {
 		t.Error("the administrators' report does not say that 3 bills cannot be checked, or sets some aside")
