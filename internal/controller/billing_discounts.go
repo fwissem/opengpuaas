@@ -76,7 +76,7 @@ func applyDiscounts(gt *v1alpha1.GPUTeam, st *v1alpha1.GPUTeamStatus, now time.T
 		c.Message = "spec.discounts edits or removes a discount already in force; the change is ignored, the past keeps its discount: " +
 			"restore the entry, and add one with a later date (0 to end it)"
 	}
-	meta.SetStatusCondition(&st.Conditions, c)
+	st.Conditions = withCondition(gt.Status.Conditions, st.Conditions, c)
 }
 
 // writeTeamStatus writes the status of gt with the discounts seen now, unless
@@ -84,7 +84,9 @@ func applyDiscounts(gt *v1alpha1.GPUTeam, st *v1alpha1.GPUTeamStatus, now time.T
 // as the prices of a pool are (writePricedStatus): under the lock that the
 // live read of a billing record shares, under the optimistic lock (a run from
 // a stale cache must not date a discount again), and kept as uncertain when
-// it gets no answer. Any other change, as every change of use, takes no lock.
+// it gets no answer. As for a pool, nothing of them changes while this node's
+// clock and the API server's differ. Any other change, as every change of use,
+// takes no lock.
 func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTeam, want v1alpha1.GPUTeamStatus) error {
 	key := teamPriceKey(gt.Spec.Team)
 	applyDiscounts(gt, &want, p.prices.datingTime(key))
@@ -92,7 +94,8 @@ func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTea
 		return nil
 	}
 	before := gt.DeepCopy()
-	if equality.Semantic.DeepEqual(gt.Status.AppliedDiscounts, want.AppliedDiscounts) {
+	if equality.Semantic.DeepEqual(gt.Status.AppliedDiscounts, want.AppliedDiscounts) &&
+		!newlyIgnored(gt.Status.Conditions, want.Conditions, v1alpha1.GPUTeamDiscountsApplied, v1alpha1.ReasonAppliedDiscountChanged) {
 		gt.Status = want
 		return p.writer.Status().Patch(ctx, gt, client.MergeFrom(before))
 	}
@@ -101,6 +104,19 @@ func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTea
 	ctx, cancel := context.WithTimeout(ctx, pricingTimeout)
 	defer cancel()
 	applyDiscounts(before, &want, p.prices.datingTime(key))
+	if !p.prices.clocksAgree(ctx, time.Time{}) {
+		want.AppliedDiscounts = before.Status.AppliedDiscounts
+		want.Conditions = withCondition(before.Status.Conditions, want.Conditions, metav1.Condition{Type: v1alpha1.GPUTeamDiscountsApplied,
+			Status: metav1.ConditionFalse, Reason: v1alpha1.PoolReasonClocksDiffer, ObservedGeneration: gt.Generation,
+			Message: "the change of spec.discounts waits: " + clocksDiffer + "; the hours until then keep the discount before"})
+		if !equality.Semantic.DeepEqual(before.Status, want) {
+			gt.Status = want
+			if err := p.writer.Status().Patch(ctx, gt, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+				return err
+			}
+		}
+		return fmt.Errorf("%w: the discounts of team %s", errPricesWait, gt.Spec.Team) // the publisher tries again
+	}
 	gt.Status = want
 	err := p.writer.Status().Patch(ctx, gt, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	if err != nil && !refused(err) {

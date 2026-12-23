@@ -24,7 +24,8 @@ const (
 	GPUTeamOrganisationsTruncated = "OrganisationsTruncated"
 	// GPUTeamDiscountsApplied is false (reason AppliedDiscountChanged) while
 	// spec.discounts edits a discount that is already effective: the edit is
-	// ignored, the past keeps its discount. Absent without a discount.
+	// ignored, the past keeps its discount; or (reason ClocksDiffer, as of a
+	// pool) while a change waits for the right time. Absent without a discount.
 	GPUTeamDiscountsApplied = "DiscountsApplied"
 )
 
