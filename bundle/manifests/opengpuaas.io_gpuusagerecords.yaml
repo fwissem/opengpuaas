@@ -87,7 +87,8 @@ spec:
                 type: string
               intervals:
                 description: |-
-                  Intervals are the stretches billed, oldest first. A closed interval
+                  Intervals are the stretches billed, in the order held (their dates can
+                  say otherwise when the controller's clock changed). A closed interval
                   never changes and none is ever removed. A record exists only once the
                   reservation has held a GPU, so it has at least one.
                 items:
@@ -95,6 +96,12 @@ spec:
                     UsageInterval is one stretch with fixed attributes. A closed interval never
                     changes: the rule binds every writer, cluster administrators included.
                   properties:
+                    claimCreated:
+                      description: |-
+                        ClaimCreated is the creation of the hold's ResourceClaim, by the API
+                        server's clock: nothing was held before. Absent: not known.
+                      format: date-time
+                      type: string
                     closeReason:
                       description: CloseReason is why the interval closed.
                       enum:
@@ -163,6 +170,18 @@ spec:
                         are the namespace's labels as the controller saw them.
                       maxLength: 63
                       type: string
+                    undated:
+                      description: |-
+                        Undated is true when the hold began or ended while nothing said that the
+                        controller's clock was right (status.undated of the reservation): the
+                        interval is not charged.
+                      type: boolean
+                    wrongEnd:
+                      description: |-
+                        WrongEnd is true when the end stored for the hold was before Start, or
+                        after the start of the next hold: the controller's clock changed in
+                        between. End is then that start, and the interval is not charged.
+                      type: boolean
                   required:
                   - kind
                   - start
@@ -207,6 +226,41 @@ spec:
                   absent on records written before the field existed.
                 maxLength: 253
                 type: string
+              overruns:
+                description: |-
+                  Overruns are the closed intervals that end after the write that closed
+                  them, by the API server's clock, and those with a wrong end: the
+                  controller's clock was wrong. They are not charged, and an entry never
+                  goes.
+                items:
+                  description: UsageOverrun is a closed interval that cannot have
+                    run to its end.
+                  properties:
+                    possibleEnd:
+                      description: |-
+                        PossibleEnd is the latest it can have ended: when the record was
+                        written, by the API server's clock.
+                      format: date-time
+                      type: string
+                    start:
+                      description: Start is the start of the interval.
+                      format: date-time
+                      type: string
+                  required:
+                  - possibleEnd
+                  - start
+                  type: object
+                  x-kubernetes-validations:
+                  - message: an overrun is final
+                    rule: self == oldSelf
+                maxItems: 128
+                type: array
+                x-kubernetes-list-map-keys:
+                - start
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: an overrun is never removed
+                  rule: oldSelf.all(o, self.exists(n, n.start == o.start))
               pool:
                 description: Pool is the reservation's pool.
                 maxLength: 253
@@ -224,6 +278,13 @@ spec:
               reservation:
                 description: Reservation is the reservation the record bills.
                 properties:
+                  created:
+                    description: |-
+                      Created is the reservation's creation, by the API server's clock: it
+                      held nothing before. An interval that starts well before is not
+                      charged.
+                    format: date-time
+                    type: string
                   name:
                     maxLength: 253
                     minLength: 1
@@ -268,6 +329,8 @@ spec:
                 && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam)
                 == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam
                 == oldSelf.quotaTeam)
+            - message: an overrun is never removed
+              rule: '!has(oldSelf.overruns) || has(self.overruns)'
             - message: node is immutable
               rule: has(self.node) == has(oldSelf.node) && (!has(self.node) || self.node
                 == oldSelf.node)

@@ -535,7 +535,9 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 		}
 	}
 	for k, byteSeconds := range sums {
-		out.lines[k.Pool] = append(out.lines[k.Pool], billing.Line{Key: k, ByteSeconds: byteSeconds, CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int)})
+		l := billing.NewLine(k)
+		l.ByteSeconds = byteSeconds
+		out.lines[k.Pool] = append(out.lines[k.Pool], l)
 	}
 	return out
 }
