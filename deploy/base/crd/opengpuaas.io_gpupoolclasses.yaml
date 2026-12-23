@@ -56,25 +56,36 @@ spec:
           metadata:
             type: object
           spec:
-            description: GPUPoolClassSpec says which cards a managed pool is made
-              of.
+            description: |-
+              GPUPoolClassSpec says which cards a managed pool is made of. The nodes are
+              always said: either allNodes is true or nodes lists them. A list whose last
+              line was taken out of a file ("nodes:" and nothing after it) counts as
+              absent for Kubernetes, and must not read as every node.
             properties:
+              allNodes:
+                description: |-
+                  AllNodes true: every node with a card of the model, also one that comes
+                  later.
+                type: boolean
               model:
                 description: |-
                   Model is the product name of the cards, exactly as the GPU driver
                   publishes it (for example NVIDIA A100-SXM4-80GB): letters, digits,
                   dots, underscores and hyphens, with single spaces between words. The
                   characters are limited because the name becomes a quoted text in the
-                  selector of the pool's DeviceClass.
+                  selector of the pool's DeviceClass. It is fixed: another model is a new
+                  pool, since the name, the prices and the history belong to this one.
                 maxLength: 64
                 minLength: 1
                 pattern: ^[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*$
                 type: string
+                x-kubernetes-validations:
+                - message: 'model is fixed: another card model is a new pool'
+                  rule: self == oldSelf
               nodes:
                 description: |-
-                  Nodes are the names of the nodes whose cards belong to the pool.
-                  Absent: every node with a card of the model. An empty list is refused,
-                  so that taking the last node out never opens the pool to every node.
+                  Nodes are the names of the nodes whose cards belong to the pool, when
+                  not all do.
                 items:
                   maxLength: 253
                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -86,6 +97,10 @@ spec:
             required:
             - model
             type: object
+            x-kubernetes-validations:
+            - message: 'say which nodes: either allNodes: true, or nodes with at least
+                one name'
+              rule: has(self.nodes) != (has(self.allNodes) && self.allNodes)
           status:
             description: |-
               GPUPoolClassStatus is what the operator reports. Only the operator writes
