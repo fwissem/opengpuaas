@@ -28,8 +28,6 @@ type twoClocks struct {
 	created      time.Time // when the last reservation was, by the API server
 }
 
-func (c *twoClocks) agree() bool { return !c.undated && (c.node-c.server).Abs() <= clockTolerance }
-
 // publisher is a sizes publisher that has them.
 func (c *twoClocks) publisher(w client.Client) *SizesPublisher {
 	return &SizesPublisher{writer: w, reader: createdReader{c: c}, now: func() time.Time { return c.now.Add(c.node) },
