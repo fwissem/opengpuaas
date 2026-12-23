@@ -33,22 +33,23 @@ What is not saved is lost: a daily backup loses at most a day of bills.
    ```sh
    oc get configmap opengpuaas-policy-params -n opengpuaas -o yaml > settings.yaml
    oc get namespaces --show-labels > namespaces.txt
+   sha256sum settings.yaml namespaces.txt > checksums-settings.txt
    ```
 
    Keep your overlay or your `OpenGPUaaS` object too: the installation needs it.
-4. Copy the folder off the cluster, and keep `checksums.txt` in another place too. Whoever changes a file changes the bills.
+4. Copy the folder off the cluster, and keep the two checksum files in another place too. Whoever changes a file changes the bills.
 5. Each month, export the month that ended from **Usage and billing** and keep the file: it proves a restore.
 
 ### Restore them
 
-Only a cluster administrator can. These steps only add records that are missing. They never change, close or delete a record that is in the cluster, so you can repeat them. When a step does not say what is written here, stop and find out why.
+Only a cluster administrator can. These steps only add records that are missing. They never change, close or delete a record that is in the cluster, so you can repeat them. When a step does not say what is written here, stop and find out why. One message is no fault: "no objects passed to create" means that the backup has nothing of that kind (no team, or no record that had ended). Go on with the next step.
 
 1. On a new cluster, install the same version, in the same namespace, with the saved settings. **Do not set the team labels of the namespaces yet:** without them nobody can reserve a GPU while you restore.
-2. Compare `checksums.txt` with the copy you keep in the other place. Then, in the folder of the backup, check that this is the right cluster, that the files are the saved ones and that the records file holds billing records only. It must say "FILE OK", with the number of records of the backup.
+2. Compare the two checksum files with the copies you keep in the other place. Then, in the folder of the backup, check that this is the right cluster, that the files are the saved ones and that the records file holds billing records only. It must say "FILE OK", with the number of records of the backup.
 
    ```sh
    oc whoami --show-server
-   sha256sum -c checksums.txt &&
+   sha256sum -c checksums*.txt &&
    oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.kind} {.metadata.namespace}{"\n"}' > kinds.txt && [ "$(sort -u kinds.txt)" = "GPUUsageRecord opengpuaas" ] && echo "FILE OK: $(grep -c . kinds.txt) records"
    ```
 
@@ -85,9 +86,10 @@ Only a cluster administrator can. These steps only add records that are missing.
    INTERVALS='{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}}{{"\n"}}{{end}}'
    by_hand() {
      echo "BY HAND  $rns/$rname: $1"
-     { echo "$rns/$rname"; oc create --dry-run=client -f one.json -o go-template='{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{"\n"}}{{end}}'; } >> by-hand.txt
+     oc create --dry-run=client -f one.json -o go-template='{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{"\n"}}{{end}}' >> by-hand.txt
    }
    : > by-hand.txt
+   if ! grep -q '/end-month: open$' billing-records.yaml; then echo "DONE: the backup has no record that had not ended"; exit 0; fi
    oc create --dry-run=client -f billing-records.yaml -l billing.opengpuaas.io/end-month=open -o jsonpath='{@}{"\n"}' > open.txt
    while read -r record; do
      printf '%s\n' "$record" > one.json
@@ -131,7 +133,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    ```
 
    Keep what it shows. If you find later that you used the wrong backup, only the records it "added" or "closed" may be taken back: `oc delete gpuusagerecords.opengpuaas.io <record> -n opengpuaas` for each, then run the script again with the right files. A closed record cannot be corrected in another way.
-7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their hours up to the backup, with team and price. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price.
+7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price.
 8. Restart the controller, so that the metrics count the records:
 
    ```sh
@@ -156,5 +158,6 @@ A large file takes time: about 1,000 ended records in 13 seconds on our test mac
 **Not restored:**
 
 - the hours after the last backup of a reservation that is gone: its record is closed at the time of the backup, and the report marks this end as estimated;
+- the hours from the backup until a reservation lost its GPU, when it still exists and its record was lost: they are neither in `by-hand.txt` nor in the export;
 - a change of team or price between the backup and the restore: for a reservation that still exists, it counts from the restore;
 - the reservations (users reserve again) and the usage charts.

@@ -108,7 +108,9 @@ const (
 )
 
 // restoreOpen restores the saved record name, which had not ended at the
-// backup, by the rules of restore-open.sh: a record in the cluster is left
+// backup, by the rules of restore-open.sh, written again in Go: the script
+// itself needs oc and does not run here. After a change of the page's
+// commands, run them once by hand. The rules: a record in the cluster is left
 // alone; without its reservation the record is created already closed at
 // the backup; one whose reservation got its GPU after it is not created.
 func (s restoredRecords) restoreOpen(t *testing.T, name string, backup time.Time) string {
