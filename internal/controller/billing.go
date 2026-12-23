@@ -284,9 +284,11 @@ func toSecond(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 // turned now, so the fault is of this hold whatever its date, the second of
 // the start included. One that was False already pauses only when dated after
 // the start (the setting turned on during the fault): another is of before the
-// hold, on a card that was unhealthy when it was given. held and since are the
-// billed hold before the condition changed.
-func pauseBilling(ga *v1alpha1.GPUReservation, on, turned, held bool, since metav1.Time, afterPause bool) {
+// hold, on a card that was unhealthy when it was given. Such a pause begins at
+// the fault, or at split, the last change of the hold in its record, when that
+// is later: the part a change closed is final, and was billed under the setting
+// of then. held and since are the billed hold before the condition changed.
+func pauseBilling(ga *v1alpha1.GPUReservation, on, turned, held bool, since metav1.Time, afterPause bool, split time.Time) {
 	r := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	h := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionCardHealthy)
 	if !held || r == nil || h == nil || h.Status != metav1.ConditionFalse {
@@ -304,12 +306,26 @@ func pauseBilling(ga *v1alpha1.GPUReservation, on, turned, held bool, since meta
 	if !turned && !toSecond(at.Time).After(toSecond(r.LastTransitionTime.Time)) {
 		return
 	}
+	if !turned && split.After(at.Time) {
+		at = metav1.NewTime(split)
+	}
 	ga.Status.BillingPausedAt = &at
 	if len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
 		ga.Status.PendingCloses = append(ga.Status.PendingCloses,
 			v1alpha1.PendingClose{Start: since, End: at, Reason: string(v1alpha1.UsageCloseCardUnhealthy), ClaimCreated: ga.Status.ClaimCreated,
 				Undated: ga.Status.Undated})
 	}
+}
+
+// lastSplit is when the open interval of ga's record began, zero when the
+// ledger shows none.
+func (r *GPUReservationReconciler) lastSplit(ga *v1alpha1.GPUReservation) time.Time {
+	be := r.backend()
+	if be == nil {
+		return time.Time{}
+	}
+	rec, _ := be.ledger.Get(ga.UID)
+	return rec.OpenSince()
 }
 
 // bill brings the reservation's record up to date from its stored status.
