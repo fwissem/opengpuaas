@@ -128,6 +128,7 @@ func TestPolicyGPUNodeLayoutGarbageCollector(t *testing.T) {
 		{metav1.DeletePropagationOrphan, metav1.FinalizerOrphanDependents},
 	} {
 		t.Run(string(tc.propagation), func(t *testing.T) {
+			ctx := testCtx(t)
 			layout := &v1alpha1.GPUNodeLayout{ObjectMeta: metav1.ObjectMeta{Name: "collector-" + randomSuffix(t)}, Spec: v1alpha1.GPUNodeLayoutSpec{Cards: []v1alpha1.GPUNodeLayoutCard{{Index: 0, UUID: "GPU-test", Mode: "Whole"}}}}
 			if err := adminClient.Create(ctx, layout); err != nil {
 				t.Fatal(err)
