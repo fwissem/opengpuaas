@@ -48,7 +48,7 @@ func managedPoolRights(t *testing.T) {
 func newManagedClass(t *testing.T, pool string) {
 	t.Helper()
 	managedPoolRights(t)
-	class := &v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: pool, Finalizers: []string{holdOfOperator}}, Spec: v1alpha1.GPUPoolClassSpec{Model: testModelA}}
+	class := &v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: pool, Finalizers: []string{holdOfOperator}}, Spec: v1alpha1.GPUPoolClassSpec{Model: testModelA, AllNodes: true}}
 	if err := adminClient.Create(testCtx(t), class); err != nil {
 		t.Fatal(err)
 	}

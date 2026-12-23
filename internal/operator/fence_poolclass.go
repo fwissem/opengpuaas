@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -116,6 +117,7 @@ func PoolClassProtection(id Identity, controller string) []*unstructured.Unstruc
 			"spec": map[string]any{
 				"failurePolicy": "Fail",
 				"matchConstraints": map[string]any{
+					"matchPolicy": "Equivalent",
 					"resourceRules": []any{map[string]any{
 						"apiGroups":   []any{opengpuaasGroup},
 						"apiVersions": []any{"*"},
@@ -145,11 +147,24 @@ func PoolClassProtection(id Identity, controller string) []*unstructured.Unstruc
 	}
 }
 
+// poolClassLoose are the fields that could narrow the policy or the binding
+// and that the operator does not set: apply leaves them to whoever wrote
+// them, so a patch takes them out, before the apply: a binding set to Warn
+// would make the apply itself invalid (looseFields is the same list for the
+// write protection of the OpenGPUaaS).
+var poolClassLoose = map[string]string{
+	"ValidatingAdmissionPolicy": `{"spec":{"matchConditions":null,"paramKind":null,` +
+		`"matchConstraints":{"excludeResourceRules":null,"namespaceSelector":null,"objectSelector":null}}}`,
+	"ValidatingAdmissionPolicyBinding": `{"spec":{"paramRef":null,"matchResources":null,"validationActions":["Deny"]}}`,
+}
+
 // ProtectPoolClasses applies the policy and binding that guard the
-// GPUPoolClasses. cmd/operator calls it at start and the reconciler on every
-// pass. It repairs what is missing or changed but does not tell a class
-// written meanwhile from another: before the operator acts on a class it must
-// check that too.
+// GPUPoolClasses, and takes out what could narrow them. cmd/operator calls it
+// at start and the reconciler on every pass: a policy deleted or loosened by
+// hand is back at the next one, within 10 minutes (resyncPeriod), or, while
+// there is no OpenGPUaaS, when the operator starts again. It does not tell a
+// class written meanwhile from another: before the operator acts on a class
+// it must check that too.
 func (r *Reconciler) ProtectPoolClasses(ctx context.Context) error {
 	// The controller is the one of the installed application.
 	var cr v1alpha1.OpenGPUaaS
@@ -160,7 +175,17 @@ func (r *Reconciler) ProtectPoolClasses(ctx context.Context) error {
 	if cr.Status.Namespace != "" {
 		controller = serviceAccount(cr.Status.Namespace, ControllerSA)
 	}
+	return r.ProtectPoolClassesFor(ctx, controller)
+}
+
+// ProtectPoolClassesFor is ProtectPoolClasses with the user name of the
+// controller given.
+func (r *Reconciler) ProtectPoolClassesFor(ctx context.Context, controller string) error {
 	for _, u := range PoolClassProtection(r.identity(), controller) {
+		loose := client.RawPatch(types.MergePatchType, []byte(poolClassLoose[u.GetKind()]))
+		if err := r.Kube.Patch(ctx, u.DeepCopy(), loose); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("take out what narrows %s %s: %w", u.GetKind(), u.GetName(), err)
+		}
 		if err := r.Kube.Apply(ctx, u); err != nil {
 			return fmt.Errorf("apply %s %s: %w", u.GetKind(), u.GetName(), err)
 		}

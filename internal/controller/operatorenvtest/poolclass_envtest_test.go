@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/operator"
@@ -27,10 +28,13 @@ import (
 // the project was tested on.
 const realModel = "NVIDIA A100-SXM4-80GB"
 
+// someNodes is a change of the spec: from every node to one.
+const someNodes = `{"spec":{"allNodes":null,"nodes":["node-1"]}}`
+
 func newPoolClass(name string) *v1alpha1.GPUPoolClass {
 	return &v1alpha1.GPUPoolClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.GPUPoolClassSpec{Model: realModel},
+		Spec:       v1alpha1.GPUPoolClassSpec{Model: realModel, AllNodes: true},
 	}
 }
 
@@ -125,11 +129,8 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 func protectPoolClasses(t *testing.T) {
 	t.Helper()
 	// As with an installed application, whose controller writes the allocation.
-	id := operator.OperatorIdentity(operatorNS, rec.OperatorUID)
-	for _, u := range operator.PoolClassProtection(id, "system:serviceaccount:"+appNS+":"+operator.ControllerSA) {
-		if err := rec.Kube.Apply(ctx, u); err != nil {
-			t.Fatalf("the operator applies the policy with its own rights: %v", err)
-		}
+	if err := rec.ProtectPoolClassesFor(ctx, "system:serviceaccount:"+appNS+":"+operator.ControllerSA); err != nil {
+		t.Fatalf("the operator applies the policy with its own rights: %v", err)
 	}
 	eventually(t, "the policy is enforced", func() error {
 		return refusedByPoolClassPolicy(editor.Create(ctx, newPoolClass("not-enforced-yet"), client.DryRunAll))
@@ -165,7 +166,7 @@ func TestPoolClassWriteProtection(t *testing.T) {
 			return c.Create(ctx, newPoolClass("new.example.com"), client.DryRunAll)
 		},
 		"edit": func(c client.Client) error {
-			return mergePatch(c, name, `{"spec":{"model":"H100"}}`, client.DryRunAll)
+			return mergePatch(c, name, someNodes, client.DryRunAll)
 		},
 		"delete": func(c client.Client) error {
 			return c.Delete(ctx, newPoolClass(name), client.DryRunAll)
@@ -415,6 +416,7 @@ func TestPoolClassSchema(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pc := newPoolClass("schema.example.com")
 			pc.Spec = tc.spec
+			pc.Spec.AllNodes = pc.Spec.Nodes == nil
 			err := admin.Create(ctx, pc, client.DryRunAll)
 			if tc.ok && err != nil {
 				t.Errorf("refused: %v", err)
@@ -424,13 +426,105 @@ func TestPoolClassSchema(t *testing.T) {
 			}
 		})
 	}
-	// An empty list must not read as "every node": taking the last node out
-	// of the list would widen the pool. The typed client leaves it out.
-	u := unstr(v1alpha1.GroupVersion.String(), "GPUPoolClass")
-	u.SetName("schema.example.com")
-	u.Object["spec"] = map[string]any{"model": realModel, "nodes": []any{}}
-	if err := admin.Create(ctx, u, client.DryRunAll); !apierrors.IsInvalid(err) {
-		t.Errorf("an empty node list: %v, want invalid", err)
+}
+
+// poolClassFile is a GPUPoolClass as a file says it: the Go type would leave
+// an empty field out.
+func poolClassFile(t *testing.T, name, spec string) *unstructured.Unstructured {
+	t.Helper()
+	u := &unstructured.Unstructured{}
+	file := "apiVersion: opengpuaas.io/v1alpha1\nkind: GPUPoolClass\nmetadata:\n  name: " + name + "\nspec:\n  model: " + realModel + "\n" + spec
+	if err := yaml.Unmarshal([]byte(file), &u.Object); err != nil {
+		t.Fatalf("%v:\n%s", err, file)
+	}
+	return u
+}
+
+// TestPoolClassNodesAreSaid: a file says every node or names some. One that
+// says nothing, or lost the last line of its list, is refused, new or
+// applied over a pool that has nodes, whatever way it is applied.
+func TestPoolClassNodesAreSaid(t *testing.T) {
+	for _, tc := range []struct {
+		name, spec string
+		ok         bool
+	}{
+		{"every node", "  allNodes: true\n", true},
+		{"one node", "  nodes:\n  - node-1\n", true},
+		{"one node, and not all", "  allNodes: false\n  nodes: [node-1]\n", true},
+		{"nothing", "", false},
+		{"not all, and none named", "  allNodes: false\n", false},
+		{"the last line taken out", "  nodes:\n", false},
+		{"an empty list", "  nodes: []\n", false},
+		{"all, and one", "  allNodes: true\n  nodes: [node-1]\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := admin.Create(ctx, poolClassFile(t, "said.example.com", tc.spec), client.DryRunAll)
+			if tc.ok && err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			if !tc.ok && !apierrors.IsInvalid(err) {
+				t.Errorf("%v, want invalid", err)
+			}
+		})
+	}
+	const name = "kept.example.com"
+	if err := admin.Create(ctx, poolClassFile(t, name, "  nodes: [node-1]\n")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.IgnoreNotFound(admin.Delete(context.Background(), newPoolClass(name))) })
+	empty := poolClassFile(t, name, "  nodes:\n")
+	if err := admin.Apply(ctx, client.ApplyConfigurationFromUnstructured(empty.DeepCopy()), client.FieldOwner("git"), client.ForceOwnership); err == nil {
+		// Server-side apply leaves a field the file does not say to its owner.
+		t.Log("a server-side apply of the file without its last line changes nothing")
+	}
+	if err := mergePatch(admin, name, `{"spec":{"nodes":null}}`); !apierrors.IsInvalid(err) {
+		t.Errorf("a plain apply of the file without its last line: %v, want invalid", err)
+	}
+	var got v1alpha1.GPUPoolClass
+	if err := admin.Get(ctx, client.ObjectKey{Name: name}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Spec.Nodes, []string{"node-1"}) || got.Spec.AllNodes {
+		t.Errorf("the pool now has nodes %v, all %v: want node-1 only", got.Spec.Nodes, got.Spec.AllNodes)
+	}
+	if err := mergePatch(admin, name, `{"spec":{"model":"H100"}}`); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "another card model is a new pool") {
+		t.Errorf("another model: %v, want refused with what to do", err)
+	}
+}
+
+// TestPoolClassProtectionTightened: a field that narrows the policy or its
+// binding, written by somebody else, is gone after the operator's next pass.
+// The policy and the binding themselves say so; that they guard again is
+// tried too.
+func TestPoolClassProtectionTightened(t *testing.T) {
+	identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	const all = `[{"apiGroups":["opengpuaas.io"],"apiVersions":["*"],"operations":["*"],"resources":["*"]}]`
+	meta := metav1.ObjectMeta{Name: operator.PoolClassProtectionPolicy}
+	policy, binding := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: meta}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: meta}
+	for _, tc := range []struct {
+		name, loosen string
+		obj          client.Object
+	}{
+		{"a condition that is never true", `{"spec":{"matchConditions":[{"name":"never","expression":"false"}]}}`, policy},
+		{"an exclusion in the policy", `{"spec":{"matchConstraints":{"excludeResourceRules":` + all + `}}}`, policy},
+		{"a selector in the policy", `{"spec":{"matchConstraints":{"objectSelector":{"matchLabels":{"no":"object"}}}}}`, policy},
+		{"an exclusion in the binding", `{"spec":{"matchResources":{"excludeResourceRules":` + all + `}}}`, binding},
+		{"a binding that only warns", `{"spec":{"validationActions":["Warn"]}}`, binding},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := admin.Patch(ctx, tc.obj, client.RawPatch(types.MergePatchType, []byte(tc.loosen)), client.FieldOwner("someone")); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the policy no longer guards", func() error { return editor.Create(ctx, newPoolClass("loose"), client.DryRunAll) })
+			protectPoolClasses(t)
+		})
+	}
+	// A pass that finds nothing to repair writes nothing.
+	before := rv(t, policy) + rv(t, binding)
+	protectPoolClasses(t)
+	if after := rv(t, policy) + rv(t, binding); after != before {
+		t.Error("the operator writes the policy or its binding although nothing changed")
 	}
 }
 
@@ -442,7 +536,7 @@ func TestPoolClassTwoWriters(t *testing.T) {
 	apply := func(c client.Client, owner, name, model string) error {
 		u := unstr(v1alpha1.GroupVersion.String(), "GPUPoolClass")
 		u.SetName(name)
-		u.Object["spec"] = map[string]any{"model": model}
+		u.Object["spec"] = map[string]any{"model": model, "allNodes": true}
 		return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(u), client.FieldOwner(owner))
 	}
 	const fromGit, fromPortal = "git.example.com", "portal.example.com"
@@ -464,7 +558,7 @@ func TestPoolClassTwoWriters(t *testing.T) {
 	if err := apply(ids.git, "gitops", fromGit, realModel); err != nil {
 		t.Errorf("Git applies its unchanged file: %v", err)
 	}
-	if err := mergePatch(ids.git, fromGit, `{"spec":{"model":"H100"}}`); err != nil {
+	if err := mergePatch(ids.git, fromGit, someNodes); err != nil {
 		t.Errorf("Git changes its pool: %v", err)
 	}
 	if err := ids.git.Delete(ctx, newPoolClass(fromGit)); err != nil {
