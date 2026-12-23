@@ -243,7 +243,7 @@ func TestScheduledPriceStaysOnceReadForARecord(t *testing.T) {
 				store.err = context.DeadlineExceeded
 			}
 			buf := &eventBuffer{}
-			r := &GPUReservationReconciler{sizesPublisher: p, apiReader: &poolView{get: s.get}, recorder: buf, events: buf}
+			r := &GPUReservationReconciler{client: remakeClient{}, sizesPublisher: p, apiReader: &poolView{get: s.get}, recorder: buf, events: buf}
 			rec, err := r.applyBilling(ctx, &billingBackend{store: store, ledger: ledger}, &v1alpha1.GPUReservation{}, before, o)
 			if lost != (err != nil) || !lost && len(rec.Intervals) != 2 {
 				t.Fatalf("%s, answer lost %v: record %+v, %v", name, lost, rec.Intervals, err)

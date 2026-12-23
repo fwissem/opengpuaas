@@ -10,6 +10,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -64,7 +65,7 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	if !strings.Contains(card, `<span class="status status-in-progress"><span class="label label-blue">Waiting, place 2</span>`) {
 		t.Errorf("no Waiting chip:\n%s", textOf(card))
 	}
-	const waits = "All 20 GB slices are in use. Your reservation is waiting."
+	const waits = "No 20 GB slice is free for your dates. Your reservation is waiting."
 	for _, tc := range []struct{ from, want string }{
 		{"", waits + " Waiting counts towards your reserved time."},
 		{"Creation", waits + " Waiting counts towards your reserved time."},
@@ -100,6 +101,87 @@ func TestNamespacesShowsWaitingPlace(t *testing.T) {
 	v := s.srv.assignmentView(reserved, true, reservation.Timed{}, s.clk.Now(), nil)
 	if v.Waiting != nil || v.Status == "Waiting" {
 		t.Errorf("a reserved reservation shows a place: %+v %q", v.Waiting, v.Status)
+	}
+}
+
+// TestWaitingSentenceOfEachSize: a request that waits for room says that its
+// size is not free for its dates, never that all of them are in use: a free
+// one can be on a card in maintenance or unhealthy, or be held back.
+func TestWaitingSentenceOfEachSize(t *testing.T) {
+	t.Parallel()
+	for want, v := range map[string]AssignmentView{
+		"No slice is free for your dates.":               {},
+		"No 20 GB slice is free for your dates.":         {Memory: "20Gi"},
+		"No whole card is free for your dates.":          {Cards: 1},
+		"No node has 4 whole cards free for your dates.": {Cards: 4},
+	} {
+		v.Reason = v1alpha1.ReasonNoCapacity
+		if got := strings.ReplaceAll(statusText(&v, false), nb, " "); got != want+" Your reservation is waiting." {
+			t.Errorf("%+v: %q, want %q", v.Memory, got, want)
+		}
+	}
+}
+
+// TestLifetimeThatWaitsAgainNamesNoDates (review of PR 300): an active
+// Lifetime that lost its GPU has no dates and no reserved time to run: its
+// card says neither, for a full pool or one with no GPU online.
+func TestLifetimeThatWaitsAgainNamesNoDates(t *testing.T) {
+	t.Parallel()
+	for reason, want := range map[string]string{
+		v1alpha1.ReasonNoCapacity:        "No 20 GB slice is free. Your reservation is waiting.",
+		v1alpha1.ReasonNoDevicePublished: "is available now. Your reservation is waiting.",
+	} {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := lifetimeRequest(s, "lost", &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}, v1alpha1.ReasonLifetimeActive)
+			ga.Status.Phase, ga.Status.Device, ga.Status.Consumers = v1alpha1.PhasePending, "", nil
+			ga.Status.ReservedAt = ptr.To(metav1.NewTime(s.clk.Now().Add(-time.Hour)))
+			ga.Status.Conditions[0].Status, ga.Status.Conditions[0].Reason = metav1.ConditionFalse, reason
+			s.kube.put(ga)
+			text := textOf(assignmentOf(t, namespacesBody(t, s), "team-b", "lost"))
+			if !strings.Contains(text, want) || strings.Contains(text, "your dates") || strings.Contains(text, "reserved time") {
+				t.Errorf("want %q, no dates and no reserved time:\n%s", want, text)
+			}
+		})
+	}
+}
+
+// TestNamespacesSaysAPoolIsOffline (review P266-3): a request whose pool
+// publishes no device, or only on nodes outside OpenGPUaaS, says so in the
+// portal's words, never the controller's (a class, a node label), and
+// whether its time runs as the setting has it.
+func TestNamespacesSaysAPoolIsOffline(t *testing.T) {
+	t.Parallel()
+	for name, message := range map[string]string{
+		"no device": "pool pool-b: its DeviceClass matches no published device right now (a GPU node down or restarting, or a class selector " +
+			"that matches nothing); the reservation waits until a matching device is published, and its time runs while it waits",
+		"nodes outside": "pool pool-b: every node of the pool is outside OpenGPUaaS (2 cards on nodes labelled opengpuaas.io/managed=false); " +
+			"the reservation waits until one of them is managed again, and its time runs while it waits",
+	} {
+		for from, rule := range map[string]string{
+			"Creation": "Waiting counts towards your reserved time.",
+			"Reserved": "Your reserved time starts when it gets a GPU.",
+		} {
+			t.Run(name+", from "+from, func(t *testing.T) {
+				t.Parallel()
+				s := newTestServer(t)
+				s.kube.params.Data[reservation.ParamDurationFrom] = from
+				ga := waitingAssignment(s, "offline", 1, 1)
+				ga.Status.Waiting = nil
+				ga.Status.Conditions[0].Reason, ga.Status.Conditions[0].Message = v1alpha1.ReasonNoDevicePublished, message
+				s.kube.put(ga)
+				text := textOf(cardOf(t, namespacesBody(t, s), "team-b"))
+				if want := "No GPU of pool <script>alert(1)</script> 80 GB is available now. Your reservation is waiting. " + rule; !strings.Contains(text, want) {
+					t.Errorf("the card lacks %q:\n%s", want, text)
+				}
+				for _, raw := range []string{"DeviceClass", "opengpuaas.io/managed", "time runs"} {
+					if strings.Contains(text, raw) {
+						t.Errorf("the card shows the controller's %q:\n%s", raw, text)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -311,7 +393,7 @@ func TestNamespacesKeepsTheOlderTurnReason(t *testing.T) {
 			message: "Pool pool-b has a free 40Gi device for an older reservation; the reservation waits for a release: " +
 				"position 2 in the waiting list for 40Gi in pool pool-b (best effort)",
 			want:  "Pool <script>alert(1)</script> 80 GB has a free 40 GB device for an older reservation; the reservation waits for a release. Waiting counts towards your reserved time.",
-			never: "All 40 GB slices are in use",
+			never: "No 40 GB slice is free",
 		},
 	}
 	for _, tt := range tests {
