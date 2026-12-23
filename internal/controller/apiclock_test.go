@@ -79,16 +79,16 @@ func TestDatedTransport(t *testing.T) {
 }
 
 // TestTurnClock: this node's clock while it is within a minute of the API
-// server's, to the nanosecond, else the latter's; one question per reconcile;
-// not known without a date. onThisNode takes a turn back to this node's clock.
+// server's, to the nanosecond; else the later of the two for a start and the
+// earlier for all else; one question per reconcile; not known without a date.
 func TestTurnClock(t *testing.T) {
 	for _, tc := range []struct {
-		ahead  time.Duration
-		noDate bool
-		shift  time.Duration
+		ahead      time.Duration
+		noDate     bool
+		start, end time.Duration // from this node's clock
 	}{
-		{0, false, 0}, {59 * time.Second, false, 0}, {-59 * time.Second, false, 0},
-		{61 * time.Second, false, 61 * time.Second}, {-3 * time.Hour, false, -3 * time.Hour}, {3 * time.Hour, true, 0},
+		{0, false, 0, 0}, {59 * time.Second, false, 0, 0}, {-59 * time.Second, false, 0, 0},
+		{61 * time.Second, false, 0, -61 * time.Second}, {-3 * time.Hour, false, 3 * time.Hour, 0}, {3 * time.Hour, true, 0, 0},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			asked := 0
@@ -100,12 +100,11 @@ func TestTurnClock(t *testing.T) {
 			}}
 			c := r.newTurnClock(t.Context(), client.ObjectKey{})
 			for range 2 {
-				at, known, err := c.at()
-				if want := time.Now().Add(-tc.shift); !at.Equal(want) || known == tc.noDate || err != nil {
-					t.Errorf("ahead %s: %s, known %v, err %v; want %s", tc.ahead, at, known, err, want)
-				}
-				if got := c.onThisNode(at); !got.Equal(time.Now()) {
-					t.Errorf("ahead %s: %s by this node's clock, want %s", tc.ahead, got, time.Now())
+				for starts, shift := range map[bool]time.Duration{true: tc.start, false: tc.end} {
+					at, known, err := c.at(starts)
+					if want := time.Now().Add(shift); !at.Equal(want) || known == tc.noDate || err != nil {
+						t.Errorf("ahead %s, starts %v: %s, known %v, err %v; want %s", tc.ahead, starts, at, known, err, want)
+					}
 				}
 				time.Sleep(20 * time.Second)
 			}
@@ -113,6 +112,32 @@ func TestTurnClock(t *testing.T) {
 				t.Errorf("asked %d times, want once", asked)
 			}
 		})
+	}
+}
+
+// TestTurnTakesItsClock: with this node 3 hours behind, a start has the API
+// server's time; an end, and a Lifetime that is activated, this node's.
+func TestTurnTakesItsClock(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	r := &GPUReservationReconciler{nodeNow: func() time.Time { return now },
+		serverTime: func(context.Context, client.ObjectKey) (time.Time, error) { return now.Add(3 * time.Hour), nil }}
+	r.clock = r.newTurnClock(t.Context(), client.ObjectKey{})
+	ga := &v1alpha1.GPUReservation{}
+	for _, tc := range []struct {
+		condType string
+		status   metav1.ConditionStatus
+		want     time.Duration
+	}{
+		{v1alpha1.ConditionReserved, metav1.ConditionTrue, 3 * time.Hour},
+		{v1alpha1.ConditionLifetime, metav1.ConditionTrue, 0},
+		{v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, 0},
+		{v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, 3 * time.Hour},
+		{v1alpha1.ConditionReserved, metav1.ConditionFalse, 0},
+	} {
+		r.turn(ga, tc.condType, tc.status, "R", "")
+		if at := transition(t, ga, tc.condType); !at.Equal(now.Add(tc.want)) {
+			t.Errorf("%s %s at %s, want %s from this node's clock", tc.condType, tc.status, at, tc.want)
+		}
 	}
 }
 
@@ -205,7 +230,7 @@ func TestRecordTheLedgerLacks(t *testing.T) {
 
 // TestDurationByThisNodesClock: a duration that begins with the hold, and the
 // idle time of a first poll, are counted by this node's clock, which the
-// expiry and the idle release go by, though the hold has the API server's time.
+// expiry and the idle release go by, whatever clock dates the hold.
 func TestDurationByThisNodesClock(t *testing.T) {
 	for _, ahead := range []time.Duration{0, 3 * time.Hour, -3 * time.Hour} {
 		synctest.Test(t, func(t *testing.T) {
@@ -222,8 +247,8 @@ func TestDurationByThisNodesClock(t *testing.T) {
 			p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
 			p.r.startDuration(orig, ga, 24*time.Hour, nil)
 			now := time.Now()
-			if at := transition(t, ga, v1alpha1.ConditionReserved); !at.Equal(now.Add(-ahead)) {
-				t.Errorf("ahead %s: reserved at %s, want the API server's time", ahead, at)
+			if at := transition(t, ga, v1alpha1.ConditionReserved); !at.Equal(now.Add(max(-ahead, 0))) {
+				t.Errorf("ahead %s: reserved at %s, want the later of the two times", ahead, at)
 			}
 			if st := ga.Status; st.ReservedAt == nil || !st.ReservedAt.Time.Equal(now) || !st.ExpiresAt.Time.Equal(now.Add(2*time.Hour)) {
 				t.Errorf("ahead %s: reserved at %v, expires %v, want in 2 hours of this node's clock, %s", ahead, st.ReservedAt, st.ExpiresAt, now)
@@ -261,9 +286,15 @@ func TestUndatedIsOfOneHold(t *testing.T) {
 
 // TestIdleByThisNodesClock: the first poll after a start can look back hours,
 // for another reservation. A hold of 10 minutes is idle for 10 minutes then,
-// though this node's clock is 3 hours ahead of the time the hold has.
+// though this node's clock is 3 hours ahead of the time the hold has. Behind
+// it, the hold is idle from now: later than it was, never sooner.
 func TestIdleByThisNodesClock(t *testing.T) {
-	const ahead = 3 * time.Hour
+	for ahead, want := range map[time.Duration]time.Duration{3 * time.Hour: 10 * time.Minute, -3 * time.Hour: 0} {
+		t.Run(ahead.String(), func(t *testing.T) { idleByThisNodesClock(t, ahead, want) })
+	}
+}
+
+func idleByThisNodesClock(t *testing.T, ahead, want time.Duration) {
 	now := time.Now()
 	device := func(name string) resourcev1.Device {
 		return resourcev1.Device{Name: name, Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{testCardAttribute: {StringValue: ptrTo("GPU-" + name)}}}
@@ -296,8 +327,8 @@ func TestIdleByThisNodesClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _ := p.get("new")
-	if idle := now.Sub(f.IdleSince); f.SampledAt.IsZero() || idle < 9*time.Minute || idle > 11*time.Minute {
-		t.Errorf("idle for %s, want 10 minutes: %+v", idle, f)
+	if idle := now.Sub(f.IdleSince); f.SampledAt.IsZero() || (idle-want).Abs() > time.Minute {
+		t.Errorf("idle for %s, want %s: %+v", idle, want, f)
 	}
 }
 
@@ -316,8 +347,8 @@ func TestNoSplitWithoutATime(t *testing.T) {
 	}
 	p.run(atEnd, func() {
 		wait, err := p.r.bill(context.Background(), p.api.ga.DeepCopy(), p.api.ns)
-		if err != nil || wait != billingRetry {
-			t.Errorf("bill: %s, %v; want another look after %s", wait, err, billingRetry)
+		if err != nil || wait != undatedRetry {
+			t.Errorf("bill: %s, %v; want another look after %s", wait, err, undatedRetry)
 		}
 	})
 	p.api.noRecords = true
