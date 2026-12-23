@@ -180,9 +180,6 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		baseline = append(baseline, card.Layout)
 	}
 	if len(layout.Spec.Cards) == 0 {
-		for _, card := range plan.Cards {
-			status.Plan = append(status.Plan, apiLayoutCard(card))
-		}
 		status.Phase, status.Reason = "Ready", "Read-only observation. No layout is being applied."
 		return status
 	}
