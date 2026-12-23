@@ -2,6 +2,7 @@ package pools
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"sigs.k8s.io/yaml"
 )
 
 // scriptCmd prepares scripts/<name> with args against a stub oc (and a sleep
@@ -489,9 +493,53 @@ FIELDS:
 ` + b.String() + `EOF
 exit 0 ;;
 "explain widgets.test.opengpuaas.io --api-version="*) echo 'error: field "test" does not exist' >&2; exit 1 ;;
-"explain "*) echo 'error: the server does not have this resource or version' >&2; exit 1 ;;
+"explain widgets "*) echo 'error: the server does not have this resource or version' >&2; exit 1 ;;
 esac
 `
+}
+
+// explainShippedCRDs is a stub oc that serves the whole schema of each
+// CustomResourceDefinition of deploy/base as oc explain --recursive prints it,
+// read from the files apart from install.sh.
+func explainShippedCRDs(t *testing.T) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join("..", "..", "deploy", "base", "crd", "opengpuaas.io_*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no CustomResourceDefinitions: %v", err)
+	}
+	var b strings.Builder
+	var fields func(depth int, props map[string]apiextensionsv1.JSONSchemaProps)
+	fields = func(depth int, props map[string]apiextensionsv1.JSONSchemaProps) {
+		for _, name := range slices.Sorted(maps.Keys(props)) {
+			p := props[name]
+			b.WriteString(strings.Repeat("  ", depth) + name + "\t<" + p.Type + ">\n")
+			fields(depth+1, p.Properties)
+			if p.Items != nil && p.Items.Schema != nil {
+				fields(depth+1, p.Items.Schema.Properties)
+			}
+		}
+	}
+	b.WriteString("case \"$*\" in\n")
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var crd apiextensionsv1.CustomResourceDefinition
+		if err := yaml.Unmarshal(raw, &crd); err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		for _, v := range crd.Spec.Versions {
+			if !v.Storage {
+				continue
+			}
+			b.WriteString("\"explain " + crd.Spec.Names.Plural + " --api-version=" + crd.Spec.Group + "/" + v.Name + " --recursive\") cat <<'EOF'\nFIELDS:\n")
+			fields(1, v.Schema.OpenAPIV3Schema.Properties)
+			b.WriteString("EOF\nexit 0 ;;\n")
+		}
+	}
+	b.WriteString("esac\n")
+	return b.String()
 }
 
 // TestInstallTypecheckOnly (F11, design 0.3-f11-policy-typecheck revision 2):
@@ -499,10 +547,12 @@ esac
 // machine-readable line; its exit status says who is at fault: 0 clean, 1 the
 // overlay or the API server's verdict on it, 3 no verdict, 2 usage. It
 // creates a missing CRD, leaves an unchanged one alone, and stops on one that
-// would change unless --apply-crd; after a CRD write it waits until
-// oc explain serves every path of the stored version's spec and status.
+// would change unless --apply-crd; before the type check it waits until
+// oc explain serves every path of the stored version's spec and status of
+// every CRD of the overlay, written by this run or found unchanged.
 func TestInstallTypecheckOnly(t *testing.T) {
 	t.Parallel()
+	servingCluster := explainShippedCRDs(t) + cleanCluster
 	extra, err := filepath.Abs(filepath.Join("testdata", "overlays", "typecheck-extra"))
 	if err != nil {
 		t.Fatal(err)
@@ -527,6 +577,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	n := len(regexp.MustCompile(`(?m)^kind: ValidatingAdmissionPolicy\r?$`).FindAllIndex(rendered, -1))
+	crds := len(regexp.MustCompile(`(?m)^kind: CustomResourceDefinition\r?$`).FindAllIndex(rendered, -1))
 	okN, okExtra := "TYPECHECK RESULT=ok N="+strconv.Itoa(n), "TYPECHECK RESULT=ok N="+strconv.Itoa(n+1)
 	for _, c := range []struct {
 		name, stub string
@@ -536,7 +587,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		check      func(t *testing.T, r installRun)
 	}{
 		{
-			name: "clean", stub: cleanCluster, args: []string{example}, code: 0, last: okN,
+			name: "clean", stub: servingCluster, args: []string{example}, code: 0, last: okN,
 			check: func(t *testing.T, r installRun) {
 				if !strings.HasPrefix(r.stdout, "--typecheck-only: ") {
 					t.Errorf("the first line does not say what the mode may change:\n%s", r.stdout)
@@ -544,8 +595,9 @@ func TestInstallTypecheckOnly(t *testing.T) {
 				if len(r.applies) != 1 || len(r.applies[0]) != n {
 					t.Errorf("want one apply of the %d shadows (no CRD: all unchanged), got %v", n, r.applies)
 				}
-				if strings.Contains(r.log, "explain ") {
-					t.Errorf("no CRD was written, yet the served schema was read:\n%s", r.log)
+				// An earlier run may have written them just now (review P262-1).
+				if got := strings.Count(r.log, "explain "); got != crds {
+					t.Errorf("read the served schema of %d CRDs, want all %d of the overlay, unchanged ones too:\n%s", got, crds, r.log)
 				}
 				if strings.Contains(r.stdout, "--no-preflight given") {
 					t.Errorf("names a --no-preflight that was not given:\n%s", r.stdout)
@@ -554,23 +606,23 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		},
 		{
 			// Review L1: a refusal that says nothing about the policy is no verdict.
-			name: "apply error", stub: internalErrorShadow + cleanCluster, args: []string{example}, code: 3,
+			name: "apply error", stub: internalErrorShadow + servingCluster, args: []string{example}, code: 3,
 			last: "TYPECHECK RESULT=noresult WHY=apply-error",
 		},
 		{
-			name: "warning", stub: brokenQuotas + cleanCluster, args: []string{example}, code: 1,
+			name: "warning", stub: brokenQuotas + servingCluster, args: []string{example}, code: 1,
 			last: "TYPECHECK RESULT=failed POLICIES=controller-restrictions-quotas",
 		},
 		{
-			name: "refused, API reachable", stub: refusedShadow + cleanCluster, args: []string{example}, code: 1,
+			name: "refused, API reachable", stub: refusedShadow + servingCluster, args: []string{example}, code: 1,
 			last: "TYPECHECK RESULT=failed POLICIES=gpu-stack-node-writes",
 		},
 		{
-			name: "refused, API gone", stub: apiDownAfterRefusal + refusedShadow + cleanCluster, args: []string{example}, code: 3,
+			name: "refused, API gone", stub: apiDownAfterRefusal + refusedShadow + servingCluster, args: []string{example}, code: 3,
 			last: "TYPECHECK RESULT=noresult WHY=api-unreachable",
 		},
 		{
-			name: "API not reachable", stub: `case "$*" in "get validatingadmissionpolicy -l"*) exit 1 ;; esac` + "\n" + cleanCluster,
+			name: "API not reachable", stub: `case "$*" in "get validatingadmissionpolicy -l"*) exit 1 ;; esac` + "\n" + servingCluster,
 			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=api-unreachable",
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 0 {
@@ -579,19 +631,19 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "pending", stub: pendingCheck + cleanCluster, args: []string{example}, code: 3,
+			name: "pending", stub: pendingCheck + servingCluster, args: []string{example}, code: 3,
 			last: "TYPECHECK RESULT=noresult WHY=typecheck-timeout",
 		},
 		{
-			name: "leftover deletion fails", stub: `case "$*" in "delete validatingadmissionpolicy -l"*) exit 1 ;; esac` + "\n" + cleanCluster,
+			name: "leftover deletion fails", stub: `case "$*" in "delete validatingadmissionpolicy -l"*) exit 1 ;; esac` + "\n" + servingCluster,
 			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=shadow-delete-failed",
 		},
 		{
-			name: "CRD not Established", stub: `case "$1" in wait) exit 1 ;; esac` + "\n" + cleanCluster,
+			name: "CRD not Established", stub: `case "$1" in wait) exit 1 ;; esac` + "\n" + servingCluster,
 			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=crd-not-established",
 		},
 		{
-			name: "oc diff error", stub: `case "$1" in diff) cat >/dev/null; exit 2 ;; esac` + "\n" + cleanCluster,
+			name: "oc diff error", stub: `case "$1" in diff) cat >/dev/null; exit 2 ;; esac` + "\n" + servingCluster,
 			args: []string{example}, code: 3, last: "TYPECHECK RESULT=noresult WHY=oc-diff-error",
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 0 {
@@ -600,7 +652,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "extra policy, CRD missing", stub: widgetMissing + widgetExplain(true, 2) + cleanCluster, args: []string{extraOverlay}, code: 0,
+			name: "extra policy, CRD missing", stub: widgetMissing + widgetExplain(true, 2) + servingCluster, args: []string{extraOverlay}, code: 0,
 			last: okExtra,
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 2 || len(r.applies[0]) != 1 || r.applies[0][0] != widget || !slices.Contains(r.applies[1], "ValidatingAdmissionPolicy/widget-policy-typecheck") {
@@ -612,7 +664,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "CRD changed", stub: widgetChanged + cleanCluster, args: []string{extraOverlay}, code: 1,
+			name: "CRD changed", stub: widgetChanged + servingCluster, args: []string{extraOverlay}, code: 1,
 			last: "TYPECHECK RESULT=crd-changed CRDS=widgets.test.opengpuaas.io",
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 0 || strings.Contains(r.log, "delete ") {
@@ -624,7 +676,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "CRD changed, --apply-crd", stub: widgetChanged + widgetExplain(true, 2) + cleanCluster, args: []string{"--apply-crd", extraOverlay}, code: 0,
+			name: "CRD changed, --apply-crd", stub: widgetChanged + widgetExplain(true, 2) + servingCluster, args: []string{"--apply-crd", extraOverlay}, code: 0,
 			last: okExtra,
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 2 || len(r.applies[0]) != 1 || r.applies[0][0] != widget {
@@ -639,12 +691,12 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		},
 		{
 			// Review L4: the OpenAPI v2 renderer indents 3 spaces per level.
-			name: "explain indents 3", stub: widgetMissing + widgetExplain(true, 3) + cleanCluster, args: []string{extraOverlay}, code: 0,
+			name: "explain indents 3", stub: widgetMissing + widgetExplain(true, 3) + servingCluster, args: []string{extraOverlay}, code: 0,
 			last: okExtra,
 		},
 		{
 			// Review L2 and L3: a CRD whose schema gives no path is not written.
-			name: "CRD schema unreadable", stub: gadgetMissing + cleanCluster, args: []string{filepath.ToSlash(unreadable)}, code: 3,
+			name: "CRD schema unreadable", stub: gadgetMissing + servingCluster, args: []string{filepath.ToSlash(unreadable)}, code: 3,
 			last: "TYPECHECK RESULT=noresult WHY=crd-schema-unreadable",
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 0 {
@@ -654,7 +706,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		},
 		{
 			// Review N1: status.node is served, spec.node (the new path) is not.
-			name: "schema never served", stub: widgetMissing + widgetExplain(false, 2) + cleanCluster, args: []string{extraOverlay}, code: 3,
+			name: "schema never served", stub: widgetMissing + widgetExplain(false, 2) + servingCluster, args: []string{extraOverlay}, code: 3,
 			last: "TYPECHECK RESULT=noresult WHY=schema-not-served",
 			check: func(t *testing.T, r installRun) {
 				if !strings.Contains(r.stderr, "spec.node") {
@@ -666,12 +718,12 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "CRD refused", stub: widgetMissing + widgetRefused + cleanCluster, args: []string{extraOverlay}, code: 1,
+			name: "CRD refused", stub: widgetMissing + widgetRefused + servingCluster, args: []string{extraOverlay}, code: 1,
 			last: "TYPECHECK RESULT=failed CRDS=widgets.test.opengpuaas.io",
 		},
 		{
 			// Review r262-2 N-b: a CRD apply that fails without "is invalid" is no verdict.
-			name: "CRD apply error", stub: widgetMissing + widgetConflict + cleanCluster, args: []string{extraOverlay}, code: 3,
+			name: "CRD apply error", stub: widgetMissing + widgetConflict + servingCluster, args: []string{extraOverlay}, code: 3,
 			last: "TYPECHECK RESULT=noresult WHY=apply-error",
 			check: func(t *testing.T, r installRun) {
 				if len(r.applies) != 0 {
@@ -681,7 +733,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		},
 		{
 			// Review N3: an overlay the checks refuse is not a verdict on its policies.
-			name: "overlay refused", stub: cleanCluster, args: []string{filepath.ToSlash(reserved)}, code: 1,
+			name: "overlay refused", stub: servingCluster, args: []string{filepath.ToSlash(reserved)}, code: 1,
 			last: "TYPECHECK RESULT=overlay-refused WHY=reserved-label",
 			check: func(t *testing.T, r installRun) {
 				if r.log != "" {
@@ -690,7 +742,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 			},
 		},
 		{
-			name: "print", stub: cleanCluster, args: []string{"--print", extraOverlay}, code: 0,
+			name: "print", stub: servingCluster, args: []string{"--print", extraOverlay}, code: 0,
 			check: func(t *testing.T, r installRun) {
 				if r.log != "" || strings.Contains(r.stdout, "TYPECHECK") || !strings.Contains(r.stdout, "+ oc get validatingadmissionpolicy -l opengpuaas.io/typecheck-shadow=true -o name") {
 					t.Errorf("--print called oc, gave a result or did not show the probe (log %q):\n%s", r.log, r.stdout)
@@ -699,7 +751,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		},
 		{
 			// Review L7: --print gives no TYPECHECK line, even when it stops.
-			name: "print, overlay refused", stub: cleanCluster, args: []string{"--print", filepath.ToSlash(reserved)}, code: 1,
+			name: "print, overlay refused", stub: servingCluster, args: []string{"--print", filepath.ToSlash(reserved)}, code: 1,
 			check: func(t *testing.T, r installRun) {
 				if strings.Contains(r.stdout, "TYPECHECK") {
 					t.Errorf("--print gave a result line:\n%s", r.stdout)
@@ -723,6 +775,38 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		})
 	}
 
+	// Review P262-1: a run that writes the CRD and stops because its schema is
+	// not served yet leaves it for the next run to find unchanged. That run
+	// waits for the schema too: a type check that does not see the new field
+	// could pass a policy that is wrong.
+	t.Run("run again before the schema is served", func(t *testing.T) {
+		t.Parallel()
+		// The CRD is missing until the first apply; $STUB_DIR/served serves it.
+		stub := "if [ -e \"$STUB_DIR/served\" ]; then :\n" + widgetExplain(true, 2) + "fi\n" +
+			"if [ ! -e \"$STUB_DIR/applied\" ]; then :\n" + widgetMissing + "fi\n" +
+			widgetExplain(false, 2) + servingCluster
+		cmd, dir := scriptCmd(t, "install.sh", stub, "--typecheck-only", extraOverlay)
+		again := func() installRun {
+			c := exec.CommandContext(t.Context(), cmd.Path, cmd.Args[1:]...)
+			c.Dir, c.Env = cmd.Dir, cmd.Env
+			return runCmd(t, c, dir) // applies: those of the runs before it too
+		}
+		const notServed = "TYPECHECK RESULT=noresult WHY=schema-not-served"
+		if r := again(); r.code != 3 || r.lastLine() != notServed || len(r.applies) != 1 || !strings.Contains(r.stderr, "was applied") {
+			t.Fatalf("first run: exit status %d, last line %q, applies %v, want 3, %q and the CRD:\n%s", r.code, r.lastLine(), r.applies, notServed, r.stderr)
+		}
+		if r := again(); r.code != 3 || r.lastLine() != notServed || len(r.applies) != 1 || strings.Contains(r.stderr, "was applied") {
+			t.Errorf("second run: exit status %d, last line %q, applies %v, want 3, %q and nothing written, nor said to be:\n%s",
+				r.code, r.lastLine(), r.applies, notServed, r.stderr)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "served"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r := again(); r.code != 0 || r.lastLine() != okExtra {
+			t.Errorf("once the schema is served: exit status %d, last line %q, want 0 and %q:\n%s", r.code, r.lastLine(), okExtra, r.stderr)
+		}
+	})
+
 	// Neither a partial schema re-read nor a failed comparison may let
 	// shadows through when spec.node is missing from the served schema.
 	for _, fault := range []struct{ name, command, condition, output, diagnostic string }{
@@ -731,7 +815,7 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		{"failed path comparison", "awk", `$1 == *'!($0 in s)'*`, "", "schema comparison failed"},
 	} {
 		t.Run(fault.name, func(t *testing.T) {
-			cmd, dir := scriptCmd(t, "install.sh", widgetMissing+widgetExplain(false, 2)+cleanCluster, "--typecheck-only", extraOverlay)
+			cmd, dir := scriptCmd(t, "install.sh", widgetMissing+widgetExplain(false, 2)+servingCluster, "--typecheck-only", extraOverlay)
 			hook := filepath.Join(dir, "fault.sh")
 			body := fault.command + `() {
   if [[ -s "$STUB_DIR/applied" && ` + fault.condition + ` ]]; then
@@ -762,12 +846,12 @@ func TestInstallTypecheckOnly(t *testing.T) {
 		{"--typecheck-only", "--admin-group", "some-group", example},
 		{"--typecheck-only", example, "portal.example.invalid"},
 	} {
-		r := runInstall(t, cleanCluster, args...)
+		r := runInstall(t, servingCluster, args...)
 		if r.code != 2 || r.log != "" || !strings.Contains(r.stderr, "usage:") {
 			t.Errorf("%v: exit status %d, want 2 with the usage and no oc call:\n%s", args, r.code, r.stderr)
 		}
 	}
-	if r := runInstall(t, cleanCluster, "--apply-crd", example); !strings.Contains(r.stderr, "--apply-crd needs --typecheck-only") {
+	if r := runInstall(t, servingCluster, "--apply-crd", example); !strings.Contains(r.stderr, "--apply-crd needs --typecheck-only") {
 		t.Errorf("--apply-crd alone does not say why:\n%s", r.stderr)
 	}
 
