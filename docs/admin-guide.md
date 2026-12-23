@@ -744,7 +744,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    # change <pool> <version read> <mark> <settings>: refused when the pool changed since it was read.
    change() { oc patch $P "$1" --type=merge -p "{\"metadata\":{\"resourceVersion\":\"$2\",\"annotations\":{\"opengpuaas.io/restore\":$3}},\"spec\":$4}" < /dev/null > /dev/null; }
    version() { oc get $P "$1" -o jsonpath='{.metadata.resourceVersion}' < /dev/null; }
-   : > lost-pools.txt; : > came-in.txt
+   : > lost-pools.txt
    while IFS=$'\t' read -r name uid saved; do
      row=$(oc get $P "$name" -o go-template='{{.metadata.uid}} {{.metadata.generation}} {{.metadata.resourceVersion}} {{with .metadata.annotations}}{{index . "opengpuaas.io/restore"}}{{end}}' < /dev/null)
      read -r now generation version mark <<< "$row"
