@@ -58,12 +58,12 @@ type usagePoller struct {
 	// 38); nil: none.
 	history *historyWriter
 
-	// mu guards figures and lastPoll; it is never held across I/O.
 	// ready tells whether the copy can be counted on (freshCopy.passed); nil:
 	// always. A claim it lacks would make the use of a running reservation
 	// unknown.
 	ready func() bool
 
+	// mu guards figures and lastPoll; it is never held across I/O.
 	mu sync.Mutex
 	// figures are the measured reservations' figures, seeded from their
 	// status at the first poll that sees them.
