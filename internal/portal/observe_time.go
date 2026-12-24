@@ -1,8 +1,10 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"math/big"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/portal/charts"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -68,6 +71,9 @@ func cardOverTime(c *fleetCard, h cardHistoryRead, rng string, now time.Time) *c
 		return t
 	}
 	t.Charts = drawCard("card", "card "+strconv.Itoa(c.Number)+" of "+c.Title, c.CardView, h.spec, c.sliced(), rng, now)
+	if c.pastLimit && t.Charts.Empty != "" {
+		t.Charts.Empty = "No usage history is kept for this card: the controller keeps those of " + strconv.Itoa(controller.MaxCardHistories) + " cards at most."
+	}
 	if h.spec == nil {
 		return t
 	}
@@ -199,6 +205,70 @@ type timePage struct {
 	Off, NoRecords bool
 	// Gone is how many pools of the records are no longer offered.
 	Gone int
+	// Demand is the demand of every pool in the last 24 hours (allDemand).
+	Demand string
+	// The addresses of the tables of this page's pools as files.
+	HoursFile, DaysFile, TeamsFile string
+}
+
+// allDemand is the demand of the pools names in the last 24 hours, added up
+// from the figures the controller publishes in each pool's status, which the
+// page has read: the days are per pool, since a sum of them would need every
+// pool's history at each load.
+func allDemand(names []string, f *fleet, now time.Time) string {
+	if f.poolsUnread {
+		return "the pools cannot be read now."
+	}
+	refused, total, waiting := map[string]int64{}, int64(0), int64(0)
+	counted, young := 0, 0
+	for i := range f.pools {
+		d := f.pools[i].Status.Demand
+		if d == nil || !slices.Contains(names, f.pools[i].Name) {
+			continue
+		}
+		counted++
+		if demandSince(d, now) != nil {
+			young++
+		}
+		waiting += int64(d.Waiting)
+		for _, r := range d.Refused24h {
+			refused[r.Reason] += int64(r.Count)
+			total += int64(r.Count)
+		}
+	}
+	if counted == 0 {
+		return "no figures from the controller yet."
+	}
+	out := "none refused"
+	if total > 0 {
+		out = plural(int(total), "request") + " refused (" + reasonsText(refused) + ")"
+	}
+	if waiting > 0 {
+		out += ", " + strconv.FormatInt(waiting, 10) + " waiting now."
+	} else {
+		out += ", none waiting now."
+	}
+	if young > 0 {
+		out += " The counts of " + plural(young, "pool") + " start only later in that time."
+	}
+	if n := len(names) - counted; n > 0 {
+		out += " Not counted: " + plural(n, "pool") + " without figures yet."
+	}
+	return out
+}
+
+// reasonsText is each reason with its count, the most frequent first.
+func reasonsText(counts map[string]int64) string {
+	reasons := slices.SortedFunc(maps.Keys(counts), func(a, b string) int {
+		return cmp.Or(cmp.Compare(counts[b], counts[a]), cmp.Compare(a, b))
+	})
+	var out []string
+	for _, r := range reasons {
+		if counts[r] > 0 {
+			out = append(out, r+" "+strconv.FormatInt(counts[r], 10))
+		}
+	}
+	return strings.Join(out, ", ")
 }
 
 // poolTime is a pool over 30 days: its figures, its capacity and idle share,
@@ -252,32 +322,56 @@ func (f *fleet) timeTitle(name string) string {
 	return untitledPool
 }
 
-// handleObserveTimePage serves the pools over 30 days, observePoolsPerPage a
-// page.
-func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
+// timePool is a pool of the page: the i-th of the list, and its history as it
+// was read; nil when it has none, or unread.
+type timePool struct {
+	i           int
+	name, title string
+	history     *v1alpha1.GPUPoolHistory
+	unread      bool
+}
+
+// hourly is the hours of the pool's history, nil without any.
+func (t *timePool) hourly() *v1alpha1.PoolHourly {
+	if t.history == nil {
+		return nil
+	}
+	return t.history.Spec.Hourly
+}
+
+// observedTime reads what Over time and its files show: the pools the filters
+// choose, observePoolsPerPage a page, each with its history, and the teams;
+// false when it answered the request.
+func (s *Server) observedTime(w http.ResponseWriter, r *http.Request) (page *timePage, f *fleet, shown []timePool, teams teamHours, ok bool) {
 	p, f, _, ok := s.observed(w, r, routeObserveTime)
 	if !ok {
-		return
+		return nil, nil, nil, teams, false
 	}
 	now, ctx := p.Drawn, r.Context()
 	if p.Form.Node == "" && p.Form.Model == "" {
 		p.Notes = nil // they are about the cards, which choose no pool here
 	}
-	teams := s.teamHours(ctx, now)
-	page := &timePage{observePage: p, Off: f.off, NoRecords: teams.why != ""}
+	teams = s.teamHours(ctx, now)
+	page = &timePage{observePage: p, Off: f.off, NoRecords: teams.why != ""}
 	more := problemPlaces{Pools: map[string]string{}} // every pool has a section here, with or without a card
 	for _, name := range s.cfg.Pools {
 		more.Pools[name] = f.timeTitle(name)
 	}
-	for pool, lines := range teams.lines {
-		if !slices.Contains(s.cfg.Pools, pool) {
-			page.Gone++
-			continue
-		}
+	keys := slices.Collect(maps.Keys(teams.aside))
+	for _, lines := range teams.lines {
 		for _, l := range lines {
-			more.Teams = append(more.Teams, l.Team)
+			keys = append(keys, l.Key)
 		}
 	}
+	gone := map[string]bool{}
+	for _, k := range keys {
+		if slices.Contains(s.cfg.Pools, k.Pool) {
+			more.Teams = append(more.Teams, k.Team)
+		} else {
+			gone[k.Pool] = true
+		}
+	}
+	page.Gone = len(gone)
 	p.Form.offer(more)
 	chosen := timePools(s.cfg.Pools, f, p.Form.observeFilter, teams)
 	at, valid := pageNumber(r.URL.Query())
@@ -290,23 +384,8 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 	p.To = min(at*observePoolsPerPage, len(chosen))
 	for _, i := range chosen[p.From-1 : p.To] {
 		name := s.cfg.Pools[i]
-		op, h, err := s.overviewPool(ctx, i, name, f.timeTitle(name), now)
-		why := ""
-		if err != nil {
-			why = "the history cannot be read now"
-		}
-		var hourly *v1alpha1.PoolHourly
-		if h != nil {
-			hourly = h.Spec.Hourly
-		}
-		held := heldIn(name, f.inv.reservations, f.off, now)
-		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(i), Tiles: poolTiles(hourly, why, now), NoData: sumHours(hourly, now).noData(),
-			Teams: teams.chart(strconv.Itoa(i), name, op.Title, p.Form.Team, now)}
-		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {
-			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
-				map[bool]string{true: "is", false: "are"}[n == 1] + " not measured."
-		}
-		page.Pools = append(page.Pools, pt)
+		h, err := s.poolHistory(ctx, name)
+		shown = append(shown, timePool{i: i, name: name, title: f.timeTitle(name), history: h, unread: err != nil})
 	}
 	if at > 1 {
 		p.Previous = p.Form.address(routeObserveTime, at-1)
@@ -314,7 +393,39 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 	if at < last {
 		p.Next = p.Form.address(routeObserveTime, at+1)
 	}
-	id, _ := auth.FromContext(ctx)
+	page.HoursFile, page.DaysFile, page.TeamsFile = p.Form.address(routeObserveHoursCSV, at), p.Form.address(routeObserveDaysCSV, at), p.Form.address(routeObserveTeamsCSV, at)
+	return page, f, shown, teams, true
+}
+
+// historyUnread is said of a pool whose history cannot be read.
+const historyUnread = "the history cannot be read now"
+
+// handleObserveTimePage serves the pools over 30 days, observePoolsPerPage a
+// page.
+func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
+	page, f, shown, teams, ok := s.observedTime(w, r)
+	if !ok {
+		return
+	}
+	now := page.Drawn
+	page.Demand = allDemand(s.cfg.Pools, f, now)
+	for i := range shown {
+		t := &shown[i]
+		why := ""
+		if t.unread {
+			why = historyUnread
+		}
+		op := drawPool(t.i, t.name, t.title, t.history, t.unread, now)
+		held := heldIn(t.name, f.inv.reservations, f.off, now)
+		pt := poolTime{overviewPool: op, Anchor: "pool-" + strconv.Itoa(t.i), Tiles: poolTiles(t.hourly(), why, now), NoData: sumHours(t.hourly(), now).noData(),
+			Teams: teams.chart(strconv.Itoa(t.i), t.name, t.title, page.Form.Team, now)}
+		if n := held.Total - held.Measured; n > 0 && op.Capacity.Empty == "" {
+			pt.Unmeasured = strconv.Itoa(n) + " of " + plural(held.Total, "reservation") + " held here now " +
+				map[bool]string{true: "is", false: "are"}[n == 1] + " not measured."
+		}
+		page.Pools = append(page.Pools, pt)
+	}
+	id, _ := auth.FromContext(r.Context())
 	data, ok := s.adminPage(w, r, id, "observe")
 	if !ok {
 		return
@@ -324,8 +435,8 @@ func (s *Server) handleObserveTimePage(w http.ResponseWriter, r *http.Request) {
 }
 
 // timePools are the indexes in names of the pools q chooses: those with a card
-// of the node and the model, and with a line of the team, when the records say
-// so. A history is its whole pool's, whatever the filter.
+// of the node and the model, and with a line of the team or a bill of it set
+// aside, when the records say so. A history is its whole pool's, whatever the filter.
 func timePools(names []string, f *fleet, q observeFilter, teams teamHours) []int {
 	team := q.Team
 	q.Team = ""
@@ -334,7 +445,7 @@ func timePools(names []string, f *fleet, q observeFilter, teams teamHours) []int
 		switch {
 		case q.Pool != "" && q.Pool != name:
 		case (q.Node != "" || q.Model != "") && !slices.ContainsFunc(f.cards, func(c fleetCard) bool { return c.Pool == name && q.has(&c) }):
-		case team != "" && teams.why == "" && !slices.ContainsFunc(teams.lines[name], func(l billing.Line) bool { return l.Team == team }):
+		case team != "" && teams.why == "" && teams.setAside(name, team) == "" && !slices.ContainsFunc(teams.lines[name], func(l billing.Line) bool { return l.Team == team }):
 		default:
 			out = append(out, i)
 		}
@@ -425,18 +536,13 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 	case h == nil || len(h.CapacityMiB) == 0:
 		why = "no history yet"
 	case s.counted+s.over == 0:
-		why = "no hour recorded in the last 30 days"
+		why = noRecentHour
 	}
 	if why != "" {
 		out[0].Note, out[1].Note, out[2].Note = why, why, why
 		return out
 	}
-	text := func(d time.Duration) string {
-		if d < time.Hour {
-			return spanText(d)
-		}
-		return strconv.Itoa(int(d/time.Hour)) + nbsp + "h"
-	}
+	text := hoursText
 	first, _ := overviewWindow(now)
 	const over = "left out, with more held than the cards had"
 	hours := text(s.counted) + " recorded" // that the shares are of
@@ -494,8 +600,37 @@ func poolTiles(h *v1alpha1.PoolHourly, why string, now time.Time) []tile {
 // there are none to read.
 type teamHours struct {
 	lines map[string][]billing.Line
+	// aside are, by team and pool, the months read, in order, whose report has
+	// a bill with hours that cannot be right (decision 103): it is in no line.
+	// Its dates are the ones that are wrong, so they do not say whether it is
+	// in the window.
+	aside map[billing.Key][]billing.Month
 	at    time.Time
 	why   string
+}
+
+// setAside says which bills of pool, of team when it is set, are in no line,
+// "" without one.
+func (t teamHours) setAside(pool, team string) string {
+	var months []string
+	for k, ms := range t.aside {
+		if k.Pool != pool || team != "" && k.Team != team {
+			continue
+		}
+		for _, m := range ms {
+			months = append(months, m.String())
+		}
+	}
+	slices.Sort(months)
+	months = slices.Compact(months)
+	if len(months) == 0 {
+		return ""
+	}
+	names := months[len(months)-1]
+	if before := months[:len(months)-1]; len(before) > 0 {
+		names = strings.Join(before, ", ") + " and " + names
+	}
+	return "Bills of " + names + " with hours that cannot be right are not counted here: Usage and billing names them, month by month."
 }
 
 // teamHours reads the months of the window, three at most (30 days from 1
@@ -505,7 +640,7 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 		return teamHours{why: billingOffText}
 	}
 	first, _ := overviewWindow(now)
-	out := teamHours{at: now, lines: map[string][]billing.Line{}}
+	out := teamHours{at: now, lines: map[string][]billing.Line{}, aside: map[billing.Key][]billing.Month{}}
 	sums := map[billing.Key]*big.Int{}
 	for m := billing.MonthOf(first); !m.Start().After(now); m = billing.MonthOf(m.End()) {
 		rs, err := s.monthRecords(ctx, m)
@@ -518,6 +653,11 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 			out.at = at
 		}
 		for _, row := range rows {
+			k := billing.Key{Team: row.Team, Pool: row.Pool}
+			if row.Impossible {
+				out.aside[k] = append(out.aside[k], m)
+				continue
+			}
 			// A row ends in its month, and by now: only its start can lie
 			// before the window.
 			secs := row.Seconds
@@ -527,7 +667,6 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 			if secs <= 0 {
 				continue
 			}
-			k := billing.Key{Team: row.Team, Pool: row.Pool}
 			if sums[k] == nil {
 				sums[k] = new(big.Int)
 			}
@@ -535,7 +674,9 @@ func (s *Server) teamHours(ctx context.Context, now time.Time) teamHours {
 		}
 	}
 	for k, byteSeconds := range sums {
-		out.lines[k.Pool] = append(out.lines[k.Pool], billing.Line{Key: k, ByteSeconds: byteSeconds, CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int)})
+		l := billing.NewLine(k)
+		l.ByteSeconds = byteSeconds
+		out.lines[k.Pool] = append(out.lines[k.Pool], l)
 	}
 	return out
 }
@@ -547,12 +688,16 @@ func (t teamHours) chart(id, pool, title, team string, now time.Time) chartBlock
 		return chartBlock{Empty: t.why}
 	}
 	lines := t.lines[pool]
-	if len(lines) == 0 {
-		return chartBlock{Empty: "No team reserved this pool in the last 30 days."}
-	}
 	total, _ := sumLines(lines).GBHours().Float64()
 	if team != "" {
 		lines = slices.DeleteFunc(slices.Clone(lines), func(l billing.Line) bool { return l.Team != team })
+	}
+	aside := t.setAside(pool, team)
+	switch {
+	case len(lines) == 0 && aside != "":
+		return chartBlock{Empty: aside + " No other bill counts in the last 30 days."}
+	case len(lines) == 0:
+		return chartBlock{Empty: "No team reserved this pool in the last 30 days."}
 	}
 	b := teamChart(charts.HBars{ID: "teams-" + id, Caption: "GB-hours reserved per team, last 30 days (UTC days)",
 		Title: "GB-hours reserved per team in " + title + ", last 30 days", Name: "GB-hours"},
@@ -563,5 +708,8 @@ func (t teamHours) chart(id, pool, title, team string, now time.Time) chartBlock
 			return shareText(v, total)
 		})
 	b.Note = "Reserved memory times hours, from the billing records, counted " + agoText(now, t.at) + "."
+	if aside != "" {
+		b.Note += " " + aside
+	}
 	return b
 }

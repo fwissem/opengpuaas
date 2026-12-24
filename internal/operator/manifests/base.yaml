@@ -1418,9 +1418,9 @@ spec:
                   card turned unhealthy (condition CardHealthy False, billing setting
                   billingPauseWhileCardUnhealthy, decision 85): its interval closed there
                   (close reason CardUnhealthy) and the next opens when CardHealthy turns
-                  True. It belongs to the current hold only when after the last turn of
-                  condition Reserved to True; an earlier value is a past hold's. Absent
-                  while no hold paused.
+                  True. It belongs to the current or last hold, whatever its date says (the
+                  controller's clock can change during a hold): it goes when condition
+                  Reserved turns True. Absent while that hold never paused.
                 format: date-time
                 type: string
               card:
@@ -1429,6 +1429,13 @@ spec:
                   from the device's attributes in the driver's ResourceSlices. It is
                   display data supplied by the driver, cut to 64 characters.
                 maxLength: 64
+                type: string
+              claimCreated:
+                description: |-
+                  ClaimCreated is when the claim of the current or last hold was created,
+                  by the API server's clock: the hold started after it, whatever the
+                  controller's clock says (decision 103).
+                format: date-time
                 type: string
               claimName:
                 description: ClaimName is the name of the ResourceClaim created for
@@ -1573,7 +1580,7 @@ spec:
                   PendingCloses are the holds that ended (condition Reserved turned from
                   True) and that the billing record may not show yet. Each is added in
                   the status write that ends its hold and dropped once the record shows
-                  it. The record writes them in start order when its store answers, so
+                  it. The record writes them in the order held when its store answers, so
                   every hold of a store outage is billed and the time between two holds
                   is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
                   kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
@@ -1582,6 +1589,13 @@ spec:
                   description: PendingClose is a hold that ended, [Start, End), for
                     the billing record.
                   properties:
+                    claimCreated:
+                      description: |-
+                        ClaimCreated is the creation of the hold's claim (status.claimCreated),
+                        and Undated tells that its start or its end is not sure
+                        (status.undated).
+                      format: date-time
+                      type: string
                     end:
                       description: |-
                         End is when condition Reserved turned from True, or when the billing
@@ -1600,6 +1614,8 @@ spec:
                         True before it ended, or the card's recovery after a pause.
                       format: date-time
                       type: string
+                    undated:
+                      type: boolean
                   required:
                   - end
                   - reason
@@ -1664,6 +1680,13 @@ spec:
                   and they can then no longer be renewed (condition TeamAccess).
                 maxLength: 63
                 type: string
+              undated:
+                description: |-
+                  Undated is true when the current or last billed hold began or ended while
+                  the controller had no time of the API server to check its own clock with
+                  (decision 103): its hours are not charged. Absent otherwise: when the
+                  controller's clock is wrong, the turns have the API server's time.
+                type: boolean
               usage:
                 description: |-
                   Usage is what the reservation does with its GPU, as the controller's
@@ -2638,7 +2661,8 @@ spec:
                 type: string
               intervals:
                 description: |-
-                  Intervals are the stretches billed, oldest first. A closed interval
+                  Intervals are the stretches billed, in the order held (their dates can
+                  say otherwise when the controller's clock changed). A closed interval
                   never changes and none is ever removed. A record exists only once the
                   reservation has held a GPU, so it has at least one.
                 items:
@@ -2646,6 +2670,12 @@ spec:
                     UsageInterval is one stretch with fixed attributes. A closed interval never
                     changes: the rule binds every writer, cluster administrators included.
                   properties:
+                    claimCreated:
+                      description: |-
+                        ClaimCreated is the creation of the hold's ResourceClaim, by the API
+                        server's clock: nothing was held before. Absent: not known.
+                      format: date-time
+                      type: string
                     closeReason:
                       description: CloseReason is why the interval closed.
                       enum:
@@ -2714,6 +2744,18 @@ spec:
                         are the namespace's labels as the controller saw them.
                       maxLength: 63
                       type: string
+                    undated:
+                      description: |-
+                        Undated is true when the hold began or ended while nothing said that the
+                        controller's clock was right (status.undated of the reservation): the
+                        interval is not charged.
+                      type: boolean
+                    wrongEnd:
+                      description: |-
+                        WrongEnd is true when the end stored for the hold was before Start, or
+                        after the start of the next hold: the controller's clock changed in
+                        between. End is then that start, and the interval is not charged.
+                      type: boolean
                   required:
                   - kind
                   - start
@@ -2758,6 +2800,41 @@ spec:
                   absent on records written before the field existed.
                 maxLength: 253
                 type: string
+              overruns:
+                description: |-
+                  Overruns are the closed intervals that end after the write that closed
+                  them, by the API server's clock, and those with a wrong end: the
+                  controller's clock was wrong. They are not charged, and an entry never
+                  goes.
+                items:
+                  description: UsageOverrun is a closed interval that cannot have
+                    run to its end.
+                  properties:
+                    possibleEnd:
+                      description: |-
+                        PossibleEnd is the latest it can have ended: when the record was
+                        written, by the API server's clock.
+                      format: date-time
+                      type: string
+                    start:
+                      description: Start is the start of the interval.
+                      format: date-time
+                      type: string
+                  required:
+                  - possibleEnd
+                  - start
+                  type: object
+                  x-kubernetes-validations:
+                  - message: an overrun is final
+                    rule: self == oldSelf
+                maxItems: 128
+                type: array
+                x-kubernetes-list-map-keys:
+                - start
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: an overrun is never removed
+                  rule: oldSelf.all(o, self.exists(n, n.start == o.start))
               pool:
                 description: Pool is the reservation's pool.
                 maxLength: 253
@@ -2775,6 +2852,13 @@ spec:
               reservation:
                 description: Reservation is the reservation the record bills.
                 properties:
+                  created:
+                    description: |-
+                      Created is the reservation's creation, by the API server's clock: it
+                      held nothing before. An interval that starts well before is not
+                      charged.
+                    format: date-time
+                    type: string
                   name:
                     maxLength: 253
                     minLength: 1
@@ -2819,6 +2903,8 @@ spec:
                 && (!has(self.cards) || self.cards == oldSelf.cards) && has(self.quotaTeam)
                 == has(oldSelf.quotaTeam) && (!has(self.quotaTeam) || self.quotaTeam
                 == oldSelf.quotaTeam)
+            - message: an overrun is never removed
+              rule: '!has(oldSelf.overruns) || has(self.overruns)'
             - message: node is immutable
               rule: has(self.node) == has(oldSelf.node) && (!has(self.node) || self.node
                 == oldSelf.node)

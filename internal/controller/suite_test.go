@@ -282,6 +282,9 @@ func restartManager(t *testing.T) {
 	stopManager = stop
 }
 
+// testClient wraps the client of the next controller started; nil: as it is.
+var testClient func(client.Client) client.Client
+
 // startManager runs the reconciler as main does, with a short unschedulable
 // delay so the test does not wait two minutes.
 func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error) {
@@ -317,7 +320,12 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	if err != nil {
 		return nil, err
 	}
+	if testClient != nil {
+		r.client = testClient(r.client)
+	}
 	testReconciler = r
+	r.nodeNow = nodeNow // of the tests of a wrong clock; else time.Now
+	readDatesUnless(mgr.GetHTTPClient(), &noDates)
 	// The demand status follows each publication, not once a minute: the
 	// tests read it at once, and a refresh due later would write a GPUPool
 	// in the middle of a test that expects no write.
