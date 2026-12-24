@@ -627,13 +627,15 @@ func (r *GPUReservationReconciler) warnStuck(ctx context.Context, ga *v1alpha1.G
 
 // queuedAssignmentsOfPool wakes the oldest queued assignment of the pool,
 // except the one with UID except (decision 81): only the oldest goes when the
-// gate opens, and its own change of reason opens it for the next.
+// gate opens, and its own change of reason opens it for the next. One that
+// waits for a claim that may not exist cannot go: it looks again by itself.
 func (r *GPUReservationReconciler) queuedAssignmentsOfPool(ctx context.Context, pool string, except types.UID) []reconcile.Request {
 	if !r.queues.enabled() {
 		return nil
 	}
 	queued := r.poolMembers(ctx, pool, except, func(ga *v1alpha1.GPUReservation) bool {
-		return waitsForPool(ga, v1alpha1.ReasonQueued)
+		return waitsForPool(ga, v1alpha1.ReasonQueued) &&
+			meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved).Message != quotaUnsureText
 	})
 	if len(queued) == 0 {
 		return nil

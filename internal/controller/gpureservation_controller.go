@@ -1435,7 +1435,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			// reason for one: the request waits until that is known.
 			held = v.sure(held)
 			if d = quota.Check(req, limits, held); d.Allowed {
-				if !OnWaitingList(ga) { // a member keeps its reason and its place
+				if OnWaitingList(ga) {
+					// A member keeps its reason and its place, but it takes no
+					// turn now: a free device is not kept for it (olderFitting).
+					turn.q.missedOwnTurn(ga.UID, v.lim.Now)
+				} else {
 					r.setPending(ga, v1alpha1.ReasonQueued, quotaUnsureText)
 				}
 				return nil, false, queuedRequeue, nil

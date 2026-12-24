@@ -91,6 +91,50 @@ func TestUncertainClaimHoldsNobody(t *testing.T) {
 	})
 }
 
+// TestUncertainClaimFreesTheWaitingList: a member of the waiting list that is
+// over its team's quota only because of a claim that may not exist keeps its
+// place, but a device that is freed goes to the next team after a minute
+// (headTurnTTL).
+func TestUncertainClaimFreesTheWaitingList(t *testing.T) {
+	tries := &atomic.Int64{}
+	testClient = func(c client.Client) client.Client { return neverMade{Client: c, tries: tries} }
+	restartManager(t)
+	t.Cleanup(func() { testClient = nil; restartManager(t) })
+	requirePoolBFree(t)
+	blocks := newNamespace(t, true)
+	device := blockerClaim(t, blocks, "device", "gpu-0-partition-0")
+	blockerClaim(t, blocks, "device-kept", "gpu-0-partition-1")
+	card := blockerClaim(t, blocks, "card", "gpu-1-full")
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testPoolB, "80Gi"))
+	ns := namespaceOfTeam(t, team)
+	listed := func(ns, name, size string) *v1alpha1.GPUReservation {
+		ga := createAssignment(t, ns, name, time.Hour, onPool(testPoolB, size))
+		t.Cleanup(func() { releaseAssignment(t, ga) })
+		waitForAssignment(t, ga, "on the list", OnWaitingList)
+		time.Sleep(1100 * time.Millisecond) // the list is in order of seconds
+		return ga
+	}
+	listed(ns, "never", "80Gi")
+	member := listed(ns, "member", "40Gi")
+	other := listed(newNamespace(t, true), "other", "40Gi")
+	if err := k8sClient.Delete(testCtx(t), card); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 40*time.Second, "a try", func(context.Context) (bool, string) { return tries.Load() > 0, "" })
+	if err := k8sClient.Delete(testCtx(t), device); err != nil {
+		t.Fatal(err)
+	}
+	waitForAssignmentWithin(t, headTurnTTL+40*time.Second, other, "the other team's claim", func(g *v1alpha1.GPUReservation) bool {
+		_, err := getClaim(testCtx(t), g)
+		return err == nil
+	})
+	assertNoClaim(t, member)
+	if got, err := getAssignment(testCtx(t), member); err != nil || !OnWaitingList(got) {
+		t.Errorf("the member lost its place: %v, %s", err, describe(got))
+	}
+}
+
 // TestReservedAfterTheFirstLook: a claim in flight at the change of controller
 // gets its device while the copy is behind, and the reservation is reserved
 // from the API server. The copy then has all of the first look, but not yet
