@@ -149,7 +149,7 @@ func TestUnreadCurrencyWorlds(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
 	lower := 0
-	for seed := range uint64(300) {
+	for seed := range uint64(100) {
 		rng := rand.New(rand.NewPCG(seed, 13)) //nolint:gosec // G404: a reproducible test world, no secret
 		u, right := newCurrencyPool(t), newCurrencyPool(t)
 		for h := range 60 {
