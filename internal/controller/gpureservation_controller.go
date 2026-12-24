@@ -1123,6 +1123,7 @@ func setConditionAt(ga *v1alpha1.GPUReservation, at time.Time, known bool, condT
 	turned := c == nil || c.Status != status
 	reserved := condType == v1alpha1.ConditionReserved && c != nil && c.Status == metav1.ConditionTrue
 	held, since, _ := billedHold(ga) // the billed hold that ends here: its start, or its pause
+	paused := pausedCards(ga)
 	changed := meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type:               condType,
 		Status:             status,
@@ -1132,24 +1133,34 @@ func setConditionAt(ga *v1alpha1.GPUReservation, at time.Time, known bool, condT
 		LastTransitionTime: metav1.NewTime(at),
 	})
 	if condType == v1alpha1.ConditionReserved && status == metav1.ConditionTrue && !reserved {
-		ga.Status.BillingPausedAt = nil // the last hold's; one still there is this hold's
+		ga.Status.BillingPausedAt, ga.Status.BilledSince = nil, nil // the last hold's; one still there is this hold's
+		// A card still unhealthy is unhealthy when given: billed until it has recovered.
+		for i := range ga.Status.CardStates {
+			ga.Status.CardStates[i].BillingPaused, ga.Status.CardStates[i].UnhealthySince = false, nil
+		}
 	}
-	if turned && condType != v1alpha1.ConditionLifetime { // its date moves no hour
+	// Neither moves an hour: a Lifetime's date, and CardHealthy of several
+	// cards, whose cuts say it themselves (cut).
+	if turned && condType != v1alpha1.ConditionLifetime && (condType != v1alpha1.ConditionCardHealthy || severalCards(ga) == 0) {
 		markUndated(ga, held, known)
 	}
 	if reserved && status != metav1.ConditionTrue {
 		ended := meta.FindStatusCondition(ga.Status.Conditions, condType).LastTransitionTime
 		if !held {
 			ended = since // paused: the billed hold ended at the pause, already in pendingCloses
+		} else if ga.Status.BilledSince != nil {
+			ended = metav1.NewTime(notBefore(ended.Time, since.Time))
 		}
 		ga.Status.HoldEndedAt = &ended
 		closeReason := v1alpha1.UsageCloseAllocationLost
 		if reason == v1alpha1.ReasonWaitingForClaimDeletion {
 			closeReason = v1alpha1.UsageCloseReleased
 		}
-		if held && len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
-			ga.Status.PendingCloses = append(ga.Status.PendingCloses,
-				v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason), ClaimCreated: ga.Status.ClaimCreated, Undated: ga.Status.Undated})
+		if held {
+			addPendingClose(ga, v1alpha1.PendingClose{Start: since, End: ended, Reason: string(closeReason), Undated: ga.Status.Undated, PausedCards: paused})
+		}
+		if closeReason != v1alpha1.UsageCloseReleased {
+			ga.Status.CardStates = nil // other cards come; after a release pods can still use these
 		}
 	}
 	return changed
@@ -2229,7 +2240,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 			recheck = nodeRecheck
 		}
 		r.applyDevicePublished(ga, claim, sliceList.Items, gone)
-		r.applyCardHealth(ga, claim, sliceList.Items, gone)
+		r.applyHealth(ctx, ga, claim, sliceList.Items, gone)
 	} else {
 		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}

@@ -206,7 +206,7 @@ func (r *GPUReservationReconciler) livePrices(ctx context.Context, name string, 
 func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace,
 	now time.Time) (billing.Observation, error) {
 	o := billing.Observation{Now: now, Attrs: billing.Attrs{Kind: v1alpha1.KindTimed}, PendingCloses: pendingHolds(ga),
-		ClaimCreated: timeOf(ga.Status.ClaimCreated), Undated: ga.Status.Undated}
+		ClaimCreated: timeOf(ga.Status.ClaimCreated), Undated: ga.Status.Undated, PausedCards: pausedCards(ga)}
 	held, since, afterPause := billedHold(ga)
 	o.Holding, o.HeldSince = held, since.Time
 	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
@@ -252,11 +252,14 @@ func (r *GPUReservationReconciler) observe(ctx context.Context, ga *v1alpha1.GPU
 // drops the last hold's), and a card that is healthy recovered from it: no
 // date is compared, since the clock can change during a hold (decision 103).
 // Without a pause the billed hold is condition Reserved, as before decision
-// 85.
+// 85. Several whole cards: billedHoldOfCards.
 func billedHold(ga *v1alpha1.GPUReservation) (held bool, since metav1.Time, afterPause bool) {
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	if c == nil {
 		return false, metav1.Time{}, false
+	}
+	if severalCards(ga) > 0 {
+		return billedHoldOfCards(ga, c)
 	}
 	p := ga.Status.BillingPausedAt
 	if c.Status != metav1.ConditionTrue || p == nil {
@@ -310,11 +313,7 @@ func pauseBilling(ga *v1alpha1.GPUReservation, on, turned, held bool, since meta
 		at = metav1.NewTime(split)
 	}
 	ga.Status.BillingPausedAt = &at
-	if len(ga.Status.PendingCloses) < v1alpha1.MaxPendingCloses {
-		ga.Status.PendingCloses = append(ga.Status.PendingCloses,
-			v1alpha1.PendingClose{Start: since, End: at, Reason: string(v1alpha1.UsageCloseCardUnhealthy), ClaimCreated: ga.Status.ClaimCreated,
-				Undated: ga.Status.Undated})
-	}
+	addPendingClose(ga, v1alpha1.PendingClose{Start: since, End: at, Reason: string(v1alpha1.UsageCloseCardUnhealthy), Undated: ga.Status.Undated})
 }
 
 // lastSplit is when the open interval of ga's record began, zero when the
@@ -548,19 +547,36 @@ func pendingHolds(ga *v1alpha1.GPUReservation) []billing.Hold {
 	holds := make([]billing.Hold, 0, len(ga.Status.PendingCloses))
 	for _, p := range ga.Status.PendingCloses {
 		holds = append(holds, billing.Hold{Start: p.Start.Time, End: p.End.Time, Reason: v1alpha1.UsageCloseReason(p.Reason),
-			ClaimCreated: timeOf(p.ClaimCreated), Undated: p.Undated})
+			ClaimCreated: timeOf(p.ClaimCreated), Undated: p.Undated, PausedCards: p.PausedCards})
 	}
 	return holds
 }
 
 // endNotKept tells whether a billed hold (billedHold) ended between orig and
 // ga without its end being added to status.pendingCloses: the list was full.
+// Of several cards more than one stretch can end in a look; the list only
+// grows in it, so when one was not added the last was not either.
 func endNotKept(orig, ga *v1alpha1.GPUReservation) bool {
+	if severalCards(ga) > 0 {
+		end := lastStretchEnd(ga)
+		return end != nil && !end.Equal(lastStretchEnd(orig)) && !slices.ContainsFunc(ga.Status.PendingCloses, func(p v1alpha1.PendingClose) bool {
+			return p.End.Equal(end)
+		})
+	}
 	wasHeld, start, _ := billedHold(orig)
 	held, end, _ := billedHold(ga)
 	return wasHeld && !held && !slices.ContainsFunc(ga.Status.PendingCloses, func(p v1alpha1.PendingClose) bool {
 		return p.Start.Equal(&start) && p.End.Equal(&end)
 	})
+}
+
+// lastStretchEnd is when a billed stretch of several cards last ended, nil
+// when none did in the current hold.
+func lastStretchEnd(ga *v1alpha1.GPUReservation) *metav1.Time {
+	if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) {
+		return ga.Status.BillingPausedAt
+	}
+	return ga.Status.HoldEndedAt
 }
 
 // holdReasonText is the reason of metricBillingHoldNotRecorded in words.

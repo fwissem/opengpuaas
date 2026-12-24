@@ -2,6 +2,12 @@
 
 All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `hack/bundlegen/release.yaml`.
 
+## 0.3.0 (unreleased)
+
+Version 0.3 is for fresh install only.
+
+- With the billing pause for unhealthy cards on (`spec.billing.pauseWhileCardUnhealthy`), only the unhealthy cards of a reservation of several whole cards are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and memory that were billed, and the reservation's message names the unhealthy cards. Not yet checked on real GPUs. (decision 113)
+
 ## 0.2.1 (unreleased)
 
 Fixes and documentation after the full test of v0.2.0 on 14 Dec 2026. Upgrade from 0.2.0 is the image only: no manifest, CRD, RBAC or policy changes.
