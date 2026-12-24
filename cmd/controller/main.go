@@ -176,6 +176,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	if err := controller.SetupNodeLayoutWithManager(mgr, cfg); err != nil {
+		logger.Error("unable to set up node layout observer", "error", err)
+		os.Exit(1)
+	}
+
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		logger.Error("unable to add healthz check", "error", err)
 		os.Exit(1)

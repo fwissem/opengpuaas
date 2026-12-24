@@ -167,7 +167,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 	for _, res := range r.Resources {
 		switch res {
 		case "gpureservations", "gpureservations/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
-			"gpureservations/finalizers", "gpupools", "gpupools/status", "gputeams", "gputeams/status", "pods", "namespaces", "events", "leases",
+			"gpureservations/finalizers", "gpupools", "gpupools/status", "gpunodelayouts/status", "gputeams", "gputeams/status", "pods", "namespaces", "events", "leases",
 			"gpuusagerecords", "gpuusagehistories", "gpupoolhistories",
 			// The controller's GPU stack switch (decision 90).
 			"nodes":
@@ -183,7 +183,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "claim-label-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
-		"controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpu-stack-node-writes", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-static-policy", "gpureservation-team-policy", "gputeam-write-protection",
+		"controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpu-stack-node-writes", "gpunodelayout-write-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-static-policy", "gpureservation-team-policy", "gputeam-write-protection",
 		"gpuusagehistory-write-protection", "gpuusagerecord-write-protection", "managed-label-protection", "managed-node-delete-protection", "namespace-label-fence", "pod-access-protection", "policy-params-protection",
 		"unmanaged-node-claims")
 	// The bindings: one per policy, and the second of gpureservation-policy (decision 79).
