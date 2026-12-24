@@ -22,10 +22,12 @@ import (
 // Lifetime request runs as Timed until an administrator approves it and it
 // fits its team's lifetime limit in the pool; then it never expires.
 
-// lifetimeRequest is a Lifetime request of 20Gi on the first pool.
-func lifetimeRequest(ns, name string) *v1alpha1.GPUReservation {
+// lifetimeRequest is a Lifetime request of 20Gi on the first pool by the
+// kubeconfig user: nobody decides a request that names no requester.
+func lifetimeRequest(t *testing.T, ns, name string) *v1alpha1.GPUReservation {
+	t.Helper()
 	ga := newAssignment(ns, name)
-	ga.Spec.Kind = v1alpha1.KindLifetime
+	ga.Spec.Kind, ga.Spec.Requester = v1alpha1.KindLifetime, clusterAdminName(t)
 	return ga
 }
 
@@ -35,8 +37,7 @@ func lifetimePool(limit string) v1alpha1.TeamPool {
 	return v1alpha1.TeamPool{Pool: firstPool(), LifetimeLimit: &l}
 }
 
-// clusterAdminName is the kubeconfig user's name: a cluster administrator's
-// approval names its author (gpureservation-policy, rule f2).
+// clusterAdminName is the kubeconfig user's name, a cluster administrator.
 func clusterAdminName(t *testing.T) string {
 	t.Helper()
 	review := &authenticationv1.SelfSubjectReview{}
@@ -46,21 +47,28 @@ func clusterAdminName(t *testing.T) string {
 	return review.Status.UserInfo.Username
 }
 
-// approveAsClusterAdmin approves the request as the kubeconfig user, a
-// cluster administrator, does with oc.
-func approveAsClusterAdmin(t *testing.T, ga *v1alpha1.GPUReservation) {
+// approveAs approves the request as c, the client of the user by: an approval
+// names its author (gpureservation-static-policy, rule f2).
+func approveAs(t *testing.T, c client.Client, by string, ga *v1alpha1.GPUReservation, opts ...client.UpdateOption) error {
 	t.Helper()
-	by := clusterAdminName(t)
-	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
 			return err
 		}
 		cur.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: by}
-		return k8sClient.Update(opCtx(t), &cur)
+		return c.Update(opCtx(t), &cur, opts...)
 	})
-	if err != nil {
-		t.Fatalf("approve %s as %s: %v", ga.Name, by, err)
+}
+
+// approveAsClusterAdmin approves the request with oc as a second cluster
+// administrator: the kubeconfig user made it, and nobody decides his own
+// (rule f3).
+func approveAsClusterAdmin(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	const second = "e2e-second-admin"
+	if err := approveAs(t, clientAs(t, second, "system:masters"), second, ga); err != nil {
+		t.Fatalf("approve %s as %s: %v", ga.Name, second, err)
 	}
 }
 
@@ -75,16 +83,16 @@ func waitActive(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservat
 }
 
 // TestLifetimeWaitsForApproval: a Lifetime request is reserved with an
-// expiry and stays AwaitingApproval while nobody decides; approved by a
-// cluster administrator within the team's lifetime limit, it loses its
-// expiry.
+// expiry and stays AwaitingApproval while nobody decides; the cluster
+// administrator who made it cannot approve it with oc; approved by another
+// one within the team's lifetime limit, it loses its expiry.
 func TestLifetimeWaitsForApproval(t *testing.T) {
 	t.Parallel()
 	requireAssignmentAPI(t)
 	team := newTeam(t, "lt-wait")
 	ns := teamNamespaces(t, team, 1)[0]
 	setTeamPools(t, team, lifetimePool("40Gi"))
-	ga := lifetimeRequest(ns, "requested")
+	ga := lifetimeRequest(t, ns, "requested")
 	reserved(t, ga)
 	waitForAssignment(t, ga, time.Minute, "AwaitingApproval with an expiry", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval) &&
@@ -101,6 +109,9 @@ func TestLifetimeWaitsForApproval(t *testing.T) {
 				cur.Status.ExpiresAt)
 		}
 	}
+	wantPolicyDenial(t, "a cluster administrator approves his own Lifetime",
+		approveAs(t, k8sClient, clusterAdminName(t), ga, client.DryRunAll),
+		"You requested this reservation. Another administrator must decide.")
 	approveAsClusterAdmin(t, ga)
 	waitActive(t, ga)
 }
@@ -114,12 +125,12 @@ func TestLifetimeBeyondTeamLimit(t *testing.T) {
 	team := newTeam(t, "lt-limit")
 	ns := teamNamespaces(t, team, 1)[0]
 	setTeamPools(t, team, lifetimePool("20Gi"))
-	first := lifetimeRequest(ns, "first")
+	first := lifetimeRequest(t, ns, "first")
 	reserved(t, first)
 	approveAsClusterAdmin(t, first)
 	waitActive(t, first)
 
-	second := lifetimeRequest(ns, "second")
+	second := lifetimeRequest(t, ns, "second")
 	before := reserved(t, second)
 	approveAsClusterAdmin(t, second)
 	got := waitForAssignment(t, second, 2*time.Minute, "OverLifetimeLimit", func(g *v1alpha1.GPUReservation) bool {
@@ -150,7 +161,7 @@ func TestLifetimeNeverExpires(t *testing.T) {
 	team := newTeam(t, "lt-forever")
 	ns := teamNamespaces(t, team, 1)[0]
 	setTeamPools(t, team, lifetimePool("20Gi"))
-	ga := lifetimeRequest(ns, "forever")
+	ga := lifetimeRequest(t, ns, "forever")
 	reserved(t, ga)
 	approveAsClusterAdmin(t, ga)
 	waitActive(t, ga)
@@ -207,11 +218,11 @@ func TestUserCannotApproveOwnLifetime(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	approved := lifetimeRequest(ns, "pre-approved")
+	approved := lifetimeRequest(t, ns, "pre-approved")
 	approved.Spec.Requester, approved.Spec.Approval = testUser, approval
 	wantPolicyDenial(t, "alice creates an approved Lifetime", alice.Create(ctx, approved, client.DryRunAll), denial)
 
-	ga := lifetimeRequest(ns, "own")
+	ga := lifetimeRequest(t, ns, "own")
 	ga.Spec.Requester = testUser
 	if err := alice.Create(ctx, ga); err != nil {
 		t.Fatalf("alice requests a Lifetime: %v", err)
