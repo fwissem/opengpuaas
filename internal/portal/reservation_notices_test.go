@@ -80,3 +80,53 @@ func TestReservationNoticesRequireNamespaceList(t *testing.T) {
 		})
 	}
 }
+
+// TestReservationNoticesOrderAndLimit: the strip shows the ten newest
+// notices, newest date first, says how many it leaves out, and shows no
+// expiry warning for a date the reservation no longer ends at (L1, L2).
+func TestReservationNoticesOrderAndLimit(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	now := s.clk.Now().UTC().Truncate(time.Second)
+	stamp := func(at time.Time) string { return at.Format(time.RFC3339) }
+	end := now.Add(3 * time.Hour)
+	renewed := reservedAssignment("team-b", "renewed", now.Add(-48*time.Hour), end)
+	renewed.Status.Notified = []string{"served", "expiry_soon@" + stamp(now.Add(-time.Hour)), "expiry_soon@" + stamp(end)}
+	s.kube.put(renewed)
+	idle := reservedAssignment("team-b", "sleepy", now.Add(-48*time.Hour), now.Add(48*time.Hour))
+	for i := range 8 {
+		idle.Status.Notified = append(idle.Status.Notified, "idle@"+stamp(now.Add(-time.Duration(20-i)*time.Hour)))
+	}
+	s.kube.put(idle)
+	stopped := reservedAssignment("team-b", "stopped", now.Add(-48*time.Hour), now.Add(-2*time.Hour))
+	stopped.Status.Notified = []string{"idle@" + stamp(now.Add(-40*time.Hour)), "stop_time@" + stamp(now.Add(-30*time.Minute))}
+	s.kube.put(stopped)
+
+	rec := s.do(http.MethodGet, "/namespaces", "alice")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /namespaces returned %d", rec.Code)
+	}
+	strip := section(t, rec.Body.String(), "notices")
+	if got := strings.Count(strip, "<li>"); got != 10 {
+		t.Errorf("%d notices shown, want 10", got)
+	}
+	at := func(when time.Time) string { return when.Format(time.DateTime) + " UTC" }
+	last := -1
+	for _, want := range []string{
+		"Expiry warning: the reservation ends at " + at(end),
+		"The pods still using the GPU were stopped at " + at(now.Add(-30*time.Minute)),
+		at(now.Add(-13 * time.Hour)), at(now.Add(-14 * time.Hour)), at(now.Add(-20 * time.Hour)),
+	} {
+		i := strings.Index(strip, want)
+		if i <= last {
+			t.Errorf("%q is at %d, want it after the newer notice at %d", want, i, last)
+		}
+		last = i
+	}
+	if strings.Contains(strip, at(now.Add(-time.Hour))) {
+		t.Error("the warning for the end before the renewal is still shown")
+	}
+	if strings.Contains(strip, at(now.Add(-40*time.Hour))) || !strings.Contains(strip, "2 older notices are not shown") {
+		t.Error("the older notices must be left out and counted")
+	}
+}

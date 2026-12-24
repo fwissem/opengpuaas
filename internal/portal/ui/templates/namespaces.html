@@ -17,6 +17,7 @@
   <ul>
     {{range .}}<li><strong>{{.Namespace}}/{{.Name}}</strong> — {{.Text}}</li>{{end}}
   </ul>
+  {{with $.NS.OlderNotices}}<p class="muted">{{.}} older {{if eq . 1}}notice is{{else}}notices are{{end}} not shown.</p>{{end}}
 </section>
 {{end}}
 {{range .NS.Releases}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}{{with .Usage.ReleaseIn}} <span class="label">In {{.}}</span>{{end}}</div>

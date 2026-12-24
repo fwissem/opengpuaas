@@ -17,6 +17,7 @@
     <fieldset><legend>Reservation notices</legend>
       {{range .Choices}}<label><input type="checkbox" name="events" value="{{.Name}}"{{if .On}} checked{{end}}> {{.Label}}</label>{{end}}
     </fieldset>
+    <p class="muted">The stop time notice is sent only when pods still use the GPU at that time.</p>
     <p>Webhook delivery requires a signing key. Changing the selection can trigger a test notification.</p>
     <button class="btn" type="submit">Review changes</button>
   </form>
