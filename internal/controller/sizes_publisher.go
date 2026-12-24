@@ -101,13 +101,14 @@ type SizesPublisher struct {
 	discounts billing.SeenDiscounts // of the teams (readDiscounts)
 	lastPrice func(key string) time.Time
 	// currency gives the currency a price seen now gets (the TeamPublisher's);
-	// known false: not read yet, and a new price waits. Nil: cost units.
+	// known false: not read yet, and a new price
+	// is marked so (applyPricing). Nil: cost units.
 	currency func(context.Context) (currency string, known bool)
 	// levels gives the configured service levels (the TeamPublisher's), which
 	// the factors of the prices name; nil, or none: not known.
 	levels func() teams.Levels
-	// serverDate is the API server's time, zero when its answer had none: a
-	// price is seen only while this node's clock agrees with it (clocksAgree).
+	// serverDate is the API server's time, zero when its answer had none: while
+	// this node's clock differs from it, prices are seen by both (writePricedStatus).
 	// Nil: one clock (tests).
 	serverDate func(context.Context) (time.Time, error)
 	// history receives the cards and the pool figures of each publish (the

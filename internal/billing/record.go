@@ -539,8 +539,18 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 	add(cur.Organisation != want.Organisation, now, v1alpha1.UsageCloseOrganisationChanged, func(a *Attrs) { a.Organisation = want.Organisation })
 	add(cur.Level != want.Level, now, v1alpha1.UsageCloseLevelChanged, func(a *Attrs) {
 		a.Level = want.Level
-		w, _ := o.Tariff.At(a.Weights.From, *a) // the price it has, for its new level
-		a.Weights.Factor = w.Factor
+		// The price it has, for its new level: that can be another number, not
+		// only another factor (forHolding). Of one that is no longer in the
+		// lists, as after a wrong clock, the lower counts.
+		kept := a.Weights
+		w, _ := o.Tariff.At(kept.From, *a)
+		w.setDiscount(kept) // its discount has its own dates
+		kept.Factor = w.Factor
+		if w.From.Equal(kept.From) || !w.From.IsZero() && r.paysLess(w, kept) {
+			w.From = kept.From
+			kept = w
+		}
+		a.Weights = kept
 	})
 	add(cur.Kind != want.Kind, atOrNow(o.KindSince), v1alpha1.UsageCloseKindChanged, func(a *Attrs) { a.Kind = want.Kind })
 	soon := now.Add(time.Second) // one effective now counts
