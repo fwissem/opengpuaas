@@ -21,6 +21,7 @@ type Tariff struct {
 // tariffPrice is a price and its factors by level; its Weights have none.
 type tariffPrice struct {
 	Weights
+	unread  bool // its currency was not known (settled)
 	factors map[string]Weight
 	// levels are the weights of each level that the lists by two clocks name,
 	// in place of a factor (forHolding).
@@ -45,7 +46,7 @@ func (p tariffPrice) of(level string) Weights {
 func NewTariff(applied []v1alpha1.AppliedPriceWeight) *Tariff {
 	t := &Tariff{prices: make([]tariffPrice, 0, len(applied))}
 	for _, a := range applied {
-		p := tariffPrice{Weights: Weights{From: toSecond(a.EffectiveFrom.Time), Currency: a.Currency,
+		p := tariffPrice{unread: a.CurrencyUnread, Weights: Weights{From: toSecond(a.EffectiveFrom.Time), Currency: a.Currency,
 			PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)}}
 		for _, l := range a.LevelFactors {
 			if f, err := ParseFactor(l.Factor); err == nil {
@@ -70,28 +71,75 @@ func PoolTariff(pool *v1alpha1.GPUPool) *Tariff {
 	return t
 }
 
-// forHolding is t as one list for the holding of r: from each date of either
-// list the price by which it pays less, at each level. No price is the least; of
-// two currencies, which cannot be compared, the older price stays.
-func (t *Tariff) forHolding(r Record) *Tariff {
-	if t == nil || t.byServer == nil {
-		return t
+// settled is the list of t, without that of the other clock, for the holding of
+// r at each of levels: a price whose currency was not known counts only where r
+// pays less by it than by the price before, both in the currency of that one. So
+// nobody pays more than if it had been known, nor than before; without a price
+// before the hours stay unpriced.
+func (t *Tariff) settled(r Record, levels map[string]bool) *Tariff {
+	one := &Tariff{prices: make([]tariffPrice, 0, len(t.prices))}
+	var before tariffPrice
+	for _, p := range t.prices {
+		if p.unread {
+			both, less := tariffPrice{levels: make(map[string]Weights, len(levels))}, false
+			for level := range levels {
+				w, was := p.of(level), before.of(level)
+				w.Currency = before.Currency
+				if r.paysLess(w, was) {
+					less = true
+				} else {
+					w = was
+				}
+				w.From = p.From
+				both.levels[level] = w
+			}
+			if !less {
+				continue
+			}
+			both.Weights = both.levels[""]
+			p = both
+		}
+		one.prices = append(one.prices, p)
+		before = p
 	}
-	one := &Tariff{}
-	var dates []time.Time
-	levels := map[string]bool{"": true} // one without a factor
-	for _, p := range slices.Concat(t.prices, t.byServer.prices) {
-		dates = append(dates, p.From)
+	return one
+}
+
+// nameLevels adds the levels that the prices of t have a factor for.
+func (t *Tariff) nameLevels(levels map[string]bool) {
+	for _, p := range t.prices {
 		for level := range p.factors {
 			levels[level] = true
 		}
+	}
+}
+
+// forHolding is t as one list for the holding of r: from each date of either
+// list the price by which it pays less (settled), at each level. No price is the least; of
+// two currencies, which cannot be compared, the older price stays.
+func (t *Tariff) forHolding(r Record) *Tariff {
+	if t == nil {
+		return t
+	}
+	byServer := t.byServer
+	levels := map[string]bool{"": true} // one without a factor
+	t.nameLevels(levels)
+	if byServer == nil {
+		return t.settled(r, levels)
+	}
+	byServer.nameLevels(levels)
+	t, byServer = t.settled(r, levels), byServer.settled(r, levels)
+	one := &Tariff{}
+	var dates []time.Time
+	for _, p := range slices.Concat(t.prices, byServer.prices) {
+		dates = append(dates, p.From)
 	}
 	slices.SortFunc(dates, time.Time.Compare)
 	for _, at := range slices.CompactFunc(dates, time.Time.Equal) {
 		p := tariffPrice{levels: map[string]Weights{}}
 		for level := range levels {
-			w, _ := (&Tariff{prices: t.prices}).At(at, Attrs{Level: level})
-			if other, _ := t.byServer.At(at, Attrs{Level: level}); r.paysLess(other, w) {
+			w, _ := t.At(at, Attrs{Level: level})
+			if other, _ := byServer.At(at, Attrs{Level: level}); r.paysLess(other, w) {
 				w = other
 			}
 			if !w.From.IsZero() { // no price by one of them yet

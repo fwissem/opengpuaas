@@ -45,6 +45,76 @@ func TestTariffAt(t *testing.T) {
 	}
 }
 
+// TestTariffWithAnUnreadCurrency: a price without a known currency counts only
+// below the price before, in the currency of that one, in the list by either
+// clock.
+func TestTariffWithAnUnreadCurrency(t *testing.T) {
+	entry := func(h int, gb, currency string, unread bool) v1alpha1.AppliedPriceWeight {
+		at := metav1.NewTime(t0.Add(time.Duration(h) * time.Hour))
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerGBHour: gb}, EffectiveFrom: at, Currency: currency, CurrencyUnread: unread}
+	}
+	type list = []v1alpha1.AppliedPriceWeight
+	for name, tc := range map[string]struct {
+		node, server list
+		want         string // at hour 2
+	}{
+		"less than before":      {list{entry(0, "1", "EUR", false), entry(1, "0.5", "", true)}, nil, "0.5 EUR"},
+		"more than before":      {list{entry(0, "1", "EUR", false), entry(1, "2", "", true)}, nil, "1 EUR"},
+		"nothing before":        {list{entry(1, "2", "", true)}, nil, "none"},
+		"by the server's clock": {list{entry(0, "5", "EUR", false)}, list{entry(0, "1", "EUR", false), entry(1, "3", "", true)}, "1 EUR"},
+		"by the node's clock":   {list{entry(0, "1", "EUR", false), entry(1, "3", "", true)}, list{entry(0, "5", "EUR", false)}, "1 EUR"},
+	} {
+		pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: tc.node}}
+		if tc.server != nil {
+			pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: tc.server}
+		}
+		w, _ := PoolTariff(pool).forHolding(Record{Memory: 1 << 30}).At(t0.Add(2*time.Hour), Attrs{})
+		got := "none"
+		if w.PerGBHour != nil {
+			got = w.PerGBHour.String() + " " + w.Currency
+		}
+		if got != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+// TestTariffWithAnUnreadCurrencyByLevel: an unread price counts for the levels
+// that pay less by it, the others keep the price before, by either clock.
+func TestTariffWithAnUnreadCurrencyByLevel(t *testing.T) {
+	entry := func(h int, gb string, unread bool, gold string) v1alpha1.AppliedPriceWeight {
+		at := metav1.NewTime(t0.Add(time.Duration(h) * time.Hour))
+		a := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerGBHour: gb}, EffectiveFrom: at, CurrencyUnread: unread}
+		if gold != "" {
+			a.LevelFactors = []v1alpha1.LevelFactor{{Level: "gold", Factor: gold}}
+		}
+		return a
+	}
+	type list = []v1alpha1.AppliedPriceWeight
+	for name, tc := range map[string]struct {
+		node, server          list
+		gold, silver, without string // what an hour costs by level
+	}{
+		"less for gold alone":       {list{entry(0, "1", false, ""), entry(1, "2", true, "0.1")}, nil, "1/5", "1", "1"},
+		"less for all but gold":     {list{entry(0, "1", false, "0.1"), entry(1, "0.5", true, "")}, nil, "1/10", "1/2", "1/2"},
+		"more for all":              {list{entry(0, "1", false, "0.1"), entry(1, "2", true, "0.2")}, nil, "1/10", "1", "1"},
+		"by the server's list only": {list{entry(0, "9", false, "")}, list{entry(0, "1", false, ""), entry(1, "2", true, "0.1")}, "1/5", "1", "1"},
+	} {
+		pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: tc.node}}
+		if tc.server != nil {
+			pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: tc.server}
+		}
+		held := Record{Memory: 1 << 30}
+		tariff := PoolTariff(pool).forHolding(held)
+		for level, want := range map[string]string{"gold": tc.gold, "silver": tc.silver, "": tc.without} {
+			w, _ := tariff.At(t0.Add(2*time.Hour), Attrs{Level: level})
+			if got := cost(held, Interval{Attrs: Attrs{Weights: w}}, 3600); got == nil || got.RatString() != want {
+				t.Errorf("%s: level %q pays %v, want %s", name, level, got, want)
+			}
+		}
+	}
+}
+
 // totalCost is the cost of the closed intervals of r, and their hours
 // without a price.
 func totalCost(r Record) (sum *big.Rat, unpriced time.Duration) {
