@@ -160,8 +160,8 @@ type GPUReservationReconciler struct {
 	// teamPublisher publishes the GPUTeam statuses and holds the team keys.
 	teamPublisher *TeamPublisher
 	// The queue is shared. Only the per-reconcile copy holds pool identity.
-	reservationNotices                          interface{ Enqueue(notify.Event) }
-	reservationNoticePool, reservationNoticeRef string
+	reservationNotices    interface{ Enqueue(notify.Event) }
+	reservationNoticePool string
 	// sizesPublisher writes the GPUPool statuses (set by SetupWithManager).
 	sizesPublisher *SizesPublisher
 	// usage is the activity poller; it holds nil with --activity-source=none.
@@ -2547,9 +2547,9 @@ func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string)
 		}
 		return false, "", false, fmt.Errorf("get GPUPool %s: %w", pool, err)
 	}
-	// An empty fallback prevents a class name from crossing the webhook boundary.
+	// An empty fallback prevents a class name from crossing the webhook
+	// boundary: the notice then says unnamedPool.
 	if r.reservationNotices != nil {
-		r.reservationNoticeRef = gp.Name
 		r.reservationNoticePool = pools.Title(gp.Spec.DisplayName, "", gp.Status.Model, gp.Status.CardMemory)
 		if r.reservationNoticePool == gp.Name {
 			r.reservationNoticePool = ""

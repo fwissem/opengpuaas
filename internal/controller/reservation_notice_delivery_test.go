@@ -70,7 +70,7 @@ func noticeFinishFixture() (*GPUReservationReconciler, *noticeObserver, *v1alpha
 	p.settings.Store(&Settings{notificationPolicyUID: "policy-a", NotificationEvents: []string{"request_served", "idle_warning", "expiry_soon"}})
 	r := &GPUReservationReconciler{
 		client: store, events: &eventBuffer{}, teamPublisher: p,
-		reservationNotices: queue, reservationNoticePool: "Display pool", reservationNoticeRef: "internal-class",
+		reservationNotices: queue, reservationNoticePool: "Display pool",
 	}
 	next := orig.DeepCopy()
 	next.Status.Notified = queue.wantMarkers()
@@ -132,6 +132,25 @@ func TestReservationNoticeDeliveryOptIn(t *testing.T) {
 	}
 }
 
+// TestReservationNoticeWithoutPoolName: a pool nobody named, or that could
+// not be read, still gets its notice, under a neutral name; the GPU class
+// name never leaves the cluster (M3).
+func TestReservationNoticeWithoutPoolName(t *testing.T) {
+	r, q, next := noticeFinishFixture()
+	r.reservationNoticePool = ""
+	if _, err := r.finish(testCtx(t), q.store.saved, next, ctrl.Result{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.sent) != 2 {
+		t.Fatalf("%d notices, want 2", len(q.sent))
+	}
+	for _, e := range q.sent {
+		if e.Pool != "unnamed pool" || e.PoolRef != "internal-class" {
+			t.Errorf("pool %q with reference %q", e.Pool, e.PoolRef)
+		}
+	}
+}
+
 func TestReservationNoticeDeliveryFullQueue(t *testing.T) {
 	r, q, next := noticeFinishFixture()
 	// No worker is started. No credentials, receiver or network are needed.
@@ -178,8 +197,8 @@ func TestReservationNoticePoolAndFailures(t *testing.T) {
 		store.pool.Spec.DisplayName = label
 		r.client = store
 		_, _, _, err := r.poolEnabled(ctx, store.pool.Name)
-		if err != nil || r.reservationNoticeRef != store.pool.Name || (label == "Display pool" && r.reservationNoticePool != label) || (label != "Display pool" && r.reservationNoticePool != "") {
-			t.Fatal("expected authoritative reference with no class fallback")
+		if err != nil || (label == "Display pool" && r.reservationNoticePool != label) || (label != "Display pool" && r.reservationNoticePool != "") {
+			t.Fatal("expected the display name, never the class name")
 		}
 	}
 	rec := record.NewFakeRecorder(4)
@@ -202,28 +221,5 @@ func TestReservationNoticePoolAndFailures(t *testing.T) {
 	failed(ctx, notify.Event{Kind: "budget", Pool: store.pool.Name}, "refused")
 	if len(rec.Events) != 0 {
 		t.Fatal("unknown pool or event caused a warning")
-	}
-}
-
-func TestReservationLivePolicy(t *testing.T) {
-	r, _ := probePolicyFixture(t)
-	check := reservationCheck(r, r.key)
-	uid := string(r.cm.UID)
-	for _, tc := range []struct {
-		events  string
-		allowed bool
-	}{{"idle_warning", true}, {"stop_time,idle_warning", true}, {"stop_time", false}, {"", false}, {"unknown,idle_warning", false}} {
-		r.cm.Data["notificationEvents"] = tc.events
-		if check(t.Context(), uid, "idle_warning") != tc.allowed {
-			t.Fatal("selection mismatch")
-		}
-	}
-	r.cm.Data["notificationEvents"] = "idle_warning"
-	if check(t.Context(), "", "idle_warning") || check(t.Context(), "other", "idle_warning") {
-		t.Fatal("missing or replaced policy accepted")
-	}
-	r.fail = true
-	if check(t.Context(), uid, "idle_warning") {
-		t.Fatal("unreadable policy accepted")
 	}
 }

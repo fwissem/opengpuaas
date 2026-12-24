@@ -3,11 +3,14 @@ package controller
 import (
 	"context"
 	"slices"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/notify"
 )
 
@@ -40,13 +43,31 @@ func (p notificationPolicy) current(ctx context.Context, reader client.Reader) (
 	return cm, cm != nil && slices.Equal(events, p.events)
 }
 
-// Reservation notices require only their own event to remain enabled.
-// Unlike test notices they survive changes to unrelated event selections.
-func reservationCheck(reader client.Reader, key client.ObjectKey) func(context.Context, string, string) bool {
-	return func(ctx context.Context, uid, kind string) bool {
-		policy := notificationPolicy{key: key, uid: uid}
+// reservationCheck reads, before every try of a reservation notice, the
+// policy and then the reservation, both from the API server: a notice can
+// wait for hours behind a receiver that is down. Unlike test notices these
+// need only their own event to remain enabled. Nothing is sent on a state
+// that cannot be read, nor for another installation's policy.
+func reservationCheck(reader client.Reader, key client.ObjectKey) func(context.Context, notify.Event) notify.NoticeVerdict {
+	return func(ctx context.Context, e notify.Event) notify.NoticeVerdict {
+		policy := notificationPolicy{key: key, uid: e.PolicyUID}
 		cm, events := policy.live(ctx, reader)
-		return cm != nil && slices.Contains(events, kind)
+		if cm == nil {
+			return notify.NoticeUnreadable
+		}
+		if !slices.Contains(events, e.Kind) {
+			return notify.NoticeWithdrawn
+		}
+		var ga v1alpha1.GPUReservation
+		switch err := reader.Get(ctx, client.ObjectKey{Namespace: e.Namespace, Name: e.Name}, &ga); {
+		case apierrors.IsNotFound(err):
+			return notify.NoticeWithdrawn
+		case err != nil:
+			return notify.NoticeUnreadable
+		case !reservationNoticeStands(&ga, e, time.Now()):
+			return notify.NoticeWithdrawn
+		}
+		return notify.NoticeStands
 	}
 }
 

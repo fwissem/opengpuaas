@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"errors"
 	"slices"
 	"strconv"
@@ -160,11 +161,15 @@ func rememberReservationNotice(st *v1alpha1.GPUReservationStatus, key string) {
 	st.Notified = append(kept, key)
 }
 
+// unnamedPool is what a notice says of a pool without a display name or a
+// single card model, or that could not be read: its class name never leaves
+// the cluster.
+const unnamedPool = "unnamed pool"
+
 // enqueueReservationNotices runs only after a successful optimistic write.
 // The queue is bounded. A drop or a crash after the write cannot replay a cause.
 func (r *GPUReservationReconciler) enqueueReservationNotices(orig, ga *v1alpha1.GPUReservation) {
-	if r.reservationNotices == nil || r.reservationNoticePool == "" || r.reservationNoticeRef == "" ||
-		ga.UID == "" || ga.Status.Team == "" || len(ga.Status.Notified) == 0 {
+	if r.reservationNotices == nil || ga.UID == "" || len(ga.Status.Notified) == 0 {
 		return
 	}
 	settings := r.teamPublisher.Settings()
@@ -178,9 +183,40 @@ func (r *GPUReservationReconciler) enqueueReservationNotices(orig, ga *v1alpha1.
 		}
 		r.reservationNotices.Enqueue(notify.Event{
 			Kind: kind, From: at.UTC(), Team: ga.Status.Team, PolicyUID: settings.notificationPolicyUID,
-			Pool: r.reservationNoticePool, PoolRef: r.reservationNoticeRef,
-			Cause: string(ga.UID) + "\x00" + key,
+			Pool: cmp.Or(r.reservationNoticePool, unnamedPool), PoolRef: ga.Spec.Pool,
+			Namespace: ga.Namespace, Name: ga.Name, Cause: string(ga.UID) + "\x00" + key,
 		})
+	}
+}
+
+// reservationNoticeStands tells whether the notice e is still true of ga, the
+// reservation of its name as stored at now.
+func reservationNoticeStands(ga *v1alpha1.GPUReservation, e notify.Event, now time.Time) bool {
+	uid, key, _ := strings.Cut(e.Cause, "\x00")
+	if string(ga.UID) != uid || !ga.DeletionTimestamp.IsZero() {
+		return false
+	}
+	st := &ga.Status
+	switch e.Kind {
+	case "expiry_soon":
+		return st.Phase == v1alpha1.PhaseReserved && st.ExpiresAt != nil && st.ExpiresAt.Time.Equal(e.From) && now.Before(e.From)
+	case "stop_time":
+		return st.Phase == v1alpha1.PhaseExpired && st.PodsStopAt != nil && st.PodsStopAt.Time.Equal(e.From)
+	case "idle_warning":
+		// The marker, not status.usage.idleSince, names the idle stretch: the
+		// figures of one stretch can be read again a little differently.
+		c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionIdle)
+		if c == nil || c.Status == metav1.ConditionFalse {
+			return false
+		}
+		for _, old := range slices.Backward(st.Notified) {
+			if strings.HasPrefix(old, "idle@") {
+				return old == key
+			}
+		}
+		return false
+	default: // request_served tells of the past
+		return true
 	}
 }
 
