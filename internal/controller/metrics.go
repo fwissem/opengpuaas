@@ -79,6 +79,7 @@ const (
 	// Update conflicts the reconcile of a reservation turned into a requeue.
 	metricReconcileConflicts = "opengpuaas_reconcile_conflicts_total"
 	metricRequestsHeld       = "opengpuaas_new_requests_held"
+	metricPoolRequestsHeld   = "opengpuaas_pool_requests_held"
 
 	// The billing record (decision 16): holds that are not in it, and the
 	// health of its store and of the leader's ledger.
@@ -277,6 +278,12 @@ var (
 		Name: metricRequestsHeld,
 		Help: "1 while a controller that has started does not see the whole cluster yet: no new reservation is placed, everything else goes on.",
 	})
+	// poolRequestsHeld is kept by tendSlot, for the managed pools only
+	// (poolslot.go): no series on a site without one.
+	poolRequestsHeld = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: metricPoolRequestsHeld,
+		Help: "1 while a managed pool places no new reservation, because the answer to a request for a GPU is not known, or the pool cannot be read or written, by pool.",
+	}, []string{"pool"})
 	// historyBytes is the serialised size of every history as this leader
 	// last wrote it, by kind; reset at election. At most (measured
 	// reservations + cards) x 18 KiB, plus pools x 44 KiB.
@@ -355,7 +362,7 @@ func init() {
 		poolNodesWithDevicePluginGPUs,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors, billingClockDifference,
 		billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
-		historyWrites, historyBytes, reconcileConflicts, requestsHeld, policyParamsPresent, unmanagedNodesReadFailures)
+		historyWrites, historyBytes, reconcileConflicts, requestsHeld, poolRequestsHeld, policyParamsPresent, unmanagedNodesReadFailures)
 	// The maintenance webhook (decision 87), served even when it is off.
 	metrics.Registry.MustRegister(notify.Collectors()...)
 	// Every reason starts at zero, so a rate is defined before the first refusal.
@@ -523,7 +530,7 @@ func MetricNames() []string {
 		metricBillingSplitsExhausted,
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 		metricWaitingListLength, metricWaitingListOldest,
-		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts, metricRequestsHeld,
+		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts, metricRequestsHeld, metricPoolRequestsHeld,
 		metricPolicyParamsPresent, metricUnmanagedNodesReadFailures,
 		notify.MetricDeliveries, notify.MetricConfigured, notify.MetricQueueLength,
 	}

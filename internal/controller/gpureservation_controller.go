@@ -876,7 +876,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// A pool being removed is off for good, whatever its switch says.
 	poolRemoved := false
 	if poolErr == nil {
-		poolRemoved, poolErr = r.slots.removed(ctx, ga.Spec.Pool)
+		poolRemoved, poolErr = r.slots.removed(ctx, r.client, ga.Spec.Pool)
 		poolOn = poolOn && !poolRemoved
 	}
 	// The pool's access at the namespace's level and the team's quota
@@ -1551,8 +1551,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
 		// A managed pool: the slot is stored before the claim is made, and
-		// left when the answer is certain. Without a certain one it stays, and
-		// this reservation, or tendSlots, settles it.
+		// left when the answer is certain. Without a certain one it stays, until
+		// the next request in the pool, or tendSlots, settles it (enter).
 		if err := r.slots.takeSlot(ctx, turn.class, ga); err != nil {
 			if held, after := r.slotHeld(ga, err); held {
 				return nil, false, after, nil

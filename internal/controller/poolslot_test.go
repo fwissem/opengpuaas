@@ -122,9 +122,9 @@ func newSlotController(t *testing.T, pool string) *slotController {
 // controller does, but without the second between two looks: an object of
 // another test deleted between the two lists of the first look counts as
 // missing until the next look.
-func (c *slotController) enter(ctx context.Context, st *slotState, pool string, reservation types.UID) (*v1alpha1.GPUPoolClass, error) {
+func (c *slotController) enter(ctx context.Context, st *slotState, pool string) (*v1alpha1.GPUPoolClass, error) {
 	for {
-		class, err := c.poolSlots.enter(ctx, st, pool, reservation)
+		class, err := c.poolSlots.enter(ctx, st, pool)
 		if !errors.Is(err, errCopyBehind) || ctx.Err() != nil {
 			return class, err
 		}
@@ -137,7 +137,7 @@ func (c *slotController) enter(ctx context.Context, st *slotState, pool string, 
 
 // take enters the pool and takes its slot for ga.
 func (c *slotController) take(ctx context.Context, pool string, ga *v1alpha1.GPUReservation) (*v1alpha1.GPUPoolClass, error) {
-	class, err := c.enter(ctx, &c.state, pool, ga.UID)
+	class, err := c.enter(ctx, &c.state, pool)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func TestPoolSlotAndDelete(t *testing.T) {
 		pool := slotPool(t)
 		ga := reservationOf(t, ns, "between", pool)
 		c := newSlotController(t, pool)
-		class, err := c.enter(testCtx(t), &c.state, pool, ga.UID)
+		class, err := c.enter(testCtx(t), &c.state, pool)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +250,7 @@ func TestPoolSlotAndDelete(t *testing.T) {
 		if err := c.leaveSlot(testCtx(t), class, ga); err != nil {
 			// The delete changed the class: the next look frees it.
 			wantWait(t, "leaving the slot after the delete", err)
-			if _, err := c.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errPoolRemoved) {
+			if _, err := c.enter(testCtx(t), &c.state, pool); !errors.Is(err, errPoolRemoved) {
 				t.Errorf("the next look: %v, want %v", err, errPoolRemoved)
 			}
 		}
@@ -262,7 +262,7 @@ func TestPoolSlotAndDelete(t *testing.T) {
 		pool := "gone-" + randomSuffix(t) + ".example.com"
 		managedPoolRights(t)
 		c := newSlotController(t, pool)
-		if _, err := c.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errPoolRemoved) {
+		if _, err := c.enter(testCtx(t), &c.state, pool); !errors.Is(err, errPoolRemoved) {
 			t.Errorf("%v, want %v", err, errPoolRemoved)
 		}
 	})
@@ -300,10 +300,10 @@ func TestPoolSlotControllerStopped(t *testing.T) {
 		}
 		removeManagedClass(t, pool)
 		c := newSlotController(t, pool)
-		_, err := c.enter(testCtx(t), &c.state, pool, "")
+		_, err := c.enter(testCtx(t), &c.state, pool)
 		wantWait(t, "while the old claim may still arrive", err)
 		c.clock = c.clock.Add(slotSettle)
-		if _, err := c.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errPoolRemoved) {
+		if _, err := c.enter(testCtx(t), &c.state, pool); !errors.Is(err, errPoolRemoved) {
 			t.Fatalf("%v, want %v", err, errPoolRemoved)
 		}
 		if uid := slotOf(t, pool); uid != "" {
@@ -321,14 +321,18 @@ func TestPoolSlotControllerStopped(t *testing.T) {
 			t.Fatalf("the claim exists, nothing to wait for: %v", err)
 		}
 	})
-	t.Run("the same reservation goes on", func(t *testing.T) {
+	t.Run("the same reservation comes back", func(t *testing.T) {
 		pool := slotPool(t)
 		ga := reservationOf(t, ns, "again", pool)
 		if _, err := newSlotController(t, pool).take(testCtx(t), pool, ga); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := newSlotController(t, pool).take(testCtx(t), pool, ga); err != nil {
-			t.Fatalf("its own claim has one name, so it may be made again: %v", err)
+		c := newSlotController(t, pool)
+		_, err := c.take(testCtx(t), pool, ga)
+		wantWait(t, "a second request while the first may still arrive", err)
+		c.clock = c.clock.Add(slotSettle)
+		if _, err := c.take(testCtx(t), pool, ga); err != nil {
+			t.Fatalf("once nothing can arrive any more: %v", err)
 		}
 	})
 }
@@ -339,11 +343,11 @@ func TestPoolSlotTwoControllers(t *testing.T) {
 	pool, ns := slotPool(t), newNamespace(t, true)
 	a, b := newSlotController(t, pool), newSlotController(t, pool)
 	ga := reservationOf(t, ns, "raced", pool)
-	class, err := a.enter(testCtx(t), &a.state, pool, ga.UID)
+	class, err := a.enter(testCtx(t), &a.state, pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := b.enter(testCtx(t), &b.state, pool, ""); err != nil {
+	if _, err := b.enter(testCtx(t), &b.state, pool); err != nil {
 		t.Fatal(err)
 	}
 	wantWait(t, "the first controller, overtaken", a.takeSlot(testCtx(t), class, ga))
@@ -371,6 +375,7 @@ func TestPoolSlotTwoControllers(t *testing.T) {
 					inside--
 					mu.Unlock()
 					_ = c.leaveSlot(ctx, class, mine)
+					c.freeOvertaken(ctx, pool, mine)
 				}
 				cancel()
 			}
@@ -379,6 +384,22 @@ func TestPoolSlotTwoControllers(t *testing.T) {
 	wg.Wait()
 	if most > 1 {
 		t.Errorf("%d controllers held the slot at the same moment", most)
+	}
+}
+
+// freeOvertaken frees the slot of ga that c could not free because another
+// controller has the pool by now. The product waits until the claim is known;
+// here there is none, and the race goes on.
+func (c *slotController) freeOvertaken(ctx context.Context, pool string, ga *v1alpha1.GPUReservation) {
+	for ctx.Err() == nil {
+		var class v1alpha1.GPUPoolClass
+		if err := c.live.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil {
+			continue
+		}
+		a := class.Status.Allocation
+		if a == nil || a.Slot == nil || a.Slot.UID != ga.UID || c.write(ctx, &class, func(a *v1alpha1.PoolAllocation) { a.Slot = nil }) == nil {
+			return
+		}
 	}
 }
 
@@ -430,28 +451,28 @@ func TestPoolSlotLateCopy(t *testing.T) {
 	c := newSlotController(t, pool)
 	late := &lateReader{Client: c.client, hidden: client.ObjectKeyFromObject(claim)}
 	c.client = late
-	if _, err := c.poolSlots.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
+	if _, err := c.poolSlots.enter(testCtx(t), &c.state, pool); !errors.Is(err, errCopyBehind) {
 		t.Fatalf("while the copy is behind: %v, want %v", err, errCopyBehind)
 	}
 	late.show()
-	if _, err := c.enter(testCtx(t), &c.state, pool, ""); err != nil {
+	if _, err := c.enter(testCtx(t), &c.state, pool); err != nil {
 		t.Fatalf("once the copy shows every claim: %v", err)
 	}
 
 	// Another controller works on the pool in between and makes a claim: the
 	// first one takes the pool back, and must see that claim before it decides.
-	if _, err := newSlotController(t, pool).enter(testCtx(t), &slotState{}, pool, ""); err != nil {
+	if _, err := newSlotController(t, pool).enter(testCtx(t), &slotState{}, pool); err != nil {
 		t.Fatal(err)
 	}
 	late.hide(client.ObjectKeyFromObject(claimOf(t, reservationOf(t, ns, "between", pool))))
-	if _, err := c.poolSlots.enter(testCtx(t), &c.state, pool, ""); !errors.Is(err, errCopyBehind) {
+	if _, err := c.poolSlots.enter(testCtx(t), &c.state, pool); !errors.Is(err, errCopyBehind) {
 		t.Fatalf("back after another controller: %v, want %v", err, errCopyBehind)
 	}
 	if got := managedClass(t, pool).Status.Allocation; got == nil || got.Controller != c.id {
 		t.Errorf("allocation %+v, want the pool taken back by %s", got, c.id)
 	}
 	late.show()
-	if _, err := c.enter(testCtx(t), &c.state, pool, ""); err != nil {
+	if _, err := c.enter(testCtx(t), &c.state, pool); err != nil {
 		t.Errorf("once it sees that claim too: %v", err)
 	}
 }
@@ -491,7 +512,7 @@ func TestPoolSlotUnknownAnswer(t *testing.T) {
 			pool := slotPool(t)
 			ga := reservationOf(t, ns, fmt.Sprintf("unknown-%v", done), pool)
 			c := newSlotController(t, pool)
-			class, err := c.enter(testCtx(t), &c.state, pool, ga.UID)
+			class, err := c.enter(testCtx(t), &c.state, pool)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -501,6 +522,11 @@ func TestPoolSlotUnknownAnswer(t *testing.T) {
 				t.Fatal("the slot counts as taken without an answer")
 			}
 			c.client = whole
+			if done { // the slot is there, and nobody can tell from it that no claim was asked for
+				_, err := c.take(testCtx(t), pool, ga)
+				wantWait(t, "the slot is written", err)
+				c.clock = c.clock.Add(slotSettle)
+			}
 			if _, err := c.take(testCtx(t), pool, ga); err != nil {
 				t.Fatalf("the next try: %v", err)
 			}
@@ -689,4 +715,55 @@ func TestPoolSlotAnswerOfTheClaim(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lateClaim is the controller's client, but that its first request for a claim
+// gets no answer, and is carried out only when land is called.
+type lateClaim struct {
+	client.Client
+	mu   sync.Mutex
+	land func() error
+}
+
+func (l *lateClaim) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	claim, ok := obj.(*resourcev1.ResourceClaim)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !ok || l.land != nil {
+		return l.Client.Create(ctx, obj, opts...)
+	}
+	sent := claim.DeepCopy()
+	l.land = func() error { return l.Client.Create(context.WithoutCancel(ctx), sent) }
+	return apierrors.NewTimeoutError("request did not complete within the allotted timeout", 0)
+}
+
+func (l *lateClaim) sent() func() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.land
+}
+
+// TestManagedPoolRemovedBeforeALateClaim: the real controller asks for a claim
+// and gets no answer, the pool is deleted, and the claim comes seconds later.
+// The slot stays until then, and is freed although nobody asks for a GPU any
+// more (tendSlots).
+func TestManagedPoolRemovedBeforeALateClaim(t *testing.T) {
+	late := &lateClaim{}
+	testClient = func(c client.Client) client.Client { late.Client = c; return late }
+	useManagedPool(t, testDeviceClass)
+	t.Cleanup(func() { testClient = nil }) // before the usual controller is started again
+	team := newTeamName(t)
+	setTeamPools(t, team, teamPool(testDeviceClass, "20Gi"))
+	ga := createAssignment(t, namespaceOfTeam(t, team), "late", time.Hour)
+	eventually(t, waitTimeout, "the claim asked for", func(context.Context) (bool, string) { return late.sent() != nil, "" })
+	removeManagedClass(t, testDeviceClass)
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if uid := slotOf(t, testDeviceClass); uid != ga.UID {
+			t.Fatalf("the slot is held by %q while the claim is on its way, want %s", uid, ga.UID)
+		}
+	}
+	if err := late.sent()(); err != nil {
+		t.Fatalf("the late claim: %v", err)
+	}
+	eventually(t, slotTend+waitTimeout, "the slot free", slotFree(testDeviceClass))
 }

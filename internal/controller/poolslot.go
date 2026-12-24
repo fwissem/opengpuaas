@@ -67,8 +67,9 @@ type slotState struct {
 	// fresh holds the controller back, once it has written its name, until its
 	// copy shows all that was done in the pool before; nil before that.
 	fresh *freshCopy
-	// left is the slot found taken by someone else, and since when.
-	left  types.UID
+	// left is the slot found taken, and since when this controller sees it. A
+	// slot taken again, also for the same reservation, is another one.
+	left  v1alpha1.PoolAllocationSlot
 	since time.Time
 }
 
@@ -95,15 +96,15 @@ func newPoolSlots(managed []string, c client.Client, live client.Reader) *poolSl
 // pool of a nil poolSlots.
 func (s *poolSlots) manages(pool string) bool { return s != nil && slices.Contains(s.pools, pool) }
 
-// removed tells, from the controller's copy, whether the managed pool is
-// being removed. It decides texts and renewals; a new claim is decided by the
+// removed tells whether the managed pool is being removed, from rd: the
+// controller's copy, or the API server while that is behind (liveReads). It decides texts and renewals; a new claim is decided by the
 // slot.
-func (s *poolSlots) removed(ctx context.Context, pool string) (bool, error) {
+func (s *poolSlots) removed(ctx context.Context, rd client.Reader, pool string) (bool, error) {
 	if !s.manages(pool) {
 		return false, nil
 	}
 	var class v1alpha1.GPUPoolClass
-	err := s.client.Get(ctx, client.ObjectKey{Name: pool}, &class)
+	err := rd.Get(ctx, client.ObjectKey{Name: pool}, &class)
 	switch {
 	case apierrors.IsNotFound(err):
 		return true, nil
@@ -113,14 +114,18 @@ func (s *poolSlots) removed(ctx context.Context, pool string) (bool, error) {
 	return !class.DeletionTimestamp.IsZero(), nil
 }
 
-// enter prepares a decision in the pool for the reservation (empty: for
-// none): it makes this controller the one that works on the pool, settles a
-// slot left by another, and returns the class as the API server has it. The
-// slot may then be taken with takeSlot. It returns errPoolRemoved for a pool
-// being removed, once its slot is settled, and a slotWaitError when the
-// caller must come back. The caller holds the pool's lock. It returns nil
-// for a pool that is not managed.
-func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string, reservation types.UID) (*v1alpha1.GPUPoolClass, error) {
+// enter prepares a decision in the pool: it makes this controller the one that
+// works on the pool, settles a slot that was left, and returns the class, its
+// slot free, as the API server has it. The slot may then be taken with
+// takeSlot. It returns errPoolRemoved for a pool being removed, once its slot
+// is settled, and a slotWaitError when the caller must come back. The caller
+// holds the pool's lock. It returns nil for a pool that is not managed.
+//
+// A slot found is settled whoever left it, also this controller for the same
+// reservation: a slot stands for one request for a claim. Were it used for a
+// second one, the answer to that one would free it while the first may still
+// be on its way.
+func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string) (*v1alpha1.GPUPoolClass, error) {
 	if !s.manages(pool) {
 		return nil, nil
 	}
@@ -134,13 +139,15 @@ func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string, reser
 		return nil, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
 	}
 	if class.Status.Allocation == nil || class.Status.Allocation.Controller != s.id {
+		// Before the write: it may be done although its answer is lost, and the
+		// next look then finds this controller's name.
+		st.fresh = newFreshCopy(s.client, s.live)
 		if err := s.write(ctx, class, func(a *v1alpha1.PoolAllocation) { a.Controller = s.id }); err != nil {
 			return nil, err
 		}
-		st.fresh = newFreshCopy(s.client, s.live)
 		logf.FromContext(ctx).Info("this controller now makes the claims of the pool", "pool", pool, "controller", s.id)
 	}
-	if slot := class.Status.Allocation.Slot; slot != nil && slot.UID != reservation {
+	if class.Status.Allocation.Slot != nil {
 		if err := s.settle(ctx, st, class); err != nil {
 			return nil, err
 		}
@@ -154,13 +161,13 @@ func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string, reser
 	return class, nil
 }
 
-// settle frees a slot this caller did not take, once it is known what became
-// of its claim: it exists and this controller's copy shows it, or it cannot
-// arrive any more.
+// settle frees a slot that was left, once it is known what became of its
+// claim: it exists and this controller's copy shows it, or it cannot arrive any
+// more.
 func (s *poolSlots) settle(ctx context.Context, st *slotState, class *v1alpha1.GPUPoolClass) error {
 	slot := class.Status.Allocation.Slot
 	key := client.ObjectKey{Namespace: slot.Namespace, Name: ClaimName(slot.Name)}
-	busy := &slotWaitError{after: slotRequeue, why: "another request is being placed in this pool; this one goes on in a moment"}
+	busy := &slotWaitError{after: slotRequeue, why: slotBusyText}
 	var claim resourcev1.ResourceClaim
 	err := s.live.Get(ctx, key, &claim)
 	switch {
@@ -173,8 +180,8 @@ func (s *poolSlots) settle(ctx context.Context, st *slotState, class *v1alpha1.G
 	case err != nil && !apierrors.IsNotFound(err):
 		return fmt.Errorf("get claim %s: %w", key, err)
 	default:
-		if st.left != slot.UID {
-			st.left, st.since = slot.UID, s.now()
+		if st.left.UID != slot.UID || !st.left.Since.Equal(&slot.Since) {
+			st.left, st.since = *slot, s.now()
 		}
 		if left := slotSettle - s.now().Sub(st.since); left > 0 {
 			busy.after = left
@@ -209,11 +216,11 @@ func (s *poolSlots) shows(ctx context.Context, claim *resourcev1.ResourceClaim) 
 	return err == nil && copied.UID == claim.UID, client.IgnoreNotFound(err)
 }
 
-// takeSlot stores that the claim of the reservation is about to be made. Only
-// after a nil answer may the claim be created. A slot the reservation has
-// already is kept: its claim has one name, so it is made at most once.
+// takeSlot stores that the claim of the reservation is about to be made, in the
+// class that enter returned. Only after a nil answer may the claim be asked
+// for, once.
 func (s *poolSlots) takeSlot(ctx context.Context, class *v1alpha1.GPUPoolClass, ga *v1alpha1.GPUReservation) error {
-	if class == nil || class.Status.Allocation.Slot != nil && class.Status.Allocation.Slot.UID == ga.UID {
+	if class == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
@@ -225,9 +232,9 @@ func (s *poolSlots) takeSlot(ctx context.Context, class *v1alpha1.GPUPoolClass, 
 
 // claimAnswered frees the slot once the creation of the claim has a certain
 // answer: made, or refused. After any other (no answer, a server error) the
-// claim may still be made, so the slot stays: the next try of this
-// reservation goes on with it, and tendSlots settles it otherwise. So does a
-// slot that cannot be freed now.
+// claim may still be made, so the slot stays until enter settles it: at the
+// next request in the pool, or by tendSlots. So does a slot that cannot be
+// freed now.
 func (s *poolSlots) claimAnswered(ctx context.Context, class *v1alpha1.GPUPoolClass, ga *v1alpha1.GPUReservation, answer error) {
 	if class == nil || answer != nil && !refused(answer) {
 		return
@@ -293,10 +300,7 @@ func (r *GPUReservationReconciler) tendSlots(ctx context.Context) error {
 	defer tick.Stop()
 	for {
 		for _, pool := range r.slots.pools {
-			q := r.queues.pool(pool)
-			q.mu.Lock()
-			_, err := r.slots.enter(ctx, &q.slot, pool, "")
-			q.mu.Unlock()
+			err := r.tendSlot(ctx, pool)
 			var wait *slotWaitError
 			if err != nil && !errors.Is(err, errPoolRemoved) && !errors.Is(err, errCopyBehind) && !errors.As(err, &wait) && ctx.Err() == nil {
 				logf.FromContext(ctx).Error(err, "the slot of the pool cannot be looked at; trying again", "pool", pool, "every", slotTend.String())
@@ -309,6 +313,26 @@ func (r *GPUReservationReconciler) tendSlots(ctx context.Context) error {
 		}
 	}
 }
+
+// tendSlot looks at the slot of one managed pool, and says in a metric whether
+// a request could be decided there. This controller's own request is never seen
+// under way: it is made under the same lock.
+func (r *GPUReservationReconciler) tendSlot(ctx context.Context, pool string) error {
+	q := r.queues.pool(pool)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	_, err := r.slots.enter(ctx, &q.slot, pool)
+	held := 0.0
+	if err != nil && !errors.Is(err, errPoolRemoved) {
+		held = 1
+	}
+	poolRequestsHeld.WithLabelValues(pool).Set(held)
+	return err
+}
+
+// slotBusyText is what a request is told while the pool's slot is taken. The
+// slot may be that of its own last try.
+const slotBusyText = "The pool waits for the cluster's answer to a request. This request goes on by itself, within about two minutes."
 
 // poolRemovedText is what a request that has no GPU is told when its pool is
 // being removed: it would wait for ever.

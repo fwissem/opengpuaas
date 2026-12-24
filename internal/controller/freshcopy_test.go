@@ -118,6 +118,10 @@ func (m *memCluster) Get(_ context.Context, key client.ObjectKey, obj client.Obj
 		o.(*resourcev1.ResourceClaim).DeepCopyInto(into)
 	case *corev1.Namespace:
 		o.(*corev1.Namespace).DeepCopyInto(into)
+	case *v1alpha1.GPUPoolClass:
+		o.(*v1alpha1.GPUPoolClass).DeepCopyInto(into)
+	case *v1alpha1.GPUReservation:
+		o.(*v1alpha1.GPUReservation).DeepCopyInto(into)
 	default:
 		return fmt.Errorf("get %T is not supported", obj)
 	}
