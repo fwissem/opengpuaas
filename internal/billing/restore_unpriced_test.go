@@ -132,7 +132,9 @@ func unpricedRecord(name, pool string, cards int32, parts ...Interval) Record {
 // would have charged, and says DONE only when it could judge all of them.
 func TestUnpricedHoursOfARestore(t *testing.T) {
 	const from = "2026-01-01T00:00:00Z"
-	spec := func(prices ...v1alpha1.PriceWeight) v1alpha1.GPUPoolSpec { return v1alpha1.GPUPoolSpec{Pricing: prices} }
+	spec := func(prices ...v1alpha1.PriceWeight) v1alpha1.GPUPoolSpec {
+		return v1alpha1.GPUPoolSpec{Pricing: prices}
+	}
 	price := func(at, gb, card string) v1alpha1.PriceWeight {
 		f, err := time.Parse(time.RFC3339, at)
 		if err != nil {
