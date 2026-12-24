@@ -220,8 +220,9 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	}
 	// A whole card is charged at least what it holds (ChargedCardMemories);
 	// when nothing is published, the quota is not judged (strict).
-	teamOf, cardMemory := namespaceTeams(ctx, r.client, keys), pools.ChargedCardMemories(gps.Items)
-	held, err := holdings(teamOf, ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client), cardMemory, true)
+	rd := onceListed(ctx, r.client)
+	teamOf, cardMemory := namespaceTeams(ctx, rd, keys), pools.ChargedCardMemories(gps.Items)
+	held, err := holdings(teamOf, ga.Spec.Pool, list.Items, "", claimHeld(ctx, rd), cardMemory, true)
 	if err != nil {
 		return "", "", err
 	}
