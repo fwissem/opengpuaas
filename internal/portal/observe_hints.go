@@ -136,7 +136,7 @@ var problemHints = map[string]problemHint{
 	v1alpha1.PoolReasonAppliedWeightChanged: {Level: levelWarning, What: "A price already in force was edited, and the change is ignored",
 		Fix: "Put the old price back, and add the new one from a later date."},
 	v1alpha1.PoolReasonCurrencyUnread: {Level: levelError, What: "New prices wait: the currency is not known",
-		Fix: "Set the currency of the installation to three capital letters, or to nothing for cost units. Until then the prices stay as they are, and hours without one stay without."},
+		Fix: "Set the currency of the installation to three capital letters, or to nothing for cost units. Until then an hour costs the lower of the price before and the new one, and hours without a price before stay without."},
 	problemPoolNotShown: {Level: levelError, What: "The pool cannot be read",
 		Fix: "Check the pool's device class: it is missing, or its card selection is not valid."},
 	v1alpha1.MIGReasonSettingStatic: {Level: levelError, What: eventSentences[v1alpha1.ReasonMIGModeMismatch],
