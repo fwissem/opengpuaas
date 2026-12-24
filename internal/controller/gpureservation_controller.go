@@ -1212,9 +1212,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		reason := reservedReason(ga)
 		// Nor for the refusals for good of admission (finalRefusals: the churn
 		// limit, decision 32, and the stock, F3).
-		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
+		wasRefused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
 			reason == v1alpha1.ReasonOverWaitingLimit || slices.Contains(finalRefusals, reason)
-		if ga.Status.Phase == v1alpha1.PhaseFailed && refused && !expired {
+		if ga.Status.Phase == v1alpha1.PhaseFailed && wasRefused && !expired {
 			return nil, false, 0, nil
 		}
 		// A controller that has just started decides nothing on a copy that is
@@ -1477,10 +1477,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
 		err = r.client.Create(ctx, want)
+		if err == nil || !refused(err) {
+			// Without a certain answer the claim may exist: it counts for the
+			// quota until the copy shows it, whoever has the next turn.
+			turn.claimCreated(ga)
+		}
 		switch {
 		case err == nil:
 			claim, created = want, true
-			turn.claimCreated(ga)
 			// The team's usage as the lock saw it, for WithinQuota.
 			rules.placed(ga, access, v.Held[ga.Status.Team], cardMemory)
 			logf.FromContext(ctx).Info("created claim", "claim", want.Name, "namespace", want.Namespace,
@@ -1500,6 +1504,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			// cache lags. Ask the API server whose it is.
 			if err := r.apiReader.Get(ctx, key, claim); err != nil {
 				return nil, false, 0, fmt.Errorf("claim %s exists but cannot be read: %w", key.Name, err)
+			}
+			if metav1.IsControlledBy(claim, ga) {
+				turn.claimCreated(ga) // made by a try that got no answer
 			}
 		default:
 			return nil, false, 0, fmt.Errorf("create claim %s: %w", want.Name, err)
