@@ -52,6 +52,8 @@ oc -n my-namespace get gpur my-gpu -o yaml
 oc -n my-namespace delete gpur my-gpu
 ```
 
+To request Lifetime, add `kind: Lifetime` and `requester: <your user name>` (what `oc whoami` prints) under `spec` when you create the reservation. No administrator can decide on a reservation that names no requester, and the name cannot be added later.
+
 The reservation's status conditions and the namespace's events carry the same messages as the portal. Look at the reason first: `oc -n my-namespace get gpur my-gpu -o jsonpath='{.status.conditions}'`. Besides the messages above, you may see:
 
 | Reason | Meaning and what to do |

@@ -779,6 +779,12 @@ func sizeKey(q resource.Quantity) string {
 	return c.AsDec().String()
 }
 
+// NewestSlices returns the complete newest generations of a driver's resource
+// pools. Callers must not use a partial or older generation as evidence.
+func NewestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.ResourceSlice, error) {
+	return newestSlices(all, driver)
+}
+
 // newestSlices returns the slices of the driver that belong to the newest
 // generation of their resource pool, sorted by pool and name. It mirrors the
 // scheduler: only the newest generation counts, and a pool whose newest

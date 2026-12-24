@@ -235,6 +235,14 @@ func queries(namespace string, window time.Duration) [5]string {
 // to errs.
 func (p *Prometheus) query(ctx context.Context, token, query string, at time.Time,
 	profiles map[Device]map[string]bool, errs map[string]map[Device]float64) (map[Device]float64, error) {
+	body, err := p.queryBody(ctx, token, query, at)
+	if err != nil {
+		return nil, err
+	}
+	return parseVector(body, profiles, errs)
+}
+
+func (p *Prometheus) queryBody(ctx context.Context, token, query string, at time.Time) ([]byte, error) {
 	u := *p.endpoint
 	u.RawQuery = url.Values{
 		"query": {query},
@@ -266,7 +274,7 @@ func (p *Prometheus) query(ctx context.Context, token, query string, at time.Tim
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		return nil, fmt.Errorf("the activity source answered %s: %q", resp.Status, truncate(body, 256))
 	}
-	return parseVector(body, profiles, errs)
+	return body, nil
 }
 
 // vector is the answer of an instant query.
