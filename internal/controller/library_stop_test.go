@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/pprof"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,8 +35,9 @@ import (
 // period for a good one when one more queue is stuck than before it and
 // nothing of the manager still runs beside it: in a cluster too the next
 // controller goes on from there. Every other error stays, also that of a stop
-// that hangs for a reason of ours, with a stuck queue or without.
-func forgiveStuckQueue(stop func() error) error {
+// that hangs for a reason of ours, with a stuck queue or without. others are
+// what was stillRunning before that manager started: another manager's.
+func forgiveStuckQueue(others []string, stop func() error) error {
 	before, err := stuckQueues()
 	if err != nil {
 		return errors.Join(err, stop())
@@ -54,7 +56,7 @@ func forgiveStuckQueue(stop func() error) error {
 	}
 	// A cache can still be on its way out for a moment.
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		running, err := stillRunning()
+		running, err := stillRunning(others...)
 		if err != nil {
 			return errors.Join(stopErr, err)
 		}
@@ -80,10 +82,14 @@ func stuckQueues() (int, error) {
 }
 
 // stillRunning are the reconciles, and the jobs added to a manager, that have
-// not ended. A controller that waits for its workers is none: a worker behind
-// a stuck queue has ended its reconcile.
-func stillRunning() ([]string, error) {
+// not ended, but others, the stacks of an earlier call. A controller that waits
+// for its workers is none: a worker behind a stuck queue has ended its reconcile.
+func stillRunning(others ...string) ([]string, error) {
+	number := func(g string) string { n, _, _ := strings.Cut(g, " ["); return n }
 	return goroutines(func(g string) bool {
+		if slices.ContainsFunc(others, func(o string) bool { return number(o) == number(g) }) {
+			return false
+		}
 		return strings.Contains(g, "controller.(*Controller[...]).reconcileHandler(") ||
 			strings.Contains(g, "created by sigs.k8s.io/controller-runtime/pkg/manager.(*runnableGroup).reconcile ") &&
 				!strings.Contains(g, "controller.(*Controller[...]).Start(")
@@ -175,7 +181,11 @@ func TestForgiveStuckQueue(t *testing.T) {
 		{"another error beside the grace period, with a stuck queue", true, kerrors.NewAggregate([]error{other, graceOver}), other},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := forgiveStuckQueue(func() error {
+			others, err := stillRunning() // the suite's own controller
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := forgiveStuckQueue(others, func() error {
 				if tt.stuck {
 					stickQueue(t)
 				}
@@ -204,6 +214,10 @@ func TestOwnHangIsNotForgiven(t *testing.T) {
 		{name: "a job", job: true, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			others, err := stillRunning() // the suite's own controller
+			if err != nil {
+				t.Fatal(err)
+			}
 			grace, skip := time.Second, true
 			mgr, err := ctrl.NewManager(&rest.Config{Host: "http://127.0.0.1:1"}, ctrl.Options{
 				Metrics: metricsserver.Options{BindAddress: "0"}, GracefulShutdownTimeout: &grace,
@@ -240,7 +254,7 @@ func TestOwnHangIsNotForgiven(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- mgr.Start(ctx) }()
 			<-started
-			got := forgiveStuckQueue(func() error {
+			got := forgiveStuckQueue(others, func() error {
 				stickQueue(t)
 				cancel()
 				stopErr := <-done
@@ -254,7 +268,7 @@ func TestOwnHangIsNotForgiven(t *testing.T) {
 				t.Errorf("the stop says %v, want an error: %v", got, tt.wantErr)
 			}
 			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) { // the next case counts too
-				running, err := stillRunning()
+				running, err := stillRunning(others...)
 				if err != nil {
 					t.Fatal(err)
 				}
