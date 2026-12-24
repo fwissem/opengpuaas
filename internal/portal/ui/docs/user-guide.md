@@ -319,4 +319,4 @@ The links in this guide lead to the portal's pages when you read it in the porta
 
 ### Notices on My reservations
 
-My reservations shows recent notices for namespaces where you can list reservations. A notice may warn that a reservation will expire soon or tell you that a waiting request became reserved. Notices appear in the portal even without a webhook. The Notices list is not a full history.
+My reservations shows recent notices for namespaces where you can list reservations. A notice may warn that a reservation will expire soon or tell you that a waiting request became reserved. Notices are off until an administrator turns them on. They appear in the portal even without a webhook. The ten newest are shown. The Notices list is not a full history.
