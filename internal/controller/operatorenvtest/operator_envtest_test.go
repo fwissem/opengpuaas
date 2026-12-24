@@ -1160,8 +1160,8 @@ func testInstall(t *testing.T) {
 	// managed-node-delete-protection), the write protection and decision
 	// 84's operator-restrictions-secrets; one binding more, decision 79's
 	// gpureservation-policy-updates.
-	if len(vaps.Items) != 28 || len(bindings.Items) != 29 {
-		t.Errorf("%d policies and %d bindings, want 28 policies (26, the write protection and %s) and 29 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
+	if len(vaps.Items) != 29 || len(bindings.Items) != 30 {
+		t.Errorf("%d policies and %d bindings, want 29 policies (27, the write protection and %s) and 30 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
