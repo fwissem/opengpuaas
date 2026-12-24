@@ -124,7 +124,7 @@ func TestNamespacesStatusSentences(t *testing.T) {
 	pending.Status = v1alpha1.GPUReservationStatus{}
 	s.kube.put(pending)
 	body := namespacesBody(t, s)
-	const waits = "All 20" + nb + "GB slices are in use. Your reservation is waiting. Waiting counts towards your reserved time."
+	const waits = "No 20" + nb + "GB slice is free for your dates. Your reservation is waiting. Waiting counts towards your reserved time."
 	const later = "How to use it shows once it is Ready."
 	for name, tt := range map[string]struct{ want, lack []string }{
 		"held":   {[]string{"<summary>Use it in a pod</summary>", "/extend", "/lifetime"}, []string{"<dt>Status</dt>", "claim is reserved", "none yet", "not created yet", later}},
@@ -1636,7 +1636,7 @@ func TestReservationCardThreeLines(t *testing.T) {
 		{
 			name: "queued", word: `<span class="label label-blue">Waiting, place 2</span>`,
 			// pool-b's model is markup in the fixture: the line escapes it.
-			card: []string{line2 + "&lt;script&gt;alert(1)&lt;/script&gt; - 20" + nb + "GB slice - Pool: Training</p>", "All 20" + nb + "GB slices are in use."},
+			card: []string{line2 + "&lt;script&gt;alert(1)&lt;/script&gt; - 20" + nb + "GB slice - Pool: Training</p>", "No 20" + nb + "GB slice is free for your dates."},
 			fold: []string{`<li class="timeline-step timeline-current" aria-current="step"><span class="timeline-name">Waiting</span>`},
 		},
 		{
