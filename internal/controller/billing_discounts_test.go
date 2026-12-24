@@ -401,6 +401,49 @@ func TestDiscountOfADeletedGPUTeam(t *testing.T) {
 	}
 }
 
+// TestDiscountDateWithdrawnBeforeTheDeletion: a team has 50 % off; an entry for
+// 13:00 is seen by its record, then withdrawn, and the GPUTeam deleted at 13:50,
+// with no record written in between. The date never came, so it bills nothing:
+// the team keeps its 50 % until its GPUTeam is seen gone.
+func TestDiscountDateWithdrawnBeforeTheDeletion(t *testing.T) {
+	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
+	price := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: "1"}, EffectiveFrom: metav1.NewTime(day)}
+	half := percentFrom("50", hour(-9))
+	for _, tc := range []struct{ percent, team string }{{"0", "red"}, {"100", "red"}, {"0", "Red_1"}} {
+		c := newClockedTeam(t, half, percentFrom(tc.percent, hour(13)))
+		c.p.reader = c.s
+		c.team().Spec.Team = tc.team // Red_1 can have several GPUTeams
+		meta.SetStatusCondition(&c.team().Status.Conditions, metav1.Condition{Type: v1alpha1.GPUTeamUnique, Status: metav1.ConditionTrue,
+			Reason: v1alpha1.GPUTeamUnique, LastTransitionTime: metav1.NewTime(hour(-9))})
+		c.pass(hour(7))
+		rec := billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30}
+		look := func(at time.Time, end bool) {
+			t.Helper()
+			c.now = at
+			tariff := billing.NewTariff([]v1alpha1.AppliedPriceWeight{price})
+			if err := c.p.prices.readDiscounts(context.Background(), c.s, tariff, at, true, tc.team); err != nil {
+				t.Fatal(err)
+			}
+			o := billing.Observation{Now: at, Holding: !end, HeldSince: hour(8), AttrsKnown: true, Attrs: billing.Attrs{Team: tc.team, Kind: v1alpha1.KindTimed}, Tariff: tariff}
+			if end {
+				o.Released, o.HeldSince = true, at
+			}
+			rec, _ = billing.Next(rec, o)
+		}
+		look(hour(8), false)
+		look(hour(12), false)
+		c.edit([]v1alpha1.TeamDiscount{half})
+		c.pass(hour(12).Add(10 * time.Minute))
+		delete(c.s.teams, "red") // at 13:50
+		look(hour(14), false)
+		look(hour(20), true)
+		if got := billing.Decimal(billing.Figures([]billing.Record{rec}, billing.MonthOf(day), hour(20), nil)[0].Cost); got != "9.000000" { // 6 h at half, then 6 h
+			t.Errorf("%s %% from 13:00, withdrawn, team %s: bill %s, want 9; %+v", tc.percent, tc.team, got, rec.Intervals)
+		}
+	}
+}
+
 // TestReadDiscounts: what a billing record waits for before it takes the
 // discounts of a team, and what it takes.
 func TestReadDiscounts(t *testing.T) {
