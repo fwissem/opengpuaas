@@ -1161,15 +1161,14 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		// that is older than the reservation says the same: a controller that
 		// has just started may have reserved it from the API server
 		// (whileBehind) before its copy shows the claim's GPU. So ask once.
-		key := client.ObjectKeyFromObject(claim)
-		claim = &resourcev1.ResourceClaim{}
-		if err := r.apiReader.Get(ctx, key, claim); apierrors.IsNotFound(err) {
-			timer.at(shortRequeue) // gone: made again once the copy shows it
+		if claim, err = r.claimNow(ctx, ga, claim); err != nil {
+			r.applyExpiry(ga, expired)
+			return ctrl.Result{}, err
+		}
+		if claim == nil {
+			timer.at(shortRequeue) // judged once the copy shows what is there
 			r.applyExpiry(ga, expired)
 			return timer.result(), nil
-		} else if err != nil {
-			r.applyExpiry(ga, expired)
-			return ctrl.Result{}, fmt.Errorf("get claim %s: %w", key, err)
 		}
 	}
 	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
@@ -1569,6 +1568,23 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 // because of a claim that may not exist.
 const quotaUnsureText = "The team's GPU quota may be used up: the cluster gave no clear answer about another request of the team. " +
 	"This request goes on by itself once that is known."
+
+// claimNow reads the reservation's claim, known from the copy, from the API
+// server. It returns nil when that claim is gone, also when another object has
+// its name by now: that one was checked by nobody (ensureClaim).
+func (r *GPUReservationReconciler) claimNow(ctx context.Context, ga *v1alpha1.GPUReservation,
+	known *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, error) {
+	key, claim := client.ObjectKeyFromObject(known), &resourcev1.ResourceClaim{}
+	switch err := r.apiReader.Get(ctx, key, claim); {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("get claim %s: %w", key, err)
+	case claim.UID != known.UID || !metav1.IsControlledBy(claim, ga):
+		return nil, nil
+	}
+	return claim, nil
+}
 
 // isQuotaRefusal reports whether the API server refused a create because of a
 // ResourceQuota: the limit is reached, or the quota's usage is not computed

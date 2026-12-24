@@ -14,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -190,6 +191,49 @@ func TestReservedAfterTheFirstLook(t *testing.T) {
 	look("without the device")
 	copies.open()
 	look("complete")
+}
+
+// TestClaimNow: the claim read from the API server is used only when it is the
+// one the copy knows and still the reservation's: another object of its name,
+// with a GPU of somebody else, is neither reserved nor counted.
+func TestClaimNow(t *testing.T) {
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "one", UID: "one"}}
+	claim := func(uid types.UID, owner *v1alpha1.GPUReservation) *resourcev1.ResourceClaim {
+		c := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: ClaimName(ga.Name), UID: uid}}
+		if owner != nil {
+			c.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(owner, v1alpha1.GroupVersion.WithKind("GPUReservation"))}
+		}
+		return c
+	}
+	other := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "two", UID: "two"}}
+	known := claim("known", ga)
+	for _, tc := range []struct {
+		name string
+		live *resourcev1.ResourceClaim
+		used bool
+	}{
+		{"the same claim, now with its GPU", claim("known", ga), true},
+		{"gone", nil, false},
+		{"replaced by an unrelated claim", claim("new", nil), false},
+		{"replaced by a claim of another reservation", claim("new", other), false},
+		{"replaced by a new claim of this reservation", claim("new", ga), false},
+		{"the same claim, no longer ours", claim("known", nil), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			live := &memCluster{}
+			if tc.live != nil {
+				tc.live.Status.Allocation = &resourcev1.AllocationResult{}
+				live.put(tc.live)
+			}
+			got, err := freshReconciler(live.copyNow(), live).claimNow(t.Context(), ga, known)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if used := got != nil && got.Status.Allocation != nil; used != tc.used {
+				t.Errorf("used %v, want %v: %+v", used, tc.used, got)
+			}
+		})
+	}
 }
 
 // waitBehind waits until the controller has looked once and waits for its copy.
