@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -200,6 +201,20 @@ func TestPoolSlotTakenBeforeTheClaim(t *testing.T) {
 	}
 	if got := managedClass(t, pool).Status.Allocation; got == nil || got.Controller != c.id || got.Slot != nil {
 		t.Errorf("allocation %+v, want the slot free and the controller kept", got)
+	}
+	// The write of tendSlot after one that failed: it changes nothing, and asks
+	// for the same right.
+	now := managedClass(t, pool)
+	if err := c.write(ctx, now, func(*v1alpha1.PoolAllocation) {}); err != nil {
+		t.Errorf("a write without a change: %v", err)
+	}
+	stranger, err := impersonatingClient(rest.ImpersonationConfig{UserName: "envtest-nobody", Groups: []string{"system:authenticated"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.client = stranger
+	if err := c.write(ctx, now, func(*v1alpha1.PoolAllocation) {}); !apierrors.IsForbidden(err) {
+		t.Errorf("a write without a change and without the right: %v, want it refused", err)
 	}
 }
 

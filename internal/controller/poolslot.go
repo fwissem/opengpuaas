@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -83,6 +84,9 @@ type poolSlots struct {
 	// id names this controller process.
 	id  string
 	now func() time.Time
+	// unwritten are the pools whose status could not be written at the last
+	// try, for the metric (tendSlot).
+	unwritten sync.Map
 }
 
 func newPoolSlots(managed []string, c client.Client, live client.Reader) *poolSlots {
@@ -129,6 +133,7 @@ func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string) (*v1a
 	if !s.manages(pool) {
 		return nil, nil
 	}
+	look := ctx // the comparison of the copy has a time of its own
 	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
 	defer cancel()
 	class := &v1alpha1.GPUPoolClass{}
@@ -155,7 +160,7 @@ func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string) (*v1a
 	if !class.DeletionTimestamp.IsZero() {
 		return nil, errPoolRemoved
 	}
-	if err := st.fresh.check(ctx); err != nil {
+	if err := st.fresh.check(look); err != nil {
 		return nil, err
 	}
 	return class, nil
@@ -163,7 +168,8 @@ func (s *poolSlots) enter(ctx context.Context, st *slotState, pool string) (*v1a
 
 // settle frees a slot that was left, once it is known what became of its
 // claim: it exists and this controller's copy shows it, or it cannot arrive any
-// more.
+// more. A claim that exists is the answer to the slot's own request, since the
+// slot is only taken while there is none (takeSlot).
 func (s *poolSlots) settle(ctx context.Context, st *slotState, class *v1alpha1.GPUPoolClass) error {
 	slot := class.Status.Allocation.Slot
 	key := client.ObjectKey{Namespace: slot.Namespace, Name: ClaimName(slot.Name)}
@@ -190,6 +196,8 @@ func (s *poolSlots) settle(ctx context.Context, st *slotState, class *v1alpha1.G
 		logf.FromContext(ctx).Info("the slot of the pool was left without a claim; it is free again",
 			"pool", class.Name, "assignment", slot.Name, "namespace", slot.Namespace)
 	}
+	// The next slot is another one, also when a clock gives it the same time.
+	st.left, st.since = v1alpha1.PoolAllocationSlot{}, time.Time{}
 	return s.write(ctx, class, func(a *v1alpha1.PoolAllocation) { a.Slot = nil })
 }
 
@@ -218,13 +226,23 @@ func (s *poolSlots) shows(ctx context.Context, claim *resourcev1.ResourceClaim) 
 
 // takeSlot stores that the claim of the reservation is about to be made, in the
 // class that enter returned. Only after a nil answer may the claim be asked
-// for, once.
+// for, once. The reservation may have its claim already, which the copy did not
+// show when the reconcile began: then no other is asked for, and the next try
+// finds it.
 func (s *poolSlots) takeSlot(ctx context.Context, class *v1alpha1.GPUPoolClass, ga *v1alpha1.GPUReservation) error {
 	if class == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
 	defer cancel()
+	key := client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}
+	var claim resourcev1.ResourceClaim
+	switch err := s.live.Get(ctx, key, &claim); {
+	case err == nil && ownedBy(&claim, ga.UID):
+		return &slotWaitError{after: slotRequeue, why: slotBusyText}
+	case client.IgnoreNotFound(err) != nil:
+		return fmt.Errorf("get claim %s: %w", key, err)
+	}
 	return s.write(ctx, class, func(a *v1alpha1.PoolAllocation) {
 		a.Slot = &v1alpha1.PoolAllocationSlot{Namespace: ga.Namespace, Name: ga.Name, UID: ga.UID, Since: metav1.NewTime(s.now())}
 	})
@@ -281,8 +299,10 @@ func (s *poolSlots) write(ctx context.Context, class *v1alpha1.GPUPoolClass, cha
 	case apierrors.IsNotFound(err):
 		return errPoolRemoved
 	case err != nil:
+		s.unwritten.Store(class.Name, true)
 		return fmt.Errorf("write the slot of GPUPoolClass %s: %w", class.Name, err)
 	}
+	s.unwritten.Delete(class.Name)
 	*class = *next
 	return nil
 }
@@ -316,12 +336,19 @@ func (r *GPUReservationReconciler) tendSlots(ctx context.Context) error {
 
 // tendSlot looks at the slot of one managed pool, and says in a metric whether
 // a request could be decided there. This controller's own request is never seen
-// under way: it is made under the same lock.
+// under way: it is made under the same lock. A free slot is looked at without a
+// write; after one that failed, the look writes, so that the metric says when
+// the pool can be written again.
 func (r *GPUReservationReconciler) tendSlot(ctx context.Context, pool string) error {
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	_, err := r.slots.enter(ctx, &q.slot, pool)
+	class, err := r.slots.enter(ctx, &q.slot, pool)
+	if _, failed := r.slots.unwritten.Load(pool); failed && err == nil {
+		ctx, cancel := context.WithTimeout(ctx, slotTimeout)
+		defer cancel()
+		err = r.slots.write(ctx, class, func(*v1alpha1.PoolAllocation) {})
+	}
 	held := 0.0
 	if err != nil && !errors.Is(err, errPoolRemoved) {
 		held = 1

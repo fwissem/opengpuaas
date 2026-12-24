@@ -379,11 +379,12 @@ func queueRequeue(d queueDecision) time.Duration {
 // caller holds the turn until its claim is created, or it gives up, and then
 // gives it back with done. Lock order: poolQueues.mu (map access only,
 // released at once), then the pool's mu; nothing under it calls the API
-// server but the claim's Create and, when that create finds the name taken,
-// one apiReader.Get of the claim. The lock cannot outlive the reconcile:
+// server but the claim's Create, when that create finds the name taken one
+// apiReader.Get of the claim, and in a managed pool the reads and writes of the
+// slot (poolSlots). The lock cannot outlive the reconcile:
 // ensureClaim defers done right after enterPool, so it runs on every return
 // and on a panic too (the controller recovers panics, RecoverPanic is set),
-// and both API calls carry the reconcile's context, bounded by
+// and these calls carry the reconcile's context, bounded by
 // reconcileTimeout.
 //
 // cardMemory is the pool's card memory as the reconcile's inventory read it

@@ -49,6 +49,7 @@ type slotWorld struct {
 	// call do now, later or never, and returns the answer.
 	patch func(do func() error) error
 	trace []string
+	made  int // claims ever made
 }
 
 type lateRequest struct {
@@ -118,7 +119,13 @@ func (w *slotWorld) makeClaim(ga *v1alpha1.GPUReservation) error {
 		return apierrors.NewAlreadyExists(schema.GroupResource{}, claim.Name)
 	}
 	w.put(claim)
+	w.made++
 	return nil
+}
+
+// dropClaim is the end of the reservation's claim.
+func (w *slotWorld) dropClaim(ga *v1alpha1.GPUReservation) {
+	w.drop(&resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}})
 }
 
 // later lets the API server carry a request out after d.
@@ -187,18 +194,18 @@ type slotProcess struct {
 	name  string
 	copy  *memCluster
 	state *slotState
-	// The reconcile under way: 0 none, 1 decided, 2 with the slot.
+	// The reconcile under way: 0 none, 1 no claim in the copy, 2 decided, 3
+	// with the slot.
 	step  int
 	ga    *v1alpha1.GPUReservation
 	turn  queueTurn
 	began time.Time
-	done  map[string]bool
 }
 
 func (w *slotWorld) start(name string) *slotProcess {
 	copied := w.copyNow()
 	c := slotClient{memCluster: copied, world: w}
-	p := &slotProcess{GPUReservationReconciler: freshReconciler(c, w.memCluster), name: name, copy: copied, done: map[string]bool{}}
+	p := &slotProcess{GPUReservationReconciler: freshReconciler(c, w.memCluster), name: name, copy: copied}
 	p.slots = newPoolSlots([]string{slotModelPool}, c, w.memCluster)
 	p.slots.id, p.slots.now = name, func() time.Time { return w.now }
 	p.state = &p.queues.pool(slotModelPool).slot
@@ -287,6 +294,44 @@ func TestPoolSlotOneRequest(t *testing.T) {
 		}
 		p.take(t, ga)
 	})
+}
+
+// TestPoolSlotClaimThereBefore: the claim of an earlier request arrives between
+// the look at the copy, which starts a reconcile, and the slot. No second
+// request may be sent: that first claim would be taken for its answer.
+func TestPoolSlotClaimThereBefore(t *testing.T) {
+	w := newSlotWorld()
+	ga, p := w.request(0), w.start("a")
+	if err := w.makeClaim(ga); err != nil {
+		t.Fatal(err)
+	}
+	p.copy.catchUp(w.memCluster) // the reconcile has already read the copy
+	turn, _, err := p.enter(t.Context(), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWait(t, "a reservation that has its claim", p.slots.takeSlot(t.Context(), turn.class, ga))
+	turn.done()
+	if w.slot() != "" {
+		t.Errorf("the slot is held by %s", w.slot())
+	}
+	w.dropClaim(ga)
+	p.take(t, ga) // without one it goes on
+}
+
+// TestPoolSlotClocksApart: the controller before was ahead by exactly the time
+// a slot is kept, so the next slot carries the same second. It is another one.
+func TestPoolSlotClocksApart(t *testing.T) {
+	w := newSlotWorld()
+	ga, a, b := w.request(0), w.start("a"), w.start("b")
+	a.slots.now = func() time.Time { return w.now.Add(slotSettle) }
+	a.take(t, ga)
+	_, _, err := b.enter(t.Context(), ga)
+	wantWait(t, "the slot of the controller before", err)
+	w.advance(slotSettle, func() {})
+	b.slots.claimAnswered(t.Context(), b.take(t, ga).class, ga, context.DeadlineExceeded)
+	_, _, err = b.enter(t.Context(), ga)
+	wantWait(t, "just after a request without an answer", err)
 }
 
 // TestPoolSlotNameWithoutAnswer: a controller writes its name on the pool and
@@ -407,6 +452,77 @@ func TestTendSlotSaysThatThePoolPlacesNobody(t *testing.T) {
 	held("a pool being removed", 0)
 }
 
+// TestTendSlotWhenTheSlotCannotBeTaken: a free slot is looked at without a
+// write, so that alone would not show that the pool cannot be written.
+func TestTendSlotWhenTheSlotCannotBeTaken(t *testing.T) {
+	w := newSlotWorld()
+	ga, p := w.request(0), w.start("a")
+	t.Cleanup(func() { poolRequestsHeld.DeleteLabelValues(slotModelPool) })
+	held := func() float64 {
+		t.Helper()
+		_ = p.tendSlot(t.Context(), slotModelPool)
+		var m dto.Metric
+		if err := poolRequestsHeld.WithLabelValues(slotModelPool).Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetGauge().GetValue()
+	}
+	if held() != 0 {
+		t.Fatal("a free slot: want 0")
+	}
+	turn, _, err := p.enter(t.Context(), ga)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noRight := func(func() error) error {
+		return apierrors.NewForbidden(schema.GroupResource{}, slotModelPool, errors.New("no right"))
+	}
+	w.patch = noRight
+	if err := p.slots.takeSlot(t.Context(), turn.class, ga); err == nil {
+		t.Fatal("the slot is taken without the right")
+	}
+	turn.done()
+	for look := range 2 {
+		w.patch = noRight
+		if held() != 1 {
+			t.Errorf("look %d without the right to write: want 1", look+1)
+		}
+	}
+	w.patch = nil
+	if held() != 0 {
+		t.Error("the right is back, and nobody asks for a GPU: want 0")
+	}
+}
+
+// deadlineReader keeps the time a look at the cluster was given.
+type deadlineReader struct {
+	client.Client
+	given time.Duration
+}
+
+func (d *deadlineReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if end, ok := ctx.Deadline(); ok {
+		d.given = time.Until(end)
+	}
+	return d.Client.List(ctx, list, opts...)
+}
+
+// TestPoolSlotTimeOfTheLook: the comparison of the copy has its own time
+// (freshCopyTimeout), not that of one request about the slot: a large cluster
+// would never get there.
+func TestPoolSlotTimeOfTheLook(t *testing.T) {
+	w := newSlotWorld()
+	p := w.start("a")
+	live := &deadlineReader{Client: w.memCluster}
+	p.slots.live = live
+	if _, err := p.slots.enter(t.Context(), p.state, slotModelPool); err != nil {
+		t.Fatal(err)
+	}
+	if live.given <= slotTimeout {
+		t.Errorf("the look has %s, want up to %s", live.given, freshCopyTimeout)
+	}
+}
+
 // tend is one look of tendSlots.
 func (p *slotProcess) tend(t *testing.T) {
 	t.Helper()
@@ -429,14 +545,16 @@ func TestPoolRemovedWhileBehind(t *testing.T) {
 }
 
 // next does the next thing of the process, whatever it is.
-func (p *slotProcess) next(w *slotWorld, rnd *rand.Rand, requests []*v1alpha1.GPUReservation) {
+func (p *slotProcess) next(w *slotWorld, rnd *rand.Rand, requests []*v1alpha1.GPUReservation, gone map[string]bool) {
 	ctx := context.Background()
 	if p.step > 0 && w.now.Sub(p.began) >= reconcileTimeout {
 		w.log("%s has no time left for %s", p.name, p.ga.Name)
-		if p.step == 2 {
+		if p.step == 3 {
 			p.slots.claimAnswered(ctx, p.turn.class, p.ga, context.DeadlineExceeded)
 		}
-		p.turn.done()
+		if p.step > 1 {
+			p.turn.done()
+		}
 		p.step = 0
 		return
 	}
@@ -450,33 +568,37 @@ func (p *slotProcess) next(w *slotWorld, rnd *rand.Rand, requests []*v1alpha1.GP
 			w.log("%s tends: %v", p.name, err)
 			return
 		}
+		// ensureClaim reads the copy before it takes the pool's lock.
 		ga := requests[rnd.IntN(len(requests))]
-		if p.done[ga.Name] || p.copy.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &resourcev1.ResourceClaim{}) == nil {
+		if gone[ga.Name] || p.copy.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &resourcev1.ResourceClaim{}) == nil {
 			return
 		}
-		turn, v, err := p.enter(ctx, ga)
+		w.log("%s finds no claim of %s in its copy", p.name, ga.Name)
+		p.ga, p.began, p.step = ga, w.now, 1
+	case 1:
+		p.step = 0
+		turn, v, err := p.enter(ctx, p.ga)
 		if err != nil {
-			w.log("%s enters for %s: %v", p.name, ga.Name, err)
+			w.log("%s enters for %s: %v", p.name, p.ga.Name, err)
 			return
 		}
 		limit := resource.MustParse(strconv.Itoa(slotModelQuota*20) + "Gi")
-		req := quota.Request{Team: "t", Pool: slotModelPool, Namespace: ga.Namespace, Memory: *ga.Spec.Memory}
+		req := quota.Request{Team: "t", Pool: slotModelPool, Namespace: p.ga.Namespace, Memory: *p.ga.Spec.Memory}
+		w.log("%s enters for %s, the team holds %d", p.name, p.ga.Name, len(v.Held["t"]))
 		if !quota.Check(req, quota.Limits{Team: &limit}, v.Held["t"]).Allowed {
-			w.log("%s: no quota for %s, the team holds %d", p.name, ga.Name, len(v.Held["t"]))
 			turn.done()
 			return
 		}
-		w.log("%s enters for %s, the team holds %d", p.name, ga.Name, len(v.Held["t"]))
-		p.ga, p.turn, p.began, p.step = ga, turn, w.now, 1
-	case 1:
-		p.step = 2
+		p.turn, p.step = turn, 2
+	case 2:
+		p.step = 3
 		err := p.slots.takeSlot(ctx, p.turn.class, p.ga)
 		w.log("%s takes the slot for %s: %v", p.name, p.ga.Name, err)
 		if err != nil {
 			p.turn.done()
 			p.step = 0
 		}
-	case 2:
+	case 3:
 		ga, answer := p.ga, error(context.DeadlineExceeded)
 		switch rnd.IntN(8) {
 		case 0:
@@ -494,7 +616,6 @@ func (p *slotProcess) next(w *slotWorld, rnd *rand.Rand, requests []*v1alpha1.GP
 		switch {
 		case answer == nil, apierrors.IsAlreadyExists(answer):
 			p.turn.claimCreated(ga)
-			p.done[ga.Name] = true
 		case !refused(answer):
 			p.turn.claimUnsure(ga)
 		}
@@ -504,39 +625,49 @@ func (p *slotProcess) next(w *slotWorld, rnd *rand.Rand, requests []*v1alpha1.GP
 }
 
 // slotHistory plays one random history: up to three processes at once, each
-// stopped anywhere, copies that are behind, answers lost, requests carried out
-// late, and the pool deleted at any moment. It returns what went wrong, with
+// stopped anywhere, their clocks up to four minutes apart, copies that are
+// behind, answers lost, requests carried out late, and the pool deleted at any
+// moment. With releases, reservations are released and claims deleted to be made
+// again (recreateClaim) too, and the quota is not judged: a late claim of a
+// released reservation holds nothing for long. It returns what went wrong, with
 // the history, and whether the removal could finish.
-func slotHistory(seed uint64) (wrong string, removed bool) {
+func slotHistory(seed uint64, releases bool) (wrong string, removed bool) {
 	w, rnd := newSlotWorld(), rand.New(rand.NewPCG(seed, 0)) //nolint:gosec // a repeatable history, not a secret
 	var requests []*v1alpha1.GPUReservation
-	for i := range 5 {
+	gone := map[string]bool{}
+	reservations := 5
+	if releases {
+		reservations = 2 // more happens to each
+	}
+	for i := range reservations {
 		requests = append(requests, w.request(i))
 	}
 	started := 0
 	start := func() *slotProcess {
 		started++
-		w.log("process %d starts", started)
-		return w.start(strconv.Itoa(started))
+		p := w.start(strconv.Itoa(started))
+		ahead := time.Duration(rnd.IntN(240)-120) * time.Second
+		p.slots.now = func() time.Time { return w.now.Add(ahead) }
+		w.log("process %d starts, its clock %s ahead", started, ahead)
+		return p
 	}
 	// look is what the operator does: once deleted and free, no claim comes.
 	atRemoval, deleted := 0, false
 	look := func() {
-		n := w.claims()
 		if !removed && deleted && w.slot() == "" {
-			removed, atRemoval = true, n
-			w.log("OPERATOR: deleted and slot free, %d claims", n)
+			removed, atRemoval = true, w.made
+			w.log("OPERATOR: deleted and slot free, %d claims made", w.made)
 		}
 		switch {
 		case wrong != "":
-		case removed && n > atRemoval:
+		case removed && w.made > atRemoval:
 			wrong = "a claim came after the pool was deleted and its slot free\n" + strings.Join(w.trace, "\n")
-		case n > slotModelQuota:
-			wrong = fmt.Sprintf("%d claims for a quota of %d\n%s", n, slotModelQuota, strings.Join(w.trace, "\n"))
+		case !releases && w.claims() > slotModelQuota:
+			wrong = fmt.Sprintf("%d claims for a quota of %d\n%s", w.claims(), slotModelQuota, strings.Join(w.trace, "\n"))
 		}
 	}
 	processes := []*slotProcess{start()}
-	for range 60 {
+	for range 90 {
 		if w.patch == nil && rnd.IntN(8) == 0 {
 			fate, after := rnd.IntN(3), time.Duration(rnd.Int64N(int64(requestTimeout)))
 			w.patch = func(do func() error) error {
@@ -563,13 +694,23 @@ func slotHistory(seed uint64) (wrong string, removed bool) {
 			deleted = true
 			w.deletePool()
 			w.log("the pool is DELETED")
-		case k <= 5:
+		case k == 3 && releases:
+			ga := requests[rnd.IntN(len(requests))]
+			w.dropClaim(ga)
+			if rnd.IntN(4) == 0 {
+				gone[ga.Name] = true
+				w.drop(ga)
+				w.log("%s is released", ga.Name)
+			} else {
+				w.log("the claim of %s is deleted, to be made again", ga.Name)
+			}
+		case k <= 6:
 			one.copy.catchUp(w.memCluster)
 			w.log("the copy of %s catches up", one.name)
 		case k <= 8:
 			w.advance(time.Duration(rnd.IntN(35))*time.Second, look)
 		default:
-			one.next(w, rnd, requests)
+			one.next(w, rnd, requests, gone)
 		}
 		look()
 	}
@@ -593,23 +734,26 @@ func slotHistory(seed uint64) (wrong string, removed bool) {
 // a claim after "pool deleted and slot free", or one over the quota, or leaves
 // the slot taken.
 func TestPoolSlotHistories(t *testing.T) {
-	const histories = 3000
-	removals, failed := 0, 0
-	for seed := range uint64(histories) {
-		wrong, removed := slotHistory(seed)
-		if removed {
-			removals++
-		}
-		if wrong != "" {
-			if failed++; failed == 1 {
-				t.Errorf("history %d: %s", seed, wrong)
+	for releases, histories := range map[bool]int{false: 2000, true: 8000} {
+		t.Run(fmt.Sprintf("releases %v", releases), func(t *testing.T) {
+			removals, failed := 0, 0
+			for seed := range histories {
+				wrong, removed := slotHistory(uint64(seed), releases) //nolint:gosec // never negative
+				if removed {
+					removals++
+				}
+				if wrong != "" {
+					if failed++; failed == 1 {
+						t.Errorf("history %d: %s", seed, wrong)
+					}
+				}
 			}
-		}
-	}
-	if failed > 0 {
-		t.Errorf("%d of %d histories went wrong", failed, histories)
-	}
-	if removals < histories/10 {
-		t.Errorf("only %d of %d histories remove the pool: they show nothing", removals, histories)
+			if failed > 0 {
+				t.Errorf("%d of %d histories went wrong", failed, histories)
+			}
+			if removals < histories/10 {
+				t.Errorf("only %d of %d histories remove the pool: they show nothing", removals, histories)
+			}
+		})
 	}
 }
