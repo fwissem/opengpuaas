@@ -622,6 +622,29 @@ func TestUsagePollMIGProfiles(t *testing.T) {
 	}
 }
 
+// TestUsagePollWaitsForTheCopy: while the copy is behind the poller reads
+// nothing and changes no figure; a claim the copy lacks would make the use of a
+// reservation that runs unknown.
+func TestUsagePollWaitsForTheCopy(t *testing.T) {
+	p := newUsagePoller(&pollReader{}, &fakeSource{}, usage.Attributes{}, time.Minute, func() usage.Settings { return usage.Settings{} }, nil)
+	kept := usage.Figures{IdleSince: time.Now().Add(-time.Hour)}
+	p.figures["runs"] = kept
+	p.ready = func() bool { return false }
+	if err := p.poll(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if got, ok := p.get("runs"); !ok || !got.IdleSince.Equal(kept.IdleSince) {
+		t.Errorf("figures %+v (%v), want them as they were", got, ok)
+	}
+	p.ready = func() bool { return true }
+	if err := p.poll(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if _, ok := p.get("runs"); ok {
+		t.Error("with a complete copy the poller must read it and forget what is gone")
+	}
+}
+
 // TestUsagePollerWindow: the window since the last poll is capped like the
 // first one.
 func TestUsagePollerWindow(t *testing.T) {
