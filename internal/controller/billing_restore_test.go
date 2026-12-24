@@ -254,7 +254,8 @@ func keepRecord(t *testing.T, store billing.Store, r billing.Record) billing.Rec
 
 // markedRecord stores a record with every finding of the clock guard
 // (decision 103) from start on: a part charged; after a gap of 90 seconds,
-// whose hours are nobody's, the next part of the same hold; an undated hold;
+// whose hours are nobody's, the next part of the same hold, with a price in a
+// currency, a factor and a discount; an undated hold;
 // and one with a wrong end, whose finding is kept. As the controller does,
 // it writes the record open, then ended: the time of that second write is
 // what a restore loses.
@@ -264,6 +265,11 @@ func markedRecord(t *testing.T, store billing.Store, start time.Time) billing.Re
 	gap := start.Add(2*h + 90*time.Second)
 	charged := billedInterval("red", start, start.Add(2*h), v1alpha1.UsageCloseTeamChanged)
 	next := billedInterval("blue", gap, start.Add(5*h), v1alpha1.UsageCloseAllocationLost)
+	next.Weights.Currency = "EUR"
+	factor, _ := billing.ParseFactor("1.5")
+	next.Weights.Factor = &factor
+	percent, _ := billing.ParsePercent("12.5")
+	next.Weights.Discount, next.Weights.DiscountFrom = &percent, start
 	undated := billedInterval("blue", start.Add(6*h), start.Add(8*h), v1alpha1.UsageCloseAllocationLost)
 	undated.Undated = true
 	wrong := billedInterval("blue", start.Add(9*h), start.Add(9*h), v1alpha1.UsageCloseReleased)
