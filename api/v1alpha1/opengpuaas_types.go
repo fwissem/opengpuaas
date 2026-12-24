@@ -527,9 +527,10 @@ type ServiceLevel struct {
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('8760h')",message="timedDefault must be between 1m and 8760h"
 	TimedDefault *metav1.Duration `json:"timedDefault,omitempty"`
-	// TimedMaximum is the longest a Timed reservation may run, counted from
-	// its creation, from 1m to 8760h. A lower value applies to new requests
-	// and extensions only: running reservations keep their end date.
+	// TimedMaximum is the longest a Timed reservation may run, counted as
+	// reservationDurationFrom says, from 1m to 8760h. A lower value applies to
+	// new requests and extensions only: running reservations keep their end
+	// date.
 	// +optional
 	// +kubebuilder:default="720h"
 	// +kubebuilder:validation:Type=string

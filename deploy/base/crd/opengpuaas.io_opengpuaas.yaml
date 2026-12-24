@@ -390,9 +390,10 @@ spec:
                     timedMaximum:
                       default: 720h
                       description: |-
-                        TimedMaximum is the longest a Timed reservation may run, counted from
-                        its creation, from 1m to 8760h. A lower value applies to new requests
-                        and extensions only: running reservations keep their end date.
+                        TimedMaximum is the longest a Timed reservation may run, counted as
+                        reservationDurationFrom says, from 1m to 8760h. A lower value applies to
+                        new requests and extensions only: running reservations keep their end
+                        date.
                       maxLength: 32
                       pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                       type: string
@@ -1283,9 +1284,10 @@ spec:
                         timedMaximum:
                           default: 720h
                           description: |-
-                            TimedMaximum is the longest a Timed reservation may run, counted from
-                            its creation, from 1m to 8760h. A lower value applies to new requests
-                            and extensions only: running reservations keep their end date.
+                            TimedMaximum is the longest a Timed reservation may run, counted as
+                            reservationDurationFrom says, from 1m to 8760h. A lower value applies to
+                            new requests and extensions only: running reservations keep their end
+                            date.
                           maxLength: 32
                           pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                           type: string
