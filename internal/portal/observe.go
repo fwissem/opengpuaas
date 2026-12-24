@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
@@ -65,6 +66,10 @@ const (
 	whyNoHolder     = "no reservation, nothing to measure"
 	whyNotCollected = "not collected (the exporter does not publish DCGM_FI_DEV_ECC_DBE_AGG_TOTAL)"
 )
+
+// whyPastLimit is the reason of a card past those whose usage history the
+// controller keeps.
+var whyPastLimit = "past the " + strconv.Itoa(controller.MaxCardHistories) + " cards that have a usage history"
 
 // reading is a figure as a page shows it: its value and unit, or why there is
 // none. A missing figure is never written as 0.
@@ -285,6 +290,9 @@ type fleetCard struct {
 	pool               *PoolView
 	mode               inventory.Mode
 	slices             []fleetSlice
+	// pastLimit tells that the controller keeps no usage history of it: more
+	// than controller.MaxCardHistories cards come before it, by the same order.
+	pastLimit bool
 }
 
 // Path is the address of the card's page.
@@ -340,6 +348,9 @@ type fleet struct {
 	outside []outsideNode
 	// notes say what is missing from the figures, or what they do not mean.
 	notes []fleetNote
+	// limitNote says how many cards get no usage history, "" when all do. It is
+	// about figures of cards: the pools over time count every card.
+	limitNote string
 	// off tells that nothing on the cluster is measured.
 	off    bool
 	titles poolTitler
@@ -376,6 +387,7 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 	}
 	holders := holdersOf(inv.reservations)
 	shown, found := map[string]bool{}, map[*v1alpha1.GPUReservation]int{}
+	measurable := 0 // as the controller counts them (historyWriter.sample)
 	for i := range inv.Pools {
 		pv := &inv.Pools[i]
 		title := readableName(pv.ReadableName)
@@ -398,8 +410,20 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 				found[by]++
 				fc.slices = append(fc.slices, fleetSlice{device: d, by: by, held: by != nil || inv.allocated[pv.Name][[2]string{d.Pool, d.Name}]})
 			}
+			if len(fc.slices) > 0 {
+				measurable++
+				fc.pastLimit = measurable > controller.MaxCardHistories
+			}
 			f.cards = append(f.cards, fc)
 		}
+	}
+	if n := measurable - controller.MaxCardHistories; n > 0 && !f.off && s.cfg.PolicyParams.Namespace != "" {
+		others := "the other one gets"
+		if n > 1 {
+			others = "the other " + strconv.Itoa(n) + " get"
+		}
+		f.limitNote = "The pools have " + plural(measurable, "card") + ". The controller keeps the usage history of " +
+			strconv.Itoa(controller.MaxCardHistories) + " at most: " + others + " no new figures or errors."
 	}
 	if n := lostHolders(inv, shown, found); n > 0 {
 		f.note("", "In the whole cluster, "+plural(n, "reservation")+" "+map[bool]string{true: "holds", false: "hold"}[n == 1]+
@@ -689,6 +713,9 @@ func (s *Server) observed(w http.ResponseWriter, r *http.Request, action string)
 	p := &observePage{Read: agoText(s.now(), f.at), Drawn: s.now(), Form: observeForm{Action: action}}
 	p.Form.observeFilter, p.Form.Problem = s.readObserveFilter(r.URL.Query(), f.pools)
 	p.Notes = f.notesOf(p.Form.Pool)
+	if f.limitNote != "" && action != routeObserveTime {
+		p.Notes = append(p.Notes, f.limitNote)
+	}
 	titles := map[string]string{}
 	for i := range f.cards {
 		c := &f.cards[i]

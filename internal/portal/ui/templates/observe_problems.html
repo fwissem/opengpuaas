@@ -28,7 +28,7 @@
     </tbody>
   </table>
   </div>
-  {{else if and $form.Chosen .Missing}}{{template "emptystate" (emptyState 2 "No matching problem in what could be read" "The lines above say what is missing." "/admin/observe/problems" "Clear the filters")}}
+  {{else if and $form.Chosen (or .Missing .PastLimit)}}{{template "emptystate" (emptyState 2 "No matching problem in what could be read" "The lines above say what is missing." "/admin/observe/problems" "Clear the filters")}}
   {{else if $form.Chosen}}{{template "emptystate" (emptyState 2 "No problem matches the filters" "Choose another node, model, pool or team." "/admin/observe/problems" "Clear the filters")}}
   {{else if .Missing}}{{template "emptystate" (emptyState 2 "No problem in what could be read" "The lines above say what is missing. Load the page again in a moment.")}}
   {{else}}{{template "emptystate" (emptyState 2 "No problem found" "The nodes, the cards, the pools and the reservations show none.")}}{{end}}
