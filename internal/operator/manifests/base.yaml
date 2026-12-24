@@ -3439,7 +3439,7 @@ subjects:
 ---
 apiVersion: v1
 data:
-  billingPauseWhileCardUnhealthy: "false"
+  billingPauseWhileCardUnhealthy: "true"
   billingRetentionMonths: "13"
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
   idleRelease: "On"
@@ -3455,7 +3455,7 @@ data:
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   protectedDeviceClasses: ""
   reservationCreationsPerHour: "30"
-  reservationDurationFrom: Creation
+  reservationDurationFrom: Reserved
   switchGPUStack: "false"
   teamLabel: opengpuaas.io/team
   timedDefault.default: 72h

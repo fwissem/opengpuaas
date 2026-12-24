@@ -203,12 +203,12 @@ func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	// A 1-day reservation extended past the date ends at the date.
 	short := poolB40(ns, "short", 24*time.Hour)
 	createAssignment(t, short)
-	waitReserved(t, short)
+	shortHeld := waitReserved(t, short)
+	want := heldDurationAnchor(t, shortHeld).Add(72 * time.Hour)
 	extendTo(t, short, 72*time.Hour)
 	cut := waitForAssignment(t, short, 2*time.Minute, "the extension cut at the date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Status.ExpiresAt != nil
 	})
-	want := cut.CreationTimestamp.Add(72 * time.Hour)
 	if cut.Status.Card == card {
 		want = from // on the card in maintenance: cut at the date
 	}

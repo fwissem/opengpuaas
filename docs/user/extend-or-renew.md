@@ -6,7 +6,7 @@
 1. Open [My reservations](/namespaces) and find the reservation.
 2. Enter the number of days under **Days to add** and press **Extend**.
 
-The end date can move up to the maximum of your namespace's level, counted from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date, also after its pods were stopped; you then start them again.
+The end date can move up to the maximum of your namespace's level. The maximum counts from your first GPU hold if the reservation started its duration there (the 0.3 default), otherwise from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date, also after its pods were stopped; you then start them again.
 
 ## Request Lifetime
 

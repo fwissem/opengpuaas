@@ -213,7 +213,7 @@ func TestPolicyEndedReservationLeavesOthersAlone(t *testing.T) {
 	if err := updateAssignment(ctx, next, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
-	want := next.CreationTimestamp.Add(2 * time.Hour)
+	want := heldDurationAnchor(t, next).Add(2 * time.Hour)
 	waitForAssignment(t, next, "extended, still Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 	})

@@ -355,7 +355,7 @@ func TestQuotaLoweredKeepsRunning(t *testing.T) {
 	}
 
 	setTeamPools(t, team, teamPool(testDeviceClass, "40Gi"))
-	renewed := before.CreationTimestamp.Add(2 * time.Hour)
+	renewed := heldDurationAnchor(t, before).Add(2 * time.Hour)
 	waitForAssignment(t, first, "WithinQuota=True and the renewal applied", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionWithinQuota, metav1.ConditionTrue, v1alpha1.ReasonWithinQuota) &&
 			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed) && g.Status.Phase == v1alpha1.PhaseReserved

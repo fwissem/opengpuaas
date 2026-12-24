@@ -56,13 +56,13 @@ data:
   # records for good. No policy reads it.
   billingRetentionMonths: "13"
   # Whether the billing of a reservation pauses while its card is unhealthy
-  # (decision 85): "true" closes its billing interval when the card turns
+  # (decision 85): "true" (the default) closes its billing interval when the card turns
   # unhealthy (close reason CardUnhealthy) and opens a new one when it
-  # recovers; "false" (the default until the next minor release) bills the
-  # time on a sick card. The reservation keeps its card and its end date
-  # either way. Read live by the controller, from the next card that turns
-  # unhealthy; no policy reads it.
-  billingPauseWhileCardUnhealthy: "false"
+  # recovers; "false" bills unhealthy time for holds that have not paused.
+  # The reservation keeps its card and its end date
+  # either way. Read live by the controller; enabling during a fault can
+  # pause at the fault time or a later billing split. No policy reads it.
+  billingPauseWhileCardUnhealthy: "true"
   # The GPU stack switch of the nodes outside OpenGPUaaS (decision 90, the
   # classic route only): "true" lets the controller turn a node labelled
   # opengpuaas.io/managed=false with no reservation left to whole cards (DRA
@@ -73,12 +73,12 @@ data:
   # Read live by the controller; no policy reads it.
   switchGPUStack: "false"
   # Where a reservation's duration and its level maximum count from
-  # (decision 85): Creation (the default until the next minor release) or
-  # Reserved, the first time it holds a GPU, so the time a request waits does
+  # (decision 85): Creation or Reserved (the default),
+  # the first time it holds a GPU, so the time a request waits does
   # not shorten it. A waiting request still expires at its creation +
   # duration; a reservation that held before the switch keeps its end date.
   # Read live by the controller; no policy reads it.
-  reservationDurationFrom: Creation
+  reservationDurationFrom: Reserved
   # minimumDuration, left out here: the shortest spec.duration a
   # GPUReservation may ask for (decision 66). Absent, it is the shorter of 10m
   # and the smallest timedMaximum; set, it is from 1s to 24h and at most every
