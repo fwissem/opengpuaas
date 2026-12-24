@@ -67,7 +67,12 @@ func TestNoticeQueueOneTeamNeverCostsAnother(t *testing.T) {
 			}
 			n.Enqueue(quiet)
 		})
-		at := slices.Index(ids(), quiet.ID())
+		got := ids()
+		// The flood is capped at the team's places, whatever is free.
+		if len(got) != teamPlaces+1 {
+			t.Errorf("%d notices sent, want the %d places of a team and the quiet team's", len(got), teamPlaces)
+		}
+		at := slices.Index(got, quiet.ID())
 		if at < 0 || at > 1 {
 			t.Errorf("the quiet team's notice came at place %d (-1: never), want at most 1", at)
 		}

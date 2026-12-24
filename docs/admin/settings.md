@@ -76,7 +76,7 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 
 Settings shows the reservation notification choices, the expiry warning time and whether a webhook is set. New reservation notices are off by default. Choose notices for expiry warnings, stop times, requests served or idle reservations. The maintenance warnings remain separate; they use the same webhook.
 
-- `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one an hour.
+- `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one try an hour, also when the last one failed. An end that comes within that hour, or that already had its notice, gets no new one; the portal always shows the right end.
 - `stop_time`: the pods still using the GPU of an ended reservation were stopped. Nothing is sent when no pod uses the GPU then, nor when the stop delay is as long as the grace period: the pods then stop when the reservation is deleted.
 - `request_served`: a request that waited received its GPU.
 - `idle_warning`: a reservation was found idle.
