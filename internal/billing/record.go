@@ -427,6 +427,7 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 		return r, false
 	}
 	o.KindSince = toSecond(o.KindSince)
+	o.Tariff = o.Tariff.forHolding(r)
 	next = r
 	next.Intervals = slices.Clone(r.Intervals)
 	now := toSecond(o.Now)

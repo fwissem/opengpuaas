@@ -326,6 +326,47 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              discountsByServerClock:
+                description: |-
+                  DiscountsByServerClock are the discounts as applied by the API server's
+                  clock, while they are not those of appliedDiscounts, which are by the
+                  clock of the controller's node: the two differed when the discounts were
+                  changed. The team has the larger of the two.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedTeamDiscount is a discount as the controller
+                        applied it.
+                      properties:
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the discount applies, RFC 3339; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        percent:
+                          description: Percent is what is taken off, from 0 to 100,
+                            with at most 2 decimals.
+                          maxLength: 6
+                          minLength: 1
+                          pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                          type: string
+                      required:
+                      - effectiveFrom
+                      - from
+                      - percent
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               namespaceCount:
                 description: |-
                   NamespaceCount is the true number of namespaces; the list is

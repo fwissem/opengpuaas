@@ -24,8 +24,7 @@ const (
 	GPUTeamOrganisationsTruncated = "OrganisationsTruncated"
 	// GPUTeamDiscountsApplied is false (reason AppliedDiscountChanged) while
 	// spec.discounts edits a discount that is already effective: the edit is
-	// ignored, the past keeps its discount; or (reason ClocksDiffer, as of a
-	// pool) while a change waits for the right time. Absent without a discount.
+	// ignored, the past keeps its discount. Absent without a discount.
 	GPUTeamDiscountsApplied = "DiscountsApplied"
 )
 
@@ -273,6 +272,21 @@ type GPUTeamStatus struct {
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	AppliedDiscounts []AppliedTeamDiscount `json:"appliedDiscounts,omitempty"`
+
+	// DiscountsByServerClock are the discounts as applied by the API server's
+	// clock, while they are not those of appliedDiscounts, which are by the
+	// clock of the controller's node: the two differed when the discounts were
+	// changed. The team has the larger of the two.
+	// +optional
+	DiscountsByServerClock *DiscountsByClock `json:"discountsByServerClock,omitempty"`
+}
+
+// DiscountsByClock are discounts as applied by one clock; none is nothing off.
+type DiscountsByClock struct {
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Applied []AppliedTeamDiscount `json:"applied,omitempty"`
 }
 
 // GPUTeam holds the settings of one team. The controller creates none: a team
