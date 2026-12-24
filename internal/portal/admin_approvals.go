@@ -27,8 +27,8 @@ import (
 
 // The Approvals page and the direct Lifetime switch (docs/architecture.md,
 // section 5). Only an administrator decides a Lifetime request: the portal's
-// ServiceAccount writes spec.approval on an UPDATE only (gpureservation-policy
-// rules f and f2), after the fresh administrator check and the fresh review of
+// ServiceAccount writes spec.approval on an UPDATE only (gpureservation-static-policy
+// rules f to f3), after the fresh administrator check and the fresh review of
 // update on that reservation. The decision and its trail entry go in one
 // Update whose resourceVersion is the one the page showed.
 const (
@@ -91,10 +91,11 @@ func ownRequest(ga *v1alpha1.GPUReservation, user string) bool {
 	return ga.Spec.Requester == "" || ga.Spec.Requester == user
 }
 
-// ownText says why an administrator does not decide on ga.
+// ownText says why an administrator does not decide on ga, in the words of
+// gpureservation-static-policy (rule f3), which refuses the same with oc.
 func ownText(ga *v1alpha1.GPUReservation) string {
 	if ga.Spec.Requester == "" {
-		return "This reservation names no requester, so the portal cannot tell that you did not request it: a cluster administrator decides with oc."
+		return "This reservation names no requester, so it may be your own request. Make it again in the portal, or with spec.requester set to the user name of who creates it, then an administrator decides."
 	}
 	return "You requested this reservation. Another administrator must decide."
 }

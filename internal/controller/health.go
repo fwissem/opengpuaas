@@ -2,6 +2,7 @@ package controller
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"strings"
 
@@ -89,6 +90,17 @@ func (r *GPUReservationReconciler) applyCardHealth(
 		r.turn(ga, v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, msg)
 		r.recorder.Event(ga, corev1.EventTypeNormal, v1alpha1.EventCardRecovered, msg)
 	}
+}
+
+// applyHealth judges the cards of a reserved reservation from the slices just
+// listed.
+func (r *GPUReservationReconciler) applyHealth(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim,
+	all []resourcev1.ResourceSlice, nodeGone bool) {
+	if severalCards(ga) > 0 {
+		r.applyCardsHealth(ctx, ga, claim, all, nodeGone)
+		return
+	}
+	r.applyCardHealth(ga, claim, all, nodeGone)
 }
 
 // countHealthTransitions counts the cards of the pool that turned unhealthy

@@ -322,6 +322,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	}
 	if testClient != nil {
 		r.client = testClient(r.client)
+		r.fresh = newFreshCopy(r.client, r.apiReader)
 	}
 	testReconciler = r
 	r.nodeNow = nodeNow // of the tests of a wrong clock; else time.Now
@@ -593,6 +594,7 @@ var policyNames = []string{
 	"gpureservation-orphan-delete",
 	"gpureservation-ended-claim",
 	"gpupool-write-protection",
+	"gpunodelayout-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",
 	"gpuusagehistory-write-protection",
@@ -1019,6 +1021,9 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			ObjectMeta: metav1.ObjectMeta{Name: "probe-team", Finalizers: []string{"example.com/hold"}},
 			Spec:       v1alpha1.GPUTeamSpec{Team: "probe-team", Enabled: true},
 		}), gputeamMetaDenial},
+		{"gpunodelayout-write-protection", create(adminClient, &v1alpha1.GPUNodeLayout{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe-layout", Finalizers: []string{"example.com/hold"}},
+		}), "GPUNodeLayout must not have owner references or finalizers"},
 		{"gpuusagerecord-write-protection", func(ctx context.Context) error {
 			held := newUsageRecord("probe")
 			held.Namespace, held.Finalizers = "opengpuaas", []string{"example.com/hold"}

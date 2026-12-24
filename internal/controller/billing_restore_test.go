@@ -124,7 +124,8 @@ func (s restoredRecords) restoreOpen(t *testing.T, name string, backup time.Time
 		for _, iv := range was.Spec.Intervals {
 			if !slices.ContainsFunc(now.Spec.Intervals, func(n v1alpha1.UsageInterval) bool {
 				return n.Start.Equal(&iv.Start) && n.Team == iv.Team && n.Organisation == iv.Organisation && n.Level == iv.Level &&
-					n.Kind == iv.Kind && n.CostPerGBHour == iv.CostPerGBHour && n.CostPerCardHour == iv.CostPerCardHour
+					n.Kind == iv.Kind && n.CostPerGBHour == iv.CostPerGBHour && n.CostPerCardHour == iv.CostPerCardHour &&
+					n.PausedCards == iv.PausedCards
 			}) {
 				return restoreByHand
 			}
@@ -329,13 +330,15 @@ func TestBillingRestoreFullLoss(t *testing.T) {
 	cur := billing.MonthOf(now)
 	prev, p := cur.Prev(), cur.Prev().Start()
 	moved := p.Add(3*time.Hour + 7*time.Second)
+	// One of the two cards was not billed: without it the restored bill is double.
+	oneOfTwo := billedInterval("red", p.Add(20*24*time.Hour), now, v1alpha1.UsageCloseReleased)
+	oneOfTwo.PausedCards = 1
 	uids := []types.UID{
 		billedRecord(t, store, "sliced", 0, v1alpha1.UsageEndDeleted,
 			billedInterval("red", p.Add(time.Hour), moved, v1alpha1.UsageCloseTeamChanged),
 			billedInterval("blue", moved, p.Add(31*time.Hour), v1alpha1.UsageCloseReleased)),
 		// Held over the change of month: in both reports.
-		billedRecord(t, store, "cards", 2, v1alpha1.UsageEndExpired,
-			billedInterval("red", p.Add(20*24*time.Hour), now, v1alpha1.UsageCloseReleased)),
+		billedRecord(t, store, "cards", 2, v1alpha1.UsageEndExpired, oneOfTwo),
 	}
 	marked := markedRecord(t, store, p.Add(40*time.Hour))
 	uids = append(uids, marked.UID)

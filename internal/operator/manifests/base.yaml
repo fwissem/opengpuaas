@@ -18,6 +18,249 @@ metadata:
   labels:
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpunodelayouts.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUNodeLayout
+    listKind: GPUNodeLayoutList
+    plural: gpunodelayouts
+    shortNames:
+    - gpunl
+    singular: gpunodelayout
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .status.observedGeneration
+      name: Observed generation
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUNodeLayout is a cluster-scoped layout request. Its name is exactly the
+          node name. Cluster administrators own spec; the controller owns status.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              GPUNodeLayoutSpec is the request for the node named by metadata.name.
+              An empty card list asks only for observation. An omitted card is not a
+              request to change it. No saved configuration or version is written here.
+            properties:
+              cards:
+                items:
+                  description: |-
+                    GPUNodeLayoutCard names a physical card by both its MIG Manager index and
+                    its UUID. A profile map counts the instances of each driver profile.
+                    The preview checks structure only. A future apply step must verify model
+                    support before saving any profile combination.
+                  properties:
+                    index:
+                      format: int32
+                      maximum: 255
+                      minimum: 0
+                      type: integer
+                    mode:
+                      enum:
+                      - Whole
+                      - Mig
+                      type: string
+                    profiles:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      maxProperties: 32
+                      type: object
+                      x-kubernetes-validations:
+                      - message: profile names and counts must be bounded and nonempty
+                        rule: self.all(p, size(p) > 0 && size(p) <= 64 && self[p]
+                          > 0 && self[p] <= 128)
+                    uuid:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - index
+                  - mode
+                  - uuid
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - index
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: whole cards have no profiles and MIG requests need profiles
+                  rule: 'self.all(c, c.mode == ''Whole'' ? (!has(c.profiles) || size(c.profiles)
+                    == 0) : (has(c.profiles) && size(c.profiles) > 0))'
+            type: object
+          status:
+            description: |-
+              GPUNodeLayoutStatus is an observation and a plan, never an assertion that
+              the node or MIG Manager's file has been changed. A refused observation
+              cannot be used to apply a plan.
+            properties:
+              blocked:
+                items:
+                  type: string
+                maxItems: 256
+                type: array
+              cards:
+                items:
+                  description: |-
+                    GPUNodeLayoutObservedCard reports a card and every reservation or foreign
+                    claim known to hold part of it. MIG may be enabled with no slices cut.
+                  properties:
+                    claims:
+                      items:
+                        type: string
+                      maxItems: 256
+                      type: array
+                    index:
+                      format: int32
+                      maximum: 255
+                      minimum: 0
+                      type: integer
+                    mode:
+                      enum:
+                      - Whole
+                      - Mig
+                      type: string
+                    model:
+                      maxLength: 128
+                      type: string
+                    profiles:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      maxProperties: 32
+                      type: object
+                      x-kubernetes-validations:
+                      - message: profile names and counts must be bounded and nonempty
+                        rule: self.all(p, size(p) > 0 && size(p) <= 64 && self[p]
+                          > 0 && self[p] <= 128)
+                    reservations:
+                      items:
+                        type: string
+                      maxItems: 256
+                      type: array
+                    uuid:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - index
+                  - mode
+                  - uuid
+                  type: object
+                maxItems: 64
+                type: array
+              changed:
+                items:
+                  format: int32
+                  type: integer
+                maxItems: 64
+                type: array
+              modeChanges:
+                items:
+                  format: int32
+                  type: integer
+                maxItems: 64
+                type: array
+              nodeUID:
+                maxLength: 128
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                enum:
+                - Ready
+                - Refused
+                type: string
+              plan:
+                items:
+                  description: |-
+                    GPUNodeLayoutCard names a physical card by both its MIG Manager index and
+                    its UUID. A profile map counts the instances of each driver profile.
+                    The preview checks structure only. A future apply step must verify model
+                    support before saving any profile combination.
+                  properties:
+                    index:
+                      format: int32
+                      maximum: 255
+                      minimum: 0
+                      type: integer
+                    mode:
+                      enum:
+                      - Whole
+                      - Mig
+                      type: string
+                    profiles:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      maxProperties: 32
+                      type: object
+                      x-kubernetes-validations:
+                      - message: profile names and counts must be bounded and nonempty
+                        rule: self.all(p, size(p) > 0 && size(p) <= 64 && self[p]
+                          > 0 && self[p] <= 128)
+                    uuid:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - index
+                  - mode
+                  - uuid
+                  type: object
+                maxItems: 64
+                type: array
+              reason:
+                maxLength: 4096
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpupoolhistories.opengpuaas.io
 spec:
   group: opengpuaas.io
@@ -1253,6 +1496,14 @@ spec:
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
+              billedSince:
+                description: |-
+                  BilledSince is when the current number of billed cards of a reservation
+                  of several whole cards began: the start of its interval in the billing
+                  record. Absent while the number never changed since condition Reserved
+                  turned True.
+                format: date-time
+                type: string
               billingPausedAt:
                 description: |-
                   BillingPausedAt is when the billing of a hold last paused because its
@@ -1262,6 +1513,9 @@ spec:
                   True. It belongs to the current or last hold, whatever its date says (the
                   controller's clock can change during a hold): it goes when condition
                   Reserved turns True. Absent while that hold never paused.
+                  Of several whole cards only the unhealthy ones pause (cardStates): it is
+                  when the number of billed cards last changed downwards or upwards, the
+                  end of the interval before, and billedSince is the start of the next.
                 format: date-time
                 type: string
               card:
@@ -1271,6 +1525,46 @@ spec:
                   display data supplied by the driver, cut to 64 characters.
                 maxLength: 64
                 type: string
+              cardStates:
+                description: |-
+                  CardStates are the cards of a reservation of several whole cards, in the
+                  order of devices, as the billing pause follows them. Absent for one card
+                  or a slice, whose billing follows condition CardHealthy.
+                items:
+                  description: CardState is one card of a reservation of several whole
+                    cards.
+                  properties:
+                    billingPaused:
+                      description: BillingPaused is true while the card is not billed.
+                      type: boolean
+                    card:
+                      description: |-
+                        Card is its physical card (as status.card), kept when the device leaves
+                        the driver's ResourceSlices.
+                      maxLength: 64
+                      type: string
+                    device:
+                      description: Device is the allocated device, as in status.devices.
+                      maxLength: 128
+                      type: string
+                    unhealthy:
+                      description: Unhealthy is true from its fault until it is healthy
+                        and published again.
+                      type: boolean
+                    unhealthySince:
+                      description: |-
+                        UnhealthySince is when an unhealthy card that is still billed failed
+                        during the hold: the billing setting was off, and the card pauses from
+                        here if it is turned on. Absent for a card that was unhealthy when it was
+                        given: that one is billed until it has recovered once.
+                      format: date-time
+                      type: string
+                  required:
+                  - device
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
               claimCreated:
                 description: |-
                   ClaimCreated is when the claim of the current or last hold was created,
@@ -1443,10 +1737,18 @@ spec:
                         paused for an unhealthy card (status.billingPausedAt).
                       format: date-time
                       type: string
+                    pausedCards:
+                      description: |-
+                        PausedCards is how many of several whole cards were not billed during
+                        the hold (pausedCards of its interval).
+                      format: int32
+                      maximum: 7
+                      minimum: 0
+                      type: integer
                     reason:
                       description: |-
                         Reason is the close reason of its interval in the billing record:
-                        Released, AllocationLost or CardUnhealthy.
+                        Released, AllocationLost, CardUnhealthy or CardRecovered.
                       maxLength: 64
                       type: string
                     start:
@@ -2530,6 +2832,7 @@ spec:
                       - Orphaned
                       - SplitsExhausted
                       - CardUnhealthy
+                      - CardRecovered
                       type: string
                     costPerCardHour:
                       maxLength: 16
@@ -2579,6 +2882,15 @@ spec:
                     organisation:
                       maxLength: 63
                       type: string
+                    pausedCards:
+                      description: |-
+                        PausedCards is how many of the record's cards were unhealthy and not
+                        billed during the interval (billingPauseWhileCardUnhealthy): the interval
+                        is billed for the others. Absent: for all of them.
+                      format: int32
+                      maximum: 7
+                      minimum: 0
+                      type: integer
                     priceFrom:
                       format: date-time
                       type: string
@@ -3028,6 +3340,21 @@ rules:
   - opengpuaas.io
   resources:
   - gpupools/status
+  verbs:
+  - update
+  - patch
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpunodelayouts
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpunodelayouts/status
   verbs:
   - update
   - patch
@@ -5106,6 +5433,76 @@ metadata:
     app.kubernetes.io/component: admission-policies
     app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/part-of: opengpuaas
+  name: gpunodelayout-write-protection
+  namespace: opengpuaas
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - CREATE
+      - UPDATE
+      - DELETE
+      resources:
+      - gpunodelayouts
+      - gpunodelayouts/status
+  validations:
+  - expression: variables.isStatus || variables.collectorRemoval || (!variables.isController
+      && authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed())
+    message: only cluster administrators may write GPUNodeLayout requests
+    reason: Forbidden
+  - expression: '!variables.isStatus || (variables.isController && request.operation
+      == "UPDATE")'
+    message: only the controller may write GPUNodeLayout status
+    reason: Forbidden
+  - expression: request.operation == "DELETE" || variables.collectorRemoval || (!has(object.metadata.ownerReferences)
+      && !has(object.metadata.finalizers))
+    message: GPUNodeLayout must not have owner references or finalizers
+    reason: Forbidden
+  - expression: '!variables.isStatus || (has(object.spec) == has(oldObject.spec) &&
+      (!has(object.spec) || object.spec == oldObject.spec) && has(object.metadata.labels)
+      == has(oldObject.metadata.labels) && (!has(object.metadata.labels) || object.metadata.labels
+      == oldObject.metadata.labels) && has(object.metadata.annotations) == has(oldObject.metadata.annotations)
+      && (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations))'
+    message: the controller may change only GPUNodeLayout status
+    reason: Forbidden
+  variables:
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: request.userInfo.username == variables.controllerServiceAccount
+    name: isController
+  - expression: has(request.subResource) && request.subResource == "status"
+    name: isStatus
+  - expression: request.userInfo.username == "system:serviceaccount:kube-system:generic-garbage-collector"
+      && request.operation == "UPDATE" && !variables.isStatus && has(oldObject.metadata.deletionTimestamp)
+      && has(object.metadata.deletionTimestamp) && object.metadata.deletionTimestamp
+      == oldObject.metadata.deletionTimestamp && has(oldObject.metadata.finalizers)
+      && size(oldObject.metadata.finalizers) == 1 && oldObject.metadata.finalizers[0]
+      in ["foregroundDeletion", "orphan"] && (!has(object.metadata.finalizers) ||
+      size(object.metadata.finalizers) == 0) && !has(oldObject.metadata.ownerReferences)
+      && !has(object.metadata.ownerReferences) && has(object.metadata.deletionGracePeriodSeconds)
+      == has(oldObject.metadata.deletionGracePeriodSeconds) && (!has(object.metadata.deletionGracePeriodSeconds)
+      || object.metadata.deletionGracePeriodSeconds == oldObject.metadata.deletionGracePeriodSeconds)
+      && has(object.metadata.labels) == has(oldObject.metadata.labels) && (!has(object.metadata.labels)
+      || object.metadata.labels == oldObject.metadata.labels) && has(object.metadata.annotations)
+      == has(oldObject.metadata.annotations) && (!has(object.metadata.annotations)
+      || object.metadata.annotations == oldObject.metadata.annotations) && has(object.spec)
+      == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec)
+      && has(object.status) == has(oldObject.status) && (!has(object.status) || object.status
+      == oldObject.status)
+    name: collectorRemoval
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
   name: gpupool-write-protection
   namespace: opengpuaas
 spec:
@@ -5553,8 +5950,7 @@ spec:
     messageExpression: '"spec.requester must be your own user name (" + request.userInfo.username
       + ") or be left empty, not " + variables.requester'
     reason: Forbidden
-  - expression: variables.isCreate || variables.isPortal || variables.requester ==
-      variables.oldRequester
+  - expression: variables.isCreate || variables.requester == variables.oldRequester
     message: spec.requester cannot be changed
     messageExpression: '"spec.requester cannot be changed: keep it as \"" + variables.oldRequester
       + "\""'
@@ -5596,6 +5992,14 @@ spec:
     message: spec.approval.by must be your own user name
     messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
       + ")"'
+    reason: Forbidden
+  - expression: '!variables.approvalChanged || !has(object.spec.approval) || (!variables.isCreate
+      && variables.requester != "" && variables.requester != object.spec.approval.by)'
+    message: You requested this reservation. Another administrator must decide.
+    messageExpression: '!variables.isCreate && variables.requester == "" ? "This reservation
+      names no requester, so it may be your own request. Make it again in the portal,
+      or with spec.requester set to the user name of who creates it, then an administrator
+      decides." : "You requested this reservation. Another administrator must decide."'
     reason: Forbidden
   - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
       || variables.isClusterAdmin'
@@ -6361,6 +6765,20 @@ metadata:
   namespace: opengpuaas
 spec:
   policyName: gpu-stack-node-writes
+  validationActions:
+  - Deny
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  labels:
+    app.kubernetes.io/component: admission-policies
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+  name: gpunodelayout-write-protection
+  namespace: opengpuaas
+spec:
+  policyName: gpunodelayout-write-protection
   validationActions:
   - Deny
 ---
