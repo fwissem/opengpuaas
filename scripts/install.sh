@@ -600,7 +600,9 @@ explain_paths() {
 # server-side dry run) finds that it would change; it never updates one
 # unasked. After such a write the type checker can still lag behind the new
 # schema, which the API server publishes after Established: it waits until
-# oc explain serves every field path of the stored version's spec and status.
+# oc explain serves every field path of the stored version's spec and status,
+# for each CRD of the overlay: one found unchanged may have been written just
+# before, by a run that stopped because its schema was not served yet.
 # shortcut: oc explain reads the OpenAPI the API server answering it
 # publishes, which on a cluster with several API servers may be ahead of the
 # one that type-checks; it compares paths, not types, so a field whose type
@@ -611,6 +613,7 @@ explain_paths() {
 # post-install TestPoliciesTypeChecked as the backstop; upgrade to a direct
 # read of the type checker's schema if a gate shows one of them.
 crd_written=""
+crd_read="" # the CRDs whose served schema is waited for
 if [ "$typecheck_only" -eq 1 ]; then
   show "oc get validatingadmissionpolicy -l $shadow_label=true -o name   (--typecheck-only: does the API server answer?)"
   if [ "$print_only" -eq 0 ] && ! api_up; then
@@ -650,7 +653,9 @@ if [ -n "$crds" ]; then
         fail_with 1 "RESULT=crd-changed CRDS=$(csv $crd_changed)"
       fi
       crd_written="$crd_written$crd_changed"
-      # Keep the validated documents and schemas in write order. Re-reading
+      crd_read="$crds"
+      [ -n "$crd_written" ] || after_crd="No CustomResourceDefinition was written; no policy or binding was touched."
+      # Keep the validated documents and schemas in that order. Re-reading
       # either after an apply could fail after the cluster has changed.
       # Numeric indices work on Bash 3.
       crd_docs=()
@@ -659,7 +664,7 @@ if [ -n "$crds" ]; then
       # The stored version, plural, group and field paths of each, before
       # anything is written; a schema with no field path to wait for is
       # refused (a form crd_schema does not read gives none).
-      for c in $crd_written; do
+      for c in $crd_read; do
         crd_doc "$c"
         want="$(printf '%s\n' "$one_crd" | crd_schema)" || want=""
         if [ "$(printf '%s\n' "$want" | sed 1d | grep -c .)" -eq 0 ]; then
@@ -671,9 +676,10 @@ if [ -n "$crds" ]; then
         crd_index=$((crd_index + 1))
       done
       crd_index=0
-      for c in $crd_written; do
+      for c in $crd_read; do
         one_crd="${crd_docs[crd_index]}"
         crd_index=$((crd_index + 1))
+        case " $crd_written " in *" $c "*) ;; *) continue ;; esac
         { apply_err="$(printf '%s\n' "$one_crd" | oc apply -f - 2>&1 >&3)"; apply_status=$?; } 3>&1
         [ -z "$apply_err" ] || printf '%s\n' "$apply_err" >&2
         [ "$apply_status" -eq 0 ] && continue
@@ -701,9 +707,9 @@ if [ -n "$crds" ]; then
       { echo "the CustomResourceDefinition $c is not Established after 60 s. $after_crd Run again." >&2; fail_with 3 "RESULT=noresult WHY=crd-not-established"; }
   done
   [ "$typecheck_only" -eq 0 ] ||
-    show "oc explain <plural> --api-version=<group>/<version> --recursive   (each CRD written here: until it lists every field path of the stored version's spec and status, up to 60 s)"
+    show "oc explain <plural> --api-version=<group>/<version> --recursive   (each CRD, written here or unchanged: until it lists every field path of the stored version's spec and status, up to 60 s)"
   crd_index=0
-  for c in $crd_written; do
+  for c in $crd_read; do
     want="${crd_schemas[crd_index]}"
     crd_index=$((crd_index + 1))
     read -r plural group version <<<"$want"
@@ -720,7 +726,7 @@ if [ -n "$crds" ]; then
       fi
       i=$((i + 1))
       if [ "$i" -ge 30 ]; then
-        echo "the API server does not serve the new schema of the CustomResourceDefinition $c after 60 s: oc explain $plural --api-version=$group/$version --recursive lacks $(printf '%s\n' "$unserved" | head -n 5 | tr '\n' ' ')(the type check would not see it). $after_crd Run again." >&2
+        echo "the API server does not serve the whole schema of the CustomResourceDefinition $c after 60 s: oc explain $plural --api-version=$group/$version --recursive lacks $(printf '%s\n' "$unserved" | head -n 5 | tr '\n' ' ')(the type check would not see it). $after_crd Run again." >&2
         fail_with 3 "RESULT=noresult WHY=schema-not-served"
       fi
       sleep 2
