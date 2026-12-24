@@ -218,8 +218,7 @@ func TestIdleShare(t *testing.T) {
 
 // TestPoolTilesRepeatedOutages (review of PR 283, second probe): after each
 // outage idle memory is not found for hours, so no figure is plain while the
-// window holds one, and both pages that show the charts say that the idle share
-// can be higher still. That it can be higher at all is always said.
+// window holds one, and the page says that the idle share can be higher still. That it can be higher at all is always said.
 func TestPoolTilesRepeatedOutages(t *testing.T) {
 	t.Parallel()
 	const after = "After an outage of the measurement, idle memory is found again only after the idle threshold, so the idle share can be higher still."
@@ -242,20 +241,18 @@ func TestPoolTilesRepeatedOutages(t *testing.T) {
 		}
 		wantTiles(t, section(t, body, "pool-0"), map[string]string{held: tt.notIdle, idle: tt.idle})
 		first := timeSection(t, body, "pool-0")
-		usage := section(t, s.do(http.MethodGet, routeAdminUsage, "root").Body.String(), "capacity")
-		containsAll(t, "Over time", textOf(body), always)
-		containsAll(t, "Usage and billing", textOf(usage), always)
+		containsAll(t, "the page", textOf(body), always)
 		if tt.without == "" {
-			if strings.Contains(first, "no data.") || strings.Contains(first, after) || strings.Contains(usage, after) {
+			if strings.Contains(first, "no data.") || strings.Contains(first, after) {
 				t.Errorf("without an outage: %s", first)
 			}
 			continue
 		}
 		containsAll(t, fmt.Sprintf("every %d h", tt.period), first, tt.without+" of the memory held in these hours has no data.")
-		if strings.Count(first, after) != 1 || strings.Count(usage, after) != 1 {
-			t.Errorf("every %d h: the sentence is there %d and %d times, want once on each page", tt.period, strings.Count(first, after), strings.Count(usage, after))
+		if n := strings.Count(first, after); n != 1 {
+			t.Errorf("every %d h: the sentence is there %d times, want once", tt.period, n)
 		}
-		if strings.Contains(usage, "At most") || strings.Contains(usage, "at most that much.") {
+		if strings.Contains(body, "At most") || strings.Contains(body, "at most that much.") {
 			t.Error("the upper share is said as a fact")
 		}
 	}

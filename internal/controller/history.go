@@ -60,8 +60,10 @@ const (
 	// cardHistoryAbsence is how long a card may be absent from the slices
 	// before its history is deleted.
 	cardHistoryAbsence = 24 * time.Hour
-	// maxCardHistories bounds the cards the writer keeps a history of.
-	maxCardHistories = 512
+	// MaxCardHistories bounds the cards the writer keeps a history of: the
+	// first ones, by the order of --pools and in a pool by the card's identity.
+	// The portal goes by the same rule to say which cards have none.
+	MaxCardHistories = 512
 	// poolHistorySlots is the pool history's step in fine steps: an hour
 	// at the default step.
 	poolHistorySlots = 12
@@ -116,7 +118,7 @@ type historyWriter struct {
 	// mu guards what follows; it is never held across I/O.
 	mu sync.Mutex
 	// known are the cards of the last publish; seen when each card was last
-	// published (at most maxCardHistories).
+	// published (at most MaxCardHistories).
 	known map[cardKey]cardRef
 	seen  map[cardKey]time.Time
 	// live are the reservations measured at the last poll; sizes the size of
@@ -546,7 +548,7 @@ func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, 
 			k := cardKey{Name: CardHistoryName(name, c.ID), Pool: name, ID: truncate(c.ID, 128), Node: truncate(c.Node, maxNodeLength)}
 			// The bound counts this publish's cards, not the absent ones
 			// remembered for their deletion.
-			if len(known) >= maxCardHistories {
+			if len(known) >= MaxCardHistories {
 				capped++
 				continue
 			}
@@ -560,7 +562,7 @@ func (w *historyWriter) sample(now time.Time, pools map[string]*inventory.Pool, 
 		if !w.cappedLogged {
 			w.cappedLogged = true
 			logf.Log.WithName("history").Info("more cards than the card histories kept; the others have none",
-				"max", maxCardHistories, "metric", metricUsageHistoryWrites)
+				"max", MaxCardHistories, "metric", metricUsageHistoryWrites)
 		}
 	}
 }
