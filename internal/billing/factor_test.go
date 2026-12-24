@@ -2,9 +2,12 @@ package billing
 
 import (
 	"bytes"
+	"math/big"
 	"slices"
 	"testing"
 	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -40,6 +43,95 @@ func TestTariffFactor(t *testing.T) {
 	} {
 		if w, _ := tariff.At(hour(tc.at), levelAttrs(tc.level)); factorText(w) != tc.want {
 			t.Errorf("hour %d, level %q: factor %q, want %q", tc.at, tc.level, factorText(w), tc.want)
+		}
+	}
+}
+
+// TestNextLevelOfAnotherPrice: the levels can be on different prices, while the
+// currency is unread or two clocks give two lists. A hold of 1 GB from 0 to 10
+// whose level changes at 4 has the price of its new level from then on, its
+// factor and what the factor is of. The price changes at 2.
+func TestNextLevelOfAnotherPrice(t *testing.T) {
+	type list = []v1alpha1.AppliedPriceWeight
+	hour := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+	entry := func(h int, gb, gold string) v1alpha1.AppliedPriceWeight {
+		a := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: metav1.NewTime(hour(h)), CostPerGBHour: gb}, EffectiveFrom: metav1.NewTime(hour(h))}
+		if gold != "" {
+			a = withFactor(a, "gold", gold)
+		}
+		return a
+	}
+	for _, tc := range []struct {
+		name           string
+		old, new       v1alpha1.AppliedPriceWeight
+		from, to       string
+		want, readable string // the bill, and with a known currency and right clocks
+	}{
+		{"a cut, but not for gold: gold to default", entry(-1, "10", "0.1"), entry(2, "2", ""), "gold", "default", "16.000000", "18.000000"},
+		{"the same: default to gold", entry(-1, "10", "0.1"), entry(2, "2", ""), "default", "gold", "30.000000", "36.000000"},
+		{"a rise, but a cut for gold: gold to default", entry(-1, "1", "3"), entry(2, "2", ""), "gold", "default", "16.000000", "22.000000"},
+		{"the same: default to gold", entry(-1, "1", "3"), entry(2, "2", ""), "default", "gold", "16.000000", "18.000000"},
+	} {
+		unread := tc.new
+		unread.CurrencyUnread = true
+		for how, st := range map[string]v1alpha1.GPUPoolStatus{
+			"known":          {AppliedPricing: list{tc.old, tc.new}},
+			"unread":         {AppliedPricing: list{tc.old, unread}},
+			"two clocks":     {AppliedPricing: list{tc.old, tc.new}, PricingByServerClock: &v1alpha1.PricingByClock{Applied: list{tc.old}}},
+			"the other late": {AppliedPricing: list{tc.old}, PricingByServerClock: &v1alpha1.PricingByClock{Applied: list{tc.old, tc.new}}},
+		} {
+			r := newRecord()
+			r.Memory = 1 << 30
+			tariff := PoolTariff(&v1alpha1.GPUPool{Status: st})
+			for h := range 11 {
+				a := levelAttrs(tc.from)
+				if h >= 4 {
+					a = levelAttrs(tc.to)
+				}
+				r, _ = Next(r, Observation{Now: hour(h), Holding: true, HeldSince: hour(0), Attrs: a, AttrsKnown: true, Tariff: tariff})
+			}
+			want := tc.want
+			if how == "known" {
+				want = tc.readable
+			}
+			bill := new(big.Rat)
+			for _, row := range Rows([]Record{r}, MonthOf(t0), hour(10)) {
+				bill.Add(bill, row.Cost)
+			}
+			if got := Decimal(bill); got != want {
+				t.Errorf("%s, %s: bill %s, want %s; %+v", tc.name, how, got, want, r.Intervals)
+			}
+		}
+	}
+}
+
+// TestNextLevelWhenThePriceIsGone: the price that an interval has is in no list
+// any more, as after a wrong clock, when the level changes. It is not taken
+// back, but the new level pays no more than by the price in force at its date.
+func TestNextLevelWhenThePriceIsGone(t *testing.T) {
+	entry := func(h int, gb string) v1alpha1.AppliedPriceWeight {
+		at := metav1.NewTime(t0.Add(time.Duration(h) * time.Hour))
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerGBHour: gb}, EffectiveFrom: at}
+	}
+	for name, tc := range map[string]struct {
+		had  v1alpha1.AppliedPriceWeight
+		left []v1alpha1.AppliedPriceWeight
+		want string // what an hour costs the new level
+	}{
+		"more than the one before":      {withFactor(entry(1, "10"), "gold", "0.1"), []v1alpha1.AppliedPriceWeight{entry(-1, "2")}, "2.000000"},
+		"less than the one before":      {withFactor(entry(1, "1"), "gold", "0.1"), []v1alpha1.AppliedPriceWeight{entry(-1, "2")}, "1.000000"},
+		"none before: the pool is gone": {withFactor(entry(1, "1"), "gold", "0.1"), nil, ""},
+	} {
+		at := func(h int) time.Time { return t0.Add(time.Duration(h) * time.Hour) }
+		r := newRecord()
+		r.Memory = 1 << 30
+		o := Observation{Now: at(2), Holding: true, HeldSince: at(2), Attrs: levelAttrs("gold"), AttrsKnown: true, Tariff: NewTariff([]v1alpha1.AppliedPriceWeight{entry(-1, "2"), tc.had})}
+		r, _ = Next(r, o)
+		o.Now, o.Attrs, o.Tariff = at(3), levelAttrs("default"), NewTariff(tc.left)
+		r, _ = Next(r, o)
+		last := r.Intervals[len(r.Intervals)-1]
+		if got := Decimal(cost(r, last, 3600)); got != tc.want {
+			t.Errorf("%s: an hour costs %q, want %q; %+v", name, got, tc.want, r.Intervals)
 		}
 	}
 }
