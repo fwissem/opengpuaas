@@ -97,8 +97,8 @@ func newPoolSlots(managed []string, c client.Client, live client.Reader) *poolSl
 func (s *poolSlots) manages(pool string) bool { return s != nil && slices.Contains(s.pools, pool) }
 
 // removed tells whether the managed pool is being removed, from rd: the
-// controller's copy, or the API server while that is behind (liveReads). It decides texts and renewals; a new claim is decided by the
-// slot.
+// controller's copy, or the API server while that is behind (liveReads). It
+// decides texts and renewals; a new claim is decided by the slot.
 func (s *poolSlots) removed(ctx context.Context, rd client.Reader, pool string) (bool, error) {
 	if !s.manages(pool) {
 		return false, nil

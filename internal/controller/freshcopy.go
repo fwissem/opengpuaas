@@ -309,8 +309,7 @@ func (r *GPUReservationReconciler) readLive() {
 
 // liveReads is a client that reads what a reservation is judged by from the
 // API server: the countedKinds, the devices, and the class of a managed pool.
-// Everything else it reads from
-// the copy.
+// Everything else it reads from the copy.
 type liveReads struct {
 	client.Client
 	live client.Reader
