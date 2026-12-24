@@ -1502,6 +1502,24 @@ func TestAdminPoolPriceWarningAndAppliedPricingStayInSight(t *testing.T) {
 	}
 }
 
+// TestPricingOfWithoutAKnownCurrency: a price whose currency was not known is not the one in force on the page: it
+// counts only where it is less than the one before.
+func TestPricingOfWithoutAKnownCurrency(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	entry := func(h int, gb string) v1alpha1.AppliedPriceWeight {
+		at := metav1.NewTime(now.Add(time.Duration(h) * time.Hour))
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerGBHour: gb}, EffectiveFrom: at}
+	}
+	old, edited := entry(-9, "1"), entry(-1, "3")
+	edited.CurrencyUnread = true
+	pool := &v1alpha1.GPUPool{Spec: v1alpha1.GPUPoolSpec{Pricing: []v1alpha1.PriceWeight{old.PriceWeight, edited.PriceWeight}},
+		Status: v1alpha1.GPUPoolStatus{AppliedPricing: []v1alpha1.AppliedPriceWeight{old, edited}}}
+	p := pricingOf(pool, now)
+	if p.InForcePerGB != "1" || p.Rows[0].State != "Applied, in force" || p.Rows[1].State != "Applied" || p.Rows[1].Removable {
+		t.Errorf("%+v, want the price before in force and the edited one frozen", p)
+	}
+}
+
 // TestPricingOfComparesToTheSecond: the status stores an entry's date in
 // whole seconds, the spec as it was written; it is the same entry.
 func TestPricingOfComparesToTheSecond(t *testing.T) {

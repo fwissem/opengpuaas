@@ -50,7 +50,7 @@ To correct a price with the wrong currency:
 - **Its date is still to come**: remove it, wait until the command above no longer shows it, and add it again. Setting the currency again, or writing the same price again, changes nothing.
 - **It is in force**: add a new price from now on. The hours before keep the wrong currency in the product; correct them in your own billing system, from the export.
 
-While the currency cannot be read, or is not valid, new prices wait: the pool has the condition `PricingApplied` False with reason `CurrencyUnread`, and its prices stay as applied. An announced price that you edit meanwhile starts on its date, as it was; the edit is then ignored, as for any price in force: add a new price.
+While the currency cannot be read, or is not valid, a price that you add or edit has no currency yet: the pool has the condition `PricingApplied` False with reason `CurrencyUnread`. If its date comes meanwhile, an hour costs the lower of the price before and the new one, both in the currency of the price before, so nobody pays more than with a valid currency. Hours without a price before stay without one. Once the currency is valid the new price counts in full, from then on, in that currency; the hours before keep what they cost. A change from a currency of small units to one of large units, for example from JPY to EUR, makes those hours very cheap: set the currency first, then the prices.
 
 ### A bill with more hours than possible
 
