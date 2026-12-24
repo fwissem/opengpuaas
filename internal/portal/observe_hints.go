@@ -238,6 +238,8 @@ var problemHints = map[string]problemHint{
 		Fix: "The time this GPU was held is not billed. Read the controller's log for the cause, and correct the month's report by hand."},
 	"MaintenanceWebhookFailed": {Level: levelWarning, Told: byEvent,
 		Fix: "Check the webhook's address and that it answers, then warn the teams yourself."},
+	"ReservationWebhookFailed": {Level: levelWarning, Told: byEvent,
+		Fix: "Read the cause in the message. Check that the webhook answers, or change the name it cannot send. My reservations still shows the notice."},
 
 	// Waiting its turn, starting, running, renewed.
 	v1alpha1.ReasonNoCapacity:           notProblem,

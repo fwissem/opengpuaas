@@ -86,7 +86,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	reads, writes := adminRoutePaths(s)
 	// The 21 existing reads, seven administrator guide topics, the five
 	// Observe pages and their ten files.
-	if len(reads) != 43 || len(writes) != 15 {
+	if len(reads) != 43 || len(writes) != 17 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
