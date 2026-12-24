@@ -61,7 +61,7 @@ func TestUncertainClaimHoldsNobody(t *testing.T) {
 	looks.Go(func() {
 		for n := 0; ctx.Err() == nil; n++ {
 			_ = updateAssignment(ctx, never, func(g *v1alpha1.GPUReservation) {
-				g.Annotations = map[string]string{"example.com/note": fmt.Sprint(n)}
+				g.Spec.Duration = &metav1.Duration{Duration: time.Hour + time.Duration(n%2)*time.Minute}
 			})
 			time.Sleep(300 * time.Millisecond)
 		}
@@ -123,10 +123,12 @@ func TestReservedAfterTheFirstLook(t *testing.T) {
 	delete(copies.old, client.ObjectKey{Namespace: ns, Name: ClaimName(blocker.Name)})
 	copies.mu.Unlock()
 	waitComplete(t)
+	minutes := 0
 	look := func(n string) {
 		t.Helper()
+		minutes++ // an edit of the spec: the controller looks at it again
 		if err := updateAssignment(testCtx(t), flight, func(g *v1alpha1.GPUReservation) {
-			g.Annotations = map[string]string{"example.com/note": n}
+			g.Spec.Duration = &metav1.Duration{Duration: time.Hour + time.Duration(minutes)*time.Minute}
 		}); err != nil {
 			t.Fatal(err)
 		}
