@@ -61,8 +61,8 @@ spec:
       expression: >-
         !variables.isCreate &&
         has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
-    # The expiry is the creation time plus spec.duration: a longer duration
-    # renews.
+    # The expiry is the start (params reservationDurationFrom) plus
+    # spec.duration: a longer duration renews.
     - name: renewal
       expression: >-
         !variables.isCreate && variables.durationValid && variables.oldDurationValid &&

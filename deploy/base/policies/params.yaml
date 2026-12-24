@@ -127,7 +127,7 @@ data:
   levelLabel: opengpuaas.io/level
   levels: default,gold,premium
   # Per level, the duration the portal proposes for a Timed reservation and
-  # the longest one, counted from its creation: gpureservation-policy and the
+  # the longest one (reservationDurationFrom): gpureservation-policy and the
   # controller bound a new request and an extension by it; a lower one never
   # moves an end date earlier (decision 20). A missing maximum refuses new
   # requests at that level. A renamed level renames its two keys; the
