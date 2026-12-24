@@ -6,7 +6,6 @@ import (
 	"math/big"
 	"math/rand/v2"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -21,6 +20,7 @@ import (
 type currencyPool struct {
 	*clockedPool
 	unread  bool
+	level   string // of the namespace
 	records [2]billing.Record
 }
 
@@ -41,7 +41,7 @@ func (u *currencyPool) write(from, now time.Time) {
 	u.pass(now)
 	for i := range u.records {
 		u.records[i], _ = billing.Next(u.records[i], billing.Observation{Now: now, Holding: true, HeldSince: from, AttrsKnown: true,
-			Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Tariff: billing.PoolTariff(u.s.pool)})
+			Attrs: billing.Attrs{Team: "red", Level: u.level, Kind: v1alpha1.KindTimed}, Tariff: billing.PoolTariff(u.s.pool)})
 	}
 }
 
@@ -52,12 +52,11 @@ func (u *currencyPool) written(now time.Time) (costs [2]float64) {
 		if len(r.Intervals) == 0 || !now.After(r.Intervals[0].Start) {
 			continue // no hour yet
 		}
-		if s := billing.Decimal(billing.Figures([]billing.Record{r}, billing.MonthOf(now), now, nil)[0].Cost); s != "" {
-			v, err := strconv.ParseFloat(s, 64)
-			if err != nil {
-				u.t.Fatal(err)
+		for _, line := range billing.Figures([]billing.Record{r}, billing.MonthOf(now), now, nil) { // one for each level
+			if line.Cost != nil {
+				v, _ := line.Cost.Float64()
+				costs[i] += v
 			}
-			costs[i] = v
 		}
 	}
 	return costs
@@ -160,8 +159,9 @@ func TestPriceEditedWhileTheCurrencyIsUnread(t *testing.T) {
 	}
 }
 
-// TestUnreadCurrencyWorlds is that for random changes over 60 hours, with one
-// of the clocks wrong now and then in every other world: no record of a slice
+// TestUnreadCurrencyWorlds is that for random changes over 60 hours, of the
+// service level of the namespace too, with one of the clocks wrong now and then
+// in every other world, in half of these with a currency always read: no record of a slice
 // or a card, and no hour of the lists at the end, costs more than with a
 // currency that can always be read and clocks that are right. Once all is
 // known the next hours cost the same.
@@ -176,7 +176,11 @@ func TestUnreadCurrencyWorlds(t *testing.T) {
 			if seed%2 == 0 && rng.IntN(6) == 0 {
 				u.node = []time.Duration{0, 3 * time.Hour, -3 * time.Hour}[rng.IntN(3)]
 			}
-			if rng.IntN(4) == 0 {
+			if rng.IntN(6) == 0 {
+				u.level = []string{"gold", "default"}[rng.IntN(2)]
+				right.level = u.level
+			}
+			if rng.IntN(4) == 0 && seed%4 != 0 {
 				u.unread = !u.unread
 			}
 			if rng.IntN(5) == 0 {
@@ -186,6 +190,9 @@ func TestUnreadCurrencyWorlds(t *testing.T) {
 			p := v1alpha1.PriceWeight{From: metav1.NewTime(hour(h + rng.IntN(24) - 6)), CostPerGBHour: fmt.Sprint(rng.IntN(5))}
 			if rng.IntN(2) == 0 {
 				p.CostPerCardHour = fmt.Sprint(rng.IntN(80))
+			}
+			if f := rng.IntN(5); f < 4 {
+				p.LevelFactors = factors("gold", []string{"0", "0.5", "2", "3"}[f])
 			}
 			i := rng.IntN(len(spec) + 1)
 			switch n := rng.IntN(8); {
