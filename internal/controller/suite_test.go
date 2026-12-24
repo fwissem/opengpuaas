@@ -346,6 +346,10 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	// runs a publisher of its own.
 	r.teamPublisher.noReservationQuota = true
 
+	others, err := stillRunning()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
@@ -357,7 +361,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		return nil, errors.Join(errors.New("cache did not sync"), <-done)
 	}
 	return func() error {
-		return forgiveStuckQueue(func() error {
+		return forgiveStuckQueue(others, func() error {
 			cancel()
 			return <-done
 		})
