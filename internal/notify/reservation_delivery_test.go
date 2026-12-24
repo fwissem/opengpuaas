@@ -34,9 +34,16 @@ func noticeDeliveryFixture(t *testing.T, key string, trip roundTripFunc) (*Notif
 	logs := new(syncBuffer)
 	failed := new(failures)
 	n := newTestNotifier(dir, logs, failed)
-	n.SetReservationCheck(func(_ context.Context, uid, kind string) bool { return uid == "policy-a" && kind != "" })
+	n.SetReservationCheck(allowPolicyA)
 	n.roundTripper = func(*config) http.RoundTripper { return trip }
 	return n, logs, failed
+}
+
+func allowPolicyA(_ context.Context, e Event) NoticeVerdict {
+	if e.PolicyUID != "policy-a" {
+		return NoticeUnreadable
+	}
+	return NoticeStands
 }
 
 func TestReservationDeliveryUnconfigured(t *testing.T) {
@@ -213,8 +220,8 @@ func TestReservationDeliveryNeedsLivePolicy(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 	})
 	n.SetReservationCheck(nil)
-	if got := n.deliver(t.Context(), reservationPayloadFixture("expiry_soon")); got != ResultNotConfigured || attempts != 0 || len(failed.list()) != 0 {
-		t.Fatal("missing policy guard must suppress reservation delivery")
+	if got := n.deliver(t.Context(), reservationPayloadFixture("expiry_soon")); got != ResultDropped || attempts != 0 || len(failed.list()) != 0 {
+		t.Fatal("a missing check must suppress reservation delivery")
 	}
 }
 
@@ -230,16 +237,24 @@ func TestReservationDeliveryLiveOptOut(t *testing.T) {
 				r.Body.Close()
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
 			})
-			n.SetReservationCheck(func(_ context.Context, uid, kind string) bool {
+			n.SetReservationCheck(func(_ context.Context, e Event) NoticeVerdict {
 				checks++
-				if uid != "policy-a" || kind != "idle_warning" {
+				if e.PolicyUID != "policy-a" || e.Kind != "idle_warning" {
 					t.Fatal("wrong policy or event")
 				}
-				return attempts < tc.before
+				if attempts < tc.before {
+					return NoticeStands
+				}
+				return NoticeWithdrawn
 			})
+			before := counter(t, "idle_warning", ResultWithdrawn)
 			n.Enqueue(reservationPayloadFixture("idle_warning"))
-			if got := n.deliver(t.Context(), <-n.queue); got != ResultNotConfigured || attempts != tc.before || checks != tc.before+1 || len(failed.list()) != 0 {
-				t.Fatal("opt-out must stop queued and retry delivery silently")
+			e, ok := n.nextQueued(0)
+			if !ok {
+				t.Fatal("the notice was not queued")
+			}
+			if got := n.deliver(t.Context(), e); got != ResultWithdrawn || counter(t, "idle_warning", ResultWithdrawn) != before+1 || attempts != tc.before || checks != tc.before+1 || len(failed.list()) != 0 {
+				t.Fatal("an opt-out must stop queued and retry delivery, counted and without a warning")
 			}
 		})
 	}

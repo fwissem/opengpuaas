@@ -14,6 +14,13 @@ func TestReservationNoticeAcceptsRoutingNames(t *testing.T) {
 		{"team-two", "A100, slices"},
 		{"team.three", "R&D pool"},
 		{"team_2.alpha-beta", "A100 80 GB (2+1) / R&D, slices"},
+		{"team-a", "Team's A100"},
+		{"team-a", "Team\u2019s A100"},
+		{"team-a", "Prod: A100"},
+		{"team-a", "A100 #2"},
+		{"team-a", "A100 [prod]"},
+		{"team-a", "A100 [prod] (2+1)"},
+		{"team-a", "A100 \u2013 prod \u2014 slices"},
 	} {
 		for _, kind := range []string{"expiry_soon", "stop_time", "request_served", "idle_warning"} {
 			e := reservationPayloadFixture(kind)
@@ -59,7 +66,9 @@ func TestReservationNoticeNamesStillRefuseInjection(t *testing.T) {
 		{"invalid UTF-8", "pool\xffcopy"},
 		{"JSON quote", `pool","event":"test`},
 		{"backslash", `pool\mention`},
-		{"scheme delimiter", "https:example"},
+		{"link", "https://example.invalid"},
+		{"markdown link after text", "pool [here](example.invalid)"},
+		{"markdown emphasis", "**pool**"},
 	}
 	for _, tc := range unsafe {
 		t.Run(tc.name, func(t *testing.T) {
@@ -70,8 +79,18 @@ func TestReservationNoticeNamesStillRefuseInjection(t *testing.T) {
 				} else {
 					e.Pool = tc.label
 				}
-				if body, err := e.body(); err == nil || len(body) != 0 {
+				body, err := e.body()
+				if err == nil || len(body) != 0 {
 					t.Fatalf("unsafe label yielded a sendable notice, team=%v", team)
+				}
+				// The administrator must learn which name to change, and the
+				// name itself must not reach the log or the event.
+				want := "pool name"
+				if team {
+					want = "team name"
+				}
+				if !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), tc.label) {
+					t.Errorf("error %q, want it to say the %s without repeating it", err, want)
 				}
 			}
 		})

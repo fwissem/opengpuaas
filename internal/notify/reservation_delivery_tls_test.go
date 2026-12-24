@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/pem"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +15,48 @@ import (
 	"testing"
 	"time"
 )
+
+// TestReservationDeliveryVerifiesTheCertificate: a receiver whose
+// certificate comes from an unknown CA, or is made for another name, gets
+// no request. That check is also what stops DNS rebinding (N3).
+func TestReservationDeliveryVerifiesTheCertificate(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0) // the refused handshakes
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	ca := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
+	// The certificate of httptest names 127.0.0.1 and example.com, not localhost.
+	otherName := strings.Replace(server.URL, "127.0.0.1", "localhost", 1)
+	for _, tc := range []struct {
+		name, url, ca, want string
+	}{
+		{"right CA and name", server.URL, ca, ResultSent},
+		{"unknown CA", server.URL, "", ResultFailed},
+		{"wrong name", otherName, ca, ResultFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{keyURL: tc.url, keyHMAC: secretKey}
+			if tc.ca != "" {
+				files[keyCA] = tc.ca
+			}
+			writeSecret(t, dir, files)
+			n := newTestNotifier(dir, io.Discard, new(failures))
+			n.SetReservationCheck(allowPolicyA)
+			before := requests.Load()
+			if got := n.deliver(t.Context(), reservationPayloadFixture("expiry_soon")); got != tc.want {
+				t.Errorf("deliver = %s, want %s", got, tc.want)
+			}
+			if got := requests.Load() - before; (got > 0) != (tc.want == ResultSent) {
+				t.Errorf("the receiver got %d requests", got)
+			}
+		})
+	}
+}
 
 // TestReservationDeliveryTLSOptOut covers the signed HTTP boundary using the
 // existing package-private loopback test seam. The controller envtests cover
@@ -56,20 +99,21 @@ func TestReservationDeliveryTLSOptOut(t *testing.T) {
 	n := newTestNotifier(dir, io.Discard, fail)
 	var checks []string
 	reachedBarrier := make(chan struct{})
-	n.SetReservationCheck(func(_ context.Context, uid, kind string) bool {
-		checks = append(checks, kind)
-		if uid != served.PolicyUID {
-			return false
-		}
-		switch kind {
+	n.SetReservationCheck(func(_ context.Context, e Event) NoticeVerdict {
+		checks = append(checks, e.Kind)
+		stands := false
+		switch e.Kind {
 		case "request_served":
-			return !optedOut.Load()
+			stands = !optedOut.Load()
 		case "expiry_soon":
-			return optedOut.Load()
+			stands = optedOut.Load()
 		case "stop_time":
 			close(reachedBarrier)
 		}
-		return false
+		if !stands || e.PolicyUID != served.PolicyUID {
+			return NoticeWithdrawn
+		}
+		return NoticeStands
 	})
 	servedBefore := counter(t, served.Kind, ResultSent)
 	expiryBefore := counter(t, expiry.Kind, ResultSent)

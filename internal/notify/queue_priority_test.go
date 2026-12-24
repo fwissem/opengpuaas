@@ -3,12 +3,14 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/go-logr/logr"
 )
@@ -65,8 +67,8 @@ func TestNotificationQueueReservesMaintenanceCapacity(t *testing.T) {
 	maintenance := testEvent()
 	beforeNotice := counter(t, reservation.Kind, ResultDropped)
 	beforeMaintenance := counter(t, maintenance.Kind, ResultDropped)
-	for range queueSize {
-		n.Enqueue(reservation)
+	for i := range queueSize {
+		n.Enqueue(noticeOf(fmt.Sprintf("team-%d", i%8), fmt.Sprintf("uid-%d", i), reservation.Kind, reservation.From))
 	}
 	if got := counter(t, reservation.Kind, ResultDropped) - beforeNotice; got != queueSize/4 {
 		t.Errorf("reservation burst dropped %.0f, want %d reserved slots", got, queueSize/4)
@@ -101,8 +103,8 @@ func TestNotificationQueuePrioritizesMaintenanceButServesReservations(t *testing
 			order <- body.Event
 			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 		})
-		for range each {
-			n.Enqueue(reservationPayloadFixture("expiry_soon"))
+		for i := range each {
+			n.Enqueue(noticeOf("alpha", fmt.Sprintf("uid-%d", i), "expiry_soon", time.Now()))
 		}
 		for range each {
 			n.Enqueue(testEvent())

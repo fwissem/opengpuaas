@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -150,17 +151,50 @@ func checkURL(s string) (*url.URL, error) {
 	return u, nil
 }
 
+// metadata are the cloud metadata services outside link-local.
+var metadata = []netip.Addr{
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("100.100.100.200"),
+	netip.MustParseAddr("168.63.129.16"),
+}
+
+var (
+	nat64      = netip.MustParsePrefix("64:ff9b::/96")
+	nat64Local = netip.MustParsePrefix("64:ff9b:1::/48")
+	sixToFour  = netip.MustParsePrefix("2002::/16")
+	compatible = netip.MustParsePrefix("::/96")
+)
+
+// carried is the IPv4 address inside the IPv6 forms that a router or the
+// kernel turns back into IPv4. Of the site's own NAT64 prefix only the /96
+// layout is known.
+func carried(a netip.Addr) (netip.Addr, bool) {
+	b := a.As16()
+	switch {
+	case nat64.Contains(a), nat64Local.Contains(a), compatible.Contains(a):
+		return netip.AddrFrom4([4]byte(b[12:16])), true
+	case sixToFour.Contains(a):
+		return netip.AddrFrom4([4]byte(b[2:6])), true
+	}
+	return netip.Addr{}, false
+}
+
 // refuseLocal refuses the addresses a webhook must never reach whatever DNS
-// returns: loopback, link-local (cloud metadata included), unspecified,
-// this network (0.0.0.0/8), broadcast and multicast. Private ranges stay
+// returns: loopback, link-local, cloud metadata, unspecified, this network
+// (0.0.0.0/8), broadcast and multicast, also as the IPv4 address inside a
+// NAT64, 6to4 or IPv4-compatible one. Private ranges stay
 // allowed: an in-cluster or site receiver is the normal case. a is
 // unmapped. Hostname verification, not this check, is what stops DNS
 // rebinding.
 func refuseLocal(a netip.Addr) error {
 	thisNetwork := a.Is4() && a.As4()[0] == 0
 	if a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsUnspecified() || a.IsMulticast() ||
-		a.IsInterfaceLocalMulticast() || thisNetwork || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		a.IsInterfaceLocalMulticast() || thisNetwork || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) ||
+		slices.Contains(metadata, a) {
 		return fmt.Errorf("%w %s", errLocalAddress, a)
+	}
+	if v4, ok := carried(a); ok {
+		return refuseLocal(v4)
 	}
 	return nil
 }
@@ -172,7 +206,7 @@ func checkDialed(check func(netip.Addr) error, address string) error {
 	if err != nil {
 		return fmt.Errorf("%w: cannot parse the address dialed", errLocalAddress)
 	}
-	return check(ap.Addr().Unmap())
+	return check(ap.Addr().Unmap().WithZone(""))
 }
 
 // sender posts one try. Its two fields are test seams, unreachable from a

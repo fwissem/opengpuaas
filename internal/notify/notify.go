@@ -26,18 +26,21 @@ const (
 )
 
 // The results of a delivery, the label result of the deliveries counter.
-// ResultNotConfigured (no url mounted) is not counted.
+// Dropped: no place in the queue, or the settings or the reservation could
+// not be read. Withdrawn: no longer true, replaced by a newer notice, or its
+// event switched off. ResultNotConfigured (no url mounted) is not counted.
 const (
 	ResultSent          = "sent"
 	ResultFailed        = "failed"
 	ResultDropped       = "dropped"
 	ResultRefused       = "refused"
+	ResultWithdrawn     = "withdrawn"
 	ResultNotConfigured = "not-configured"
 )
 
 const (
 	// queueSize bounds the events waiting for the worker; a full queue
-	// drops the new one.
+	// drops the new one (of a reservation notice: see noticeQueue).
 	queueSize = 256
 	// Reservation notices cannot use the quarter reserved for maintenance.
 	maintenanceReserve = queueSize / 4
@@ -61,6 +64,10 @@ type Event struct {
 	// plus its persisted notice marker. Never log or send it.
 	Team  string
 	Cause string `json:"-"`
+	// Namespace and Name are the reservation's, for the check before sending.
+	// Never log or send them.
+	Namespace string `json:"-"`
+	Name      string `json:"-"`
 	// PoolRef is the GPUPool object name for local failure attribution only.
 	PoolRef string `json:"-"`
 	// PolicyUID pins this queued notice to its original installation.
@@ -145,7 +152,7 @@ func (e Event) text() string {
 // Only these event names may reach the sender or become metric labels.
 func (e Event) supported() bool {
 	switch e.Kind {
-	case "expiry_soon", "stop_time", "request_served", "idle_warning":
+	case kindExpirySoon, "stop_time", "request_served", "idle_warning":
 		return true
 	default:
 		return e.maintenance()
@@ -156,7 +163,7 @@ func (e Event) supported() bool {
 var (
 	deliveries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: MetricDeliveries,
-		Help: "Maintenance webhook deliveries by event and result: sent, failed (after the retries), dropped (queue full) or refused (configuration or a local target).",
+		Help: "Webhook deliveries of maintenance warnings, reservation notices and tests by event and result: sent, failed (after the retries), dropped (queue full, or the state to check could not be read), refused (configuration, a name or a local target) or withdrawn (a reservation notice no longer true, replaced or switched off).",
 	}, []string{"event", "result"})
 	configured = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: MetricConfigured,
@@ -164,7 +171,7 @@ var (
 	})
 	queueLength = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: MetricQueueLength,
-		Help: "Maintenance webhook events waiting to be sent.",
+		Help: "Webhook events, maintenance warnings and reservation notices, waiting to be sent.",
 	})
 )
 
@@ -182,8 +189,28 @@ func Collectors() []prometheus.Collector {
 			deliveries.WithLabelValues(e, r)
 		}
 	}
+	for _, e := range []string{kindExpirySoon, "stop_time", "request_served", "idle_warning"} {
+		for _, r := range []string{ResultSent, ResultFailed, ResultDropped, ResultRefused, ResultWithdrawn} {
+			deliveries.WithLabelValues(e, r)
+		}
+	}
+	for _, r := range []string{ResultSent, ResultFailed, ResultRefused} {
+		deliveries.WithLabelValues("test", r)
+	}
 	return []prometheus.Collector{deliveries, configured, queueLength}
 }
+
+func count(e Event, result string) { deliveries.WithLabelValues(e.Kind, result).Inc() }
+
+// NoticeVerdict is what the live state makes of a waiting reservation notice.
+type NoticeVerdict int
+
+// The zero value sends nothing: a state that cannot be read never permits.
+const (
+	NoticeUnreadable NoticeVerdict = iota
+	NoticeStands
+	NoticeWithdrawn
+)
 
 // FailFunc reports a delivery that failed or was refused (the controller
 // records a Warning event on the GPUPool). reason never names the address
@@ -197,16 +224,17 @@ type Notifier struct {
 	dir              string
 	log              logr.Logger
 	failed           FailFunc
-	queue            chan Event // reservation notices
 	maintenanceQueue chan Event
-	queueMu          sync.Mutex // serializes admission to the combined bound
+	queueMu          sync.Mutex // guards notices and the combined bound
+	notices          noticeQueue
+	arrived          chan struct{} // wakes the worker for a reservation notice
 	// waits are the pauses before the second, third and fourth tries.
 	waits []time.Duration
 	// state is the last configuration state logged, so each change is
 	// logged once. Only the worker uses it.
 	state string
 
-	reservationCheck func(context.Context, string, string) bool
+	reservationCheck func(context.Context, Event) NoticeVerdict
 
 	// Optional worker-only test hooks. Without both, keep the 0.2 refresh.
 	testHooks TestHooks
@@ -220,16 +248,17 @@ func New(dir string, log logr.Logger, failed FailFunc) *Notifier {
 		dir:              dir,
 		log:              log,
 		failed:           failed,
-		queue:            make(chan Event, queueSize-maintenanceReserve),
+		arrived:          make(chan struct{}, 1),
 		maintenanceQueue: make(chan Event, queueSize),
 		waits:            []time.Duration{10 * time.Second, 30 * time.Second, 90 * time.Second},
 		sender:           newSender(),
 	}
 }
 
-// SetReservationCheck installs the live policy check before the worker starts.
-// Only reservation notices need it. Missing authorization suppresses delivery.
-func (n *Notifier) SetReservationCheck(check func(ctx context.Context, uid, kind string) bool) {
+// SetReservationCheck installs, before the worker starts, the check made
+// before every try of a reservation notice: its event is still switched on
+// and it is still true. Without a check nothing is sent.
+func (n *Notifier) SetReservationCheck(check func(ctx context.Context, e Event) NoticeVerdict) {
 	n.reservationCheck = check
 }
 
@@ -245,47 +274,43 @@ func (n *Notifier) Enqueue(e Event) {
 	}
 	n.queueMu.Lock()
 	defer n.queueMu.Unlock()
-	if len(n.queue)+len(n.maintenanceQueue) >= queueSize {
-		deliveries.WithLabelValues(e.Kind, ResultDropped).Inc()
-		return
-	}
-	queue := n.queue
-	if e.maintenance() {
-		queue = n.maintenanceQueue
-	}
-	select {
-	case queue <- e:
+	defer n.updateQueueLength()
+	full := n.notices.size+len(n.maintenanceQueue) >= queueSize
+	switch {
+	case !e.maintenance():
+		n.notices.add(e, full)
+		select {
+		case n.arrived <- struct{}{}:
+		default: // the worker is told already
+		}
+	case full:
+		count(e, ResultDropped)
 	default:
-		deliveries.WithLabelValues(e.Kind, ResultDropped).Inc()
+		n.maintenanceQueue <- e // below queueSize, its capacity: never blocks
 	}
-	n.updateQueueLength()
 }
 
 // updateQueueLength is called with queueMu held. The gauge covers both queues.
 func (n *Notifier) updateQueueLength() {
-	queueLength.Set(float64(len(n.queue) + len(n.maintenanceQueue)))
+	queueLength.Set(float64(n.notices.size + len(n.maintenanceQueue)))
 }
 
 // nextQueued gives maintenance priority, but after a bounded burst lets one
 // waiting reservation through. When only one queue has work it can proceed.
 func (n *Notifier) nextQueued(consecutive int) (Event, bool) {
+	n.queueMu.Lock()
+	defer n.queueMu.Unlock()
+	defer n.updateQueueLength()
 	if consecutive >= maintenanceBurst {
-		select {
-		case e := <-n.queue:
+		if e, ok := n.notices.next(time.Now()); ok {
 			return e, true
-		default:
 		}
 	}
 	select {
 	case e := <-n.maintenanceQueue:
 		return e, true
 	default:
-	}
-	select {
-	case e := <-n.queue:
-		return e, true
-	default:
-		return Event{}, false
+		return n.notices.next(time.Now())
 	}
 }
 
@@ -317,13 +342,14 @@ func (n *Notifier) Start(ctx context.Context) error {
 			case <-tick.C:
 				n.refresh(ctx)
 				continue
+			case <-n.arrived:
+				continue
 			case e = <-n.maintenanceQueue:
-			case e = <-n.queue:
+				n.queueMu.Lock()
+				n.updateQueueLength()
+				n.queueMu.Unlock()
 			}
 		}
-		n.queueMu.Lock()
-		n.updateQueueLength()
-		n.queueMu.Unlock()
 		n.deliver(ctx, e)
 		if e.maintenance() {
 			consecutive = min(consecutive+1, maintenanceBurst)
@@ -399,7 +425,7 @@ func (n *Notifier) deliver(ctx context.Context, e Event) string {
 	}
 	body, err := e.body()
 	if err != nil {
-		return n.done(ctx, e, ResultRefused, fmt.Sprintf("cannot encode the warning: %v", err))
+		return n.done(ctx, e, ResultRefused, fmt.Sprintf("cannot write the message: %v", err))
 	}
 	for try := 0; ; try++ {
 		c, err := n.load(e.maintenance())
@@ -415,9 +441,25 @@ func (n *Notifier) deliver(ctx context.Context, e Event) string {
 		case !e.maintenance() && len(c.hmacKey) < minHMACKey:
 			return n.done(ctx, e, ResultRefused, "reservation notifications require a signing key")
 		}
-		// Opt-out and policy replacement apply to queued notices and retries.
-		if !e.maintenance() && (e.PolicyUID == "" || n.reservationCheck == nil || !n.reservationCheck(ctx, e.PolicyUID, e.Kind) || ctx.Err() != nil) {
-			return ResultNotConfigured
+		// An opt-out, a renewal and a release apply to queued notices and retries.
+		if !e.maintenance() {
+			verdict := NoticeUnreadable
+			if n.reservationCheck != nil {
+				verdict = n.reservationCheck(ctx, e)
+			}
+			switch {
+			case ctx.Err() != nil:
+				return ResultFailed
+			case verdict == NoticeWithdrawn:
+				return n.done(ctx, e, ResultWithdrawn, "no longer true or switched off")
+			case verdict != NoticeStands:
+				return n.done(ctx, e, ResultDropped, "the settings or the reservation could not be read")
+			}
+			if try == 0 {
+				n.queueMu.Lock()
+				n.notices.posting(e, time.Now())
+				n.queueMu.Unlock()
+			}
 		}
 		out, reason, postErr := n.post(ctx, c, e.ID(), body)
 		// The log names the scheme and host, the Warning event does not.
@@ -466,7 +508,7 @@ func (n *Notifier) done(ctx context.Context, e Event, result, reason string, whe
 	if ctx.Err() != nil {
 		return result
 	}
-	deliveries.WithLabelValues(e.Kind, result).Inc()
+	count(e, result)
 	if !e.maintenance() {
 		n.log.Info("reservation notice delivery", "event", e.Kind, "result", result, "reason", reason)
 		if n.failed != nil && (result == ResultFailed || result == ResultRefused) {
