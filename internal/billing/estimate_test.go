@@ -104,6 +104,16 @@ func TestEstimate(t *testing.T) {
 	if day := prices().Day(ten, redAttrs(), h(0)); len(day.Amounts) != 0 || day.Unpriced != 24*time.Hour {
 		t.Errorf("a day without a price: %+v", day)
 	}
+	// Prices by two clocks: the lower of the two, as the bill.
+	pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: []v1alpha1.AppliedPriceWeight{eur("5", h(-1))},
+		PricingByServerClock: &v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{eur("1", h(-1)), eur("9", h(2))}}}}
+	got := PoolTariff(pool).Estimate(ten, redAttrs(), h(0), h(4))
+	if !sameAmounts(got.Amounts, map[string]*big.Rat{"EUR": rat(t, "120")}) || !slices.EqualFunc(got.Changes, []time.Time{h(2)}, time.Time.Equal) {
+		t.Errorf("two lists: %+v, want 120 EUR and a change at 2", got)
+	}
+	if day := PoolTariff(pool).Day(ten, redAttrs(), h(0)); !sameAmounts(day.Amounts, map[string]*big.Rat{"EUR": rat(t, "240")}) {
+		t.Errorf("a day by two lists: %+v, want 240 EUR", day)
+	}
 }
 
 // TestEstimateIsTheBill: in random worlds the estimate of a period is what

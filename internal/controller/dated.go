@@ -34,8 +34,8 @@ type datedEntry[T any] struct {
 // same tells whether two entries of one date say the same. take is what an
 // entry not frozen is stored as, given the stored one that says the same
 // (nil: new or edited); false: not now, and waits counts it. The stored entry
-// that an edit replaces then stays, unless it is dearer (withoutDearer).
-func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same, dearer func(a, b T) bool,
+// that an edit replaces then stays, as while no controller runs.
+func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same func(a, b T) bool,
 	take func(value T, seen *T) (T, bool)) (out []datedEntry[T], edited bool, waits int) {
 	now = toSecond(now)
 	onDate := func(list []datedEntry[T], from time.Time) int {
@@ -49,8 +49,7 @@ func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same, dearer
 			out = append(out, a)
 		} // else not in force yet: it follows the spec below
 	}
-	var replaced []datedEntry[T] // by an edit that waits
-	first := now                 // the earliest an entry seen now takes effect
+	first := now // the earliest an entry seen now takes effect
 	var inForce datedEntry[T]
 	if len(out) > 0 {
 		inForce = slices.MaxFunc(out, byTime)
@@ -84,16 +83,14 @@ func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same, dearer
 		if !ok {
 			waits++
 			if i >= 0 {
-				replaced = append(replaced, stored[i])
+				out = append(out, stored[i])
 			}
 			continue
 		}
 		s.value = v
 		out = append(out, s)
 	}
-	out = append(out, replaced...)
 	slices.SortStableFunc(out, byTime)
-	out = withoutDearer(out, func(a datedEntry[T]) bool { return onDate(replaced, a.from) >= 0 }, dearer)
 	excess := len(out) - maxAppliedPricing
 	out = slices.DeleteFunc(out, func(a datedEntry[T]) bool {
 		drop := excess > 0 && superseded(a)
@@ -103,35 +100,4 @@ func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same, dearer
 		return drop
 	})
 	return out, edited, waits
-}
-
-// heldBack is what applies of stored while a change of the spec waits: all but
-// each entry announced for later than come that the spec no longer has so and
-// that is dearer than the one before. So nobody pays more than before the
-// change, nor than after it. left tells that one the spec no longer has stays.
-func heldBack[T any](spec, stored []datedEntry[T], come time.Time, same, dearer func(a, b T) bool) (held []datedEntry[T], left bool) {
-	takenBack := func(a datedEntry[T]) bool {
-		return a.effective.After(come) && !slices.ContainsFunc(spec, func(s datedEntry[T]) bool {
-			return toSecond(s.from).Equal(toSecond(a.from)) && same(s.value, a.value)
-		})
-	}
-	held = withoutDearer(stored, takenBack, dearer)
-	return held, slices.ContainsFunc(held, takenBack)
-}
-
-// withoutDearer is list, in time order, less the entries of which takenBack is
-// true and by which somebody would pay more than by the one before; the zero
-// value of T is none before.
-func withoutDearer[T any](list []datedEntry[T], takenBack func(datedEntry[T]) bool, dearer func(a, b T) bool) []datedEntry[T] {
-	var out []datedEntry[T]
-	for _, a := range list {
-		var before T
-		if n := len(out); n > 0 {
-			before = out[n-1].value
-		}
-		if !takenBack(a) || !dearer(a.value, before) {
-			out = append(out, a)
-		}
-	}
-	return out
 }

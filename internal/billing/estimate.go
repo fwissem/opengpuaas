@@ -12,6 +12,9 @@ type Holding struct {
 	Cards  int32
 }
 
+// record is one that holds h.
+func (h Holding) record() Record { return Record{Memory: h.Memory, Cards: h.Cards} }
+
 // Costs is what hours cost: Amounts by currency, "" being cost units, never
 // added up, and Unpriced the time that has no price, which is not a cost of
 // 0. No amount and no unpriced time: nothing is held.
@@ -22,7 +25,7 @@ type Costs struct {
 
 // add adds secs of h at w.
 func (c *Costs) add(h Holding, w Weights, secs int64) {
-	amount := cost(Record{Memory: h.Memory, Cards: h.Cards}, Interval{Attrs: Attrs{Weights: w}}, secs)
+	amount := cost(h.record(), Interval{Attrs: Attrs{Weights: w}}, secs)
 	if amount == nil {
 		c.Unpriced += time.Duration(secs) * time.Second
 		return
@@ -50,6 +53,7 @@ type Estimate struct {
 // as no price, label or discount changes. t must hold the discounts of the
 // team (SetTeam): without them it is the full price, and nothing says so.
 func (t *Tariff) Estimate(h Holding, a Attrs, from, to time.Time) Estimate {
+	t = t.forHolding(h.record())
 	var e Estimate
 	at, to := toSecond(from), toSecond(to)
 	var before Weights
@@ -71,7 +75,7 @@ func (t *Tariff) Estimate(h Holding, a Attrs, from, to time.Time) Estimate {
 
 // hourly is what an hour of h costs at w; nil: no price.
 func hourly(h Holding, w Weights) *big.Rat {
-	return cost(Record{Memory: h.Memory, Cards: h.Cards}, Interval{Attrs: Attrs{Weights: w}}, 3600)
+	return cost(h.record(), Interval{Attrs: Attrs{Weights: w}}, 3600)
 }
 
 // Day is what a day of h costs at the price in force at the instant at,
@@ -79,7 +83,7 @@ func hourly(h Holding, w Weights) *big.Rat {
 // discounts of the team as Estimate does.
 func (t *Tariff) Day(h Holding, a Attrs, at time.Time) Costs {
 	var c Costs
-	w, _ := t.At(at, a)
+	w, _ := t.forHolding(h.record()).At(at, a)
 	c.add(h, w, 24*3600)
 	return c
 }

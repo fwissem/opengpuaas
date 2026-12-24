@@ -94,7 +94,8 @@ func TestAppliedPricingCurrency(t *testing.T) {
 
 // TestAppliedPricingWaitsForTheCurrency: while the currency has not been read
 // a new or edited price is not applied, since it would keep the wrong unit
-// for good; the prices seen before stay.
+// for good; the prices seen before stay, the one that is edited too: it is in
+// force once its date comes.
 func TestAppliedPricingWaitsForTheCurrency(t *testing.T) {
 	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
 	hour := func(n int) time.Time { return now.Add(time.Duration(n) * time.Hour) }
@@ -107,30 +108,30 @@ func TestAppliedPricingWaitsForTheCurrency(t *testing.T) {
 	w.price(hour(2), "2.5")
 	w.price(hour(1), "4")
 	for _, at := range []time.Time{now.Add(time.Minute), hour(3)} {
-		if got := w.pass(at); len(got) != 2 || got[hour(-2)] != "1 EUR" || got[hour(8)] != "3 EUR" {
-			t.Errorf("before the currency is read, at %s: %v, want the two prices seen before", at, got)
+		if got := w.pass(at); len(got) != 3 || got[hour(-2)] != "1 EUR" || got[hour(2)] != "2 EUR" || got[hour(8)] != "3 EUR" {
+			t.Errorf("before the currency is read, at %s: %v, want the three prices seen before", at, got)
 		}
 	}
 	w.unread = false
-	if got := w.pass(hour(4)); len(got) != 4 || got[hour(2)] != "2.5 EUR" || got[hour(1)] != "4 EUR" {
+	if got := w.pass(hour(4)); len(got) != 4 || got[hour(2)] != "2 EUR" || got[hour(1)] != "4 EUR" {
 		t.Errorf("once it is read: %v", got)
 	}
-	if at, _ := billing.NewTariff(w.pool.Status.AppliedPricing).At(hour(3), billing.Attrs{}); at.PerGBHour.String() != "1" {
-		t.Errorf("price %s at an hour already counted, want 1", at.PerGBHour)
+	if at, _ := billing.NewTariff(w.pool.Status.AppliedPricing).At(hour(3), billing.Attrs{}); at.PerGBHour.String() != "2" {
+		t.Errorf("price %s at an hour already counted, want 2", at.PerGBHour)
 	}
 }
 
 // TestAnnouncedPriceWhileItsEditWaits: while the currency of an edited price is
-// not known the announced one stays, unless somebody could pay more by it: no
-// bill is higher than with the one or the other.
+// not known the announced one stays, and is in force once its date comes, as
+// while no controller runs: a cut does not disappear (9.6 in review R2).
 func TestAnnouncedPriceWhileItsEditWaits(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
 	for _, tc := range []struct{ old, edited, want string }{
-		{"0.5", "0.4", "8.500000"}, // review R2: 9.6 when the cut disappeared
+		{"0.5", "0.4", "8.500000"},
 		{"0.5", "3", "8.500000"},
-		{"3", "2", "16.000000"}, // 1 until 16:00, then 2
-		{"3", "5", "28.000000"},
+		{"3", "2", "26.000000"},
+		{"3", "5", "26.000000"},
 	} {
 		w := &currencyWorld{t: t, pool: gpuPool("pool-x", "", 3)}
 		w.price(hour(-9), "1")
@@ -143,7 +144,7 @@ func TestAnnouncedPriceWhileItsEditWaits(t *testing.T) {
 		}
 		w.unread = false
 		w.pass(hour(16))
-		if got := billOf(billing.NewTariff(w.pool.Status.AppliedPricing), hour(8), hour(20)); got != tc.want {
+		if got := billOf(billing.NewTariff(w.pool.Status.AppliedPricing), aSlice, hour(8), hour(20)); got != tc.want {
 			t.Errorf("%s from 13:00 edited to %s at 12:00: %s, want %s; applied %+v", tc.old, tc.edited, got, tc.want, w.pool.Status.AppliedPricing)
 		}
 	}

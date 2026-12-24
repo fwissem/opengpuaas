@@ -7,11 +7,11 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -24,13 +24,12 @@ import (
 type twoClocks struct {
 	now          time.Time
 	node, server time.Duration
-	undated      bool      // the API server's answers have no date
-	created      time.Time // when the last reservation was, by the API server
+	undated      bool // the API server's answers have no date
 }
 
 // publisher is a sizes publisher that has them.
 func (c *twoClocks) publisher(w client.Client) *SizesPublisher {
-	return &SizesPublisher{writer: w, reader: createdReader{c: c}, now: func() time.Time { return c.now.Add(c.node) },
+	return &SizesPublisher{writer: w, now: func() time.Time { return c.now.Add(c.node) },
 		serverDate: func(context.Context) (time.Time, error) {
 			if c.undated {
 				return time.Time{}, nil
@@ -39,22 +38,7 @@ func (c *twoClocks) publisher(w client.Client) *SizesPublisher {
 		}}
 }
 
-// createdReader lists one reservation, created at c.created.
-type createdReader struct {
-	client.Reader
-	c *twoClocks
-}
-
-func (r createdReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
-	l, ok := list.(*v1alpha1.GPUReservationList)
-	if !ok {
-		return fmt.Errorf("unexpected List of a %T", list)
-	}
-	l.Items = []v1alpha1.GPUReservation{{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(r.c.created)}}}
-	return nil
-}
-
-// wrongClocks are the ways in which the two do not agree.
+// wrongClocks are the ways in which one of the two is wrong or not known.
 var wrongClocks = map[string]twoClocks{
 	"the node ahead":        {node: 3 * time.Hour},
 	"the node behind":       {node: -3 * time.Hour},
@@ -86,8 +70,9 @@ func (c *clockedPool) edit(prices []v1alpha1.PriceWeight) {
 	}
 }
 
-// pass is one pass at the right time now; it tells whether prices wait.
-func (c *clockedPool) pass(now time.Time) (waits bool) {
+// pass is one pass at the right time now; it tells whether it comes back by
+// itself.
+func (c *clockedPool) pass(now time.Time) (again bool) {
 	c.t.Helper()
 	c.now = now
 	err := c.s.pass(c.p)
@@ -97,178 +82,219 @@ func (c *clockedPool) pass(now time.Time) (waits bool) {
 	return err != nil
 }
 
-func (c *clockedPool) reason() string {
-	if cond := meta.FindStatusCondition(c.s.pool.Status.Conditions, v1alpha1.PoolConditionPricingApplied); cond != nil {
-		return string(cond.Status) + " " + cond.Reason
+// aSlice and aCard are holdings of 1 GB, and of a card of 20 GB.
+var (
+	aSlice = billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30}
+	aCard  = billing.Record{UID: "u", Pool: "pool-x", Memory: 20 << 30, Cards: 1}
+)
+
+// bill is what the holding costs from from to to at the prices of the pool.
+func (c *clockedPool) bill(held billing.Record, from, to time.Time, level ...string) float64 {
+	c.t.Helper()
+	cost := billOf(billing.PoolTariff(c.s.pool), held, from, to, level...)
+	if cost == "" {
+		return 0
 	}
-	return ""
+	v, err := strconv.ParseFloat(cost, 64)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return v
 }
 
-// billOf is what a hold of 1 GB from from to to costs at tariff.
-func billOf(tariff *billing.Tariff, from, to time.Time) string {
-	attrs := billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}
-	r, _ := billing.Next(billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30},
-		billing.Observation{Now: from, Holding: true, HeldSince: from, AttrsKnown: true, Attrs: attrs, Tariff: tariff})
+// billOf is what a hold of held from from to to costs at tariff; "" without a
+// price. The level is none unless given.
+func billOf(tariff *billing.Tariff, held billing.Record, from, to time.Time, level ...string) string {
+	attrs := billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed, Level: strings.Join(level, "")}
+	r, _ := billing.Next(held, billing.Observation{Now: from, Holding: true, HeldSince: from, AttrsKnown: true, Attrs: attrs, Tariff: tariff})
 	r, _ = billing.Next(r, billing.Observation{Now: to, HeldSince: to, Released: true, AttrsKnown: true, Attrs: attrs, Tariff: tariff})
 	return billing.Decimal(billing.Figures([]billing.Record{r}, billing.MonthOf(from), to, nil)[0].Cost)
 }
 
-// TestPricesAreSeenWhenTheClocksAgree: a hold from 08:00 to 20:00 at 1; the
-// prices change at 12:00, while one clock is wrong or not known until 14:00.
-// Nothing new is applied until then, and it is said; then it is seen as after a
-// controller that was away. An announced price that the change takes back or
-// edits starts all the same when nobody pays more by it, and else not: no bill
-// is higher than with the prices before the change and after it.
-func TestPricesAreSeenWhenTheClocksAgree(t *testing.T) {
+// TestPricesByTwoClocks: a hold from 08:00 to 20:00; the prices change at
+// 12:00, while one clock is wrong or not known until 14:00. No bill is higher
+// than with right clocks, whatever is held, and a change that both clocks see
+// alike costs the same.
+func TestPricesByTwoClocks(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
-	price := func(h int, gb string) v1alpha1.PriceWeight {
-		return v1alpha1.PriceWeight{From: metav1.NewTime(hour(h)), CostPerGBHour: gb}
+	price := func(h int, gb string, card ...string) v1alpha1.PriceWeight {
+		p := v1alpha1.PriceWeight{From: metav1.NewTime(hour(h)), CostPerGBHour: gb}
+		if len(card) > 0 {
+			p.CostPerCardHour = card[0]
+		}
+		return p
 	}
 	list := func(ps ...v1alpha1.PriceWeight) []v1alpha1.PriceWeight { return ps }
 	old, cut, rise := price(-9, "1"), price(13, "0.5"), price(13, "3")
-	for clock, wrong := range wrongClocks {
-		for _, tc := range []struct {
-			name         string
-			before, spec []v1alpha1.PriceWeight
-			want         string // the bill
-			kept         int    // the entries applied while it waits
-			done         bool   // the change is made then: a price is taken back
-		}{
-			{"a rise dated in the past", list(old), list(old, price(6, "3")), "24.000000", 1, false},
-			{"a rise dated now", list(old), list(old, price(12, "3")), "24.000000", 1, false},
-			{"a rise to come", list(old), list(old, price(15, "3")), "22.000000", 1, false},
-			{"a cut dated now", list(old), list(old, price(12, "0.5")), "9.000000", 1, false},
-			{"a first price", nil, list(price(6, "3")), "18.000000", 0, false},
-			{"a cut taken back", list(old, cut), list(old), "8.500000", 2, false},
-			{"a cut made a rise", list(old, cut), list(old, price(13, "9")), "8.500000", 2, false},
-			{"a cut made smaller", list(old, cut), list(old, price(13, "0.7")), "8.500000", 2, false},
-			{"a cut made larger", list(old, cut), list(old, price(13, "0.2")), "8.500000", 2, false},
-			{"a cut taken back that a clock ahead takes for over", list(old, cut, price(14, "1")), list(old, price(14, "1")), "11.500000", 3, false},
-			{"a rise taken back", list(old, rise), list(old), "12.000000", 1, true},
-			{"a rise made larger", list(old, rise), list(old, price(13, "5")), "36.000000", 1, false},
-			{"a rise made smaller", list(old, rise), list(old, price(13, "2")), "18.000000", 1, false},
-			{"a rise made a cut", list(old, rise), list(old, price(13, "0.5")), "9.000000", 1, false},
-			{"the end of a cut taken back", list(old, cut, price(16, "1")), list(old, cut), "8.500000", 2, true},
-			{"another price beside a rise that stays", list(old, rise), list(old, rise, price(18, "4")), "28.000000", 2, false},
-			{"a first price to come taken back", list(rise), nil, "", 0, true},
-			{"a price per card to come taken back", list(old, v1alpha1.PriceWeight{From: metav1.NewTime(hour(13)), CostPerGBHour: "0.5", CostPerCardHour: "1"}), list(old), "12.000000", 1, true},
-			{"a cut that costs one level more taken back", list(old, v1alpha1.PriceWeight{From: metav1.NewTime(hour(13)), CostPerGBHour: "0.5", LevelFactors: factors("gold", "3")}), list(old), "12.000000", 1, true},
-			{"the factor of a cut edited", list(old, v1alpha1.PriceWeight{From: metav1.NewTime(hour(13)), CostPerGBHour: "0.5", LevelFactors: factors("gold", "2")}), list(old, cut), "8.500000", 2, false},
-			{"a rise in force taken back", list(old, price(8, "3")), list(old), "36.000000", 2, false},
-		} {
+	for _, tc := range []struct {
+		name         string
+		before, spec []v1alpha1.PriceWeight
+		held         billing.Record
+		right        float64 // the bill with right clocks
+	}{
+		{"a rise dated in the past", list(old), list(old, price(6, "3")), aSlice, 28},
+		{"a rise dated now", list(old), list(old, price(12, "3")), aSlice, 28},
+		{"a rise to come", list(old), list(old, price(15, "3")), aSlice, 22},
+		{"a cut dated in the past", list(old), list(old, price(6, "0.5")), aSlice, 8},
+		{"a cut dated now", list(old), list(old, price(12, "0.5")), aSlice, 8},
+		{"a first price", nil, list(price(6, "3")), aSlice, 24},
+		{"a cut taken back", list(old, cut), list(old), aSlice, 12},
+		{"a cut made a rise", list(old, cut), list(old, price(13, "9")), aSlice, 68},
+		{"a rise taken back", list(old, rise), list(old), aSlice, 12},
+		{"a rise made larger", list(old, rise), list(old, price(13, "5")), aSlice, 40},
+		{"a rise made a cut", list(old, rise), list(old, cut), aSlice, 8.5},
+		{"the end of a cut taken back", list(old, cut, price(16, "1")), list(old, cut), aSlice, 8.5},
+		{"a first price to come taken back", list(rise), nil, aSlice, 0},
+		{"a rise in force taken back", list(old, price(8, "3")), list(old), aSlice, 36},
+		{"a cut since 11:00 taken back too late", list(old, price(11, "0.5")), list(old), aSlice, 7.5},
+		{"a cut since 11:00 and the rise after it taken back", list(price(-9, "3"), price(11, "1"), price(16, "2")), list(price(-9, "3")), aSlice, 18},
+		{"no card price any more, taken back (review P1)", list(price(-9, "1", "2"), price(13, "1")), list(price(-9, "1", "2")), aCard, 24},
+		{"less a card, more a GB since 11:00, taken back too late (review P2): a card", list(price(-9, "1", "2"), price(11, "2", "1")), list(price(-9, "1", "2")), aCard, 15},
+		{"the same: a slice", list(price(-9, "1", "2"), price(11, "2", "1")), list(price(-9, "1", "2")), aSlice, 21},
+	} {
+		clocks := map[string]twoClocks{"right": {}}
+		for name, c := range wrongClocks {
+			clocks[name] = c
+		}
+		for clock, wrong := range clocks {
 			c := newClockedPool(t, tc.before...)
 			c.pass(hour(7))
 			stored := c.s.pool.DeepCopy().Status.AppliedPricing
 			c.twoClocks = wrong
-			c.created = hour(11)
 			c.edit(tc.spec)
-			for _, h := range []int{12, 13} {
-				waits, got := c.pass(hour(h)), c.s.pool.Status.AppliedPricing
-				if len(got) != tc.kept || !equality.Semantic.DeepEqual(got, stored[:tc.kept]) {
-					t.Errorf("%s, %s, at %d:00: applied %+v, want the first %d of those stored", clock, tc.name, h, got, tc.kept)
-				}
-				// What is done is said at the next pass.
-				if said := c.reason() == "False "+v1alpha1.PoolReasonClocksDiffer; tc.done && h == 13 && (waits || said) || !tc.done && h == 12 && !(waits && said) {
-					t.Errorf("%s, %s: waits %v, %q", clock, tc.name, waits, c.reason())
-				}
+			again := c.pass(hour(12))
+			if other := c.s.pool.Status.PricingByServerClock; wrong.undated && (!again || other != nil && !equality.Semantic.DeepEqual(other.Applied, stored)) {
+				t.Errorf("%s, %s: comes back %v, by the server %+v; want the prices before the change until its time is known", clock, tc.name, again, other)
 			}
+			c.pass(hour(13))
 			c.twoClocks = twoClocks{}
-			if c.pass(hour(14)) || c.reason() == "False "+v1alpha1.PoolReasonClocksDiffer {
-				t.Errorf("%s, %s: still waits once the clocks agree: %q", clock, tc.name, c.reason())
+			if c.pass(hour(14)) {
+				t.Errorf("%s, %s: still comes back once both clocks are known", clock, tc.name)
 			}
-			if got := billOf(billing.NewTariff(c.s.pool.Status.AppliedPricing), hour(8), hour(20)); got != tc.want {
-				t.Errorf("%s, %s: bill %s, want %s", clock, tc.name, got, tc.want)
+			if got := c.bill(tc.held, hour(8), hour(20)); got > tc.right || clock == "right" && got != tc.right {
+				t.Errorf("%s, %s: bill %g, with right clocks %g; %+v by the server %+v", clock, tc.name, got, tc.right,
+					c.s.pool.Status.AppliedPricing, c.s.pool.Status.PricingByServerClock)
 			}
 		}
 	}
 }
 
-// randomClocks changes one of c's clocks now and then; the other one is right.
-func (c *twoClocks) randomClocks(rng *rand.Rand) {
-	if rng.IntN(6) != 0 {
-		return
-	}
-	off := []time.Duration{0, 0, 30 * time.Second, 3 * time.Hour, -3 * time.Hour, 40 * time.Hour, -40 * time.Hour}[rng.IntN(7)]
-	c.node, c.server, c.undated = off, 0, rng.IntN(8) == 0
-	if rng.IntN(2) == 0 {
-		c.node, c.server = 0, off
+// TestFactorsByTwoClocks: a price that is a cut for one level and a rise for
+// another, started at 11:00 and taken back too late, at 12:00 (review of the
+// levels, P2): neither level pays more than with right clocks.
+func TestFactorsByTwoClocks(t *testing.T) {
+	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
+	old := v1alpha1.PriceWeight{From: metav1.NewTime(hour(-9)), CostPerGBHour: "1"}
+	mixed := v1alpha1.PriceWeight{From: metav1.NewTime(hour(11)), CostPerGBHour: "0.5", LevelFactors: factors("gold", "3")}
+	for clock, wrong := range wrongClocks {
+		c := newClockedPool(t, old, mixed)
+		c.pass(hour(7))
+		c.twoClocks = wrong
+		c.edit([]v1alpha1.PriceWeight{old})
+		c.pass(hour(12))
+		c.twoClocks = twoClocks{}
+		c.pass(hour(14))
+		for level, right := range map[string]float64{"default": 7.5, "gold": 16.5} {
+			if got := c.bill(aSlice, hour(8), hour(20), level); got > right {
+				t.Errorf("%s, level %s: bill %g, with right clocks %g", clock, level, got, right)
+			}
+		}
 	}
 }
 
-// TestPriceClockWorlds: whatever is added, edited or removed, however one clock
-// goes wrong and while the currency cannot be read: a price only rises to one
-// that the spec had until then, no price counts before it was written, and no hour
-// that is over gets dearer.
+// TestPriceClockWorlds is that for random changes over 60 hours, while one of
+// the clocks goes up to 40 hours wrong now and then and the currency cannot
+// always be read: after each pass no hour, past or to come, costs a slice or a
+// card more than by a publisher whose clocks are right.
 func TestPriceClockWorlds(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
-	waited, took := 0, 0
-	for seed := range uint64(200) {
+	apart, lower := 0, 0
+	for seed := range uint64(300) {
 		rng := rand.New(rand.NewPCG(seed, 11)) //nolint:gosec // G404: a reproducible test world, no secret
-		c := newClockedPool(t)
+		c, right := newClockedPool(t), newClockedPool(t)
 		unread := false
-		c.p.currency = func(context.Context) (string, bool) { return "", !unread }
-		written := map[string]time.Time{} // by the price, which names the hour
-		var charged []float64
+		currency := func(context.Context) (string, bool) { return "", !unread }
+		c.p.currency, right.p.currency = currency, currency
 		for h := range 60 {
-			c.randomClocks(rng)
-			unread = rng.IntN(5) == 0
-			if rng.IntN(3) == 0 {
-				c.created = hour(h)
+			if rng.IntN(6) == 0 {
+				off := []time.Duration{0, 30 * time.Second, 3 * time.Hour, -3 * time.Hour, 40 * time.Hour, -40 * time.Hour}[rng.IntN(6)]
+				if seed%2 == 0 {
+					c.node = off
+				} else {
+					c.server, c.undated = off, rng.IntN(4) == 0
+				}
 			}
+			unread = rng.IntN(5) == 0
 			spec := slices.Clone(c.s.pool.Spec.Pricing)
-			gb := fmt.Sprintf("%d.%06d", rng.IntN(9), h+1)
+			p := v1alpha1.PriceWeight{From: metav1.NewTime(hour(h + rng.IntN(24) - 6)), CostPerGBHour: fmt.Sprint(rng.IntN(5))}
+			if rng.IntN(2) == 0 {
+				p.CostPerCardHour = fmt.Sprint(rng.IntN(80))
+			}
 			i := rng.IntN(len(spec) + 1)
 			switch n := rng.IntN(10); {
-			case n < 2:
-				from := metav1.NewTime(hour(h + rng.IntN(24) - 6))
-				if !slices.ContainsFunc(spec, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&from) }) {
-					spec, written[gb] = append(spec, v1alpha1.PriceWeight{From: from, CostPerGBHour: gb}), hour(h)
-				}
+			case n < 2 && !slices.ContainsFunc(spec, func(q v1alpha1.PriceWeight) bool { return q.From.Equal(&p.From) }):
+				spec = append(spec, p)
 			case n == 2 && i < len(spec):
-				spec[i].CostPerGBHour, written[gb] = gb, hour(h)
+				p.From = spec[i].From
+				spec[i] = p
 			case n == 3 && i < len(spec):
 				spec = slices.Delete(spec, i, i+1)
 			}
-			before := c.s.pool.Spec.Pricing
 			c.edit(spec)
-			if c.pass(hour(h)) {
-				waited++
+			right.edit(slices.Clone(spec))
+			c.pass(hour(h))
+			right.pass(hour(h))
+			if c.s.pool.Status.PricingByServerClock != nil {
+				apart++
 			}
-			price := func(h int) (gb string, v float64) { // of the hour h, seen after the minute the clocks may differ
-				for _, a := range c.s.pool.Status.AppliedPricing {
-					if a.EffectiveFrom.Time.Before(hour(h).Add(2 * time.Minute)) {
-						gb = a.CostPerGBHour
+			for at := range 90 { // the hour of each, after the minute the clocks may differ
+				for _, card := range []bool{false, true} {
+					from := hour(at).Add(2 * time.Minute)
+					got, most := lowerHour(c.s.pool, from, card), lowerHour(right.s.pool, from, card)
+					if got > most {
+						t.Fatalf("seed %d, at %d: card %v costs %d in the hour %d, with right clocks %d; %+v, by the server %+v, right %+v", seed, h, card, got, at, most,
+							c.s.pool.Status.AppliedPricing, c.s.pool.Status.PricingByServerClock, right.s.pool.Status.AppliedPricing)
 					}
-				}
-				v, _ = strconv.ParseFloat(gb, 64) // 0 without a price
-				return gb, v
-			}
-			for past, was := range charged {
-				if _, v := price(past); v > was {
-					t.Fatalf("seed %d, hour %d: hour %d cost %g and now %g", seed, h, past, was, v)
-				}
-			}
-			name, now := price(h)
-			charged = append(charged, now)
-			if h > 0 && now > charged[h-1] {
-				took++
-				// The spec of the hour before counts too: an edit in the second a price starts is too late.
-				if !slices.ContainsFunc(append(slices.Clone(spec), before...), func(p v1alpha1.PriceWeight) bool { return p.CostPerGBHour == name }) {
-					t.Fatalf("seed %d, hour %d: the price rises from %g to %s, which the spec does not have: %+v", seed, h, charged[h-1], name, spec)
-				}
-			}
-			for _, a := range c.s.pool.Status.AppliedPricing {
-				if at := written[a.CostPerGBHour]; a.EffectiveFrom.Time.Before(at.Add(-clockTolerance)) {
-					t.Fatalf("seed %d, hour %d: %s written at %s counts from %s", seed, h, a.CostPerGBHour, at, a.EffectiveFrom)
+					if got < most {
+						lower++
+					}
 				}
 			}
 		}
 	}
-	if waited < 300 || took < 100 {
-		t.Errorf("only %d passes had to wait, and %d rises", waited, took)
+	if apart < 300 || lower < 300 {
+		t.Errorf("only %d passes with two lists, %d hours that cost less", apart, lower)
 	}
+}
+
+// lowerHour is what an hour from at costs a slice of 1 GB, or a card of 20 GB,
+// read from the lists of the pool by hand: the price of the last entry in
+// force, by the GB for a card without a card price, and the lower of two lists.
+func lowerHour(pool *v1alpha1.GPUPool, at time.Time, card bool) int {
+	hourOf := func(list []v1alpha1.AppliedPriceWeight) (cost int) {
+		for _, a := range list { // in time order
+			if a.EffectiveFrom.Time.After(at) {
+				break
+			}
+			gb, _ := strconv.Atoi(a.CostPerGBHour)
+			cost = gb
+			if card {
+				cost = 20 * gb
+				if n, err := strconv.Atoi(a.CostPerCardHour); err == nil {
+					cost = n
+				}
+			}
+		}
+		return cost // 0 without a price
+	}
+	cost := hourOf(pool.Status.AppliedPricing)
+	if other := pool.Status.PricingByServerClock; other != nil {
+		cost = min(cost, hourOf(other.Applied))
+	}
+	return cost
 }
 
 // TestTheClockOfTheCurrencyRead: the date of the answer that brings the
@@ -287,8 +313,9 @@ func TestTheClockOfTheCurrencyRead(t *testing.T) {
 			t.Error("a second read")
 			return now, nil
 		}
-		if waits := c.pass(now); waits != (ahead != 0) {
-			t.Errorf("the API server %s ahead: waits %v", ahead, waits)
+		c.pass(now)
+		if apart := c.s.pool.Status.PricingByServerClock != nil; apart != (ahead != 0) {
+			t.Errorf("the API server %s ahead: two lists %v", ahead, apart)
 		}
 	}
 }
@@ -310,7 +337,7 @@ func TestPublisherComparesTheClocks(t *testing.T) {
 
 // TestAClockCorrectedDuringTheRead: the time a price gets is taken before the
 // answer of the API server. A clock that was behind then and is right now has
-// not dated it.
+// dated it, so the server's list counts too.
 func TestAClockCorrectedDuringTheRead(t *testing.T) {
 	now := time.Date(2026, time.December, 3, 12, 0, 0, 0, time.UTC)
 	c := newClockedPool(t, v1alpha1.PriceWeight{From: metav1.NewTime(now.Add(-6 * time.Hour)), CostPerGBHour: "1"})
@@ -319,10 +346,34 @@ func TestAClockCorrectedDuringTheRead(t *testing.T) {
 		c.node = 0
 		return now, nil
 	}
-	if !c.pass(now) || len(c.s.pool.Status.AppliedPricing) != 0 {
-		t.Errorf("applied %+v by the clock before it was corrected", c.s.pool.Status.AppliedPricing)
+	c.pass(now)
+	if got := c.bill(aSlice, now.Add(-4*time.Hour), now.Add(time.Hour)); got > 1 {
+		t.Errorf("bill %g, want the hour since the price was written: %+v, by the server %+v", got, c.s.pool.Status.AppliedPricing, c.s.pool.Status.PricingByServerClock)
 	}
-	if c.pass(now) || len(c.s.pool.Status.AppliedPricing) != 1 || c.s.pool.Status.AppliedPricing[0].EffectiveFrom.Time.Before(now) {
-		t.Errorf("then applied %+v, want it from %s", c.s.pool.Status.AppliedPricing, now)
+}
+
+// TestNoPriceNotedAtAnUnknownTime (review P3): a record written while the node
+// is ahead and the answer has no date does not make an announced price one in
+// force: taken back later, it is not billed.
+func TestNoPriceNotedAtAnUnknownTime(t *testing.T) {
+	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
+	old := v1alpha1.PriceWeight{From: metav1.NewTime(hour(-9)), CostPerGBHour: "1"}
+	c := newClockedPool(t, old, v1alpha1.PriceWeight{From: metav1.NewTime(hour(13)), CostPerGBHour: "3"})
+	c.pass(hour(7))
+	r := &GPUReservationReconciler{sizesPublisher: c.p, apiReader: &poolView{get: c.s.get}}
+	r.clock = &turnClock{ask: func() (time.Time, error) { return time.Time{}, nil }, now: func() time.Time { return hour(15) }}
+	store, ledger := &billing.Memory{}, &billing.Ledger{}
+	buf := &eventBuffer{}
+	r.recorder, r.events = buf, buf
+	o := billing.Observation{Now: hour(15), Holding: true, HeldSince: hour(8), AttrsKnown: true, Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed},
+		Tariff: billing.PoolTariff(c.s.pool)}
+	if _, err := r.applyBilling(context.Background(), &billingBackend{store: store, ledger: ledger}, &v1alpha1.GPUReservation{}, aSlice, o); err != nil {
+		t.Fatal(err)
+	}
+	c.edit([]v1alpha1.PriceWeight{old})
+	c.pass(hour(12))
+	if got := c.bill(aSlice, hour(8), hour(20)); got != 12 {
+		t.Errorf("bill %g, want 12; %+v", got, c.s.pool.Status.AppliedPricing)
 	}
 }

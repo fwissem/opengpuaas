@@ -106,10 +106,17 @@ const (
 	PoolReasonAppliedWeightChanged = "AppliedWeightChanged"
 	PoolReasonPriceOfUnknownLevel  = "PriceOfUnknownLevel"
 	PoolReasonCurrencyUnread       = "CurrencyUnread"
-	PoolReasonClocksDiffer         = "ClocksDiffer"
 	PoolReasonCardsHealthy         = "Healthy"
 	PoolReasonCardsUnhealthy       = "Unhealthy"
 )
+
+// PricingByClock are weights as applied by one clock; none is no price.
+type PricingByClock struct {
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Applied []AppliedPriceWeight `json:"applied,omitempty"`
+}
 
 // GPUPoolSpec is written by administrators.
 // +kubebuilder:validation:XValidation:rule="!has(self.level) || size(self.level) == 0 || !self.default",message="a pool opened by a service level is not a default pool: set default to false"
@@ -492,11 +499,18 @@ type GPUPoolStatus struct {
 	Demand *GPUPoolDemand `json:"demand,omitempty"`
 
 	// AppliedPricing are the weights of spec.pricing as the controller
-	// applied them; an entry is frozen once effective.
+	// applied them, by the clock of its node; an entry is frozen once
+	// effective.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	AppliedPricing []AppliedPriceWeight `json:"appliedPricing,omitempty"`
+
+	// PricingByServerClock are the weights as applied by the API server's
+	// clock, while they are not those of appliedPricing: the two clocks
+	// differed when the prices were changed. An hour costs the lower.
+	// +optional
+	PricingByServerClock *PricingByClock `json:"pricingByServerClock,omitempty"`
 
 	// Maintenance are the cards of spec.maintenance the pool has, by card,
 	// with the teams to warn.

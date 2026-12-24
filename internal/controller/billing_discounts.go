@@ -44,38 +44,27 @@ func lastTaken(ledger *billing.Ledger) func(key string) time.Time {
 	}
 }
 
-// datedDiscounts are the discounts of gt's spec and those stored as applied.
-func datedDiscounts(gt *v1alpha1.GPUTeam) (spec, stored []datedEntry[string]) {
-	for _, d := range gt.Spec.Discounts {
-		spec = append(spec, datedEntry[string]{from: d.From.Time, value: d.Percent})
-	}
-	for _, a := range gt.Status.AppliedDiscounts {
-		stored = append(stored, datedEntry[string]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a.Percent})
-	}
-	return spec, stored
-}
-
-// discountsOf are entries as the status has them.
-func discountsOf(entries []datedEntry[string]) []v1alpha1.AppliedTeamDiscount {
-	var out []v1alpha1.AppliedTeamDiscount
-	for _, d := range entries {
-		out = append(out, v1alpha1.AppliedTeamDiscount{
-			TeamDiscount: v1alpha1.TeamDiscount{From: metav1.NewTime(d.from), Percent: d.value}, EffectiveFrom: metav1.NewTime(d.effective)})
-	}
-	return out
-}
-
-func sameDiscount(a, b string) bool { return a == b }
-
 // applyDiscounts sets st.appliedDiscounts from gt's spec.discounts and the
 // stored applied entries, seen at now, and the DiscountsApplied condition
 // (only for a team that has or had one), False when an edit of a discount in
 // force is ignored.
 func applyDiscounts(gt *v1alpha1.GPUTeam, st *v1alpha1.GPUTeamStatus, now time.Time) {
-	spec, stored := datedDiscounts(gt)
-	out, ignored, _ := applyDated(spec, stored, now, sameDiscount, billing.SmallerDiscount,
+	spec := make([]datedEntry[string], 0, len(gt.Spec.Discounts))
+	for _, d := range gt.Spec.Discounts {
+		spec = append(spec, datedEntry[string]{from: d.From.Time, value: d.Percent})
+	}
+	stored := make([]datedEntry[string], 0, len(gt.Status.AppliedDiscounts))
+	for _, a := range gt.Status.AppliedDiscounts {
+		stored = append(stored, datedEntry[string]{from: a.From.Time, effective: a.EffectiveFrom.Time, value: a.Percent})
+	}
+	out, ignored, _ := applyDated(spec, stored, now,
+		func(a, b string) bool { return a == b },
 		func(percent string, _ *string) (string, bool) { return percent, true })
-	st.AppliedDiscounts = discountsOf(out)
+	st.AppliedDiscounts = nil
+	for _, d := range out {
+		st.AppliedDiscounts = append(st.AppliedDiscounts, v1alpha1.AppliedTeamDiscount{
+			TeamDiscount: v1alpha1.TeamDiscount{From: metav1.NewTime(d.from), Percent: d.value}, EffectiveFrom: metav1.NewTime(d.effective)})
+	}
 	if len(out) == 0 {
 		meta.RemoveStatusCondition(&st.Conditions, v1alpha1.GPUTeamDiscountsApplied)
 		return
@@ -95,19 +84,19 @@ func applyDiscounts(gt *v1alpha1.GPUTeam, st *v1alpha1.GPUTeamStatus, now time.T
 // as the prices of a pool are (writePricedStatus): under the lock that the
 // live read of a billing record shares, under the optimistic lock (a run from
 // a stale cache must not date a discount again), and kept as uncertain when
-// it gets no answer. As for a pool, nothing new is applied while this node's
-// clock and the API server's differ, and an announced discount that the change
-// takes back starts only when it is not smaller than the one before (heldBack).
-// Any other change, as every change of use, takes no lock.
+// it gets no answer. As for a pool, they are seen by the API server's clock too
+// while the two differ, and the team has the larger. Any other change, as every
+// change of use, takes no lock.
 func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTeam, want v1alpha1.GPUTeamStatus) error {
-	key := teamPriceKey(gt.Spec.Team)
-	applyDiscounts(gt, &want, p.prices.datingTime(key))
-	if equality.Semantic.DeepEqual(gt.Status, want) {
-		return nil
-	}
-	before := gt.DeepCopy()
-	if equality.Semantic.DeepEqual(gt.Status.AppliedDiscounts, want.AppliedDiscounts) &&
+	taken := p.prices.takenAt(teamPriceKey(gt.Spec.Team))
+	applyDiscounts(gt, &want, latest(p.prices.now(), taken))
+	before, other := gt.DeepCopy(), gt.Status.DiscountsByServerClock
+	want.DiscountsByServerClock = nil // unless they differ, below
+	if other == nil && equality.Semantic.DeepEqual(gt.Status.AppliedDiscounts, want.AppliedDiscounts) &&
 		(len(want.AppliedDiscounts) == 0 || !unjudged(gt.Status.Conditions, v1alpha1.GPUTeamDiscountsApplied, gt.Generation)) {
+		if equality.Semantic.DeepEqual(gt.Status, want) {
+			return nil
+		}
 		gt.Status = want
 		return p.writer.Status().Patch(ctx, gt, client.MergeFrom(before))
 	}
@@ -115,35 +104,53 @@ func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTea
 	defer p.prices.pricing.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, pricingTimeout)
 	defer cancel()
-	began := p.prices.now()
-	applyDiscounts(before, &want, p.prices.datingTime(key))
-	waits := false
-	if agree, come := p.prices.clocks(ctx, began, time.Time{}); !agree {
-		spec, stored := datedDiscounts(before)
-		entries, left := heldBack(spec, stored, come, sameDiscount, billing.SmallerDiscount)
-		held := discountsOf(entries)
-		if left || !equality.Semantic.DeepEqual(held, want.AppliedDiscounts) || saysIgnored(want.Conditions, v1alpha1.ReasonAppliedDiscountChanged) {
-			waits = true
-			want.Conditions = withCondition(before.Status.Conditions, want.Conditions, metav1.Condition{Type: v1alpha1.GPUTeamDiscountsApplied,
-				Status: metav1.ConditionFalse, Reason: v1alpha1.PoolReasonClocksDiffer, ObservedGeneration: gt.Generation,
-				Message: "the change of spec.discounts waits: " + clocksDiffer + "; until then the discounts stay as applied, " + announcedStays})
+	now, waits := p.prices.now(), false
+	applyDiscounts(before, &want, latest(now, taken))
+	if p.prices.serverDate != nil {
+		date, err := p.prices.serverDate(ctx)
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "the discounts by the API server's clock wait for its time", "team", gt.Name)
 		}
-		want.AppliedDiscounts = held
+		if other != nil || now.Round(0).Sub(date).Abs() > clockTolerance { // no date: the year 1
+			byServer := before.DeepCopy()
+			if other != nil {
+				byServer.Status.AppliedDiscounts = other.Applied
+			}
+			st := v1alpha1.GPUTeamStatus{AppliedDiscounts: byServer.Status.AppliedDiscounts}
+			if waits = date.IsZero(); !waits {
+				applyDiscounts(byServer, &st, latest(date, taken))
+			}
+			if !equality.Semantic.DeepEqual(st.AppliedDiscounts, want.AppliedDiscounts) {
+				want.DiscountsByServerClock = &v1alpha1.DiscountsByClock{Applied: st.AppliedDiscounts}
+				c := meta.FindStatusCondition(want.Conditions, v1alpha1.GPUTeamDiscountsApplied)
+				if theirs := meta.FindStatusCondition(st.Conditions, v1alpha1.GPUTeamDiscountsApplied); c == nil || c.Status == metav1.ConditionTrue && theirs != nil {
+					c = theirs
+				}
+				if c != nil {
+					said := *c
+					said.Message = strings.TrimPrefix(said.Message+"; "+largerOfTwo, "; ")
+					want.Conditions = withCondition(before.Status.Conditions, want.Conditions, said)
+				}
+			}
+		}
 	}
-	waiting := fmt.Errorf("%w: the discounts of team %s", errPricesWait, gt.Spec.Team) // the publisher tries again
-	if waits && equality.Semantic.DeepEqual(before.Status, want) {
-		return waiting // said already
+	var err error
+	if !equality.Semantic.DeepEqual(before.Status, want) {
+		gt.Status = want
+		err = p.writer.Status().Patch(ctx, gt, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+		if err != nil && !refused(err) {
+			p.prices.uncertain(teamPriceKey(gt.Name), before.ResourceVersion)
+		}
 	}
-	gt.Status = want
-	err := p.writer.Status().Patch(ctx, gt, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
-	if err != nil && !refused(err) {
-		p.prices.uncertain(teamPriceKey(gt.Name), before.ResourceVersion)
-	}
-	if err == nil && waits {
-		return waiting
+	if err == nil && waits { // no event says when the time is known: the publisher tries again
+		return fmt.Errorf("%w: the discounts of team %s", errPricesWait, gt.Spec.Team)
 	}
 	return err
 }
+
+// largerOfTwo is what the condition says of two lists.
+const largerOfTwo = "the clocks of the controller's node and of the API server differed, or the second was not known, when the discounts were changed: " +
+	"the team has the larger of the discounts by the two"
 
 // readDiscounts gives tariff the discounts of the teams as reader shows
 // them. With live, the caller holds the lock (livePrices): a write of the
@@ -218,7 +225,8 @@ func discountsChangedPredicate() predicate.Predicate {
 				return false
 			}
 			was, is := unique(o), unique(n)
-			return !was.Equal(&is) || !equality.Semantic.DeepEqual(o.Status.AppliedDiscounts, n.Status.AppliedDiscounts)
+			return !was.Equal(&is) || !equality.Semantic.DeepEqual(o.Status.AppliedDiscounts, n.Status.AppliedDiscounts) ||
+				!equality.Semantic.DeepEqual(o.Status.DiscountsByServerClock, n.Status.DiscountsByServerClock)
 		},
 	}
 }

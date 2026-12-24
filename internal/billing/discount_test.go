@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -388,6 +390,40 @@ func TestFlaggedHoursWithEverything(t *testing.T) {
 		rows = Rows([]Record{r}, MonthOf(t0), t0.Add(48*time.Hour))
 		if len(rows) != 1 || !rows[0].WrongEnd || !equalRat(rows[0].Amount, rat(t, "0")) {
 			t.Errorf("%s, a wrong end: %+v", name, rows)
+		}
+	}
+}
+
+// TestLargerOfTwoDiscounts: of the discounts of a GPUTeam by two clocks the team
+// has the larger in each hour, against random lists; none is nothing off.
+func TestLargerOfTwoDiscounts(t *testing.T) {
+	h := discountHour
+	for seed := range uint64(500) {
+		rng := rand.New(rand.NewPCG(seed, 29)) //nolint:gosec // G404: a reproducible test world, no secret
+		plan := func() (list []v1alpha1.AppliedTeamDiscount) {
+			for at := rng.IntN(20); at < 60 && rng.IntN(8) != 0; at += 1 + rng.IntN(20) {
+				list = append(list, off(fmt.Sprint(rng.IntN(101)), h(float64(at))))
+			}
+			return list
+		}
+		gt := v1alpha1.GPUTeam{Status: v1alpha1.GPUTeamStatus{AppliedDiscounts: plan(), DiscountsByServerClock: &v1alpha1.DiscountsByClock{Applied: plan()}}}
+		by := func(list []v1alpha1.AppliedTeamDiscount, at float64) (p Percent) {
+			for _, a := range list {
+				if !a.EffectiveFrom.After(h(at)) {
+					p, _ = ParsePercent(a.Percent)
+				}
+			}
+			return p
+		}
+		tariff := &Tariff{}
+		if err := tariff.SetTeam("red", []v1alpha1.GPUTeam{gt}); err != nil {
+			t.Fatal(err)
+		}
+		for at := range 70 {
+			want := max(by(gt.Status.AppliedDiscounts, float64(at)), by(gt.Status.DiscountsByServerClock.Applied, float64(at)))
+			if got, _ := discountAt(tariff.discounts["red"], h(float64(at))); got.Percent != want {
+				t.Fatalf("seed %d, hour %d: %s, want %s of %+v", seed, at, got.Percent, want, gt.Status)
+			}
 		}
 	}
 }
