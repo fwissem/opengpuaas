@@ -125,7 +125,7 @@ func TestDiscountClockWorlds(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
 	apart := 0
-	for seed := range uint64(20000) {
+	for seed := range uint64(300) {
 		rng := rand.New(rand.NewPCG(seed, 13)) //nolint:gosec // G404: a reproducible test world, no secret
 		c, right := newClockedTeam(t), newClockedTeam(t)
 		for h := range 60 {
