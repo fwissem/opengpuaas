@@ -252,7 +252,7 @@ func (r *GPUReservationReconciler) refreshDevicePublished(ctx context.Context, g
 	}
 	gone, _ := r.nodeGone(ctx, ga, &claim, sl.Items)
 	r.applyDevicePublished(ga, &claim, sl.Items, gone)
-	r.applyCardHealth(ga, &claim, sl.Items, gone)
+	r.applyHealth(ctx, ga, &claim, sl.Items, gone)
 }
 
 // devicePublishedFalse reports whether the reservation's device is flagged

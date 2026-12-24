@@ -175,6 +175,10 @@ type billedPath struct {
 	events   chan string
 	owners   []owner
 	unlisted bool // an end did not fit in the list: hours can be missing
+	// cards are those of a reservation of several (partial_pause_test.go); held
+	// then has the stretches of each. partly: the driver still publishes them.
+	cards            []simCard
+	partly, nodeGone bool
 }
 
 func newBilledPath(t *testing.T, clock [3]time.Duration) *billedPath {
@@ -906,11 +910,20 @@ func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagge
 	now := p.api.now.Add(90 * 24 * time.Hour)
 	for m := (billing.Month{Year: 2026, Month: time.October}); !m.Start().After(now); m = billing.MonthOf(m.End()) {
 		for _, row := range billing.Rows([]billing.Record{rec}, m, now) {
-			charged += float64(row.Seconds) / 3600
-			flagged = flagged || row.Impossible
-			if p.api.dates != guardOnly && row.Seconds > 1 && !slices.ContainsFunc(p.held, func(h [3]time.Time) bool {
+			units, in := 1, slices.ContainsFunc(p.held, func(h [3]time.Time) bool {
 				return !row.Start.Before(h[0].Add(-early)) && !row.End.After(h[1].Add(early))
-			}) {
+			})
+			if len(p.cards) > 0 { // each billed card was held all along, one after another if they swap
+				units = int(row.Cards)
+				var had time.Duration
+				for _, h := range p.held {
+					had += max(0, earlierOf(row.End, h[1].Add(early)).Sub(laterOf(row.Start, h[0].Add(-early))))
+				}
+				in = had >= time.Duration(units)*row.End.Sub(row.Start)
+			}
+			charged += float64(units) * float64(row.Seconds) / 3600
+			flagged = flagged || row.Impossible
+			if p.api.dates != guardOnly && row.Seconds > 1 && !in {
 				t.Errorf("OVERCHARGED: %s to %s, in no stretch that was held", row.Start.Format("01-02 15:04:05"), row.End.Format("01-02 15:04:05"))
 			}
 			// Without a date a change waits, with the old owner: as in an outage.
@@ -922,6 +935,10 @@ func checkBilledPath(t *testing.T, p *billedPath) (charged, held float64, flagge
 	// Two turns per stretch, and a change of its owner, each dated at most the
 	// difference too short.
 	differ, turns := 0.0, float64(2*len(p.held)+len(p.owners)-1)
+	if len(p.cards) > 0 { // the turn of one card also cuts the hours of the others
+		turns *= float64(len(p.cards))
+		rounding *= float64(len(p.cards))
+	}
 	for _, off := range p.clock {
 		differ = max(differ, off.Abs().Hours())
 	}

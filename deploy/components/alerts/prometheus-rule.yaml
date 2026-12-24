@@ -158,3 +158,13 @@ spec:
           annotations:
             summary: Bills of {{ $labels.month }} have hours that cannot be right and are not charged
             description: The clock of the controller's node was wrong when they were written. The Usage and billing page names them; the administrator guide, "A bill with more hours than possible", says how to bill the right hours. This alert ends by itself a day after the last new one.
+        # 13. A controller that has started does not see the whole cluster
+        # yet, so it places nobody. Normal for a second at a start.
+        - alert: OpenGPUaaSRequestsHeld
+          expr: max(opengpuaas_new_requests_held) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenGPUaaS controller places no new reservation
+            description: The controller has started and its copy of the cluster is still behind, so new reservations wait and no Lifetime is activated; releases, renewals and expiry go on, and running pods keep their GPU. "oc -n <application namespace> logs deployment/opengpuaas-controller" names what is missing. It goes on by itself once the copy is complete; if it does not, restart the controller and check the API server.

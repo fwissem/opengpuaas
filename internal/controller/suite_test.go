@@ -322,6 +322,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	}
 	if testClient != nil {
 		r.client = testClient(r.client)
+		r.fresh = newFreshCopy(r.client, r.apiReader)
 	}
 	testReconciler = r
 	r.nodeNow = nodeNow // of the tests of a wrong clock; else time.Now
