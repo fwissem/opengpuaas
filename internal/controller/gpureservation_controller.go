@@ -435,16 +435,22 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	if src != nil {
 		a := r.cfg.Activity
-		p := newUsagePoller(mgr.GetCache(), src, activityAttributes(a), a.Interval, r.idleSettings, r.usageChanged)
-		p.clock = r.newTurnClock
-		p.ready = func() bool { ok, _ := r.fresh.passed(); return ok }
-		p.history = r.history
+		p := r.newPoller(mgr.GetCache(), src, a)
 		r.usage.Store(p)
 		if err := mgr.Add(p); err != nil {
 			return fmt.Errorf("add the usage poller: %w", err)
 		}
 	}
 	return nil
+}
+
+// newPoller is the usage poller of this controller.
+func (r *GPUReservationReconciler) newPoller(reader client.Reader, src usage.Source, a ActivityConfig) *usagePoller {
+	p := newUsagePoller(reader, src, activityAttributes(a), a.Interval, r.idleSettings, r.usageChanged)
+	p.clock = r.newTurnClock
+	p.ready = func() bool { ok, _ := r.fresh.passed(); return ok }
+	p.history = r.history
+	return p
 }
 
 // activityAttributes are the device attributes the usage poller joins
@@ -793,6 +799,15 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		reason, rejection, err := r.admit(ctx, &ga)
+		if err == nil && rejection == "" && !complete && ga.Status.Team == "" {
+			// Admission records the team for good (teamState), so not from a
+			// namespace as it was: this one time it is read from the API
+			// server. The churn limit and the stock need no such care: they
+			// count what was made before this request, and a copy that shows
+			// the request shows that too.
+			r.readLive()
+			reason, rejection, err = r.admit(ctx, &ga)
+		}
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -932,7 +947,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	err = errors.Join(err, poolErr, rules.err, lifeErr, maintErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if life.activated && !r.events.committed {
-		r.forgetActivation(&ga) // not written: it holds no room in the lifetime limit
+		r.activationNotWritten(&ga, r.events.unanswered)
 	}
 	if err != nil || r.events.dropped {
 		return res, err
@@ -973,7 +988,7 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 	// The optimistic lock makes a reconcile that started from a stale cache
 	// fail instead of writing, and repeating, what another one has written.
 	if perr := r.client.Status().Patch(ctx, ga, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); perr != nil {
-		r.events.dropped = true
+		r.events.dropped, r.events.unanswered = true, !refused(perr)
 		if apierrors.IsConflict(perr) && err == nil {
 			return ctrl.Result{RequeueAfter: conflictRequeue}, nil
 		}
@@ -1165,6 +1180,21 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		timer.at(retry)
 		return timer.result(), err
 	}
+	if isReserved(ga) && claim.Status.Allocation == nil {
+		// A claim that lost its GPU ends the hold, and what is billed. A copy
+		// that is older than the reservation says the same: a controller that
+		// has just started may have reserved it from the API server
+		// (whileBehind) before its copy shows the claim's GPU. So ask once.
+		if claim, err = r.claimNow(ctx, ga, claim); err != nil {
+			r.applyExpiry(ga, expired)
+			return ctrl.Result{}, err
+		}
+		if claim == nil {
+			timer.at(shortRequeue) // judged once the copy shows what is there
+			r.applyExpiry(ga, expired)
+			return timer.result(), nil
+		}
+	}
 	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// A claim found by name is reserved or allocated only if it is the
 		// claim the assignment asks for.
@@ -1236,9 +1266,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		reason := reservedReason(ga)
 		// Nor for the refusals for good of admission (finalRefusals: the churn
 		// limit, decision 32, and the stock, F3).
-		refused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
+		wasRefused := reason == v1alpha1.ReasonOverQuota || reason == v1alpha1.ReasonOverNamespaceCap ||
 			reason == v1alpha1.ReasonOverWaitingLimit || slices.Contains(finalRefusals, reason)
-		if ga.Status.Phase == v1alpha1.PhaseFailed && refused && !expired {
+		if ga.Status.Phase == v1alpha1.PhaseFailed && wasRefused && !expired {
 			return nil, false, 0, nil
 		}
 		// A controller that has just started decides nothing on a copy that is
@@ -1431,6 +1461,19 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		limits := quota.Limits{Team: access.Limit, Caps: access.Caps}
 		held := v.Held[ga.Status.Team]
 		if d := quota.Check(req, limits, held); !d.Allowed {
+			// A refusal is for good, so a claim that may not exist is no
+			// reason for one: the request waits until that is known.
+			held = v.sure(held)
+			if d = quota.Check(req, limits, held); d.Allowed {
+				if OnWaitingList(ga) {
+					// A member keeps its reason and its place, but it takes no
+					// turn now: a free device is not kept for it (olderFitting).
+					turn.q.missedOwnTurn(ga.UID, v.lim.Now)
+				} else {
+					r.setPending(ga, v1alpha1.ReasonQueued, quotaUnsureText)
+				}
+				return nil, false, queuedRequeue, nil
+			}
 			if msg, wait := quota.UnpublishedWait(d, req, limits, held); wait {
 				r.quotaHeldByUnpublished(ga, msg)
 				return nil, false, quotaRequeue, nil
@@ -1542,7 +1585,13 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			if err := r.apiReader.Get(ctx, key, claim); err != nil {
 				return nil, false, 0, fmt.Errorf("claim %s exists but cannot be read: %w", key.Name, err)
 			}
+			if metav1.IsControlledBy(claim, ga) {
+				turn.claimCreated(ga) // made by a try that got no answer
+			}
 		default:
+			if !refused(err) {
+				turn.claimUnsure(ga)
+			}
 			return nil, false, 0, fmt.Errorf("create claim %s: %w", want.Name, err)
 		}
 	case err != nil:
@@ -1554,6 +1603,28 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		return nil, false, 0, nil
 	}
 	return claim, created, 0, nil
+}
+
+// quotaUnsureText is what a request is told that is over its quota only
+// because of a claim that may not exist.
+const quotaUnsureText = "The team's GPU quota may be used up: the cluster gave no clear answer about another request of the team. " +
+	"This request goes on by itself once that is known."
+
+// claimNow reads the reservation's claim, known from the copy, from the API
+// server. It returns nil when that claim is gone, also when another object has
+// its name by now: that one was checked by nobody (ensureClaim).
+func (r *GPUReservationReconciler) claimNow(ctx context.Context, ga *v1alpha1.GPUReservation,
+	known *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, error) {
+	key, claim := client.ObjectKeyFromObject(known), &resourcev1.ResourceClaim{}
+	switch err := r.apiReader.Get(ctx, key, claim); {
+	case apierrors.IsNotFound(err):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("get claim %s: %w", key, err)
+	case claim.UID != known.UID || !metav1.IsControlledBy(claim, ga):
+		return nil, nil
+	}
+	return claim, nil
 }
 
 // isQuotaRefusal reports whether the API server refused a create because of a

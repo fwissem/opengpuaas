@@ -221,10 +221,12 @@ func TestQuotaCrowd(t *testing.T) {
 }
 
 // lateClaims is a client whose copy shows a new claim only some time after it
-// was made.
+// was made. With noAnswer, the API server makes the claim but its answer is
+// lost.
 type lateClaims struct {
 	client.Client
-	delay time.Duration
+	delay    time.Duration
+	noAnswer bool
 
 	mu   sync.Mutex
 	made map[client.ObjectKey]time.Time
@@ -236,6 +238,9 @@ func (l *lateClaims) Create(ctx context.Context, obj client.Object, opts ...clie
 		l.mu.Lock()
 		l.made[client.ObjectKeyFromObject(obj)] = time.Now()
 		l.mu.Unlock()
+		if l.noAnswer {
+			return context.DeadlineExceeded
+		}
 	}
 	return err
 }
@@ -257,8 +262,21 @@ func (l *lateClaims) Get(ctx context.Context, key client.ObjectKey, obj client.O
 // controller's memory of the claims it has just made keep the team within its
 // quota.
 func TestQuotaCrowdLateCopy(t *testing.T) {
+	quotaCrowdLate(t, &lateClaims{delay: 200 * time.Millisecond})
+}
+
+// TestQuotaCrowdNoAnswer: every claim is made, but the controller is not told
+// and sees it only two seconds later. A claim that may exist counts at once,
+// and one found on the API server still counts until the copy shows it.
+func TestQuotaCrowdNoAnswer(t *testing.T) {
+	quotaCrowdLate(t, &lateClaims{delay: 2 * time.Second, noAnswer: true})
+}
+
+func quotaCrowdLate(t *testing.T, late *lateClaims) {
+	t.Helper()
 	testClient = func(c client.Client) client.Client {
-		return &lateClaims{Client: c, delay: 200 * time.Millisecond, made: map[client.ObjectKey]time.Time{}}
+		late.Client, late.made = c, map[client.ObjectKey]time.Time{}
+		return late
 	}
 	restartManager(t)
 	t.Cleanup(func() {
