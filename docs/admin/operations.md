@@ -34,8 +34,18 @@ Use it when a GPU must come back at once, for example from a namespace that lost
 
 1. Open **Reservations** in the Administration menu. The usage of each reservation (active, idle since, release at) and its peak over the reserved size are in its row and its detail panel. The page queries no monitoring system: the figures are those the platform publishes on each reservation, at most every 5 minutes.
 2. Open **Usage and billing** in the Administration menu (the **Billing** above it is your own teams' report); the report is at the top of the page. Choose the month and how to group (team, namespace, pool, card model or kind; organisation too when an organisation key is set), then press **Show report**.
-3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Free GPUs and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
+3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Free GPUs and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes. For a reservation of several whole cards the columns for cards and memory show what was billed in that interval: 7 of 8 cards while one is not billed (see [Billing while a card is unhealthy](#billing-while-a-card-is-unhealthy)).
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
+
+### Billing while a card is unhealthy
+
+With `spec.billing.pauseWhileCardUnhealthy` on (the 0.3 default) a card that turns unhealthy during a reservation is not billed until it is healthy again.
+
+- **Only that card pauses.** When one card of a reservation of 8 whole cards fails, the other 7 are billed. The reservation keeps its 8 cards and its end date, and all 8 still count against the team's quota.
+- **A card that was already unhealthy when the reservation got it is billed** until it has recovered once; a later fault then pauses it.
+- **`NoExecute`.** Kubernetes evicts the pods, which use all the cards, but the healthy cards are still billed. Tell the team to release the reservation and reserve again.
+- **A card that fails again and again.** Each fault and each recovery adds a line to the billing record, which holds 128. After about 63 faults in one reservation the record is full, and nothing of that reservation is billed any more, the healthy cards included. The event `BillingSplitsExhausted` says so. Have the card repaired, and ask the team to reserve again.
+- **The setting changed during a fault.** Switched on, it pauses the card from its fault, or from the last change of price, team, organisation or level if that is later. Switched off, a card that is not billed stays so until it is healthy again, and a reservation that paused once still pauses at each later fault.
 
 ### A bill with more hours than possible
 

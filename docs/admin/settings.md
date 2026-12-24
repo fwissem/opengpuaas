@@ -8,7 +8,7 @@ A fresh 0.3 installation defaults to billing pause on and duration from the firs
 
 For a Timed request that has never held a GPU, the deadline while waiting is creation time plus duration. Under Reserved, the first hold starts the duration and level maximum, subject to maintenance limits. A reservation that already held a GPU keeps its end date when the setting changes. Settings shows the parameter values and commands when available; invalid values are flagged and the displayed fallback may differ from the controller's last valid value.
 
-Billing normally pauses when a held card becomes unhealthy with the setting on and resumes when healthy. Turning the setting off affects holds that have not already paused. A hold that has paused resumes on recovery and can pause again on a later fault even if the setting is off. Turning the setting on during a fault can pause billing at the fault time or a later billing split. See Card health for the distinction between an existing and a newly detected fault.
+With the billing pause on, a card that becomes unhealthy during a reservation is not billed until it is healthy again. Of a reservation of several whole cards only the unhealthy ones are not billed. Turning the setting off affects reservations whose billing has not paused yet. Turning it on during a fault pauses the card from its fault, or from a later billing split. [Billing while a card is unhealthy](../admin-guide.md#billing-while-a-card-is-unhealthy) has the details and the exceptions.
 
 ### Idle release of Timed reservations
 

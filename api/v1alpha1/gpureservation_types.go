@@ -705,8 +705,26 @@ type GPUReservationStatus struct {
 	// True. It belongs to the current or last hold, whatever its date says (the
 	// controller's clock can change during a hold): it goes when condition
 	// Reserved turns True. Absent while that hold never paused.
+	// Of several whole cards only the unhealthy ones pause (cardStates): it is
+	// when the number of billed cards last changed downwards or upwards, the
+	// end of the interval before, and billedSince is the start of the next.
 	// +optional
 	BillingPausedAt *metav1.Time `json:"billingPausedAt,omitempty"`
+
+	// CardStates are the cards of a reservation of several whole cards, in the
+	// order of devices, as the billing pause follows them. Absent for one card
+	// or a slice, whose billing follows condition CardHealthy.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	CardStates []CardState `json:"cardStates,omitempty"`
+
+	// BilledSince is when the current number of billed cards of a reservation
+	// of several whole cards began: the start of its interval in the billing
+	// record. Absent while the number never changed since condition Reserved
+	// turned True.
+	// +optional
+	BilledSince *metav1.Time `json:"billedSince,omitempty"`
 
 	// ClaimCreated is when the claim of the current or last hold was created,
 	// by the API server's clock: the hold started after it, whatever the
@@ -769,7 +787,7 @@ type PendingClose struct {
 	// paused for an unhealthy card (status.billingPausedAt).
 	End metav1.Time `json:"end"`
 	// Reason is the close reason of its interval in the billing record:
-	// Released, AllocationLost or CardUnhealthy.
+	// Released, AllocationLost, CardUnhealthy or CardRecovered.
 	// +kubebuilder:validation:MaxLength=64
 	Reason string `json:"reason"`
 	// ClaimCreated is the creation of the hold's claim (status.claimCreated),
@@ -779,6 +797,36 @@ type PendingClose struct {
 	ClaimCreated *metav1.Time `json:"claimCreated,omitempty"`
 	// +optional
 	Undated bool `json:"undated,omitempty"`
+	// PausedCards is how many of several whole cards were not billed during
+	// the hold (pausedCards of its interval).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=7
+	PausedCards int32 `json:"pausedCards,omitempty"`
+}
+
+// CardState is one card of a reservation of several whole cards.
+type CardState struct {
+	// Device is the allocated device, as in status.devices.
+	// +kubebuilder:validation:MaxLength=128
+	Device string `json:"device"`
+	// Card is its physical card (as status.card), kept when the device leaves
+	// the driver's ResourceSlices.
+	// +optional
+	// +kubebuilder:validation:MaxLength=64
+	Card string `json:"card,omitempty"`
+	// Unhealthy is true from its fault until it is healthy and published again.
+	// +optional
+	Unhealthy bool `json:"unhealthy,omitempty"`
+	// UnhealthySince is when an unhealthy card that is still billed failed
+	// during the hold: the billing setting was off, and the card pauses from
+	// here if it is turned on. Absent for a card that was unhealthy when it was
+	// given: that one is billed until it has recovered once.
+	// +optional
+	UnhealthySince *metav1.Time `json:"unhealthySince,omitempty"`
+	// BillingPaused is true while the card is not billed.
+	// +optional
+	BillingPaused bool `json:"billingPaused,omitempty"`
 }
 
 // GPUReservationWaiting is a place in a waiting list: Position 1 is the next
