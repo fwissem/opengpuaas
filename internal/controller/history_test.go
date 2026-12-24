@@ -402,12 +402,43 @@ func TestPoolSampleUnmeasured(t *testing.T) {
 	}
 }
 
+// TestCardCapKeepsTheFirstCards: which cards have a history does not change
+// from one publish to the next: the first by the order of the pools, then of
+// the pool's cards. The portal says by the same rule which have none. A card
+// that comes before them moves the choice by one.
+func TestCardCapKeepsTheFirstCards(t *testing.T) {
+	const first, second = "z-first.example.com", "a-second.example.com"
+	w := newHistoryWriter(nil, nil, Config{Pools: []string{first, second}, PolicyParams: policyParamsKey, HistoryStep: v1alpha1.HistoryFineStep})
+	pool := func(name string, from, n int) *inventory.Pool {
+		p := &inventory.Pool{Name: name, Driver: testDriver}
+		for i := from; i < n; i++ {
+			p.Cards = append(p.Cards, inventory.Card{ID: fmt.Sprintf("card-%04d", i), Members: []inventory.Device{{Name: fmt.Sprintf("d-%d", i), Pool: "rp"}}})
+		}
+		return p
+	}
+	kept := func(name string, i int) bool {
+		id := fmt.Sprintf("card-%04d", i)
+		_, ok := w.known[cardKey{Name: CardHistoryName(name, id), Pool: name, ID: id}]
+		return ok
+	}
+	for range 3 {
+		w.sample(time.Now(), map[string]*inventory.Pool{first: pool(first, 1, 501), second: pool(second, 0, 100)}, nil, false)
+		if !kept(first, 500) || !kept(second, 11) || kept(second, 12) {
+			t.Fatal("want the 500 cards of the first pool and the first 12 of the second")
+		}
+	}
+	w.sample(time.Now(), map[string]*inventory.Pool{first: pool(first, 0, 501), second: pool(second, 0, 100)}, nil, false)
+	if !kept(first, 0) || !kept(second, 10) || kept(second, 11) {
+		t.Error("a card that comes first does not take the place of the last one")
+	}
+}
+
 // TestCardCapCountsPublishedCards: the card bound counts the cards of the
 // last publish, not those absent but still remembered for their deletion.
 func TestCardCapCountsPublishedCards(t *testing.T) {
 	w := newHistoryWriter(nil, nil, Config{Pools: []string{testDeviceClass}, PolicyParams: policyParamsKey, HistoryStep: v1alpha1.HistoryFineStep})
 	now := time.Now()
-	for i := range maxCardHistories {
+	for i := range MaxCardHistories {
 		w.seen[cardKey{Name: fmt.Sprintf("gone-%d", i)}] = now.Add(-time.Hour)
 	}
 	pool := func(n int) map[string]*inventory.Pool {
@@ -419,10 +450,10 @@ func TestCardCapCountsPublishedCards(t *testing.T) {
 	}
 	w.sample(now, pool(10), nil, false)
 	if len(w.known) != 10 {
-		t.Errorf("%d cards known after a publish of 10 with %d absent ones remembered, want 10", len(w.known), maxCardHistories)
+		t.Errorf("%d cards known after a publish of 10 with %d absent ones remembered, want 10", len(w.known), MaxCardHistories)
 	}
-	w.sample(now, pool(maxCardHistories+88), nil, false)
-	if len(w.known) != maxCardHistories {
-		t.Errorf("%d cards known after a publish of %d, want the bound %d", len(w.known), maxCardHistories+88, maxCardHistories)
+	w.sample(now, pool(MaxCardHistories+88), nil, false)
+	if len(w.known) != MaxCardHistories {
+		t.Errorf("%d cards known after a publish of %d, want the bound %d", len(w.known), MaxCardHistories+88, MaxCardHistories)
 	}
 }

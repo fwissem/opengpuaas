@@ -60,6 +60,14 @@ func csvNotes(columns []string, at int, notes []string) [][]csvCell {
 	return out
 }
 
+// refuseFile answers 400 for a filter or a page that is not valid: a file of
+// everything must not pass for a filtered one.
+func (s *Server) refuseFile(w http.ResponseWriter, r *http.Request, back, backText string) {
+	s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "bad request", title: "No file for these filters",
+		text: "A filter of the address is not valid. Open the page, choose the filters again and download the file from there.",
+		back: back, backText: backText})
+}
+
 // handleObserveFile serves the table of an Observe page as a file.
 func (s *Server) handleObserveFile(table observeTable) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -75,9 +83,7 @@ func (s *Server) handleObserveFile(table observeTable) http.HandlerFunc {
 			cards = p.turnTo(r.URL.Query(), cards)
 		}
 		if p.Form.Problem != "" {
-			s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "bad request", title: "No file for these filters",
-				text: "A filter of the address is not valid. Open the page, choose the filters again and download the file from there.",
-				back: routeObserve, backText: "Back to the fleet overview"})
+			s.refuseFile(w, r, routeObserve, "Back to the fleet overview")
 			return
 		}
 		var columns []string

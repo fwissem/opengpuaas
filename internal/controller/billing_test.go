@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -179,8 +180,13 @@ func TestBillingReservedThenDeleted(t *testing.T) {
 				t.Errorf("open interval %+v, want from %s for team %s", iv, start, ns)
 			}
 			if rec.Namespace != ns || rec.Name != ga.Name || rec.Pool != testDeviceClass || rec.Memory != 20<<30 || rec.Cards != 0 ||
-				rec.QuotaTeam != ns || rec.Model != testModelA {
+				rec.QuotaTeam != ns || rec.Model != testModelA || !rec.Created.Equal(ga.CreationTimestamp.Time) {
 				t.Errorf("record %+v", rec)
+			}
+			var claim resourcev1.ResourceClaim
+			if err := k8sClient.Get(testCtx(t), client.ObjectKey{Namespace: ns, Name: ClaimName(ga.Name)}, &claim); err != nil ||
+				!iv.ClaimCreated.Equal(claim.CreationTimestamp.Time) {
+				t.Errorf("claim created %s in the record, %s in the cluster (err %v)", iv.ClaimCreated, claim.CreationTimestamp, err)
 			}
 
 			updateClaim(t, ga, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, testHoldFinalizer) })
@@ -1499,9 +1505,12 @@ func TestBilledHold(t *testing.T) {
 		{"setting off: a recovery changes nothing", []metav1.Condition{reserved, healthy}, nil, true, start, false},
 		{"paused", []metav1.Condition{reserved, sick}, at(paused), false, paused, true},
 		{"held again from the recovery", []metav1.Condition{reserved, healthy}, at(paused), true, recovered, true},
-		{"a pause of a past hold", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
-			v1alpha1.ReasonReserved, end), sick}, at(paused), true, end, false},
-		{"a pause in the second of the start is not this hold's", []metav1.Condition{reserved, sick}, at(start), true, start, false},
+		{"a pause dated before the start: the clock went back", []metav1.Condition{cond(v1alpha1.ConditionReserved, metav1.ConditionTrue,
+			v1alpha1.ReasonReserved, end), sick}, at(paused), false, paused, true},
+		{"a recovery dated before the pause", []metav1.Condition{reserved, healthy}, at(end), true, recovered, true},
+		{"a pause in the second of the start", []metav1.Condition{reserved, sick}, at(start), false, start, true},
+		{"a recovery in the second of the start: a second later, a stretch of its own", []metav1.Condition{reserved,
+			cond(v1alpha1.ConditionCardHealthy, metav1.ConditionTrue, v1alpha1.ReasonCardRecovered, start)}, at(start), true, start.Add(time.Second), true},
 		{"released", []metav1.Condition{released, sick}, at(paused), false, end, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1538,6 +1547,14 @@ func TestSetConditionAfterPause(t *testing.T) {
 	want := []v1alpha1.PendingClose{{Start: recovered, End: ended, Reason: string(v1alpha1.UsageCloseReleased)}}
 	if !equality.Semantic.DeepEqual(ga.Status.PendingCloses, want) || !ga.Status.HoldEndedAt.Equal(&ended) {
 		t.Errorf("held again: pendingCloses %+v, holdEndedAt %v; want %+v and %v", ga.Status.PendingCloses, ga.Status.HoldEndedAt, want, ended)
+	}
+	// The pause is the last hold's: the next one starts without it.
+	if ga.Status.BillingPausedAt == nil {
+		t.Error("the pause went with the end of its hold")
+	}
+	setCondition(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "given again")
+	if held, _, afterPause := billedHold(ga); !held || afterPause || ga.Status.BillingPausedAt != nil {
+		t.Errorf("the next hold: held %v, after a pause %v, pausedAt %v", held, afterPause, ga.Status.BillingPausedAt)
 	}
 }
 
@@ -1611,6 +1628,9 @@ func TestBillingPendingClosesBound(t *testing.T) {
 	g, err := getAssignment(testCtx(t), ga)
 	if err != nil || len(g.Status.PendingCloses) != v1alpha1.MaxPendingCloses {
 		t.Fatalf("pending closes %v %d, want %d", err, len(g.Status.PendingCloses), v1alpha1.MaxPendingCloses)
+	}
+	if slices.ContainsFunc(g.Status.PendingCloses, func(p v1alpha1.PendingClose) bool { return p.ClaimCreated == nil || p.Undated }) {
+		t.Errorf("pending closes %+v, want each with its claim and none undated", g.Status.PendingCloses)
 	}
 	waitForEvent(t, ga, corev1.EventTypeWarning, eventBillingHoldNotRecorded)
 	faulty.failPuts.Store(false)
@@ -1843,6 +1863,19 @@ func billingKeeperRun(t *testing.T, m billing.Store) {
 		stored, err := m.Put(ctx, r)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// The API server dates these writes today, and the retention counts
+		// from the write when it is later: the records are of other months.
+		obj := &v1alpha1.GPUUsageRecord{}
+		err = testReconciler.apiReader.Get(ctx, client.ObjectKey{Namespace: "opengpuaas", Name: string(r.UID)}, obj)
+		if err == nil { // the CR store
+			obj.ManagedFields = []metav1.ManagedFieldsEntry{{}}
+			if err := testReconciler.client.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			if stored, _, err = m.Get(ctx, r.UID); err != nil || !stored.Written.IsZero() {
+				t.Fatalf("written %s, want not known (err %v)", stored.Written, err)
+			}
 		}
 		ledger.Set(stored)
 	}

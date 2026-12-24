@@ -52,9 +52,16 @@ type usagePoller struct {
 	settings func() usage.Settings // the live idle settings
 	changed  chan<- event.GenericEvent
 	now      func() time.Time
+	// clock is the clock of the turns of a reservation; nil: this node's.
+	clock func(context.Context, client.ObjectKey) *turnClock
 	// history receives each poll's samples (the usage histories, decision
 	// 38); nil: none.
 	history *historyWriter
+
+	// ready tells whether the copy can be counted on (freshCopy.passed); nil:
+	// always. A claim it lacks would make the use of a running reservation
+	// unknown.
+	ready func() bool
 
 	// mu guards figures and lastPoll; it is never held across I/O.
 	mu sync.Mutex
@@ -180,8 +187,12 @@ func measured(ga *v1alpha1.GPUReservation) bool {
 // poll reads the source once and folds the readings into the figures of
 // every measured reservation. A failed read makes them all unknown and is
 // returned as a *sourceError; a failed cache read changes nothing; a signal
-// that misses the deadline is returned as errSignal.
+// that misses the deadline is returned as errSignal. While the copy is behind
+// it does nothing.
 func (p *usagePoller) poll(ctx context.Context) (err error) {
+	if p.ready != nil && !p.ready() {
+		return nil
+	}
 	began := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, usagePollTimeout)
 	defer cancel()
@@ -214,6 +225,15 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 	var gps v1alpha1.GPUPoolList
 	if err := p.reader.List(ctx, &gps); err != nil {
 		return fmt.Errorf("list GPUPools: %w", err)
+	}
+
+	// The first window can be hours long: the start of a hold bounds it, which
+	// can be by another clock than now. The later ones are short.
+	var clock *turnClock
+	known := true
+	if p.clock != nil && p.lastPoll.IsZero() && len(gas.Items) > 0 {
+		clock = p.clock(ctx, client.ObjectKeyFromObject(&gas.Items[0]))
+		_, known, _ = clock.at(false) // not known without an answer
 	}
 
 	now := p.now()
@@ -290,7 +310,11 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 				delete(p.unknownLogged, ga.UID)
 			}
 		}
-		f = f.Fold(rs, ok, window, now, reservedAt(ga))
+		start := clock.startOnThisNode(reservedAt(ga), now)
+		if (!known || ga.Status.Undated) && f.SampledAt.IsZero() {
+			start = now // nothing says how far it is off: idle later, never too soon
+		}
+		f = f.Fold(rs, ok, window, now, start)
 		p.figures[ga.UID] = f
 		want, cond, rel := desiredUsage(ga, f, sizes[ga.Spec.Pool], settings, now)
 		if usageDue(ga, want, cond, now) || rel.Release {

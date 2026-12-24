@@ -152,6 +152,12 @@ func cardRowOf(c fleetCard, spec *v1alpha1.GPUUsageHistorySpec, err error, off b
 		return r
 	}
 	r.Figures, r.Changed = readingsOf(spec, off, now), cardChange(spec, c.state(), now)
+	if c.pastLimit && !off && r.Figures.Why != "" {
+		r.Figures.Why = whyPastLimit // not "no measurement yet": none will come
+		if r.Changed.Value == "" {
+			r.Changed.Why = whyPastLimit
+		}
+	}
 	r.Errors = errorsOf(spec, r.Figures.Why, now)
 	if r.Errors.Code > 0 {
 		r.XidFix = xidHint(r.Errors.Code).Fix

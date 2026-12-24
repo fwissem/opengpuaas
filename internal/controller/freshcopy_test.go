@@ -15,6 +15,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -167,7 +168,7 @@ func (m *memCluster) List(_ context.Context, list client.ObjectList, opts ...cli
 func freshReconciler(copied, live client.Client) *GPUReservationReconciler {
 	return &GPUReservationReconciler{
 		client: copied, queues: newPoolQueues(true, 0), teamPublisher: NewTeamPublisher(nil, nil, types.NamespacedName{}), warned: &sync.Map{},
-		fresh: newFreshCopy(copied, live),
+		fresh: newFreshCopy(copied, live), apiReader: live,
 	}
 }
 
@@ -232,6 +233,47 @@ func TestQuotaNewControllerOldCopy(t *testing.T) {
 		if err := decide(second, ga); err != nil {
 			t.Errorf("once its copy is as new as the cluster: %v", err)
 		}
+	}
+	if claims != 2 {
+		t.Errorf("%d claims for a quota of 2", claims)
+	}
+}
+
+// TestQuotaAfterLiveReads: a request that was read from the API server while
+// the copy was behind is decided, once it is not, on the copy again. What the
+// controller remembers of its own claims goes with the copy: forgotten because
+// the API server shows them, they would be counted by nobody.
+func TestQuotaAfterLiveReads(t *testing.T) {
+	const pool, team = "gate.example.com", "gate-team"
+	limit := resource.MustParse("40Gi")
+	cluster := &memCluster{}
+	cluster.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gate-a", Labels: map[string]string{teams.DefaultTeamKey: team}}})
+	var requests []*v1alpha1.GPUReservation
+	for i := range 4 {
+		ga := queueAssignment(fmt.Sprintf("req-%d", i), pool, i, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+		ga.Namespace, ga.Spec.Memory = "gate-a", sliceOf("20Gi")
+		requests = append(requests, &ga)
+		cluster.put(&ga)
+	}
+	r, claims := freshReconciler(cluster.copyNow(), cluster), 0 // the copy sees no claim made here
+	for i, ga := range requests {
+		rr := *r
+		if i == 1 {
+			rr.client = liveReads{Client: r.client, live: cluster}
+		}
+		turn, v, err := rr.enterPool(t.Context(), ga, pool, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace, Memory: *ga.Spec.Memory}
+		if quota.Check(req, quota.Limits{Team: &limit}, v.Held[team]).Allowed {
+			claim := buildClaim(ga, pool, pool, nil)
+			claim.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ga, v1alpha1.GroupVersion.WithKind("GPUReservation"))}
+			cluster.put(claim)
+			turn.claimCreated(ga)
+			claims++
+		}
+		turn.done()
 	}
 	if claims != 2 {
 		t.Errorf("%d claims for a quota of 2", claims)
@@ -470,14 +512,15 @@ func TestFreshCopyLate(t *testing.T) {
 	live.put(&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: "p"}})
 	r, now := freshReconciler(copied, live), time.Now()
 	r.fresh.now = func() time.Time { return now }
-	fresh, waits := v1alpha1.GPUReservation{}, queueAssignment("waits", "p", 1, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
+	fresh := v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "new"}}
+	waits := queueAssignment("waits", "p", 1, v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity)
 	ask := func(ga *v1alpha1.GPUReservation) time.Duration {
 		t.Helper()
 		err := r.fresh.check(t.Context())
 		if !errors.Is(err, errCopyBehind) {
 			t.Fatalf("%v, want %v", err, errCopyBehind)
 		}
-		return r.copyBehind(ga, err)
+		return r.copyBehind(t.Context(), ga, err)
 	}
 	if after := ask(&fresh); after != freshCopyRetry || fresh.Status.Phase != "" {
 		t.Errorf("at first: again after %s, phase %q; want %s and nothing said", after, fresh.Status.Phase, freshCopyRetry)
@@ -494,6 +537,22 @@ func TestFreshCopyLate(t *testing.T) {
 	}
 	if !OnWaitingList(&waits) {
 		t.Errorf("the member of the waiting list lost its place: %+v", waits.Status)
+	}
+	// One that holds a GPU, one refused for good, and one whose claim only
+	// the API server has are told nothing.
+	runs := queueAssignment("runs", "p", 2, v1alpha1.PhaseReserved, v1alpha1.ReasonReserved)
+	setCondition(&runs, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
+	inGrace := *runs.DeepCopy()
+	inGrace.Status.Phase = v1alpha1.PhaseExpired
+	refused := queueAssignment("refused", "p", 3, v1alpha1.PhaseFailed, v1alpha1.ReasonOverQuota)
+	claimed := queueAssignment("claimed", "p", 4, v1alpha1.PhasePending, v1alpha1.ReasonWaitingForAllocation)
+	live.put(&resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: claimed.Namespace, Name: ClaimName(claimed.Name)}})
+	for _, ga := range []*v1alpha1.GPUReservation{&runs, &inGrace, &refused, &claimed} {
+		before := ga.DeepCopy()
+		ask(ga)
+		if !equality.Semantic.DeepEqual(before.Status, ga.Status) {
+			t.Errorf("%s in phase %q was changed: %+v", ga.Name, before.Status.Phase, ga.Status)
+		}
 	}
 }
 
@@ -745,6 +804,13 @@ func TestLifetimeWaitsForTheCopy(t *testing.T) {
 	}
 	if n := len(events.Events); n != 1 {
 		t.Errorf("%d events, want the approval once", n)
+	}
+	// After a minute it comes back less often, as the requests do.
+	r.fresh.mu.Lock()
+	r.fresh.since = r.fresh.since.Add(-freshCopyWait)
+	r.fresh.mu.Unlock()
+	if got, err := r.applyLifetime(t.Context(), &ga, "", rules, time.Now()); err != nil || got.requeue != freshCopyLateRetry {
+		t.Errorf("after a minute: %+v, %v; want again after %s", got, err, freshCopyLateRetry)
 	}
 	// What it was told before stays, or the same warning comes again after.
 	for _, reason := range []string{v1alpha1.ReasonOverLifetimeLimit, v1alpha1.ReasonNotRenewable} {

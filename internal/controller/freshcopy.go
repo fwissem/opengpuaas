@@ -5,14 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -212,17 +215,136 @@ func (f *freshCopy) run(ctx context.Context) error {
 	}
 }
 
-// copyBehind sets the state of a request held back by err, an errCopyBehind,
-// and returns when to try it again.
-func (r *GPUReservationReconciler) copyBehind(ga *v1alpha1.GPUReservation, err error) time.Duration {
-	if !errors.Is(err, errCopyLate) {
-		return freshCopyRetry
+// decide returns nil when a decision may be taken now (check), and makes r read
+// the copy again if it read from the API server until now: what the controller
+// remembers of its own claims and activations (poolQueue, forgetActivation) is
+// dropped once its reads show them, so it goes with the copy only.
+func (r *GPUReservationReconciler) decide(ctx context.Context) error {
+	if err := r.fresh.check(ctx); err != nil {
+		return err
 	}
-	// A member of the waiting list keeps its reason and its place.
-	if !OnWaitingList(ga) {
+	if l, ok := r.client.(liveReads); ok {
+		r.client = l.Client
+	}
+	return nil
+}
+
+// passed tells, without a read, whether the copy can be counted on; if not,
+// again is when to ask next.
+func (f *freshCopy) passed() (ok bool, again time.Duration) {
+	if f == nil {
+		return true, 0
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	again, _ = f.held()
+	return f.done, again
+}
+
+// copyRetry is when to try again what err, an errCopyBehind, held back.
+func copyRetry(err error) time.Duration {
+	if errors.Is(err, errCopyLate) {
+		return freshCopyLateRetry
+	}
+	return freshCopyRetry
+}
+
+// copyBehind returns when to try a request again that err, an errCopyBehind,
+// held back. After freshCopyWait it also says so on the request, but only on
+// one that holds nothing: the claims the copy lacks may belong to reservations
+// that run, so the API server is asked, once per request.
+func (r *GPUReservationReconciler) copyBehind(ctx context.Context, ga *v1alpha1.GPUReservation, err error) time.Duration {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	switch {
+	case !errors.Is(err, errCopyLate),
+		c != nil && (c.Status == metav1.ConditionTrue || c.Message == copyLateText),
+		ga.Status.Phase != "" && ga.Status.Phase != v1alpha1.PhasePending,
+		OnWaitingList(ga): // keeps its reason and its place
+		return copyRetry(err)
+	}
+	var claim resourcev1.ResourceClaim
+	if gerr := r.apiReader.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &claim); apierrors.IsNotFound(gerr) {
 		r.setPending(ga, v1alpha1.ReasonQueued, copyLateText)
 	}
-	return freshCopyLateRetry
+	return copyRetry(err)
+}
+
+// whileBehind prepares a reconcile while the copy is behind. A reservation
+// that holds a GPU, or whose claim exists, is judged from the API server, not
+// from the copy: r reads there from now on. One that holds a GPU is left
+// alone (act false) unless it is deleted, edited or expired: its status, its
+// hold and what is billed must not follow an old copy.
+func (r *GPUReservationReconciler) whileBehind(ctx context.Context, ga *v1alpha1.GPUReservation) (act bool, err error) {
+	key := client.ObjectKeyFromObject(ga)
+	asked := func() bool {
+		return !ga.DeletionTimestamp.IsZero() || !isReserved(ga) || ga.Generation != ga.Status.ObservedGeneration || isExpired(ga, time.Now())
+	}
+	if !asked() {
+		return false, nil
+	}
+	if ga.DeletionTimestamp.IsZero() && !isReserved(ga) {
+		var claim resourcev1.ResourceClaim
+		err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &claim)
+		if apierrors.IsNotFound(err) {
+			return true, nil // a request; copyBehind asks before it says anything
+		}
+		if err != nil {
+			return false, fmt.Errorf("get the claim of %s: %w", key, err)
+		}
+	}
+	r.client = liveReads{Client: r.client, live: r.apiReader}
+	if err := r.client.Get(ctx, key, ga); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return asked(), nil
+}
+
+// liveReads is a client that reads what a reservation is judged by from the
+// API server: the countedKinds and the devices. Everything else it reads from
+// the copy.
+type liveReads struct {
+	client.Client
+	live client.Reader
+}
+
+func (l liveReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	switch obj.(type) {
+	case *resourcev1.ResourceClaim, *v1alpha1.GPUReservation, *corev1.Namespace, *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
+		return l.live.Get(ctx, key, obj, opts...)
+	}
+	return l.Client.Get(ctx, key, obj, opts...)
+}
+
+func (l liveReads) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	asked := (&client.ListOptions{}).ApplyOptions(opts)
+	index := asked.FieldSelector
+	if index == nil {
+		index = fields.Everything()
+	}
+	switch into := list.(type) {
+	case *resourcev1.ResourceClaimList:
+		// As the copy: ours only.
+		return l.live.List(ctx, list, append(opts, client.MatchingLabels{LabelPartOf: PartOfValue})...)
+	case *corev1.NamespaceList, *v1alpha1.GPUPoolList, *resourcev1.ResourceSliceList:
+		return l.live.List(ctx, list, opts...)
+	// The fields these are listed by are indexes of the copy, which the API
+	// server does not know (SetupWithManager).
+	case *v1alpha1.GPUReservationList:
+		asked.FieldSelector = nil
+		err := l.live.List(ctx, list, asked)
+		into.Items = slices.DeleteFunc(into.Items, func(g v1alpha1.GPUReservation) bool {
+			return !index.Matches(fields.Set{gpuReservationPoolField: g.Spec.Pool, gpuReservationTeamField: g.Status.Team})
+		})
+		return err
+	case *v1alpha1.GPUTeamList:
+		asked.FieldSelector = nil
+		err := l.live.List(ctx, list, asked)
+		into.Items = slices.DeleteFunc(into.Items, func(t v1alpha1.GPUTeam) bool {
+			return !index.Matches(fields.Set{gpuTeamTeamField: t.Spec.Team})
+		})
+		return err
+	}
+	return l.Client.List(ctx, list, opts...)
 }
 
 // look compares the copy with the first look at the cluster and names an
