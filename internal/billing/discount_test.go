@@ -427,3 +427,28 @@ func TestLargerOfTwoDiscounts(t *testing.T) {
 		}
 	}
 }
+
+// TestNextLevelWhenThePriceIsGoneWithADiscount: which price the new level
+// has does not depend on what the team has off, not even when all is off: that
+// price is charged once the discount ends.
+func TestNextLevelWhenThePriceIsGoneWithADiscount(t *testing.T) {
+	entry := func(h float64, gb string) v1alpha1.AppliedPriceWeight { return applied(gb, discountHour(h)) }
+	for _, percent := range []string{"0", "50", "100"} {
+		r := newRecord()
+		r.Memory = 1 << 30
+		see := func(now float64, level string, prices ...v1alpha1.AppliedPriceWeight) {
+			a := teamAttrs("red")
+			a.Level = level
+			o := Observation{Now: discountHour(now), Holding: true, HeldSince: discountHour(2), Attrs: a, AttrsKnown: true, Tariff: NewTariff(prices)}
+			o.Tariff.SetDiscounts("red", time.Time{}, []v1alpha1.AppliedTeamDiscount{off(percent, discountHour(0)), off("0", discountHour(4))})
+			r, _ = Next(r, o)
+		}
+		see(2, "gold", entry(-1, "2"), withFactor(entry(1, "10"), "gold", "0.1"))
+		see(3, "default", entry(-1, "2"))
+		see(5, "default", entry(-1, "2"))
+		last := r.Intervals[len(r.Intervals)-1]
+		if got := Decimal(cost(r, last, 3600)); got != "2.000000" {
+			t.Errorf("%s %% off until hour 4: then an hour costs %s, want 2; %+v", percent, got, r.Intervals)
+		}
+	}
+}

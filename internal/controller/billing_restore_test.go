@@ -125,7 +125,7 @@ func (s restoredRecords) restoreOpen(t *testing.T, name string, backup time.Time
 			if !slices.ContainsFunc(now.Spec.Intervals, func(n v1alpha1.UsageInterval) bool {
 				return n.Start.Equal(&iv.Start) && n.Team == iv.Team && n.Organisation == iv.Organisation && n.Level == iv.Level &&
 					n.Kind == iv.Kind && n.CostPerGBHour == iv.CostPerGBHour && n.CostPerCardHour == iv.CostPerCardHour &&
-					n.Currency == iv.Currency && n.LevelFactor == iv.LevelFactor
+					n.Currency == iv.Currency && n.LevelFactor == iv.LevelFactor && n.DiscountPercent == iv.DiscountPercent
 			}) {
 				return restoreByHand
 			}
