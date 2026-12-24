@@ -6,9 +6,13 @@
 .page-header > .alert { margin-block-start: var(--gp-s3); }
 
 /* The pages of Observe, side by side under the title. */
-.observe-tabs { display: flex; gap: var(--gp-s4); margin: 0 0 var(--gp-s3); border-block-end: 1px solid var(--gp-line); }
-.observe-tabs a { padding: var(--gp-s2) 0; border-block-end: 3px solid transparent; }
+.observe-tabs { display: flex; flex-wrap: wrap; gap: 0 var(--gp-s4); margin: 0 0 var(--gp-s3); border-block-end: 1px solid var(--gp-line); }
+.observe-tabs a { padding: var(--gp-s2) 0; border-block-end: 3px solid transparent; white-space: nowrap; }
 .observe-tabs a[aria-current="page"] { color: var(--gp-ink); border-block-end-color: var(--gp-accent); text-decoration: none; }
+
+/* The files of Over time, on one line where there is room. */
+.observe-files { display: flex; flex-wrap: wrap; gap: var(--gp-s1) var(--gp-s4); margin: 0 0 var(--gp-s3); padding: 0; list-style: none; }
+.observe-files a { white-space: nowrap; }
 
 /* Five numbers on one line; a card in slices has three. */
 .observe-tiles .tiles { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); }
@@ -32,6 +36,7 @@
 
 /* On a phone each row is a block, each figure under its own name. */
 @media (max-width: 699.98px) {
+  .observe-tabs { column-gap: var(--gp-s3); }
   .observe-tiles .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   /* The odd tile out has the line: "last error: 79" is wider than half of it. */
   .observe-tiles .tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; }

@@ -11,7 +11,8 @@
     <nav class="range" aria-label="Window of the charts">
       <a {{if eq .Range "24h"}}aria-current="page" {{end}}href="{{.Path}}?range=24h#over-time">Last 24 hours</a>
       <a {{if eq .Range "14d"}}aria-current="page" {{end}}href="{{.Path}}?range=14d#over-time">Last 14 days</a>
-    </nav>
+    </nav>{{if not .Charts.Empty}}
+    <a href="{{.Path}}/usage.csv?range={{.Range}}" download aria-label="Download CSV of the use over time">Download CSV</a>{{end}}
   </div>
   {{if .Words}}<p>{{.Words}}</p>{{end}}
   {{with .Age}}<p class="muted">{{.}}</p>{{end}}
