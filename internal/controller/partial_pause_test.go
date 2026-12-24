@@ -455,8 +455,8 @@ func TestPartialPause(t *testing.T) {
 		{"the pause switched on after two faults", 3, func(p *billedPath) {
 			p.pause(false)
 			p.giveCards(atStart, 0)
-			p.fail(atEnd, hour, 0)
-			p.fail(after, hour, 1)
+			p.fail(atEnd, hour, 1) // not in the order of the cards
+			p.fail(after, hour, 0)
 			p.pause(true)
 			p.look(after, hour, nil)
 			p.releaseCards(after, hour)
@@ -677,6 +677,21 @@ func TestPartialPauseUnknownOnce(t *testing.T) {
 	p.releaseCards(after, hour)
 	p.end(after, time.Minute)
 	p.wantStretches("0s 1h0m0s 0 CardUnhealthy undated", "1h0m0s 2h0m0s 1 CardUnhealthy undated", "2h0m0s 3h0m0s 2 Released")
+}
+
+// TestPartialPauseUnknownBeforeTheSetting: a fault without a known time while
+// the setting is off, which is then turned on: neither the stretch before the
+// fault nor the one after it is charged.
+func TestPartialPauseUnknownBeforeTheSetting(t *testing.T) {
+	p := partialPath(t, 2)
+	p.api.dates = undatedEnd
+	p.pause(false)
+	p.giveCards(atStart, 0)
+	p.look(atEnd, hour, func() { p.cards[1].sick = true })
+	p.pause(true)
+	p.look(after, hour, nil)
+	p.releaseCards(after, hour)
+	p.wantStretches("0s 1h0m0s 0 CardUnhealthy undated", "1h0m0s 3h0m0s 1 Released undated")
 }
 
 // TestPartialPauseClockSetBack: a cut dated before the start of its stretch by
