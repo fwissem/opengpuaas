@@ -16,6 +16,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/history"
 	"github.com/fwissem/opengpuaas/internal/portal/charts"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -70,6 +71,9 @@ func cardOverTime(c *fleetCard, h cardHistoryRead, rng string, now time.Time) *c
 		return t
 	}
 	t.Charts = drawCard("card", "card "+strconv.Itoa(c.Number)+" of "+c.Title, c.CardView, h.spec, c.sliced(), rng, now)
+	if c.pastLimit && t.Charts.Empty != "" {
+		t.Charts.Empty = "No usage history is kept for this card: the controller keeps those of " + strconv.Itoa(controller.MaxCardHistories) + " cards at most."
+	}
 	if h.spec == nil {
 		return t
 	}
