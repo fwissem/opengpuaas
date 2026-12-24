@@ -323,6 +323,9 @@ func TestPoolSharingSafe(t *testing.T) {
 	}
 }
 
+// inCostUnits is the currency of a site that has set none.
+func inCostUnits() (string, bool) { return "", true }
+
 // TestAppliedPricing: a spec entry is copied into status.appliedPricing the
 // first time it is seen, effective at the later of its date and that
 // sighting; before then an edit or a removal applies, after it the entry is
@@ -423,7 +426,7 @@ func TestAppliedPricing(t *testing.T) {
 			obj.Spec.Pricing = tc.spec
 			obj.Status.AppliedPricing = tc.stored
 			st := listedStatus(obj, nil)
-			applyPricing(obj, &st, now)
+			applyPricing(obj, &st, now, inCostUnits)
 			if !equality.Semantic.DeepEqual(st.AppliedPricing, tc.want) {
 				t.Errorf("appliedPricing = %+v, want %+v", st.AppliedPricing, tc.want)
 			}
@@ -453,7 +456,7 @@ func TestAppliedPricingKeepsEveryEntryOfTheSpec(t *testing.T) {
 		obj.Status.AppliedPricing = append(obj.Status.AppliedPricing, v1alpha1.AppliedPriceWeight{PriceWeight: w, EffectiveFrom: from})
 	}
 	st := listedStatus(obj, nil)
-	applyPricing(obj, &st, now)
+	applyPricing(obj, &st, now, inCostUnits)
 	if !equality.Semantic.DeepEqual(st.AppliedPricing, obj.Status.AppliedPricing) {
 		t.Errorf("applied pricing has %d entries, want the 70 stored unchanged", len(st.AppliedPricing))
 	}
@@ -464,7 +467,7 @@ func TestAppliedPricingKeepsEveryEntryOfTheSpec(t *testing.T) {
 func applyPass(t *testing.T, obj *v1alpha1.GPUPool, now time.Time) {
 	t.Helper()
 	st := listedStatus(obj, nil)
-	applyPricing(obj, &st, now)
+	applyPricing(obj, &st, now, inCostUnits)
 	raw, err := json.Marshal(st)
 	if err != nil {
 		t.Fatal(err)

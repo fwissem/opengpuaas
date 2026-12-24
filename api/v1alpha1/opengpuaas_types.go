@@ -455,6 +455,16 @@ type OpenGPUaaSBilling struct {
 	// policy parameters (key billingPauseWhileCardUnhealthy).
 	// +optional
 	PauseWhileCardUnhealthy *bool `json:"pauseWhileCardUnhealthy,omitempty"`
+
+	// Currency is the currency of the pools' prices, an ISO 4217 code such as
+	// EUR. Empty: the prices are cost units. It holds for the prices added or
+	// edited from then on: those the controller has seen keep theirs, so a
+	// change never renames an amount. The operator writes it into the policy
+	// parameters (key billingCurrency).
+	// +optional
+	// +kubebuilder:validation:MaxLength=3
+	// +kubebuilder:validation:Pattern=`^[A-Z]{3}$`
+	Currency string `json:"currency,omitempty"`
 }
 
 // OpenGPUaaSReservations sets the limit on new reservations (decision 32).

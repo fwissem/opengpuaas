@@ -509,7 +509,7 @@ func MetricNames() []string {
 		metricPoolNodesWithDevicePluginGPUs,
 		metricActivityPollDuration + "_bucket", metricActivityPollDuration + "_sum", metricActivityPollDuration + "_count",
 		metricBillingHoldNotRecorded, metricBillingStoreUnwritable, metricBillingLedgerReady, metricBillingUpdateErrors, metricBillingClockDifference,
-		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingUnpricedGBHours,
+		metricBillingReservedGBHours, metricBillingReservedCardHours, metricBillingCostUnits, metricBillingAmount, metricBillingUnpricedGBHours,
 		metricBillingUsedGPUHours, metricBillingNamespaceGBHours, metricBillingNamespaceCost, metricBillingOpenIntervals,
 		metricBillingRecords, metricBillingNotCharged,
 		metricBillingRecordWrites, metricBillingWriteFailures, metricBillingRecordsRetired, metricBillingOrphansClosed,

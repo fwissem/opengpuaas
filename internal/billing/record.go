@@ -19,10 +19,11 @@ import (
 const MaxIntervals = v1alpha1.MaxUsageIntervals
 
 // Weights are the weights of an interval; From is when they took effect.
-// A nil weight is not set.
+// A nil weight is not set. Currency is their unit; "": cost units.
 type Weights struct {
 	PerGBHour, PerCardHour *Weight
 	From                   time.Time
+	Currency               string
 }
 
 // Attrs are what an interval is billed as; a change of any of them splits it.
@@ -176,14 +177,28 @@ type Observation struct {
 	Unhealthy bool
 }
 
-// Latest is the latest time o knows of: when it was seen, or a stored time of
-// a hold when the clock was set back since. Next takes no price later.
+// Latest is the latest time o knows of: when it was seen, or the stored end of
+// a hold when the clock was set back since. Next takes no price later. A start
+// can be later (two clocks that differ), and takes none: pricedAt.
 func (o Observation) Latest() time.Time {
-	times := []time.Time{o.Now, o.HeldSince, o.HoldEndedAt}
+	times := []time.Time{o.Now, o.HoldEndedAt}
+	if !o.Holding {
+		times = append(times, o.HeldSince)
+	}
 	for _, h := range o.PendingCloses {
-		times = append(times, h.Start, h.End)
+		times = append(times, h.End)
 	}
 	return slices.MaxFunc(times, time.Time.Compare)
+}
+
+// pricedAt is the time whose price a hold that started at start takes: start,
+// or Now while that is still to come. A price announced for the time between
+// can be taken back; once it is in force the hold is split at it (split).
+func (o Observation) pricedAt(start time.Time) time.Time {
+	if now := toSecond(o.Now); start.After(now) {
+		return now
+	}
+	return start
 }
 
 // Hold is a hold that ended, [Start, End), from status.pendingCloses. One the
@@ -299,7 +314,7 @@ func (r *Record) closeHold(h Hold, o Observation) (changed, blocked bool) {
 		return changed, true
 	}
 	a := o.Attrs
-	a.Weights, _ = o.Tariff.At(start)
+	a.Weights, _ = o.Tariff.At(o.pricedAt(start))
 	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, Undated: h.Undated, GPUSecondsAtStart: o.GPUSeconds})
 	r.closeAt(end, h.Reason, o)
 	return true, false
@@ -373,6 +388,7 @@ func Next(r Record, o Observation) (next Record, changed bool) {
 		return r, false
 	}
 	o.KindSince = toSecond(o.KindSince)
+	o.Tariff = o.Tariff.forHolding(r)
 	next = r
 	next.Intervals = slices.Clone(r.Intervals)
 	now := toSecond(o.Now)
@@ -426,7 +442,7 @@ func (r *Record) start(o Observation) bool {
 		return false // a stale observation of a stretch already recorded
 	}
 	a := o.Attrs
-	a.Weights, _ = o.Tariff.At(at)
+	a.Weights, _ = o.Tariff.At(o.pricedAt(at))
 	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, Undated: o.Undated, GPUSecondsAtStart: o.GPUSeconds})
 	return true
 }
@@ -542,10 +558,11 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 func (r *Record) closeAt(end time.Time, reason v1alpha1.UsageCloseReason, o Observation) {
 	start := r.Intervals[len(r.Intervals)-1].Start
 	wrong := end.Before(start)
+	changes := priceChanges(o.Tariff, r.Intervals[len(r.Intervals)-1].Weights, end) // until the end as stored: none to come
 	if wrong {
 		end = start
 	}
-	r.splitAt(priceChanges(o.Tariff, r.Intervals[len(r.Intervals)-1].Weights, end), end, o.GPUSeconds)
+	r.splitAt(changes, end, o.GPUSeconds)
 	iv := &r.Intervals[len(r.Intervals)-1]
 	if iv.CloseReason == "" {
 		iv.CloseReason = reason
