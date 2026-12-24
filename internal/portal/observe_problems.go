@@ -56,6 +56,9 @@ type cardFigures struct {
 	// not collected.
 	ECC      int64
 	ECCSince time.Time
+	// PastLimit tells that no history of the card is kept any more
+	// (fleetCard.pastLimit): figures it lacks are no problem, its errors are.
+	PastLimit bool
 }
 
 // cardFiguresOf reads a card's figures from the fine ring of its history and that
@@ -629,7 +632,7 @@ func (f *problemFinder) figures() {
 		if c.card != nil {
 			fig, read = f.in.Figures[c.card.ID]
 		}
-		if !read {
+		if !read || fig.PastLimit && f.in.Now.Sub(fig.LastReading) > figuresStale {
 			n.unread++
 			f.unread++
 			return
