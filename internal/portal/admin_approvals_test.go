@@ -832,8 +832,7 @@ func TestOwnRequestWordsAreThePolicys(t *testing.T) {
 			t.Errorf("the policy does not say %q", text)
 		}
 	}
-	// The table "The same from the portal, the API and Git" is written in
-	// another change and says so until the two meet.
+	// Nowhere in the guide, not only in the notes of the parity test.
 	guide, err := os.ReadFile("../../docs/admin/reference.md")
 	if err != nil {
 		t.Fatal(err)
