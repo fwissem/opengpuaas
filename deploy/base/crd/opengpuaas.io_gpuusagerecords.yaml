@@ -115,6 +115,7 @@ spec:
                       - Orphaned
                       - SplitsExhausted
                       - CardUnhealthy
+                      - CardRecovered
                       type: string
                     costPerCardHour:
                       maxLength: 16
@@ -171,6 +172,15 @@ spec:
                     organisation:
                       maxLength: 63
                       type: string
+                    pausedCards:
+                      description: |-
+                        PausedCards is how many of the record's cards were unhealthy and not
+                        billed during the interval (billingPauseWhileCardUnhealthy): the interval
+                        is billed for the others. Absent: for all of them.
+                      format: int32
+                      maximum: 7
+                      minimum: 0
+                      type: integer
                     priceFrom:
                       format: date-time
                       type: string

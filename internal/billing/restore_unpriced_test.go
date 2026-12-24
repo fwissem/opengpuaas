@@ -285,6 +285,11 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 		iv.Level = level
 		return iv
 	}
+	paused := func(cards int32, start, end string) Interval {
+		iv := unpricedPart(start, end)
+		iv.PausedCards = cards
+		return iv
+	}
 	undated, wrongEnd := gap, gap
 	undated.Undated, wrongEnd.WrongEnd = true, true
 	flagged := unpricedRecord("r", "lost", 0, gap)
@@ -331,6 +336,14 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour, x 0.1 for level gold"), "DONE"}},
 		{"factors that end in the gap, whole cards", text(spec(factors(price(from, "0.5", "3"), gold), price("2026-12-20T09:30:00Z", "0.5", "4"))), unpricedRecord("r", "lost", 2, atLevel("gold")),
 			[]string{line("08:30", "09:30", "1.0000", "2 whole cards", "3 a card-hour, x 0.1 for level gold"), line("09:30", "10:00", "0.5000", "2 whole cards", "4 a card-hour"), "DONE"}},
+		{"one of two cards paused, card price", text(spec(price(from, "0.5", "3"))), unpricedRecord("r", "lost", 2, paused(1, "08:30", "10:00")),
+			[]string{line("08:30", "10:00", "1.5000", "1 whole cards", "3 a card-hour"), "DONE"}},
+		{"one of two cards paused, GB price", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 2, paused(1, "08:30", "10:00")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 10Gi", "0.5 a GB-hour"), "DONE"}},
+		{"paused for a part of the hold", text(spec(price(from, "0.5", "3"))), unpricedRecord("r", "lost", 2, unpricedPart("08:30", "09:00"), paused(1, "09:00", "09:30"), unpricedPart("09:30", "10:00")),
+			[]string{line("08:30", "09:00", "0.5000", "2 whole cards", "3 a card-hour"), line("09:00", "09:30", "0.5000", "1 whole cards", "3 a card-hour"),
+				line("09:30", "10:00", "0.5000", "2 whole cards", "3 a card-hour"), "DONE"}},
+		{"every card paused", text(spec(price(from, "0.5", "3"))), unpricedRecord("r", "lost", 2, paused(2, "08:30", "10:00")), []string{"DONE"}},
 		{"a date with a time zone", `{"pricing":[{"costPerGBHour":"0.5","from":"2026-12-20T11:30:00+02:00"}]}`, unpricedRecord("r", "lost", 0, gap),
 			[]string{"STOPPED: write these dates of pools.txt in UTC, as 2026-12-31T00:00:00Z, and run it again: lost 2026-12-20T11:30:00+02:00"}},
 	}
@@ -403,6 +416,60 @@ func TestRestoreOpenComparesThePrice(t *testing.T) {
 			if !tt.kept {
 				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup\nDONE"
 				wantFile = "ns/r: memory 20Gi\n  2026-12-20T06:00:00Z to the backup, team red, price 2 a GB-hour, none a card-hour, in EUR, x 0.1 for level gold\n"
+			}
+			if got := strings.Join(lines, "\n"); failed || got != want {
+				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "by-hand.txt")); err != nil || string(got) != wantFile {
+				t.Errorf("by-hand.txt (err %v):\n%s\nwant:\n%s", err, got, wantFile)
+			}
+		})
+	}
+}
+
+// TestRestoreOpenPausedCards runs the page's restore-open.sh on a record that
+// is in the cluster again: it is kept only when as many cards were paused, and
+// by-hand.txt has the size that each of its hours is billed for.
+func TestRestoreOpenPausedCards(t *testing.T) {
+	weight, _ := ParseWeight("2")
+	// A hold of two cards of which paused[i] were not billed in part i.
+	hold := func(paused ...int32) Record {
+		var parts []Interval
+		for i, clock := range []string{"05:00", "06:00", "07:00"} {
+			end := ""
+			if i < 2 {
+				end = []string{"06:00", "07:00"}[i]
+			}
+			iv := unpricedPart(clock, end)
+			iv.Weights, iv.PausedCards = Weights{PerCardHour: &weight, From: restoreTime("04:00")}, paused[i]
+			parts = append(parts, iv)
+		}
+		return unpricedRecord("r", "p", 2, parts...)
+	}
+	const part = ":00Z, team red, price none a GB-hour, 2 a card-hour"
+	tests := []struct {
+		name string
+		now  Record
+		kept bool
+	}{
+		{"the same", hold(0, 1, 0), true},
+		{"the pause is missing", hold(0, 0, 0), false},
+		{"another number of cards", hold(0, 2, 0), false},
+		{"a pause that the backup has not", hold(0, 1, 1), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
+				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
+				"billing-records.yaml": recordList(t, hold(0, 1, 0)), "stub-records": recordList(t, tt.now),
+			})
+			want, wantFile := "kept     ns/r\nDONE", ""
+			if !tt.kept {
+				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup\nDONE"
+				wantFile = "ns/r: memory 20Gi, 2 whole cards\n" +
+					"  2026-12-20T05:00:00Z to 2026-12-20T06:00" + part + "\n" +
+					"  2026-12-20T06:00:00Z to 2026-12-20T07:00" + part + ", ONLY FOR memory 10Gi, 1 whole cards\n" +
+					"  2026-12-20T07:00:00Z to the backup, team red, price none a GB-hour, 2 a card-hour\n"
 			}
 			if got := strings.Join(lines, "\n"); failed || got != want {
 				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
