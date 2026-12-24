@@ -238,6 +238,10 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	UnmanagedNodes OpenGPUaaSUnmanagedNodes `json:"unmanagedNodes,omitempty"`
 
+	// OpenShiftAI configures the OpenShift AI option (decision 101).
+	// +optional
+	OpenShiftAI OpenGPUaaSOpenShiftAI `json:"openshiftAI,omitempty"`
+
 	// Resources override the requests and limits of each component.
 	// +optional
 	Resources OpenGPUaaSResources `json:"resources,omitempty"`
@@ -692,6 +696,19 @@ type OpenGPUaaSUnmanagedNodes struct {
 	SwitchGPUStack bool `json:"switchGPUStack,omitempty"`
 }
 
+// OpenGPUaaSOpenShiftAI configures the OpenShift AI option.
+type OpenGPUaaSOpenShiftAI struct {
+	// Enabled lets a workbench or a model server of OpenShift AI that names a
+	// reservation's hardware profile get its GPU: the operator then installs
+	// a helper with its webhook and three admission policies, once it finds
+	// OpenShift AI 3.5 or later. False (the default): none of these objects
+	// exists. The condition OpenShiftAIReady reports the option, which never
+	// holds the rest of the application. Turned off, running workloads keep
+	// their GPU until their reservation ends.
+	// +optional
+	Enabled bool `json:"enabled,omitempty"`
+}
+
 // OpenGPUaaSResources override the requests and limits per component.
 type OpenGPUaaSResources struct {
 	// +optional
@@ -757,8 +774,8 @@ type OpenGPUaaSStatus struct {
 	// SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
 	// PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
 	// MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
-	// DeploymentsReady, PoolsAvailable, MIGModeMismatch, Ready, and Deleting
-	// during removal.
+	// DeploymentsReady, PoolsAvailable, MIGModeMismatch, Ready,
+	// OpenShiftAIReady while that option is on, and Deleting during removal.
 	// +optional
 	// +listType=map
 	// +listMapKey=type

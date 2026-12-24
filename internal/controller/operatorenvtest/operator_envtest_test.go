@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -92,6 +93,7 @@ func run(m *testing.M) int {
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "..", "deploy", "base", "crd"),
 			"testdata",
+			filepath.Join("..", "..", "openshiftai", "testdata", "crd"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}
@@ -288,8 +290,13 @@ func setup(cfg *rest.Config) error {
 		return fmt.Errorf("the operator reads its own ServiceAccount: %w", err)
 	}
 	ctrl.SetLogger(logr.Discard())
+	kinds, err := discovery.NewDiscoveryClientForConfig(opCfg)
+	if err != nil {
+		return err
+	}
 	rec = &operator.Reconciler{
 		Client:            opClient,
+		Discovery:         kinds,
 		Kube:              operator.NewKube(opClient, opClient),
 		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy},
 		OperatorNamespace: operatorNS,
@@ -732,6 +739,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"toleration keys reach the controller and the policy together", testTolerationKeysChange},
 		{"user workload monitoring removes the platform label and back", testUserWorkloadMonitoring},
 		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
+		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
@@ -1028,9 +1036,11 @@ func testTypeErrorLeavesNoBinding(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
+	// But for the operator's own: the write protection of its resource, and
+	// the fence of its right on webhook configurations, which judges no one
+	// but the operator and does not wait for the application's policies.
 	for _, b := range bindings.Items {
-		// The operator's own fences do not wait for the application's policies.
-		if b.Name != operator.WriteProtectionPolicy && b.Name != operator.PoolClassProtectionPolicy {
+		if !slices.Contains([]string{operator.WriteProtectionPolicy, operator.PoolClassProtectionPolicy, operator.WebhookRestrictionPolicy}, b.Name) {
 			t.Errorf("ValidatingAdmissionPolicyBinding %s exists although %s does not type-check", b.Name, typeErrorPolicy)
 		}
 	}
@@ -1110,6 +1120,9 @@ func testInstall(t *testing.T) {
 		t.Fatalf("not Ready: %+v", cr.Status.Conditions)
 	}
 	for _, p := range operator.InstallOrder {
+		if p == operator.PartOpenShiftAI { // off (testOpenShiftAI)
+			continue
+		}
 		if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(p)); c == nil || c.Status != metav1.ConditionTrue {
 			t.Errorf("%s: %+v", p, c)
 		}
@@ -1160,11 +1173,12 @@ func testInstall(t *testing.T) {
 	// gpureservation-static-policy, decision 88's unmanaged-node-claims,
 	// decision 90's gpu-stack-node-writes, managed-label-protection and
 	// managed-node-delete-protection), the write protection, decision
-	// 84's operator-restrictions-secrets and decision 110's
-	// gpupoolclass-write-protection; one binding more, decision 79's
-	// gpureservation-policy-updates.
-	if len(vaps.Items) != 30 || len(bindings.Items) != 31 {
-		t.Errorf("%d policies and %d bindings, want 30 policies (27, the write protection, %s and %s) and 31 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy)
+	// 84's operator-restrictions-secrets, decision 110's
+	// gpupoolclass-write-protection and decision 101's
+	// operator-restrictions-webhook, there with the OpenShift AI option off
+	// too; one binding more, decision 79's gpureservation-policy-updates.
+	if len(vaps.Items) != 31 || len(bindings.Items) != 32 {
+		t.Errorf("%d policies and %d bindings, want 31 policies (27, the write protection, %s, %s and %s) and 32 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy, operator.WebhookRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
@@ -1465,8 +1479,12 @@ func testDeleteInOrder(t *testing.T) {
 		left = append(left, b.Name)
 	}
 	slices.Sort(left)
-	if want := []string{operator.PoolClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy}; !slices.Equal(left, want) {
+	if want := []string{operator.PoolClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
 		t.Errorf("policy bindings left %v, want only %v", left, want)
+	}
+	// testOpenShiftAI left the option on.
+	if exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName}) {
+		t.Error("the webhook configuration is left while the namespace goes")
 	}
 	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
@@ -1501,6 +1519,12 @@ func testDeleteInOrder(t *testing.T) {
 	}
 	if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
 		t.Error("policy left")
+	}
+	for _, o := range optionObjects(t) {
+		// envtest has no namespace controller to delete the namespaced ones.
+		if !strings.HasPrefix(o, "Service") && !strings.HasPrefix(o, "Deployment/") && !strings.HasPrefix(o, "NetworkPolicy/") {
+			t.Errorf("%s of the OpenShift AI option left", o)
+		}
 	}
 	for _, name := range []string{"opengpuaas-controller", "opengpuaas-admin"} {
 		if exists(t, &rbacv1.ClusterRole{}, client.ObjectKey{Name: name}) {

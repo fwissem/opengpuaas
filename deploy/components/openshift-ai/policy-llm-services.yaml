@@ -1,0 +1,90 @@
+# The policy of LLMInferenceServices, which the helper does not complete: one
+# that names a reservation's profile is refused in words, on a create and on a
+# change of profile, rather than started without its GPU. The rest is as in
+# policy-workbenches.yaml.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openshift-ai-llm-services
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["serving.kserve.io"]
+        apiVersions: ["v1alpha1", "v1alpha2"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["llminferenceservices"]
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+    - name: names-a-reservation-profile
+      expression: >-
+        (has(object.metadata.annotations) && "opendatahub.io/hardware-profile-name" in object.metadata.annotations &&
+          object.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-")) ||
+        (oldObject != null && has(oldObject.metadata.annotations) && "opendatahub.io/hardware-profile-name" in oldObject.metadata.annotations &&
+          oldObject.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-"))
+  variables:
+    - name: isUpdate
+      expression: request.operation == "UPDATE"
+    - name: annotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldAnnotations
+      expression: "variables.isUpdate && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: profile
+      expression: >-
+        "opendatahub.io/hardware-profile-name" in variables.annotations ?
+        variables.annotations["opendatahub.io/hardware-profile-name"] : ""
+    - name: oldProfile
+      expression: >-
+        "opendatahub.io/hardware-profile-name" in variables.oldAnnotations ?
+        variables.oldAnnotations["opendatahub.io/hardware-profile-name"] : ""
+    # Without the annotation, or with an empty one, the profile is in the
+    # workload's own namespace.
+    - name: profileNamespace
+      expression: >-
+        "opendatahub.io/hardware-profile-namespace" in variables.annotations &&
+        variables.annotations["opendatahub.io/hardware-profile-namespace"] != "" ?
+        variables.annotations["opendatahub.io/hardware-profile-namespace"] : request.namespace
+    - name: oldProfileNamespace
+      expression: >-
+        "opendatahub.io/hardware-profile-namespace" in variables.oldAnnotations &&
+        variables.oldAnnotations["opendatahub.io/hardware-profile-namespace"] != "" ?
+        variables.oldAnnotations["opendatahub.io/hardware-profile-namespace"] : request.namespace
+    - name: changed
+      expression: >-
+        !variables.isUpdate || variables.profile != variables.oldProfile ||
+        variables.profileNamespace != variables.oldProfileNamespace
+    - name: ours
+      expression: variables.profile.startsWith("gpur-") && variables.profileNamespace == request.namespace
+  validations:
+    - expression: >-
+        !(variables.changed && variables.profile.startsWith("gpur-") && !variables.ours)
+      message: "this hardware profile belongs to another project: choose a hardware profile of this project"
+      reason: Forbidden
+    - expression: "!(variables.changed && variables.ours)"
+      message: >-
+        a GPU reservation does not serve an LLMInferenceService: deploy the model as an InferenceService, or choose
+        another hardware profile
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openshift-ai-llm-services
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  policyName: openshift-ai-llm-services
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - {key: opengpuaas.io/team, operator: Exists}
+        - {key: opengpuaas.io/team, operator: NotIn, values: [""]}

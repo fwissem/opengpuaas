@@ -22,12 +22,18 @@
 # any exist. List them with:
 #   oc get gpureservations.opengpuaas.io -A
 #
-# Order (docs/architecture.md, section 9): the policy bindings and the
+# The objects of the OpenShift AI option (deploy/components/openshift-ai,
+# decision 101) are removed also when the overlay no longer includes it, and
+# only those that carry its labels and serve this namespace: a cluster that
+# never had the option loses nothing (scripts/openshift-ai.sh).
+#
+# Order (docs/architecture.md, section 9): the webhook configuration of the
+# OpenShift AI option, the policy bindings and the
 # ClusterRoleBindings go first, then the namespace, then the remaining
 # cluster-scoped objects. Nobody can then recreate the namespace and
 # ServiceAccount and inherit the controller's rights and exemptions.
-#   1. ValidatingAdmissionPolicyBinding, ClusterRoleBinding (those of the
-#      overlay and opengpuaas-admins)
+#   1. MutatingWebhookConfiguration, then ValidatingAdmissionPolicyBinding,
+#      ClusterRoleBinding (those of the overlay and opengpuaas-admins)
 #   2. Namespace (deletes every namespaced object, Deployments included)
 #   3. ValidatingAdmissionPolicy (and the <name>-typecheck shadow copies an
 #      interrupted install.sh may leave), OAuthClient, ClusterRole, CRD
@@ -55,11 +61,12 @@ overlay="$1"
 command -v oc >/dev/null 2>&1 || { echo "oc not found in PATH" >&2; exit 1; }
 
 rendered="$(oc kustomize "$overlay")" || { echo "overlay does not build" >&2; exit 1; }
-# "Kind name" for every object in the rendered output.
-objects="$(printf '%s\n' "$rendered" | awk '
-  /^kind:/ {k=$2; m=0; next}
-  /^metadata:/ {m=1; next}
-  m && /^  name:/ {print k, $2; m=0}')"
+# shellcheck source=scripts/openshift-ai.sh
+. "$(dirname "$0")/openshift-ai.sh"
+oa_load || { echo "deploy/components/openshift-ai does not build: run this script from its repository" >&2; exit 1; }
+# "Kind name" for every object in the rendered output, but for those of the
+# OpenShift AI option, which oa_remove deletes.
+objects="$(oa_names "$rendered" | grep -vxF "$oa_objects" | tr '/' ' ')"
 ns="$(printf '%s\n' "$objects" | awk '$1=="Namespace" {print $2; exit}')"
 [ -n "$ns" ] || { echo "no Namespace in the rendered output" >&2; exit 1; }
 
@@ -147,7 +154,11 @@ del() {
   done
 }
 
-echo; echo "== 1. Policy bindings and ClusterRoleBindings"
+echo; echo "== 1. Webhook configuration, policy bindings and ClusterRoleBindings"
+# Nothing else goes while something of the option stays: it would call a
+# service, or grant a right to a ServiceAccount, of the namespace removed
+# below.
+oa_remove "$ns" || { echo "Uninstall stopped: nothing after the OpenShift AI option was removed. Fix the error above and run it again." >&2; exit 1; }
 del ValidatingAdmissionPolicyBinding
 del ClusterRoleBinding
 # The portal administrators' binding (grant-admin.sh), with the other

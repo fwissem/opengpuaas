@@ -48,6 +48,9 @@ type fakeKube struct {
 	// marker is the install marker the namespaces carry; "" stands for
 	// testCRUID, the UID of deletingCR.
 	marker string
+	// webhookCalls are the namespaces of the services that the webhook
+	// configuration calls, one for each of its webhooks.
+	webhookCalls []string
 }
 
 const testCRUID = "cr-uid"
@@ -92,6 +95,13 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			o.SetResourceVersion("1")
 			if labelled {
 				o.SetLabels(managed)
+			}
+			if o.GetKind() == "MutatingWebhookConfiguration" {
+				var hooks []any
+				for _, ns := range f.webhookCalls {
+					hooks = append(hooks, map[string]any{"clientConfig": map[string]any{"service": map[string]any{"name": "s", "namespace": ns}}})
+				}
+				o.Object["webhooks"] = hooks
 			}
 			return nil
 		}

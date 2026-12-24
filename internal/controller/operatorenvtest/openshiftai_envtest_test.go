@@ -1,0 +1,391 @@
+package operatorenvtest
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/internal/operator"
+)
+
+// setOption changes spec.openshiftAI.enabled and reconciles.
+func setOption(t *testing.T, on bool) {
+	t.Helper()
+	cr := getCR(t)
+	cr.Spec.OpenShiftAI.Enabled = on
+	if err := admin.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+}
+
+// optionObjects returns which of the option's objects exist, by kind and
+// name, the fence apart.
+func optionObjects(t *testing.T) []string {
+	t.Helper()
+	const name = operator.OpenShiftAIName
+	var out []string
+	look := func(what string, obj client.Object, key client.ObjectKey) {
+		if exists(t, obj, key) {
+			out = append(out, what+"/"+key.Name)
+		}
+	}
+	look("MutatingWebhookConfiguration", &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: name})
+	for _, p := range []string{"openshift-ai-workbenches", "openshift-ai-model-servers", "openshift-ai-llm-services"} {
+		look("ValidatingAdmissionPolicy", &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: p})
+		look("ValidatingAdmissionPolicyBinding", &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: p})
+	}
+	look("ClusterRole", &rbacv1.ClusterRole{}, client.ObjectKey{Name: name})
+	look("ClusterRoleBinding", &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name})
+	in := func(n string) client.ObjectKey { return client.ObjectKey{Namespace: appNS, Name: n} }
+	look("ServiceAccount", &corev1.ServiceAccount{}, in(name))
+	look("Service", &corev1.Service{}, in(name))
+	look("Deployment", &appsv1.Deployment{}, in(name))
+	look("NetworkPolicy", &networkingv1.NetworkPolicy{}, in(name))
+	look("NetworkPolicy", &networkingv1.NetworkPolicy{}, in(name+"-metrics"))
+	look("ServiceMonitor", unstr("monitoring.coreos.com/v1", "ServiceMonitor"), in(name))
+	return out
+}
+
+// installOption turns the option on and does what the cluster would: the
+// Deployment controller's status and the service CA's certificate.
+func installOption(t *testing.T) {
+	t.Helper()
+	setOption(t, true)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != "RollingOut" {
+		t.Fatalf("OpenShiftAIReady %+v, want it to wait for the helper", c)
+	}
+	if exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName}) {
+		t.Fatal("the webhook was written before the helper runs")
+	}
+	var d appsv1.Deployment
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: appNS, Name: operator.OpenShiftAIName}, &d); err != nil {
+		t.Fatal(err)
+	}
+	n := *d.Spec.Replicas
+	d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: n, UpdatedReplicas: n, ReadyReplicas: n, AvailableReplicas: n}
+	if err := admin.Status().Update(ctx, &d); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != "WaitingForCertificate" {
+		t.Fatalf("OpenShiftAIReady %+v, want it to wait for the certificate", c)
+	}
+	var live admissionregistrationv1.MutatingWebhookConfiguration
+	if err := admin.Get(ctx, client.ObjectKey{Name: operator.OpenShiftAIName}, &live); err != nil {
+		t.Fatal(err)
+	}
+	// Any certificate does: nothing calls the webhook here.
+	live.Webhooks[0].ClientConfig.CABundle = restCfg.CAData
+	if err := admin.Update(ctx, &live, client.FieldOwner("service-ca-operator")); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Status != metav1.ConditionTrue {
+		t.Fatalf("OpenShiftAIReady %+v", c)
+	}
+	if err := admin.Get(ctx, client.ObjectKey{Name: operator.OpenShiftAIName}, &live); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(live.Webhooks[0].ClientConfig.CABundle, restCfg.CAData) {
+		t.Error("the operator's apply took the caBundle the service CA wrote")
+	}
+}
+
+// testOpenShiftAI: the option off leaves nothing; on, with the operator's
+// real rights, it waits for OpenShift AI, then for the helper, then for the
+// certificate; the operator may write its webhook configuration only as it
+// is shipped; off, everything goes, and the application is Ready all along.
+// It leaves the option on, so that the deletion of the OpenGPUaaS, later in
+// the lifecycle, has it to remove.
+func testOpenShiftAI(t *testing.T) {
+	reconcile(t)
+	if got := optionObjects(t); len(got) > 0 || condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) != nil {
+		t.Fatalf("with the option off: %v", got)
+	}
+	ready := func(when string) {
+		t.Helper()
+		if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+			t.Errorf("%s: Ready %+v", when, c)
+		}
+	}
+	// The option was never on: the operator's right is narrowed all the same.
+	eventually(t, "the operator creates a webhook configuration with the option never on", func() error {
+		url := "https://elsewhere.example.com/"
+		none, ignore := admissionregistrationv1.SideEffectClassNone, admissionregistrationv1.Ignore
+		err := opClient.Create(ctx, &admissionregistrationv1.MutatingWebhookConfiguration{
+			ObjectMeta: metav1.ObjectMeta{Name: "another"},
+			Webhooks: []admissionregistrationv1.MutatingWebhook{{
+				Name: "secrets.example.com", AdmissionReviewVersions: []string{"v1"}, SideEffects: &none, FailurePolicy: &ignore,
+				ClientConfig: admissionregistrationv1.WebhookClientConfig{URL: &url},
+			}},
+		}, client.DryRunAll)
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "may write only the webhook configuration") {
+			return fmt.Errorf("answered %v", err)
+		}
+		return nil
+	})
+	setOption(t, true)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != operator.ReasonOpenShiftAINotFound {
+		t.Errorf("without a DataScienceCluster: %+v", c)
+	}
+	if got := optionObjects(t); len(got) > 0 {
+		t.Errorf("without a DataScienceCluster: %v", got)
+	}
+	ready("without OpenShift AI")
+
+	dsc := unstr("datasciencecluster.opendatahub.io/v2", "DataScienceCluster")
+	dsc.SetName("default-dsc")
+	dsc.Object["status"] = map[string]any{"release": map[string]any{"version": "3.6.0"}}
+	if err := admin.Create(ctx, dsc); err != nil {
+		t.Fatal(err)
+	}
+	// Someone else's ServiceAccount with the helper's name holds the option,
+	// not the application.
+	foreign := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.OpenShiftAIName}}
+	if err := admin.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != "UnexpectedObjects" {
+		t.Errorf("with a foreign ServiceAccount: %+v", c)
+	}
+	ready("with a foreign ServiceAccount of the helper's name")
+	if err := admin.Delete(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+
+	installOption(t)
+	if got := optionObjects(t); len(got) != 15 {
+		t.Errorf("%d objects of the option, want 15: %v", len(got), got)
+	}
+	ready("with the option on")
+
+	testWebhookRestriction(t)
+	testPolicyChangeHasNoGap(t)
+
+	// OpenShift AI goes while the operator runs: noticed without a restart.
+	crd := unstr("apiextensions.k8s.io/v1", "CustomResourceDefinition")
+	key := client.ObjectKey{Name: "datascienceclusters.datasciencecluster.opendatahub.io"}
+	if err := admin.Get(ctx, key, crd); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, crd.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyWithin(t, time.Minute, "the option removed once OpenShift AI is gone", func() error {
+		reconcile(t)
+		if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != operator.ReasonOpenShiftAINotFound {
+			return fmt.Errorf("OpenShiftAIReady %+v", c)
+		}
+		return nil
+	})
+	if got := optionObjects(t); len(got) > 0 {
+		t.Errorf("left once OpenShift AI is gone: %v", got)
+	}
+	ready("without OpenShift AI again")
+	crd.SetResourceVersion("")
+	crd.SetUID("")
+	delete(crd.Object, "status")
+	eventuallyWithin(t, time.Minute, "OpenShift AI back", func() error {
+		if err := admin.Create(ctx, crd.DeepCopy()); err != nil && !apierrors.IsAlreadyExists(err) {
+			return err
+		}
+		again := dsc.DeepCopy()
+		again.SetResourceVersion("")
+		again.SetUID("")
+		return admin.Create(ctx, again)
+	})
+
+	setOption(t, false)
+	if got := optionObjects(t); len(got) > 0 || condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) != nil {
+		t.Errorf("left once the option is off: %v", got)
+	}
+	ready("with the option off again")
+
+	installOption(t)
+}
+
+// testPolicyChangeHasNoGap: while the operator replaces the policies of an
+// earlier version, a workload only they refuse (the helper never sees an
+// LLMInferenceService) is refused at every moment, on the real API server.
+func testPolicyChangeHasNoGap(t *testing.T) {
+	const name = "openshift-ai-llm-services"
+	team := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ai-team", Labels: map[string]string{operator.DefaultTeamLabel: "ai-team"}}}
+	if err := admin.Create(ctx, team); err != nil {
+		t.Fatal(err)
+	}
+	send := func() error {
+		u := unstr("serving.kserve.io/v1alpha2", "LLMInferenceService")
+		u.SetNamespace(team.Name)
+		u.SetName("probe")
+		u.SetAnnotations(map[string]string{"opendatahub.io/hardware-profile-name": "gpur-x"})
+		u.Object["spec"] = map[string]any{}
+		return admin.Create(ctx, u, client.DryRunAll)
+	}
+	refused := func() error {
+		if err := send(); !apierrors.IsForbidden(err) {
+			return fmt.Errorf("not refused: %v", err)
+		}
+		return nil
+	}
+	eventually(t, "the policy refuses the workload", refused)
+
+	// What an earlier version of the operator left: another text, its digest.
+	const earlier = "an earlier version's words"
+	key := client.ObjectKey{Name: name}
+	var policy admissionregistrationv1.ValidatingAdmissionPolicy
+	if err := admin.Get(ctx, key, &policy); err != nil {
+		t.Fatal(err)
+	}
+	for i := range policy.Spec.Validations {
+		policy.Spec.Validations[i].Message = earlier
+	}
+	policy.Annotations["opengpuaas.io/content"] = "earlier"
+	if err := admin.Update(ctx, &policy); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the earlier text in force", func() error {
+		if err := send(); err == nil || !strings.Contains(err.Error(), earlier) {
+			return fmt.Errorf("answered %v", err)
+		}
+		return nil
+	})
+
+	stop, done := make(chan struct{}), make(chan error, 1)
+	sent := 0
+	go func() {
+		for {
+			select {
+			case <-stop:
+				done <- nil
+				return
+			default:
+			}
+			sent++
+			if err := refused(); err != nil {
+				done <- err
+				return
+			}
+		}
+	}()
+	eventuallyWithin(t, 30*time.Second, "the new text in force", func() error {
+		reconcile(t)
+		if err := send(); err == nil || strings.Contains(err.Error(), earlier) {
+			return fmt.Errorf("answered %v", err)
+		}
+		return nil
+	})
+	close(stop)
+	if err := <-done; err != nil {
+		t.Errorf("while the policy was replaced, write %d: %v", sent, err)
+	}
+	t.Logf("%d writes refused while the policy was replaced", sent)
+	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("OpenShiftAIReady %+v", c)
+	}
+	if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: name + "-typecheck"}) {
+		t.Error("the copy for the type check is left")
+	}
+}
+
+// testWebhookRestriction: with a rule on the name alone, the operator could
+// turn its own webhook on every Secret (M2 of the design's review). Every
+// field that says who is called, for what and how is held.
+func testWebhookRestriction(t *testing.T) {
+	const denial = "the GPU portal operator may write only the webhook configuration"
+	denied := func(err error) error {
+		if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), denial) {
+			return nil
+		}
+		return fmt.Errorf("not denied by %s: %v", operator.WebhookRestrictionPolicy, err)
+	}
+	var live admissionregistrationv1.MutatingWebhookConfiguration
+	if err := admin.Get(ctx, client.ObjectKey{Name: operator.OpenShiftAIName}, &live); err != nil {
+		t.Fatal(err)
+	}
+	fresh := func(name string) *admissionregistrationv1.MutatingWebhookConfiguration {
+		return &admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: name}, Webhooks: live.DeepCopy().Webhooks}
+	}
+	eventually(t, "the operator creates another webhook configuration", func() error {
+		return denied(opClient.Create(ctx, fresh("another"), client.DryRunAll))
+	})
+	secrets := admissionregistrationv1.RuleWithOperations{
+		Operations: []admissionregistrationv1.OperationType{"CREATE"},
+		Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"secrets"}},
+	}
+	type hook = admissionregistrationv1.MutatingWebhook
+	url, path, fail, exact, never, some := "https://elsewhere.example.com/attach", "/other", admissionregistrationv1.Fail, admissionregistrationv1.Exact,
+		admissionregistrationv1.NeverReinvocationPolicy, admissionregistrationv1.SideEffectClassNoneOnDryRun
+	port, seconds, all := int32(8444), int32(30), admissionregistrationv1.AllScopes
+	for name, change := range map[string]func(*hook){
+		"another name":         func(h *hook) { h.Name = "other.openshift-ai.opengpuaas.io" },
+		"a rule on Secrets":    func(h *hook) { h.Rules = append(h.Rules, secrets) },
+		"Secrets instead":      func(h *hook) { h.Rules[0] = secrets },
+		"pods too":             func(h *hook) { h.Rules[0].Resources = append(h.Rules[0].Resources, "pods") },
+		"every group":          func(h *hook) { h.Rules[1].APIGroups = []string{"*"} },
+		"every version":        func(h *hook) { h.Rules[1].APIVersions = []string{"*"} },
+		"deletions too":        func(h *hook) { h.Rules[0].Operations = append(h.Rules[0].Operations, "DELETE") },
+		"every scope":          func(h *hook) { h.Rules[0].Scope = &all },
+		"a URL":                func(h *hook) { h.ClientConfig.Service, h.ClientConfig.URL = nil, &url },
+		"another service":      func(h *hook) { h.ClientConfig.Service.Name = "other" },
+		"another namespace":    func(h *hook) { h.ClientConfig.Service.Namespace = "tenant" },
+		"another path":         func(h *hook) { h.ClientConfig.Service.Path = &path },
+		"another port":         func(h *hook) { h.ClientConfig.Service.Port = &port },
+		"failing closed":       func(h *hook) { h.FailurePolicy = &fail },
+		"another match policy": func(h *hook) { h.MatchPolicy = &exact },
+		"no second call":       func(h *hook) { h.ReinvocationPolicy = &never },
+		"side effects":         func(h *hook) { h.SideEffects = &some },
+		"a long timeout":       func(h *hook) { h.TimeoutSeconds = &seconds },
+		"every namespace":      func(h *hook) { h.NamespaceSelector = &metav1.LabelSelector{} },
+		"another label":        func(h *hook) { h.NamespaceSelector.MatchExpressions[0].Key = "example.com/other" },
+		"a label besides":      func(h *hook) { h.NamespaceSelector.MatchLabels = map[string]string{"a": "b"} },
+		"an object selector":   func(h *hook) { h.ObjectSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"a": "b"}} },
+		"no match conditions":  func(h *hook) { h.MatchConditions = nil },
+		"one condition less":   func(h *hook) { h.MatchConditions = h.MatchConditions[:1] },
+		"another condition":    func(h *hook) { h.MatchConditions[1].Expression = "true" },
+	} {
+		changed := live.DeepCopy()
+		change(&changed.Webhooks[0])
+		if err := denied(opClient.Patch(ctx, changed, client.MergeFrom(&live), client.DryRunAll)); err != nil {
+			t.Errorf("%s, patched: %v", name, err)
+		}
+		created := fresh(operator.OpenShiftAIName)
+		change(&created.Webhooks[0])
+		if err := denied(opClient.Create(ctx, created, client.DryRunAll)); err != nil {
+			t.Errorf("%s, created: %v", name, err)
+		}
+	}
+	two := live.DeepCopy()
+	second := live.DeepCopy().Webhooks[0]
+	second.Name, second.Rules = "second.openshift-ai.opengpuaas.io", []admissionregistrationv1.RuleWithOperations{secrets}
+	two.Webhooks = append(two.Webhooks, second)
+	if err := denied(opClient.Patch(ctx, two, client.MergeFrom(&live), client.DryRunAll)); err != nil {
+		t.Errorf("a second webhook: %v", err)
+	}
+	// Its own content passes, and nobody else is judged.
+	same := live.DeepCopy()
+	same.Annotations["example.com/note"] = "x"
+	if err := opClient.Patch(ctx, same, client.MergeFrom(&live), client.DryRunAll); err != nil {
+		t.Errorf("the shipped content refused: %v", err)
+	}
+	if err := admin.Create(ctx, fresh("an-administrators"), client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's webhook configuration refused: %v", err)
+	}
+	// The other direction: the operator holds no right on another name.
+	if err := opClient.Delete(ctx, &admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: "another"}}); !apierrors.IsForbidden(err) {
+		t.Error(errors.Join(errors.New("the operator may delete another webhook configuration"), err))
+	}
+}

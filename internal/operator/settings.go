@@ -151,7 +151,10 @@ type Settings struct {
 	MaintenanceWebhookSecret string
 	// SwitchGPUStack is spec.unmanagedNodes.switchGPUStack, the params key
 	// switchGPUStack read live by the controller (decision 90).
-	SwitchGPUStack      bool
+	SwitchGPUStack bool
+	// OpenShiftAI is spec.openshiftAI.enabled (decision 101): the render
+	// then holds the option's objects (PartOpenShiftAI).
+	OpenShiftAI         bool
 	ControllerResources *corev1.ResourceRequirements
 	PortalResources     *corev1.ResourceRequirements
 	ProxyResources      *corev1.ResourceRequirements
@@ -212,6 +215,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		OAuthClientSecret:        or(spec.Secrets.OAuthClient, DefaultOAuthClientSecret),
 		MaintenanceWebhookSecret: spec.MaintenanceWebhook.Secret,
 		SwitchGPUStack:           spec.UnmanagedNodes.SwitchGPUStack,
+		OpenShiftAI:              spec.OpenShiftAI.Enabled,
 		ControllerResources:      spec.Resources.Controller,
 		PortalResources:          spec.Resources.Portal,
 		ProxyResources:           spec.Resources.Proxy,
