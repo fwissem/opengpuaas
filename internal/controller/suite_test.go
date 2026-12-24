@@ -357,8 +357,10 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		return nil, errors.Join(errors.New("cache did not sync"), <-done)
 	}
 	return func() error {
-		cancel()
-		return <-done
+		return forgiveStuckQueue(func() error {
+			cancel()
+			return <-done
+		})
 	}, nil
 }
 
