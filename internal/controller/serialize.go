@@ -79,6 +79,10 @@ type poolQueue struct {
 type createdClaim struct {
 	uid types.UID
 	at  time.Time
+	// unsure: the API server gave no certain answer, so the claim may not
+	// exist. It counts for the quota, as one that was made, but it is not in
+	// flight, and nobody is refused for good because of it (queueView.sure).
+	unsure bool
 }
 
 func newPoolQueues(on bool, timeout time.Duration) *poolQueues {
@@ -115,6 +119,16 @@ func (t queueTurn) claimCreated(ga *v1alpha1.GPUReservation) {
 	if t.q != nil {
 		t.q.created[client.ObjectKeyFromObject(ga)] = createdClaim{uid: ga.UID, at: time.Now()}
 		delete(t.q.turns, ga.UID) // it took its turn
+	}
+}
+
+// claimUnsure records that the assignment's claim may exist (createdClaim).
+// Each try that fails so comes here again: were it in flight, the time of the
+// newest try would keep the pool from every team without an end. For the same
+// reason it did not take its turn.
+func (t queueTurn) claimUnsure(ga *v1alpha1.GPUReservation) {
+	if t.q != nil {
+		t.q.created[client.ObjectKeyFromObject(ga)] = createdClaim{uid: ga.UID, at: time.Now(), unsure: true}
 	}
 }
 
@@ -165,11 +179,21 @@ type queueView struct {
 	// Held is the memory each team holds in the pool, by the current team
 	// of each namespace (holdings), the claims recorded in created included.
 	Held map[string][]quota.Holding
+	// Unsure are the reservations of Held whose claim may not exist.
+	Unsure map[types.NamespacedName]bool
 	// Waiters are the members of Capacity by the current team of their
 	// namespace, for the waiting-list bound (overWaitingLimit).
 	Waiters map[string][]*v1alpha1.GPUReservation
 	// lim is the clock and cap the view was read with.
 	lim queueLimit
+}
+
+// sure is held without the claims that may not exist: what a request may be
+// refused for good for.
+func (v queueView) sure(held []quota.Holding) []quota.Holding {
+	return slices.DeleteFunc(slices.Clone(held), func(h quota.Holding) bool {
+		return v.Unsure[types.NamespacedName{Namespace: h.Namespace, Name: h.Name}]
+	})
 }
 
 // queueDecision says whether the assignment waits, for whom and where.
@@ -251,8 +275,9 @@ func buildQueueView(self *v1alpha1.GPUReservation, pool string, assignments []v1
 				continue
 			}
 			inFlight(a, claim.CreationTimestamp.Time)
-		case recorded && rec.uid == a.UID && a.UID != "":
-			// Created by this process, not in the cache yet.
+		case recorded && !rec.unsure && rec.uid == a.UID && a.UID != "":
+			// Created by this process, not in the cache yet. One that may not
+			// exist waits below, as before its try.
 			inFlight(a, rec.at)
 		case cond == nil && (a.Status.Phase == "" || a.Status.Phase == v1alpha1.PhasePending):
 			v.Waiting = append(v.Waiting, a)
@@ -446,7 +471,7 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 			return queueView{}, fmt.Errorf("get claim %s: %w", key, err)
 		}
 	}
-	created := map[types.NamespacedName]createdClaim{}
+	created, unsure := map[types.NamespacedName]createdClaim{}, map[types.NamespacedName]bool{}
 	for key, c := range q.created {
 		_, seen := claims[types.NamespacedName{Namespace: key.Namespace, Name: ClaimName(key.Name)}]
 		if seen || live[key] != c.uid || lim.Now.Sub(c.at) > createdClaimTTL {
@@ -454,9 +479,12 @@ func (r *GPUReservationReconciler) readQueue(ctx context.Context, ga *v1alpha1.G
 			continue
 		}
 		created[key] = c
+		if c.unsure {
+			unsure[key] = true
+		}
 	}
 	v := buildQueueView(ga, pool, list.Items, claims, created, lim)
-	v.lim = lim
+	v.lim, v.Unsure = lim, unsure
 	keys, known := r.teamPublisher.Keys()
 	if !known {
 		return v, nil // no team is known, so no request gets this far (ensureClaim)

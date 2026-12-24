@@ -292,11 +292,19 @@ func (r *GPUReservationReconciler) whileBehind(ctx context.Context, ga *v1alpha1
 			return false, fmt.Errorf("get the claim of %s: %w", key, err)
 		}
 	}
-	r.client = liveReads{Client: r.client, live: r.apiReader}
+	r.readLive()
 	if err := r.client.Get(ctx, key, ga); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	return asked(), nil
+}
+
+// readLive makes r read what a reservation is judged by from the API server,
+// until decide says that the copy can be counted on.
+func (r *GPUReservationReconciler) readLive() {
+	if _, live := r.client.(liveReads); !live {
+		r.client = liveReads{Client: r.client, live: r.apiReader}
+	}
 }
 
 // liveReads is a client that reads what a reservation is judged by from the
@@ -345,6 +353,71 @@ func (l liveReads) List(ctx context.Context, list client.ObjectList, opts ...cli
 		return err
 	}
 	return l.Client.List(ctx, list, opts...)
+}
+
+// onceListed is rd, for a count over a whole pool: when rd reads from the API
+// server (liveReads), the claims and the namespaces come from one list of each,
+// made when the first is asked for, not from one read for each reservation.
+func onceListed(ctx context.Context, rd client.Client) client.Reader {
+	live, ok := rd.(liveReads)
+	if !ok {
+		return rd
+	}
+	return listedReads{Reader: live,
+		claims: sync.OnceValues(func() (map[client.ObjectKey]*resourcev1.ResourceClaim, error) {
+			var list resourcev1.ResourceClaimList
+			err := live.List(ctx, &list)
+			byKey := make(map[client.ObjectKey]*resourcev1.ResourceClaim, len(list.Items))
+			for i := range list.Items {
+				byKey[client.ObjectKeyFromObject(&list.Items[i])] = &list.Items[i]
+			}
+			return byKey, err
+		}),
+		namespaces: sync.OnceValues(func() (map[client.ObjectKey]*corev1.Namespace, error) {
+			var list corev1.NamespaceList
+			err := live.List(ctx, &list)
+			byKey := make(map[client.ObjectKey]*corev1.Namespace, len(list.Items))
+			for i := range list.Items {
+				byKey[client.ObjectKeyFromObject(&list.Items[i])] = &list.Items[i]
+			}
+			return byKey, err
+		}),
+	}
+}
+
+// listedReads is the reader of onceListed.
+type listedReads struct {
+	client.Reader
+	claims     func() (map[client.ObjectKey]*resourcev1.ResourceClaim, error)
+	namespaces func() (map[client.ObjectKey]*corev1.Namespace, error)
+}
+
+func (l listedReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	switch into := obj.(type) {
+	case *resourcev1.ResourceClaim:
+		byKey, err := l.claims()
+		if err != nil {
+			return err
+		}
+		c, ok := byKey[key]
+		if !ok {
+			return apierrors.NewNotFound(resourcev1.Resource("resourceclaims"), key.Name)
+		}
+		c.DeepCopyInto(into)
+		return nil
+	case *corev1.Namespace:
+		byKey, err := l.namespaces()
+		if err != nil {
+			return err
+		}
+		n, ok := byKey[key]
+		if !ok {
+			return apierrors.NewNotFound(corev1.Resource("namespaces"), key.Name)
+		}
+		n.DeepCopyInto(into)
+		return nil
+	}
+	return l.Reader.Get(ctx, key, obj, opts...)
 }
 
 // look compares the copy with the first look at the cluster and names an

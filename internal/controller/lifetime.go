@@ -50,6 +50,9 @@ type activation struct {
 	at      time.Time
 	team    string
 	holding quota.Holding
+	// unanswered: a write of it got no certain answer, so it may be stored
+	// (forgetActivation).
+	unanswered bool
 }
 
 // applyLifetime sets the Lifetime condition of a Lifetime request and
@@ -315,16 +318,35 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	}
 	d := quota.LifetimeCheck(req, access.LifetimeLimit, held)
 	if d.Allowed {
-		q.activated[ga.UID] = activation{at: now, team: team, holding: own}
+		q.activated[ga.UID] = activation{at: now, team: team, holding: own, unanswered: q.activated[ga.UID].unanswered}
 	}
 	return access, req, d, nil
 }
 
 // forgetActivation drops the activation of ga from its pool's queue: its
 // status write failed, so it must not hold the team's lifetime limit.
+// activationNotWritten asks first whether it may be stored all the same.
 func (r *GPUReservationReconciler) forgetActivation(ga *v1alpha1.GPUReservation) {
 	q := r.queues.pool(ga.Spec.Pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	delete(q.activated, ga.UID)
+}
+
+// activationNotWritten forgets the activation of ga, whose status write
+// failed, unless this try or one before it got no certain answer: then it may
+// be stored, and it counts for createdClaimTTL, or the team could pass its
+// lifetime limit until the copy shows it. A later try that is refused (the
+// copy is older than the write that was stored) says nothing about that.
+func (r *GPUReservationReconciler) activationNotWritten(ga *v1alpha1.GPUReservation, unanswered bool) {
+	q := r.queues.pool(ga.Spec.Pool)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	act, ok := q.activated[ga.UID]
+	if ok && (unanswered || act.unanswered) {
+		act.unanswered = true
+		q.activated[ga.UID] = act
+		return
+	}
 	delete(q.activated, ga.UID)
 }
