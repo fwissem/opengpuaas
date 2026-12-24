@@ -1175,8 +1175,8 @@ func testInstall(t *testing.T) {
 	// 84's operator-restrictions-secrets and decision 101's
 	// operator-restrictions-webhook, there with the OpenShift AI option off
 	// too; one binding more, decision 79's gpureservation-policy-updates.
-	if len(vaps.Items) != 29 || len(bindings.Items) != 30 {
-		t.Errorf("%d policies and %d bindings, want 29 policies (26, the write protection, %s and %s) and 30 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy)
+	if len(vaps.Items) != 30 || len(bindings.Items) != 31 {
+		t.Errorf("%d policies and %d bindings, want 30 policies (27, the write protection, %s and %s) and 31 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

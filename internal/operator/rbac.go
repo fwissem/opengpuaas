@@ -60,6 +60,9 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// writes it must get every GPUPool, which the API server checks.
 		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create", "update")),
 		rule(opengpuaasGroup, strs("gpupools/status"), strs("update", "patch")),
+		// The operator grants these rights only to the controller; admission fences status.
+		rule(opengpuaasGroup, strs("gpunodelayouts"), strs("get", "list", "watch")),
+		rule(opengpuaasGroup, strs("gpunodelayouts/status"), strs("update", "patch")),
 		// The controller, the portal and opengpuaas-admin read GPUTeams (the
 		// operator also needs get on all of them: they are the paramKind of
 		// gpureservation-team-policy); the portal creates one on the first

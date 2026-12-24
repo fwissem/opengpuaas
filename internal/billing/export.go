@@ -31,8 +31,7 @@ func (e Export) WriteJSON(w io.Writer, rows []Row) error { return writeJSON(w, e
 
 // WriteLinesCSV writes the report lines as CSV.
 func (e Export) WriteLinesCSV(w io.Writer, lines []Line) error {
-	empty := Line{ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int)}
-	return writeCSV(w, e.lineCells(empty), e.lineCells, lines)
+	return writeCSV(w, e.lineCells(NewLine(Key{})), e.lineCells, lines)
 }
 
 // WriteLinesJSON writes the report lines as JSON.
@@ -63,6 +62,19 @@ func (e Export) rowCells(r Row) []cell {
 	l := Line{ByteSeconds: big.NewInt(r.Memory), CardSeconds: big.NewInt(int64(r.Cards))}
 	l.ByteSeconds.Mul(l.ByteSeconds, big.NewInt(r.Seconds))
 	l.CardSeconds.Mul(l.CardSeconds, big.NewInt(r.Seconds))
+	// An interval that is not charged has 0 in every figure to add up, and
+	// what it recorded apart.
+	var flag string
+	var recorded, possible *big.Rat
+	switch {
+	case r.Impossible:
+		flag, recorded, possible = FlagImpossibleHours, big.NewRat(r.Recorded, 3600), big.NewRat(r.Possible, 3600)
+		if r.WrongEnd {
+			flag = FlagWrongDates
+		}
+	case r.NotChecked:
+		flag = FlagNotChecked
+	}
 	return e.withoutOrganisation([]cell{
 		{"month", e.Month.String(), textCell},
 		{"namespace", r.Namespace, textCell},
@@ -91,8 +103,20 @@ func (e Export) rowCells(r Row) []cell {
 		{"estimated", strconv.FormatBool(r.Estimated), flagCell},
 		// Last, so the columns before keep their positions (decision 38).
 		{"node", r.Node, textCell},
+		{"flag", flag, textCell},
+		{"recorded_hours", decimal(recorded), numberCell},
+		{"possible_hours", decimal(possible), numberCell},
 	})
 }
+
+// The values of the flag column: more hours than the reservation can have
+// held, not charged; an end before the start, so that the hours held are
+// missing; hours that nothing can check any more, charged.
+const (
+	FlagImpossibleHours = "impossible_hours"
+	FlagWrongDates      = "wrong_dates"
+	FlagNotChecked      = "not_checked"
+)
 
 func (e Export) lineCells(l Line) []cell {
 	var used *big.Rat
@@ -114,6 +138,8 @@ func (e Export) lineCells(l Line) []cell {
 		{"unpriced_gb_hours", decimal(new(big.Rat).SetFrac(l.UnpricedByteSeconds, byteSecPerGB)), numberCell},
 		{"used_gpu_hours", decimal(used), numberCell},
 		{"used_measured", strconv.FormatBool(l.UsedMeasured), flagCell},
+		{"not_charged_gb_hours", decimal(l.NotChargedGBHours()), numberCell},
+		{"not_charged_card_hours", decimal(new(big.Rat).SetFrac(l.NotChargedCardSeconds, secondsPerH)), numberCell},
 	})
 }
 

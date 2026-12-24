@@ -66,7 +66,7 @@ type dashboard struct {
 var (
 	promString     = regexp.MustCompile(`"(?:[^"\\]|\\.)*"`)
 	promMatchers   = regexp.MustCompile(`\{[^{}]*\}`)
-	promRange      = regexp.MustCompile(`\[[^\]]*\]`)
+	promRange      = regexp.MustCompile(`\[[^\]]*\]|\boffset\s+[0-9a-z]+`)
 	promGrouping   = regexp.MustCompile(`\b(?:by|without|on|ignoring|group_left|group_right)\s*\([^)]*\)`)
 	promIdentifier = regexp.MustCompile(`[A-Za-z_:][A-Za-z0-9_:]*(\s*\()?`)
 	labelValues    = regexp.MustCompile(`^label_values\(\s*([A-Za-z_:][A-Za-z0-9_:]*)\s*,\s*[A-Za-z_][A-Za-z0-9_]*\s*\)$`)
@@ -101,6 +101,7 @@ func TestMetricNamesOfExpressions(t *testing.T) {
 		`histogram_quantile(0.9, sum by (le) (rate(b[5m])))`:          {"b"},
 		`c{x="sum(d)"} / on (pool) e`:                                 {"c", "e"},
 		`up{job=~"x|y"}`:                                              {"up"},
+		`g > (g offset 1d or g * 0)`:                                  {"g", "g", "g"},
 		`sum without (pod) (increase(f_total[$__rate_interval])) > 0`: {"f_total"},
 	} {
 		if got := metricNames(expr); !slices.Equal(got, want) {

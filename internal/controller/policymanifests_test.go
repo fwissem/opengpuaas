@@ -47,6 +47,7 @@ var policySettings = map[string][]string{
 	"gpureservation-team-policy":          {"teamLabel"},
 	"gpureservation-orphan-delete":        nil,
 	"gpureservation-ended-claim":          nil,
+	"gpunodelayout-write-protection":      {"controllerServiceAccount"},
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
 	"gputeam-write-protection":            {"portalServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},

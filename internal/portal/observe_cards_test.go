@@ -327,7 +327,8 @@ func TestObserveRefusedToOthers(t *testing.T) {
 	t.Parallel()
 	s := observeServer(t)
 	paths := []string{"/admin/observe", "/admin/observe/cards", cardPath(t, s, "pool-a", 0), problemsPath,
-		"/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPath(t, s, "pool-a", 0) + "/slices.csv"}
+		"/admin/observe/cards.csv", "/admin/observe/problems.csv", cardPath(t, s, "pool-a", 0) + "/slices.csv",
+		"/admin/observe/time/hours.csv", "/admin/observe/time/teams.csv", cardPath(t, s, "pool-a", 0) + "/usage.csv"}
 	lists0, gets0 := s.kube.apiCalls()
 	for _, p := range paths {
 		for _, user := range []string{"alice", "mallory"} {

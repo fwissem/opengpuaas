@@ -282,6 +282,9 @@ func restartManager(t *testing.T) {
 	stopManager = stop
 }
 
+// testClient wraps the client of the next controller started; nil: as it is.
+var testClient func(client.Client) client.Client
+
 // startManager runs the reconciler as main does, with a short unschedulable
 // delay so the test does not wait two minutes.
 func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error) {
@@ -317,7 +320,12 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	if err != nil {
 		return nil, err
 	}
+	if testClient != nil {
+		r.client = testClient(r.client)
+	}
 	testReconciler = r
+	r.nodeNow = nodeNow // of the tests of a wrong clock; else time.Now
+	readDatesUnless(mgr.GetHTTPClient(), &noDates)
 	// The demand status follows each publication, not once a minute: the
 	// tests read it at once, and a refresh due later would write a GPUPool
 	// in the middle of a test that expects no write.
@@ -338,6 +346,10 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	// runs a publisher of its own.
 	r.teamPublisher.noReservationQuota = true
 
+	others, err := stillRunning()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
@@ -349,8 +361,10 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		return nil, errors.Join(errors.New("cache did not sync"), <-done)
 	}
 	return func() error {
-		cancel()
-		return <-done
+		return forgiveStuckQueue(others, func() error {
+			cancel()
+			return <-done
+		})
 	}, nil
 }
 
@@ -579,6 +593,7 @@ var policyNames = []string{
 	"gpureservation-orphan-delete",
 	"gpureservation-ended-claim",
 	"gpupool-write-protection",
+	"gpunodelayout-write-protection",
 	"gputeam-write-protection",
 	"gpuusagerecord-write-protection",
 	"gpuusagehistory-write-protection",
@@ -1005,6 +1020,9 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			ObjectMeta: metav1.ObjectMeta{Name: "probe-team", Finalizers: []string{"example.com/hold"}},
 			Spec:       v1alpha1.GPUTeamSpec{Team: "probe-team", Enabled: true},
 		}), gputeamMetaDenial},
+		{"gpunodelayout-write-protection", create(adminClient, &v1alpha1.GPUNodeLayout{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe-layout", Finalizers: []string{"example.com/hold"}},
+		}), "GPUNodeLayout must not have owner references or finalizers"},
 		{"gpuusagerecord-write-protection", func(ctx context.Context) error {
 			held := newUsageRecord("probe")
 			held.Namespace, held.Finalizers = "opengpuaas", []string{"example.com/hold"}

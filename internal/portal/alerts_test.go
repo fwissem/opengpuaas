@@ -25,6 +25,8 @@ var (
 		"opengpuaas_waiting_list_oldest_seconds":        {"pool", "size"},
 		"opengpuaas_cards_unhealthy":                    {"pool", "reason"},
 		"opengpuaas_pool_nodes_with_device_plugin_gpus": {"driver"},
+		"opengpuaas_billing_clock_difference_seconds":   {},
+		"opengpuaas_billing_not_charged_intervals":      {"month"},
 		"up": {"namespace", "job"}, // written by Prometheus for each target it scrapes
 	}
 	// alertLabelValues are keyed by metric and label.
@@ -77,7 +79,8 @@ func checkAlertLabels(t *testing.T, alert, expr string, names []string) {
 // two for the parameter ConfigMap (decision 67): missing, and nobody reports it,
 // one for a pool node that advertises device-plugin GPUs (decision 69), and one
 // each for a stopped controller and a stopped portal, which read up, the series
-// Prometheus itself writes for the project's two scrape jobs.
+// Prometheus itself writes for the project's two scrape jobs, and two for the
+// billing (decision 103): a wrong clock, and a bill that is not charged.
 func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	// serial: gathers the package counters
 	allowed := append(registeredNames(t), "up")
@@ -121,7 +124,7 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	}
 	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown",
 		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown", "OpenGPUaaSDevicePluginGPUsOnPoolNode",
-		"OpenGPUaaSControllerDown", "OpenGPUaaSPortalDown"}
+		"OpenGPUaaSControllerDown", "OpenGPUaaSPortalDown", "OpenGPUaaSBillingClockWrong", "OpenGPUaaSBillNotCharged"}
 	if !slices.Equal(alerts, want) {
 		t.Errorf("alerts = %v, want %v, in this order (the kustomization's patch example counts on it)", alerts, want)
 	}

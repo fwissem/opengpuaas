@@ -235,7 +235,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
 		routeAdmin:                s.handleAdminPage,
 		routeAdminHome:            s.handleAdminHomePage,
-		routeAdminOverview:        redirectTo(routeAdminUsage + "#capacity"),
+		routeAdminOverview:        redirectTo(routeObserveTime),
 		routeAdminDelete:          s.handleAdminDeleteConfirm,
 		routeAdminReclaim:         s.handleAdminReclaimConfirm,
 		routeAdminFragmentation:   redirectTo(routeObserveCards),
@@ -267,6 +267,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeObserveProblemsCSV: s.handleObserveFile(observeTableProblems),
 		routeObserveSlicesCSV:   s.handleObserveFile(observeTableSlices),
 		routeObserveEventsCSV:   s.handleObserveFile(observeTableEvents),
+		// Those of Over time (observe_time_files.go).
+		routeObserveHoursCSV: s.handleObserveTimeFile(observeTableHours),
+		routeObserveDaysCSV:  s.handleObserveTimeFile(observeTableDays),
+		routeObserveTeamsCSV: s.handleObserveTimeFile(observeTableTeams),
+		routeObserveUsageCSV: s.handleObserveUsageFile,
 		// The billing report and its files (decision 16), read only; each
 		// handler checks who may read whose figures (billing.go).
 		routeBilling:                  s.handleBillingPage,
