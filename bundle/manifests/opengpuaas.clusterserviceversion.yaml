@@ -45,6 +45,11 @@ spec:
       kind: GPUPool
       name: gpupools.opengpuaas.io
       version: v1alpha1
+    - description: A node layout request and its read-only planning status.
+      displayName: GPU Node Layout
+      kind: GPUNodeLayout
+      name: gpunodelayouts.opengpuaas.io
+      version: v1alpha1
     - description: The settings of one team, and the namespaces that belong to it.
       displayName: GPU Team
       kind: GPUTeam
@@ -132,6 +137,21 @@ spec:
           - opengpuaas.io
           resources:
           - gpupools/status
+          verbs:
+          - update
+          - patch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpunodelayouts
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpunodelayouts/status
           verbs:
           - update
           - patch
@@ -668,6 +688,7 @@ spec:
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
           - gpu-stack-node-writes
+          - gpunodelayout-write-protection
           - gpupool-write-protection
           - gpureservation-ended-claim
           - gpureservation-orphan-delete
@@ -706,6 +727,7 @@ spec:
           - gpu-claim-write-protection
           - gpu-extended-resource-protection
           - gpu-stack-node-writes
+          - gpunodelayout-write-protection
           - gpupool-write-protection
           - gpureservation-ended-claim
           - gpureservation-orphan-delete

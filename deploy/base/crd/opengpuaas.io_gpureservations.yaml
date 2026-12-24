@@ -239,9 +239,9 @@ spec:
                   card turned unhealthy (condition CardHealthy False, billing setting
                   billingPauseWhileCardUnhealthy, decision 85): its interval closed there
                   (close reason CardUnhealthy) and the next opens when CardHealthy turns
-                  True. It belongs to the current hold only when after the last turn of
-                  condition Reserved to True; an earlier value is a past hold's. Absent
-                  while no hold paused.
+                  True. It belongs to the current or last hold, whatever its date says (the
+                  controller's clock can change during a hold): it goes when condition
+                  Reserved turns True. Absent while that hold never paused.
                 format: date-time
                 type: string
               card:
@@ -250,6 +250,13 @@ spec:
                   from the device's attributes in the driver's ResourceSlices. It is
                   display data supplied by the driver, cut to 64 characters.
                 maxLength: 64
+                type: string
+              claimCreated:
+                description: |-
+                  ClaimCreated is when the claim of the current or last hold was created,
+                  by the API server's clock: the hold started after it, whatever the
+                  controller's clock says (decision 103).
+                format: date-time
                 type: string
               claimName:
                 description: ClaimName is the name of the ResourceClaim created for
@@ -394,7 +401,7 @@ spec:
                   PendingCloses are the holds that ended (condition Reserved turned from
                   True) and that the billing record may not show yet. Each is added in
                   the status write that ends its hold and dropped once the record shows
-                  it. The record writes them in start order when its store answers, so
+                  it. The record writes them in the order held when its store answers, so
                   every hold of a store outage is billed and the time between two holds
                   is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
                   kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
@@ -403,6 +410,13 @@ spec:
                   description: PendingClose is a hold that ended, [Start, End), for
                     the billing record.
                   properties:
+                    claimCreated:
+                      description: |-
+                        ClaimCreated is the creation of the hold's claim (status.claimCreated),
+                        and Undated tells that its start or its end is not sure
+                        (status.undated).
+                      format: date-time
+                      type: string
                     end:
                       description: |-
                         End is when condition Reserved turned from True, or when the billing
@@ -421,6 +435,8 @@ spec:
                         True before it ended, or the card's recovery after a pause.
                       format: date-time
                       type: string
+                    undated:
+                      type: boolean
                   required:
                   - end
                   - reason
@@ -485,6 +501,13 @@ spec:
                   and they can then no longer be renewed (condition TeamAccess).
                 maxLength: 63
                 type: string
+              undated:
+                description: |-
+                  Undated is true when the current or last billed hold began or ended while
+                  the controller had no time of the API server to check its own clock with
+                  (decision 103): its hours are not charged. Absent otherwise: when the
+                  controller's clock is wrong, the turns have the API server's time.
+                type: boolean
               usage:
                 description: |-
                   Usage is what the reservation does with its GPU, as the controller's

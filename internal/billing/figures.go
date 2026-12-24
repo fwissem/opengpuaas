@@ -33,6 +33,41 @@ type Line struct {
 	UnpricedByteSeconds *big.Int
 	UsedGPUSeconds      int64 // best effort
 	UsedMeasured        bool  // every interval of the line was measured
+	// NotCharged counts the intervals with impossible hours, which are in no
+	// figure above; NotChargedByteSeconds and NotChargedCardSeconds are what
+	// they recorded.
+	NotCharged                                   int
+	NotChargedByteSeconds, NotChargedCardSeconds *big.Int
+}
+
+// NewLine is a line of k with nothing in it.
+func NewLine(k Key) Line {
+	return Line{Key: k, ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int),
+		UsedMeasured: true, NotChargedByteSeconds: new(big.Int), NotChargedCardSeconds: new(big.Int)}
+}
+
+// Add adds the figures of o to l, made by NewLine.
+func (l *Line) Add(o Line) {
+	l.ByteSeconds.Add(l.ByteSeconds, o.ByteSeconds)
+	l.CardSeconds.Add(l.CardSeconds, o.CardSeconds)
+	l.UnpricedByteSeconds.Add(l.UnpricedByteSeconds, o.UnpricedByteSeconds)
+	switch {
+	case o.Cost == nil:
+	case l.Cost == nil:
+		l.Cost = new(big.Rat).Set(o.Cost)
+	default:
+		l.Cost.Add(l.Cost, o.Cost)
+	}
+	l.UsedGPUSeconds += o.UsedGPUSeconds
+	l.UsedMeasured = l.UsedMeasured && o.UsedMeasured
+	l.NotCharged += o.NotCharged
+	l.NotChargedByteSeconds.Add(l.NotChargedByteSeconds, o.NotChargedByteSeconds)
+	l.NotChargedCardSeconds.Add(l.NotChargedCardSeconds, o.NotChargedCardSeconds)
+}
+
+// NotChargedGBHours are the GiB-hours recorded by the intervals not charged.
+func (l Line) NotChargedGBHours() *big.Rat {
+	return new(big.Rat).SetFrac(l.NotChargedByteSeconds, byteSecPerGB)
 }
 
 // GBHours are the reserved GiB-hours.
@@ -61,6 +96,21 @@ type Row struct {
 	CloseReason    v1alpha1.UsageCloseReason
 	EndReason      v1alpha1.UsageEndReason
 	Estimated      bool // the end is the time an orphan was found
+	// Impossible: the interval has more hours than the reservation can have
+	// held (window). It is not charged: Seconds is 0, Recorded what the
+	// interval says and Possible the most it can have been, both in the month.
+	// One dated wholly in another month is also in the month it was held in,
+	// with all it recorded.
+	Impossible         bool
+	Recorded, Possible int64
+	// WrongEnd: it is Impossible for the other reason, an end before its
+	// start. Its hours are missing: Recorded is 0, and it is in each month
+	// that can have some.
+	WrongEnd bool
+	// NotChecked: the record ended and the API server's time of its last
+	// write is gone (a restore), so nothing tells whether its hours can be
+	// right. They are charged.
+	NotChecked bool
 }
 
 // Rows are the intervals of rs that overlap m, clipped to it, open ones up to
@@ -68,9 +118,19 @@ type Row struct {
 func Rows(rs []Record, m Month, now time.Time) []Row {
 	var rows []Row
 	for _, r := range rs {
-		for _, iv := range r.Intervals {
+		for i, iv := range r.Intervals {
+			from, to := r.window(i)
+			if to.IsZero() && r.open() >= 0 && iv.End.After(later(now, r.Written)) {
+				// Closed at a time to come, and the reservation goes on: up to
+				// now, as an open one.
+				iv.End, iv.CloseReason = time.Time{}, ""
+			}
 			start, end, secs := clip(iv, m, now)
-			if secs <= 0 {
+			stray := secs <= 0 && r.strayIn(i, m)
+			if stray { // shown whole, with its own times, in the month it was held in
+				start, end, secs = iv.Start, iv.End, int64(iv.End.Sub(iv.Start)/time.Second)
+			}
+			if secs <= 0 && !stray { // a wrong end leaves no hour, and is shown
 				continue
 			}
 			row := Row{
@@ -81,6 +141,20 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			}
 			if !iv.Open() || end.Equal(m.End()) { // an open interval ends in the row only at the month's end
 				row.End = end
+			}
+			switch {
+			case iv.WrongEnd, iv.empty():
+				row.Impossible, row.WrongEnd, row.Recorded = true, secs == 0, secs
+				row.Possible = int64(r.possible(i, m, end) / time.Second)
+			case iv.Undated, outside(start, end, from, to): // the part in m only: a right month stays right
+				row.Impossible, row.Recorded = true, secs
+				row.Possible = min(secs, int64(r.possible(i, m, end)/time.Second))
+			case r.Ended() && to.IsZero():
+				row.NotChecked = true
+			}
+			if row.Impossible { // the one place that sets a row aside, whatever the reason
+				row.Seconds, row.UsedGPUSeconds = 0, nil
+				row.Cost = cost(r, iv, 0)
 			}
 			rows = append(rows, row)
 		}
@@ -102,7 +176,8 @@ func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
 		}
 		l := byKey[k]
 		if l == nil {
-			l = &Line{Key: k, ByteSeconds: new(big.Int), CardSeconds: new(big.Int), UnpricedByteSeconds: new(big.Int), UsedMeasured: true}
+			n := NewLine(k)
+			l = &n
 			byKey[k] = l
 		}
 		secs := big.NewInt(row.Seconds)
@@ -117,9 +192,14 @@ func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
 		default:
 			l.Cost.Add(l.Cost, row.Cost)
 		}
-		if row.UsedGPUSeconds == nil {
+		switch {
+		case row.Impossible:
+			l.NotCharged++
+			l.NotChargedByteSeconds.Add(l.NotChargedByteSeconds, new(big.Int).Mul(big.NewInt(row.Memory), big.NewInt(row.Recorded)))
+			l.NotChargedCardSeconds.Add(l.NotChargedCardSeconds, new(big.Int).Mul(big.NewInt(int64(row.Cards)), big.NewInt(row.Recorded)))
+		case row.UsedGPUSeconds == nil:
 			l.UsedMeasured = false
-		} else {
+		default:
 			l.UsedGPUSeconds += *row.UsedGPUSeconds
 		}
 	}
