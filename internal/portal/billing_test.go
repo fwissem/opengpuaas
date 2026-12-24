@@ -232,7 +232,8 @@ func TestBillingCSVHeaderAndFormulaGuard(t *testing.T) {
 	}
 	body := rec.Body.String()
 	const header = "month,namespace,reservation,reservation_uid,pool,model,kind,level,team,start,end,hours,memory_bytes,cards," +
-		"gb_hours,card_hours,cost_per_gb_hour,cost_per_card_hour,price_from,cost_units,used_gpu_hours,close_reason,end_reason,estimated,node\r\n"
+		"gb_hours,card_hours,cost_per_gb_hour,cost_per_card_hour,price_from,cost_units,used_gpu_hours,close_reason,end_reason,estimated,node," +
+		"flag,recorded_hours,possible_hours\r\n"
 	if !strings.HasPrefix(body, header) {
 		t.Errorf("the export starts %q, want the header %q (no BOM)", body[:min(len(body), 200)], header)
 	}
@@ -241,7 +242,7 @@ func TestBillingCSVHeaderAndFormulaGuard(t *testing.T) {
 	}
 	rec = s.do("GET", "/api/v1/billing/2026-01/teams/team-b/report.csv", "alice")
 	if rec.Code != http.StatusOK ||
-		!strings.HasPrefix(rec.Body.String(), "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured\r\n") ||
+		!strings.HasPrefix(rec.Body.String(), "month,team,namespace,pool,model,kind,level,gb_hours,card_hours,cost_units,unpriced_gb_hours,used_gpu_hours,used_measured,not_charged_gb_hours,not_charged_card_hours\r\n") ||
 		rec.Header().Get("Content-Disposition") != `attachment; filename="opengpuaas-billing-2026-01-team-b-report.csv"` {
 		t.Errorf("report: %d %v\n%s", rec.Code, rec.Header(), rec.Body.String())
 	}

@@ -55,7 +55,7 @@ This guide is for the administrators of OpenGPUaaS: the people who decide who ge
 - the usage figures of a reservation (peak and average use, peak memory, last activity) and the size hint;
 - the Idle condition and the Idle chip;
 - idle release;
-- the usage histories of reservations and cards, and the idle part of the Overview chart "Capacity and idle memory" and its idle share.
+- the usage histories of reservations and cards, and the idle part of the capacity chart of each pool (Observe, Over time) and its idle share.
 
 Without a source none of these is shown, and a release already scheduled is withdrawn with an event. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). In the charts of a pool, the memory held meanwhile is **no data**: it has its own band, "Held, no data", and there is no idle share when over half of what was held has none. An empty chart, "no data" or "–" never means that nothing was idle. **0 % is a measurement**: in the hours counted, no memory was found idle, which takes the idle threshold without activity. Hours recorded by an older version do not say what was measured, and the page says so. Without a source, and while it does not answer, an idle release never fires: nothing is released for inactivity while the usage is unknown, however long that lasts and however long the reservation has been idle before.
 
@@ -105,7 +105,7 @@ Usage and billing, Reservations, Pools and cards and Approvals, like Free GPUs a
 
 1. Open **Reservations**: while requests wait, the oldest five head it under **Waiting for you**, with the same buttons as below. **Approvals** lists them all; the bell in the top bar opens it and shows their number on every page, and Home counts them.
 2. For each request, read the team, the pool and size, and the team's lifetime limit.
-3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation. The portal refuses a decision by the person named as the request's requester; that rule is the portal's only, and an administrator who may create reservations in the namespace with `oc` can name someone else.
+3. Press **Approve**, or write a reason (the requester reads it) and press **Refuse**. A decision is final: to undo it, delete the reservation. A decided reservation cannot be created again as it was, from a backup or on another cluster: take `spec.approval` out of its manifest, and an administrator decides again. Nobody decides his own request, neither to approve nor to refuse it: another administrator does. The portal refuses it, and so does the cluster with `oc` or from Git, for a cluster administrator too. A reservation that names no requester is decided by nobody: make it again in the portal, or with `spec.requester` set to the user name of who creates it. The name cannot be changed or added after the creation. A Git tool cannot approve what its own account created. A request sent through a Git tool carries the tool's account as requester, so the cluster cannot see who wrote it: review such requests in Git. The rule compares user names: it does not see that two accounts belong to one person, and a cluster administrator can still act as someone else or change the policies; the Kubernetes audit log shows both.
 4. When **Approve** is disabled because the team's lifetime limit in the pool is 0, press **Set a lifetime limit** beside it: it opens the team's form on that pool (the pool's own form when the team has no GPUTeam, since the pool's limit then applies to every team) with the request's size proposed; **Save** brings you back to Approvals.
 5. To make a Timed reservation Lifetime without a request, use **Make Lifetime** on the **Reservations** page.
 
@@ -145,7 +145,7 @@ Open **Observe** in the Administration menu. Its pages only read: nothing on the
 - **Overview**: how many slices and whole cards are free, reserved, in use and idle, how many cards are unhealthy, then the cards of each model.
 - **Cards**: one row per card, 64 a page: who holds it, its compute, memory, temperature and power with their age, its errors and its health. Press the card's name for its slices, its driver and the recent events of its reservations.
 - **Problems**: what is wrong now, the worst first, each with its place, since when, and what to do. A team's filter keeps its reservations, the cards it holds something on and their nodes.
-- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, and the teams that reserved the most GB-hours. Four pools a page. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
+- **Over time**: for each pool, the last 30 UTC days with today: the memory held and found idle, the requests refused and the wait, and the teams that reserved the most GB-hours. Four pools a page. A line above them adds up the demand of all pools in the last 24 hours; over 30 days it is per pool only. The filters choose the pools; the figures are always those of the whole pool, and a team's filter shows that team alone among the consumers. A card's last 24 hours and 14 days are on the card's own page.
 
 To solve a problem:
 
@@ -158,13 +158,14 @@ How to read the figures:
 - "no data" is never zero: the reason stands beside it. A card whose last reading is older than about 15 minutes shows only when it was last read. A card that fell off the bus still reports its last error: the page then shows the error alone.
 - "last error: 79" is the code of the last Xid error the card reported, not a number of errors. The code can stay after the repair, until the card is reset or the node restarts.
 - Uncorrected memory errors need the counter `DCGM_FI_DEV_ECC_DBE_AGG_TOTAL` in the metrics of the DCGM exporter. Without it the card's own page says "not collected", and the Cards page leaves them out.
+- A cluster with more than 512 cards: only the first 512 get new figures, errors and charts, in the order of the pool list and, in a pool, of the cards' identity. The others show "past the 512 cards that have a usage history", and a line above says how many they are. When cards before them come or go, the choice can move by as many cards. A card that loses its place keeps its history for about 24 hours, and **Problems** still shows the errors read before.
 - Nodes outside OpenGPUaaS have their own table. They are not in the figures, unless their line says so.
 - Over time, "Found idle" is memory whose reservation showed no GPU activity for the whole idle threshold. The real idle share can be higher, and "Held, not found idle" is no proof of use. 0 % is a measurement; "no data", "–" or a gap in a chart is not.
 - "Idle share (estimate)" is a range: the low end was found idle, the rest had no data. There is no share when over half of the memory held had no data. "At least" and "at most" mean that older hours do not say what was measured.
 - Use by the hour, over 14 days and sometimes in the last 24 hours, is a mean: it can hide a few minutes of work, and the page says so.
 - A line above the table names what could not be read. The list is then not complete.
 
-**Download CSV** above a table gives its rows with the same filters: the cards of the page shown, and at most 2,000 problems. The last lines of the file say what is missing from it. The portal's log keeps who downloaded which table, with the filters.
+**Download CSV** above a table gives its rows with the same filters: the cards of the page shown, and at most 2,000 problems. **Over time** has three files for the pools of the page shown: the capacity by the hour, the idle share and demand by the day, and the top consumers; a card's page has its use over the window chosen. An empty cell is no data, never 0, and the last column says why. The last lines of the file say what is missing from it. The portal's log keeps who downloaded which table, with the filters.
 ### Reclaim a reservation now
 
 Use it when a GPU must come back at once, for example from a namespace that lost its GPU access. It is the only way an administrator stops running pods.
@@ -209,6 +210,27 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 3. Press **Export CSV** or **Export JSON** for every billable interval of the month, for a billing system. Each interval names the node of its GPU (column `node`, last). The node of a reservation is also in `oc get gpureservation -A` (column Node), and on the Free GPUs and Pools pages each card reads "Card 1 on node" and the node, for administrators only. A month still running shows "As of" and its figures grow; a closed month no longer changes.
 4. Hours without a price weight are shown as unpriced, never as zero: set a price weight on the **Pools** page so that later hours are priced.
 
+### A bill with more hours than possible
+
+One wrong clock never makes a bill too high. The controller compares the clock of its node with the API server's each time a reservation starts or stops holding a GPU. When they differ by more than a minute, a start gets the later time and an end the earlier; when a namespace changes its team, organisation or level during a hold, that is the end for the old one and the start for the new one: **hours can then be missing, by the difference, and are never added**. As a second check, the product compares each interval with other times that come from the API server: a reservation held nothing before it was created and had its GPU claim, nor after its bill was closed. The part of a month that is more than 5 minutes outside is **not charged**: its hours and cost are 0 in every figure, chart, metric and file. While a hold goes on, its hours count up to now and nothing is set aside for a price or label change dated too late. A hold that ended is checked at once, also when the reservation already has a GPU again.
+
+A hold is also not charged, with the same warning, when the controller could not know the time as it began or ended: the API server's answer had no date, or was slow while the two clocks differed. The GPUs are given and released as usual; only when the API server does not answer at all does a release wait for it, and it is retried. If every new bill is marked, look for a proxy in front of the API server that removes the `Date` header.
+
+The opposite can happen too: an end, or the pause of the billing for an unhealthy card, dated before its start. Such a hold ends at its start with 0 hours, and its real hours are **missing** from the bill. It has the same warning, with "Hours missing", in every month it can have been held in.
+
+1. The alert `OpenGPUaaSBillingClockWrong` warns when the two clocks differ by more than a minute. Correct the time of the controller's node, or of the API server, at once: while they differ, each hold that starts or ends can lose that difference on its bill, without a warning of its own, also in a month you have already billed. Expiry dates and new prices follow the node's clock. It is measured each time a bill is written, so it also clears at the next one.
+2. **Usage and billing** shows a warning with each interval set aside, the hours recorded and the most hours possible. The alert `OpenGPUaaSBillNotCharged` fires for a day after each new one; the metric `opengpuaas_billing_not_charged_intervals` counts them. The team sees only how many hours are set aside.
+3. In the files, the column `flag` says `impossible_hours`, or `wrong_dates` when hours are missing, and `recorded_hours` and `possible_hours` give both numbers; `hours`, `gb_hours` and `card_hours` are 0, and so is `cost_units` (empty without a price). A team's report has `not_charged_gb_hours` and `not_charged_card_hours`.
+4. Bill the right hours in your own billing system: `possible_hours` is the most each interval can be in that month, not the most of the reservation: another hold of it can be missing (look for the Warning `BillingHoldNotRecorded`). **Do not add up the `possible_hours` of several intervals of one reservation**: when a hold was split by a price or a label, the same hours can count in more than one, and the product sets no limit on their sum. One example: a hold of 3 hours, split once, can show 3 possible hours twice. The hours of one hold together are at most the time from its GPU claim to its end; the pods' own logs or your monitoring tell more. The record itself stays as it is, and so does the warning in the report of that month. An interval dated wholly in another month is shown there and in the month it was held in; bill it once, in the second. **Past reservations** marks the reservation "Wrong dates".
+
+The other months and intervals of the reservation are charged as usual. What the check does not see:
+
+- A clock less than a minute wrong: up to a minute too many or too few can be charged on each side of an interval.
+- Two clocks wrong at the same time, the node's and that of the API server that answers: hours can then be added, up to the smaller error. OpenShift's own alerts `NodeClockSkewDetected` and `NodeClockNotSynchronising` warn of a node whose clock is wrong, the control plane's included, but not of a wrong time server (and they are silent on a cluster that monitors its clocks with the PTP Operator): correct it at once.
+- A node that stands still (a paused or restored virtual machine) at the moment the controller writes a start or an end: up to that time can be missing from the bill, without a warning. Hours are never added.
+- Bills restored from a backup: the time they were closed is lost. The page counts them and the column `flag` says `not_checked`; they are charged as recorded. A bill stays set aside only when the finding was kept in the record (`spec.overruns`), which happens at the first write after the wrong end. A warning on the page alone, for a bill closed in its last write, does not survive a restore: export the month before you restore. "Hours missing" does survive, but its possible hours can then be 0, which means not known.
+- The metrics use the controller's own clock: while it is ahead they can miss what the page shows.
+
 ### Rare cases where a price can be wrong or late
 
 Each held hour is billed at the price in force at that hour, also after an outage. Five rare cases are not covered. An interval that has ended is never changed by the product, so a wrong amount is corrected in your own billing system: the export gives the price of each interval and since when it applied (`cost_per_gb_hour`, `cost_per_card_hour`, `price_from`). Keep the clocks of the cluster's nodes synchronised: that prevents the first two.
@@ -216,21 +238,27 @@ Each held hour is billed at the price in force at that hour, also after an outag
 | What can happen | What you see | What to do |
 |---|---|---|
 | **The clock of the controller's node goes back** to before the date of a scheduled price that had already started, before any billing record used that price, or after a controller restart, before the controller has reread the billing records. If the price is edited or removed then, the change counts for hours already passed. | **Pools and cards** shows the edited price for a date in the past, or no longer shows the removed one. Hours billed before and after the change can have different prices. | Correct the clock. Compare the prices in the export for those hours, and correct the amounts in your billing system. |
-| **The clock of the controller's node is ahead** when a new price is first seen. That price starts only at the later, wrong time, and so do the prices added after it. The reservations running then are billed up to that wrong time, **even if they are released before it: hours that nobody held are billed**. | On **Pools and cards** the new price stays "Not yet effective" after its date, and the old price stays in force. In the export, each reservation of the pool that was running then has an interval that ends at the wrong, later time. | Correct the clock. Then a cluster administrator runs `oc edit gpupool <pool> --subresource=status` and sets the right `effectiveFrom` of that price under `appliedPricing`, and of each price added before the wrong time. Do not remove the entry: it can get the wrong time again. This does not repair the intervals already written: correct their hours and amounts in your billing system. |
+| **The clock of the controller's node is ahead** when a new price is first seen. That price starts only at the later, wrong time, and so do the prices added after it. The reservations running then are recorded up to that wrong time, **even if they are released before it**: the hours of the month they end in are then not charged, the right ones of that month included (see "A bill with more hours than possible" above). | On **Pools and cards** the new price stays "Not yet effective" after its date, and the old price stays in force. In the export, each reservation of the pool that was running then has an interval that ends at the wrong, later time. | Correct the clock. Then a cluster administrator runs `oc edit gpupool <pool> --subresource=status` and sets the right `effectiveFrom` of that price under `appliedPricing`, and of each price added before the wrong time. Do not remove the entry: it can get the wrong time again. This does not repair the intervals already written: correct their hours and amounts in your billing system. |
 | **The controller restarts while a new price is being written and the answer was lost**: the write may still arrive. A reservation that ends in between can keep the old price for its last hours. | In the export the interval has the old price, although it ended after the new price started. Nothing else shows it. | Correct the amount in your billing system. |
 | **A pool has had more than 64 prices**, those removed included. The oldest removed ones are forgotten. | Hours of a forgotten price that are billed late, after an outage, are unpriced or keep the price before it. | Correct the amounts in your billing system. |
 | **The answer to the write of a new price was lost, and nothing changes the pool afterwards**, because a DeviceClass is broken. Billing of that pool then waits, so that no wrong amount is written. | The GPUs are given back, but ended reservations of the pool stay **Releasing**, and a namespace being deleted waits for them. `opengpuaas_billing_update_errors_total` grows, and the controller's log says "the prices cannot be read" with the name of the pool and "until the pool changes". A reservation that starts and ends meanwhile gives its GPU back after at most 5 more minutes, with the Warning `BillingHoldNotRecorded`; it is not billed. | Repair the DeviceClass first: the new price starts then at the earliest, and the waiting reservations are billed. If the repair takes long, change the pool, for example `oc annotate gpupool <pool> checked="$(date)" --overwrite`: the waiting reservations are then billed at the prices the pool already shows, not at the new one. |
 
-### Read the Overview
+### Read the charts of the pools
 
-The charts of **Usage and billing**, under its report, show the last 30 days of every pool on one page. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
+**Observe**, **Over time** shows the last 30 days of each pool; **Usage and billing** has two more charts under its report. The old Overview address leads to **Over time**. The portal draws each chart itself: no JavaScript, no monitoring system. Days and hours are UTC. Each chart has a **Show … as table** with the same figures.
 
-1. **Capacity and idle memory**, per pool. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
-2. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the report at the top of **Usage and billing**, from the billing records; at most 12 teams by name, the others together. The full report is at the top of the same page.
-3. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. Source: the pools' daily counts. Each pool's last 24 hours are on **Pools**.
-4. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
+On **Over time**, for each pool:
 
-A chart with nothing to show says why, for example "No history yet. The first hourly point is expected at" and a time, "No request was refused in the last 30 days.", "Billing is off on this cluster: there is no record to chart." or "The history of this pool cannot be read now."
+1. **Capacity** and the **idle share**. A stacked area of the memory held, not found idle; held and idle; held, no data (nobody measured its use); unavailable (the free memory of unhealthy cards and cards in maintenance) and free, hour by hour. "Not found idle" is no proof of use: memory is found idle only after the idle threshold without activity. Beside it, the share of the held memory found idle per day, and a sentence for the last 24 hours. Where a part had no data, a dashed line adds that part, and the sentence gives an estimate with the part that was found idle. "–" is a day without a share, not 0 %. Source: the pool's history. The cards are on the **Pools and cards** page.
+2. **Demand**. The requests refused per day, by reason (the two most frequent by name, the others together), and the median wait from request to reserved per day. The tables say how many hours of each day were counted: a 0 speaks of those hours alone, and a day without one reads "not counted". Source: the pool's daily counts. Its last 24 hours are on **Pools**.
+3. **Top consumers**. The teams by the GB-hours they reserved in these 30 days, from the billing records. Bills with more hours than possible are not in them, and the page and its file say so with their months: choose that month in **Usage and billing** to see them.
+
+On **Usage and billing**, under the report:
+
+1. **GB-hours this month**, per pool. A bar per team, with a mark at the team's quota times the hours since the month began. The figures are those of the report at the top of the page, from the billing records; at most 12 teams by name, the others together.
+2. **Reservations started and ended** per day, from the billing records: a reservation starts when it first holds a GPU and ends when its record is closed. The reservations themselves are on **Reservations**.
+
+A chart with nothing to show says why, for example "No history yet. The first hourly point is expected at" and a time, "No request was refused in the 696 h counted of the last 30 days.", "Billing is off on this cluster: there is no record to chart." or "The history of this pool cannot be read now."
 
 On the **Pools** page each card also has its own charts over the last 24 hours: GPU memory used against the card's memory, GPU use (on a MIG card, its busiest slice), and power draw and temperature where the cluster's monitoring gives them. Hours when the card was unhealthy or in maintenance are shaded, and a maintenance date is marked. A page draws at most 64 cards; the others show no chart. A card with no history yet says when the first reading is expected.
 
@@ -450,13 +478,13 @@ Only holders of the `opengpuaas-admin` role see these pages. A fresh install has
 
 The pages, in the Administration group of the side menu (the bell in the top bar shows the number of requests waiting on every page; Approvals is opened from Home, the bell and Reservations):
 
-- **Usage and billing**: each team's and organisation's monthly consumption and cost units with the exports, and under them the charts of the last 30 days: capacity and idle memory per pool, GB-hours per team this month, demand, and reservations started and ended (see "Read the Overview").
+- **Usage and billing**: each team's and organisation's monthly consumption and cost units with the exports, and under them two charts: GB-hours per team this month, and reservations started and ended over the last 30 days (see "Read the charts of the pools").
 - **Reservations**: on top, while Lifetime requests wait, **Waiting for you** lists the oldest five with Approvals' buttons (Approve, Refuse, Set a lifetime limit) and leads to Approvals for the others. Below, every reservation of every namespace, at most the first 200 matching the filters, with a detail panel per row and an Actions menu (Renew, Make Lifetime, Approve or Refuse a waiting request, Delete, Reclaim now). Each write carries the identity of the reservation the page showed; if it changed meanwhile, the portal answers "Changed since you looked" and writes nothing. The **History** below the table shows the 50 most recent events about reservations, newest first; it is best effort (events expire, and whoever may create events in a namespace may write one), and a row whose source is neither the controller nor the portal is marked. A link under the table opens **Past reservations** (`/admin/past`), the reservations that ended, from the billing records.
-- **Requester**: the Reservations, Approvals and My reservations pages show who asked for a reservation. The portal records the requester only for reservations made through the portal; a reservation created with `oc apply` or another API client has none, and the pages show "(created with oc)" in its place. This is not a fault. The portal does not infer the requester from the API request, because that would need an admission webhook or policy of its own. For such a reservation the Kubernetes audit log names who created it, and the decisions of an administrator (Approve, Refuse) are not offered on a reservation with no requester. Make Lifetime is not offered on it either: it grants a Lifetime, so it is a decision too, and with no requester the portal cannot tell that you did not request the reservation yourself. A cluster administrator decides on such a reservation with `oc`.
+- **Requester**: the Reservations, Approvals and My reservations pages show who asked for a reservation. The portal records the requester only for reservations made through the portal; a reservation created with `oc apply` or another API client has none unless its author wrote his own user name in `spec.requester`, and the pages show "(created with oc)" in its place. This is not a fault. The portal does not infer the requester from the API request, because that would need an admission webhook or policy of its own. For such a reservation the Kubernetes audit log names who created it, and the decisions of an administrator (Approve, Refuse) are not offered on a reservation with no requester. Make Lifetime is not offered on it either: it grants a Lifetime, so it is a decision too, and with no requester nobody can tell that you did not request the reservation yourself. The policies refuse such a decision with `oc` too: to have it decided, make the reservation again with a requester.
 - **Teams and namespaces**: every team with its use per pool and its warnings, and under it its namespaces with their organisation and level; a save changes the labels with the administrator's own token, so it needs the right to patch namespaces.
 - **Team page** (opened from a team's row on Teams and namespaces): it sets its access, quota and lifetime overrides per pool, switches the team on or off, and shows its trail.
 - **Pools and cards**: each pool's mode, cards (each with its node, its charts of the last 24 hours, its free slices and the reservations that hold it), service level, quota and lifetime limit per team, price weights, whole-card marking and trail, and the card models without a pool.
-- **Observe**: the fleet overview, one row per card with its figures and errors, each card's own page, the problems with what to do, and each pool over the last 30 days; read only, with filters and a CSV file per table (see "Observe the fleet and solve its problems").
+- **Observe**: the fleet overview, one row per card with its figures and errors, each card's own page, the problems with what to do, and each pool over the last 30 days (capacity, idle memory, demand, top consumers); read only, with filters and a CSV file per table (see "Observe the fleet and solve its problems").
 - **Settings**: the label keys, service levels, idle settings, MIG mode and billing retention in force, read only, with a preview of other label keys and the commands a cluster administrator runs; a cluster administrator may switch the MIG mode there with his own token.
 - **Approvals**: the Lifetime requests waiting for a decision; a request the team's lifetime limit of 0 blocks offers **Set a lifetime limit**, the form of the team or of the pool with the request's size proposed.
 - **Guide**: this guide.
@@ -580,6 +608,8 @@ The controller serves `/metrics` over HTTPS on `--metrics-bind-address` (`:8443`
 | `opengpuaas_billing_namespace_reserved_gb_hours` | GiB-hours of the month by namespace (a namespace that has a team now). |
 | `opengpuaas_billing_namespace_cost_units` | Cost units of the month by namespace. |
 | `opengpuaas_billing_open_intervals` | Billing records with an open interval, per pool. |
+| `opengpuaas_billing_not_charged_intervals` | Billed intervals of the month with more hours than the reservation can have held, or with their hours missing (an end before the start): not charged, in no other figure. The alert `OpenGPUaaSBillNotCharged` fires for a day after each new one; see "A bill with more hours than possible". |
+| `opengpuaas_billing_clock_difference_seconds` | How far the controller's clock was ahead of the API server's at the last write of a billing record (negative: behind). The alert `OpenGPUaaSBillingClockWrong` fires above 60 either way; from 300 bills are set aside. No series before the first write. |
 | `opengpuaas_billing_records` | `GPUUsageRecord` objects by state (`open`, `ended`); counted at most every 30 s. |
 | `opengpuaas_billing_record_writes_total` | Writes of a billing record by result: `ok`, `conflict`, `error`. |
 | `opengpuaas_billing_store_write_failures_total` | Failed writes of a billing record by operation (`create`, `update`, `delete`). |
@@ -722,6 +752,259 @@ Each binary prints its flags and their meanings with `--help`.
 NVIDIA's driver and GPU Operator have open issues that touch static MIG; each has a link, what happens and what to do in [known-issues.md](known-issues.md).
 
 **Recommended NVIDIA setup for static MIG:** the classic route, the GPU Operator's ClusterPolicy install (MIG Manager by node label, classic DCGM exporter and validator, device plugin off, DRA driver from its Helm chart), tested on the lab A100 80GB (phase H 7 Dec 2026 and the final campaign 11 Dec 2026). On the GPUCluster route of GPU Operator 26.7 the DCGM exporter and validator stay `Pending` in MIG mode, there is no MIG Manager, and the GPUCluster reports not ready while MIG is on; reservations work on both routes, but GPUCluster gives no usage figures and no idle release. On GCP the first switch to MIG mode reboots the node once. Restart the driver's kubelet plugin pod after every layout change and every reboot (an empty ResourceSlice otherwise, see "After any MIG change"). GPUCluster will be re-tested in a later version. Why and how: [known-issues.md](known-issues.md#the-tested-and-recommended-setup-for-static-mig).
+
+## Back up and restore the billing records
+
+Each `GPUUsageRecord` object in the application namespace holds the times, the size, the team and the price of one reservation. These records alone give the same bills again. The files of **Usage and billing** are for your billing system: they cannot be restored. A backup of the cluster's etcd holds the records too, but restoring it takes the whole cluster back to that moment.
+
+The commands need `oc` and bash. They use the application namespace `opengpuaas`. Run all commands of a part in the same folder.
+
+### Save the records every day
+
+What is not saved is lost: a daily backup loses at most a day of bills.
+
+1. Make a new folder that only you can read. The files name teams, namespaces and reservations. They hold no password.
+
+   ```sh
+   umask 077 && mkdir billing-backup && cd billing-backup
+   ```
+
+2. As a portal administrator (`opengpuaas-admin`) or a cluster administrator, save the time, by the cluster's clock, then the records, the pools and the teams. Go on only when it says "SAVED", with the number of records you expect.
+
+   ```sh
+   oc auth whoami -o jsonpath='{.metadata.creationTimestamp}' > backup-time.txt && grep -q 'Z$' backup-time.txt &&
+   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o yaml > billing-records.yaml &&
+   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.spec}{"\n"}{end}' > pools.txt &&
+   oc get gputeams.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec}{"\n"}{end}' > teams.txt &&
+   sha256sum backup-time.txt billing-records.yaml pools.txt teams.txt > checksums.txt &&
+   echo "SAVED: $(grep -c '^  kind: GPUUsageRecord$' billing-records.yaml) records"
+   ```
+
+3. As a cluster administrator, and again after each change of a setting or a namespace label:
+
+   ```sh
+   oc get configmap opengpuaas-policy-params -n opengpuaas -o yaml > settings.yaml &&
+   oc get namespaces --show-labels > namespaces.txt &&
+   sha256sum settings.yaml namespaces.txt > checksums-settings.txt && echo "SAVED"
+   ```
+
+   Keep your overlay or your `OpenGPUaaS` object too: the installation needs it.
+4. Copy the folder off the cluster, and keep the two checksum files in another place too. Whoever changes a file changes the bills.
+5. Each month, export the month that ended from **Usage and billing** and keep the file: it proves a restore. When **Usage and billing** shows a warning for the current month, export that month with the backup too: some hours that are set aside are charged again after a restore (step 11 below).
+
+### Restore them
+
+Only a cluster administrator can. These steps only add records that are missing. They never change, close or delete a record that is in the cluster, also not one that they added, so you can repeat them. When a step does not say what is written here, stop and find out why. One message is no fault: "no objects passed to create" means that the backup has no record that had ended. Go on with the next step.
+
+1. On a new cluster, install the same version, in the same namespace, with the saved settings. **Do not set the team labels of the namespaces yet:** without them nobody can reserve a GPU while you restore.
+2. Compare the two checksum files with the copies you keep in the other place. Then, in the folder of the backup, check that this is the right cluster, that the files are the saved ones and that the records file holds billing records only. It must say "FILE OK", with the number of records of the backup.
+
+   ```sh
+   oc whoami --show-server
+   sha256sum -c checksums*.txt &&
+   oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.kind} {.metadata.namespace}{"\n"}' > kinds.txt && [ "$(sort -u kinds.txt)" = "GPUUsageRecord opengpuaas" ] && echo "FILE OK: $(grep -c . kinds.txt) records"
+   ```
+
+3. Compare the retention with the oldest month in the backup. No number before "months" means 13. The controller deletes a record that ended before the retention, counted from today: 10 minutes after it starts, then every day. If you still need older months, set a longer retention first.
+
+   ```sh
+   oc get configmap opengpuaas-policy-params -n opengpuaas -o jsonpath='{.data.billingRetentionMonths}{" months\n"}'
+   oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.metadata.labels.billing\.opengpuaas\.io/end-month}{"\n"}' | sort | head -n 1
+   ```
+
+4. Only when pools or teams are lost too, and then before anything else: the controller has made a lost pool again, open and without its price and quota. The script closes such a pool, puts its settings and the missing teams back, checks them, and opens the pool last. While a pool is closed its running reservations go on, and new requests are refused or wait. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again from the moment the controller sees it, while the pool is still closed; step 10 lists the hours without one.
+
+   ```sh
+   cat > restore-pools.sh <<'EOF'
+   set -euo pipefail
+   P=gpupools.opengpuaas.io END=$(cat backup-time.txt)
+   # change <pool> <version read> <mark> <settings>: refused when the pool changed since it was read.
+   change() { oc patch $P "$1" --type=merge -p "{\"metadata\":{\"resourceVersion\":\"$2\",\"annotations\":{\"opengpuaas.io/restore\":$3}},\"spec\":$4}" < /dev/null > /dev/null; }
+   version() { oc get $P "$1" -o jsonpath='{.metadata.resourceVersion}' < /dev/null; }
+   : > lost-pools.txt
+   while IFS=$'\t' read -r name uid saved; do
+     row=$(oc get $P "$name" -o go-template='{{.metadata.uid}} {{.metadata.generation}} {{.metadata.resourceVersion}} {{with .metadata.annotations}}{{index . "opengpuaas.io/restore"}}{{end}}' < /dev/null)
+     read -r now generation version mark <<< "$row"
+     spec=$(oc get $P "$name" -o jsonpath='{.spec}' < /dev/null)
+     if [ "$now" != "$uid" ] && { [ "$generation" = 1 ] || [ "$mark" = closed ]; }; then
+       change "$name" "$version" '"closed"' '{"enabled":false}'
+       printf '%s\t%s\n' "$name" "$saved" >> lost-pools.txt; echo "closed     pool $name"
+     elif [ "$spec" = "$saved" ]; then echo "same       pool $name"; else echo "DIFFERENT  pool $name: kept"; fi
+   done < pools.txt
+   while IFS=$'\t' read -r name saved; do
+     closed=${saved/\"enabled\":true/\"enabled\":false} v=$(version "$name")
+     change "$name" "$v" '"closed"' "$closed"
+     spec=$(oc get $P "$name" -o jsonpath='{.spec}' < /dev/null)
+     [ "$spec" = "$closed" ] || { echo "STOPPED: pool $name does not have its saved settings"; exit 1; }
+     echo "put back   pool $name"
+   done < lost-pools.txt
+   while IFS=$'\t' read -r name saved; do
+     spec=$(oc get gputeams.opengpuaas.io "$name" --ignore-not-found -o jsonpath='{.spec}' < /dev/null)
+     if [ "$spec" = "$saved" ]; then echo "same       team $name"
+     elif [ -n "$spec" ]; then echo "DIFFERENT  team $name: kept"
+     else echo "{\"apiVersion\":\"opengpuaas.io/v1alpha1\",\"kind\":\"GPUTeam\",\"metadata\":{\"name\":\"$name\"},\"spec\":$saved}" | oc create --validate=strict -f - > /dev/null; echo "added      team $name"; fi
+   done < teams.txt
+   oc get gpureservations.opengpuaas.io -A -o go-template='{{range .items}}{{.spec.pool}} {{.metadata.creationTimestamp}} {{.metadata.namespace}}/{{.metadata.name}}{{range .status.conditions}}{{if and (eq .type "Reserved") (eq .status "True")}} holds a GPU since {{.lastTransitionTime}}{{end}}{{end}}{{"\n"}}{{end}}' > reservations.txt
+   while read -r pool created what; do
+     if [[ "$created" > "$END" ]] && cut -f1 lost-pools.txt | grep -qxF "$pool"; then echo "CAME IN    pool $pool, $created, $what" | tee -a came-in.txt; fi
+   done < reservations.txt
+   while IFS=$'\t' read -r name saved; do
+     on=true; [[ "$saved" == *'"enabled":true'* ]] || on=false
+     v=$(version "$name"); change "$name" "$v" null "{\"enabled\":$on}"; echo "enabled=$on  pool $name"
+   done < lost-pools.txt
+   echo "DONE"
+   EOF
+   ```
+
+   ```sh
+   bash restore-pools.sh
+   ```
+
+   It must end with "DONE". If it stops before, the pools it closed stay closed: nobody gets a new GPU there, and what runs goes on. Correct the error it shows and run it again; do not change these pools meanwhile. "CAME IN" lines, also in `came-in.txt`, are reservations made in a lost pool since the backup. Some may have come in without a quota or a right check while the pool was open: look at each one.
+5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
+
+   ```sh
+   oc create --validate=strict -f billing-records.yaml -l 'billing.opengpuaas.io/end-month!=open' > created.txt 2> refused.txt
+   added=$(grep -c created created.txt) kept=$(grep -c AlreadyExists refused.txt) all=$(grep -vc '/end-month: open$' <(grep '/end-month: ' billing-records.yaml))
+   grep -v AlreadyExists refused.txt
+   if [ $((added + kept)) = "$all" ]; then echo "DONE: $added added, $kept kept"; else echo "STOPPED: $added added, $kept kept, of $all"; fi
+   ```
+
+6. Add the records that had not ended. First write this file, once:
+
+   ```sh
+   cat > restore-open.sh <<'EOF'
+   set -euo pipefail
+   R=gpuusagerecords.opengpuaas.io END=$(cat backup-time.txt) NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}')
+   if [[ ! "$END" =~ ^20[0-9-]{8}T[0-9:]{8}Z$ || "$END" > "$NOW" ]]; then echo "STOPPED: the time of the backup, '$END', is wrong or later than now, $NOW"; exit 1; fi
+   INTERVALS='{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}}{{"\n"}}{{end}}'
+   by_hand() {
+     echo "BY HAND  $rns/$rname: $1"
+     oc create --dry-run=client -f one.json -o go-template='{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{if .undated}}, NOT CHARGED: undated{{end}}{{if .wrongEnd}}, NOT CHARGED: wrong end{{end}}{{"\n"}}{{end}}{{range .spec.overruns}}  NOT CHARGED after {{.possibleEnd}}: the hours that start {{.start}}{{"\n"}}{{end}}' >> by-hand.txt
+   }
+   : > by-hand.txt
+   if ! grep -q '/end-month: open$' billing-records.yaml; then echo "DONE: the backup has no record that had not ended"; exit 0; fi
+   oc create --dry-run=client -f billing-records.yaml -l billing.opengpuaas.io/end-month=open -o jsonpath='{@}{"\n"}' > open.txt
+   while read -r record; do
+     printf '%s\n' "$record" > one.json
+     row=$(oc create --dry-run=client -f one.json -o go-template='{{.metadata.name}} {{.spec.reservation.namespace}} {{.spec.reservation.name}} {{len .spec.intervals}}{{range .spec.intervals}} {{.start}} {{if .end}}{{.end}}{{else}}open{{end}}{{end}}')
+     read -r name rns rname n rest <<< "$row"
+     start=$(echo "$rest" | awk '{print $(NF-1)}') last=$(echo "$rest" | awk '{print $NF}')
+     # A record of this reservation is in the cluster: it is never touched.
+     oc get $R "$name" -n opengpuaas --ignore-not-found -o go-template="$INTERVALS" < /dev/null > now.txt
+     if [ -s now.txt ]; then
+       oc create --dry-run=client -f one.json -o go-template="$INTERVALS" > saved.txt
+       if grep -vxFf now.txt saved.txt > /dev/null; then by_hand "its record was written again and lacks hours of the backup"; else echo "kept     $rns/$rname"; fi
+       continue
+     fi
+     row=$(oc get gpureservations.opengpuaas.io "$rname" -n "$rns" --ignore-not-found -o go-template='{{.metadata.uid}}{{range .status.conditions}}{{if eq .type "Reserved"}} {{.status}} {{.lastTransitionTime}}{{end}}{{end}}' < /dev/null)
+     read -r uid held since <<< "$row" || true
+     if [ "$uid" != "$name" ]; then
+       # The reservation is gone: the record is added already closed, at the time of the backup.
+       i=$((n - 1)) close="" end=$last
+       if [ "$last" = open ]; then
+         end=$END; if [[ "$end" < "$start" ]]; then end=$start; fi
+         close="{\"op\":\"add\",\"path\":\"/spec/intervals/$i/end\",\"value\":\"$end\"},{\"op\":\"add\",\"path\":\"/spec/intervals/$i/closeReason\",\"value\":\"Orphaned\"},"
+       fi
+       # The end month is that of the latest end: with a wrong clock it need not be the last one.
+       latest=$( { printf '%s\n' $rest | awk 'NR % 2 == 0 && $0 != "open"'; echo "$end"; } | sort | tail -n 1)
+       oc patch --local -f one.json --type=json -o json -p "[$close{\"op\":\"add\",\"path\":\"/spec/endReason\",\"value\":\"Orphaned\"},{\"op\":\"replace\",\"path\":\"/metadata/labels/billing.opengpuaas.io~1end-month\",\"value\":\"${latest:0:7}\"}]" > closed.json
+       oc create --validate=strict -f closed.json > /dev/null
+       echo "closed   $rns/$rname at $end, record $name"
+     elif [ "$last" = open ] && { [ "$held" != True ] || [[ "$since" > "$END" ]]; }; then
+       by_hand "it lost its GPU after the backup"
+     else
+       oc create --validate=strict -f one.json > /dev/null
+       echo "added    $rns/$rname, record $name"
+     fi
+   done < open.txt
+   echo "DONE"
+   EOF
+   ```
+
+   Then run it. It must end with "DONE". If it stops before, correct the error it shows and run it again: what is done is kept.
+
+   ```sh
+   bash restore-open.sh
+   ```
+
+   Keep what it shows: the records it "added" or "closed". If you find later that the backup was the wrong one, leave these records as they are: they can hold new hours by then. Compare them with the right backup in the export of **Usage and billing**, and correct the amounts in your billing system.
+7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. Where it shows two prices, whole cards pay the card price and all else the GB price, never both. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price. In the export, cut a row that began before that time.
+8. Restart the controller, so that the metrics count the records:
+
+   ```sh
+   oc rollout restart deployment/opengpuaas-controller -n opengpuaas
+   ```
+
+9. Check the result. The first commands compare every ended record of the backup with the cluster and must say "ALL THERE". The last one must show only "kept" and "BY HAND" lines, then "DONE".
+
+   ```sh
+   FIELDS='{.metadata.name}{"\t"}{.metadata.labels}{"\t"}{.spec}{"\n"}'
+   oc create --dry-run=client -f billing-records.yaml -l 'billing.opengpuaas.io/end-month!=open' -o jsonpath="$FIELDS" > saved-ended.txt &&
+   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o jsonpath="{range .items[*]}$FIELDS{end}" > cluster.txt &&
+   sort saved-ended.txt > a.txt && sort cluster.txt > b.txt && [ -z "$(comm -23 a.txt b.txt)" ] && echo "ALL THERE"
+   bash restore-open.sh
+   ```
+
+10. Only when pools were lost: list the hours that have no price, because their pool had none for a while. First write this file, once:
+
+   ```sh
+   cat > unpriced.sh <<'EOF'
+   set -euo pipefail
+   END=$(cat backup-time.txt) NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}')
+   if [[ ! "$END" =~ ^20[0-9-]{8}T[0-9:]{8}Z$ || "$END" > "$NOW" ]]; then echo "STOPPED: the time of the backup, '$END', is wrong or later than now, '$NOW'"; exit 1; fi
+   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\n"}{end}' > pools-now.txt
+   # The saved prices of each pool that was lost: it is another object now.
+   while IFS=$'\t' read -r name uid saved; do
+     if grep -qxF "$name"$'\t'"$uid" pools-now.txt; then continue; fi
+     # A price has a cost; a card in maintenance has a date too.
+     { grep -o '{[^{}]*"costPer[GC][A-Za-z]*":"[^{}]*}' <<< "$saved" || true; } | while read -r p; do
+       field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p" <<< "$p"; }
+       gb=$(field costPerGBHour) card=$(field costPerCardHour); echo "P $name $(field from) ${gb:-none} ${card:-none}"
+     done
+   done < pools.txt | sort > prices.txt
+   other=$(awk '$3 !~ /^20[0-9-]+T[0-9:]+Z$/ { printf " %s %s", $2, $3 }' prices.txt)
+   if [ -n "$other" ]; then echo "STOPPED: write these dates of pools.txt in UTC, as 2026-12-31T00:00:00Z, and run it again:$other"; exit 1; fi
+   # The intervals without a price, but not those that are set aside.
+   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o go-template='{{range .items}}{{$r := .spec}}{{range .spec.intervals}}{{$start := .start}}{{$no := or .costPerGBHour .costPerCardHour .undated .wrongEnd}}{{range $r.overruns}}{{if eq .start $start}}{{$no = true}}{{end}}{{end}}{{if not $no}}I {{$r.pool}} {{.start}} {{or .end "open"}} {{$r.reservation.namespace}}/{{$r.reservation.name}} {{.team}} {{$r.memory}} {{or $r.cards 0}}{{"\n"}}{{end}}{{end}}{{end}}' > intervals.txt
+   cat prices.txt intervals.txt | awk -v backup="$END" -v now="$NOW" '
+     function sec(t, a, y, m) { split(t, a, /[-T:Z]/); y = a[1]; m = a[2] - 3; if (m < 0) { m += 12; y-- }
+       return (365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * m + 2) / 5) + a[3]) * 86400 + a[4] * 3600 + a[5] * 60 + a[6] }
+     $1 == "P" { i = ++n[$2]; from[$2, i] = $3; gb[$2, i] = $4; card[$2, i] = $5; next }
+     { a = $3 < backup ? backup : $3; b = $4 == "open" ? now : $4
+       for (i = 1; i <= n[$2]; i++) {
+         s = from[$2, i] > a ? from[$2, i] : a; e = i < n[$2] && from[$2, i + 1] < b ? from[$2, i + 1] : b
+         if (s >= e) continue
+         if ($4 == "open" && e == now) { print "NOT YET  " $5 ": still without a price, pool " $2; wait = 1; continue }
+         # As the product: whole cards pay the card price when there is one, all else the GB price; never both.
+         if ($8 > 0 && card[$2, i] != "none") what = $8 " whole cards, saved price " card[$2, i] " a card-hour"
+         else if (gb[$2, i] != "none") what = "memory " $7 ", saved price " gb[$2, i] " a GB-hour"
+         else continue
+         printf "BY HAND  %s, team %s: %s to %s, %.4f hours, %s\n", $5, $6, s, e, (sec(e) - sec(s)) / 3600, what
+       } }
+     END { print wait ? "STOPPED: give these pools their price, or wait a minute, and run it again" : "DONE"; exit wait }' | tee unpriced.txt
+   EOF
+   ```
+
+   ```sh
+   bash unpriced.sh
+   ```
+
+   When it says "DONE", bill exactly these hours by hand, at the saved price shown, and no others: from the end of each line on, the product bills the hold itself. The amount of a line is its hours times its whole cards, or its memory in Gi (one GB of the bill is 1 Gi), times the price. "NOT YET" can stay for a reservation with the warning `SplitsExhausted`: its record is full and takes no price any more, so bill its hours without a price by hand once it has ended. The export has the same hours as rows without a price. Leave a line out when its row in the export says `impossible_hours` or `wrong_dates`.
+11. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup, and by the column `flag`: it says `not_checked` for a restored record, because the time its bill was closed is not kept. Its hours are charged as recorded. **A row that said `impossible_hours` in the file you kept can be charged now: leave it out in your billing system.** What the record itself says (undated, a wrong end, a finding kept in it) stays not charged.
+
+   One hold can have several parts with a gap of time between them, when the clocks of two controllers differed. The hours of the gap belong to nobody. The restore keeps the parts as they are; do not join them or fill the gap in your billing system either.
+12. On a new cluster, set the team, level and organisation labels of the namespaces now. Users can reserve again.
+
+A large file takes time: about 1,000 ended records in 13 seconds on our test machine, and a few seconds for each record that had not ended.
+
+**Not restored:**
+
+- the hours after the last backup of a reservation that is gone: its record is closed at the time of the backup, and the report marks this end as estimated;
+- a reservation that was made and ended after the last backup, when its record was lost: nothing shows it;
+- the hours from the backup until a reservation lost its GPU, when it still exists and its record was lost: they are neither in `by-hand.txt` nor in the export;
+- the moment of a change of team, organisation or service level between the backup and the restore, when the record was lost and added again: the new one counts from the restore, the hours before go to the old one. A new price counts from its own time;
+- the reservations (users reserve again), the usage charts, and the change history of pools and teams.
 
 ### The policy parameters
 

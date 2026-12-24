@@ -27,7 +27,7 @@ Not built: the "Run notebook" button (the user guide has ready-to-use notebook, 
 
 ## Quick start
 
-You need OpenShift 4.21 or later (or 5.x) serving `resource.k8s.io/v1`, a DRA GPU driver with one DeviceClass per card model, and `oc` logged in as a cluster administrator.
+You need OpenShift 4.22 or 5 (the tested versions) serving `resource.k8s.io/v1`, a DRA GPU driver with one DeviceClass per card model, and `oc` logged in as a cluster administrator.
 
 1. Copy `deploy/overlays/example` to a private location, fill in the image digests, pools and attributes, and run `scripts/preflight.sh <overlay>`.
 2. Run `scripts/install.sh --admin-user <name> <overlay>`, open the URL it prints, and follow [docs/install.md](docs/install.md) to give namespaces a team and a level and the teams a quota.

@@ -30,7 +30,7 @@
     <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Pool and slice</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "from"}} pf-m-selected{{end}}"{{with $p.SortState "from"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "from"}}"><span class="pf-v6-c-table__text">From</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">To</th><th scope="col">Ended</th><th scope="col">Duration</th></tr></thead>
     <tbody>
     {{range .Rows}}
-<tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}</td><td>{{if eq .Ended "Reclaimed"}}Reclaimed <span class="muted">by an administrator. The reclaim event recorded the reason. Events expire.</span>{{else}}{{.Ended}}{{end}}</td><td>{{.Duration}}</td></tr>
+<tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}{{if .WrongDates}} <span class="label label-yellow">Wrong dates</span>{{end}}</td><td>{{if eq .Ended "Reclaimed"}}Reclaimed <span class="muted">by an administrator. The reclaim event recorded the reason. Events expire.</span>{{else}}{{.Ended}}{{end}}</td><td>{{.Duration}}</td></tr>
     {{else}}
       <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>
     {{end}}
