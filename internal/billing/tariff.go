@@ -11,22 +11,28 @@ import (
 // controller applied them, the superseded ones included, oldest first and to
 // the second. The zero value has no price: every hour is unpriced.
 type Tariff struct {
-	prices []Weights
+	prices []tariffPrice
 	// byServer are the prices by the second of two clocks that differed when
 	// they were changed: one of the two is right, so an hour costs the lower
 	// (forHolding). Nil: there is one list.
 	byServer *Tariff
 }
 
+// tariffPrice is a price; unread: its currency was not known (settled).
+type tariffPrice struct {
+	Weights
+	unread bool
+}
+
 // NewTariff is the tariff of a pool's status.appliedPricing. Of two prices
 // effective in the same second the later in the list counts.
 func NewTariff(applied []v1alpha1.AppliedPriceWeight) *Tariff {
-	t := &Tariff{prices: make([]Weights, 0, len(applied))}
+	t := &Tariff{prices: make([]tariffPrice, 0, len(applied))}
 	for _, a := range applied {
-		t.prices = append(t.prices, Weights{From: toSecond(a.EffectiveFrom.Time), Currency: a.Currency,
-			PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)})
+		t.prices = append(t.prices, tariffPrice{unread: a.CurrencyUnread, Weights: Weights{From: toSecond(a.EffectiveFrom.Time), Currency: a.Currency,
+			PerGBHour: parsedWeight(a.CostPerGBHour), PerCardHour: parsedWeight(a.CostPerCardHour)}})
 	}
-	slices.SortStableFunc(t.prices, func(a, b Weights) int { return a.From.Compare(b.From) })
+	slices.SortStableFunc(t.prices, func(a, b tariffPrice) int { return a.From.Compare(b.From) })
 	return t
 }
 
@@ -39,27 +45,54 @@ func PoolTariff(pool *v1alpha1.GPUPool) *Tariff {
 	return t
 }
 
+// settled is the list of t, without that of the other clock, for the holding of
+// r: a price whose currency was not known counts only where r pays less by it
+// than by the price before, both in the currency of that one. So nobody pays
+// more than if it had been known, nor than before; without a price before the
+// hours stay unpriced.
+func (t *Tariff) settled(r Record) *Tariff {
+	one := &Tariff{prices: make([]tariffPrice, 0, len(t.prices))}
+	var before Weights
+	for _, p := range t.prices {
+		if p.unread {
+			p.unread, p.Currency = false, before.Currency
+			if !r.paysLess(p.Weights, before) {
+				continue
+			}
+		}
+		one.prices = append(one.prices, p)
+		before = p.Weights
+	}
+	return one
+}
+
 // forHolding is t as one list for the holding of r: from each date of either
-// list the price by which it pays less. No price is the least; of two
-// currencies, which cannot be compared, the older price stays.
+// list the price by which it pays less (settled). No price is the least; of
+// two currencies, which cannot be compared, the older price stays.
 func (t *Tariff) forHolding(r Record) *Tariff {
-	if t == nil || t.byServer == nil {
+	if t == nil {
 		return t
 	}
+	byServer := t.byServer
+	t = t.settled(r)
+	if byServer == nil {
+		return t
+	}
+	byServer = byServer.settled(r)
 	one := &Tariff{}
-	dates := make([]time.Time, 0, len(t.prices)+len(t.byServer.prices))
-	for _, p := range slices.Concat(t.prices, t.byServer.prices) {
+	dates := make([]time.Time, 0, len(t.prices)+len(byServer.prices))
+	for _, p := range slices.Concat(t.prices, byServer.prices) {
 		dates = append(dates, p.From)
 	}
 	slices.SortFunc(dates, time.Time.Compare)
 	for _, at := range slices.CompactFunc(dates, time.Time.Equal) {
-		w, _ := (&Tariff{prices: t.prices}).At(at)
-		if other, _ := t.byServer.At(at); r.paysLess(other, w) {
+		w, _ := t.At(at)
+		if other, _ := byServer.At(at); r.paysLess(other, w) {
 			w = other
 		}
 		if !w.From.IsZero() { // no price by one of them yet
 			w.From = at
-			one.prices = append(one.prices, w)
+			one.prices = append(one.prices, tariffPrice{Weights: w})
 		}
 	}
 	return one
@@ -95,7 +128,7 @@ func (t *Tariff) At(at time.Time) (w Weights, next time.Time) {
 			next = p.From
 			break
 		}
-		w = p
+		w = p.Weights
 	}
 	if t.byServer != nil { // a date by either clock is one to look at
 		if _, n := t.byServer.At(at); next.IsZero() || !n.IsZero() && n.Before(next) {
@@ -112,7 +145,7 @@ func (t *Tariff) After(w Weights, to time.Time) []Weights {
 	var later []Weights
 	for _, p := range t.prices {
 		if p.From.After(w.From) && p.From.Before(to) {
-			later = append(later, p)
+			later = append(later, p.Weights)
 		}
 	}
 	return later

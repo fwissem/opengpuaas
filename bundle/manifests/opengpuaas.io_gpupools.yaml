@@ -337,6 +337,13 @@ spec:
                       maxLength: 3
                       pattern: ^[A-Z]{3}$
                       type: string
+                    currencyUnread:
+                      description: |-
+                        CurrencyUnread: the currency was not known when the entry was seen or
+                        edited. An hour costs it only where that is less than the price before,
+                        in the currency of that one. In force when the currency is known, it
+                        is followed by an entry of the same date that has it.
+                      type: boolean
                     effectiveFrom:
                       description: |-
                         EffectiveFrom is the later of from and the time the controller first
@@ -636,6 +643,13 @@ spec:
                           maxLength: 3
                           pattern: ^[A-Z]{3}$
                           type: string
+                        currencyUnread:
+                          description: |-
+                            CurrencyUnread: the currency was not known when the entry was seen or
+                            edited. An hour costs it only where that is less than the price before,
+                            in the currency of that one. In force when the currency is known, it
+                            is followed by an entry of the same date that has it.
+                          type: boolean
                         effectiveFrom:
                           description: |-
                             EffectiveFrom is the later of from and the time the controller first

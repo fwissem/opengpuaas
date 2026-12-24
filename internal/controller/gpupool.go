@@ -501,8 +501,11 @@ func (t *pricesTaken) last(pool string) time.Time {
 // An entry gets the currency of the site when it is first seen, and again
 // when it is edited before it is in force: another currency later never
 // renames a number. While currency does not know it, a new or edited entry is
-// not applied; waits counts them. The entry that an edit replaces then stays, as
-// while no controller runs.
+// marked currencyUnread, and an hour costs it only where that is less than the
+// price before (Tariff.settled); waits counts them. Once it is known the entry
+// follows the spec if it is not in force yet; the one in force is frozen like
+// any other, and its price counts in full from then on, by an entry of the same
+// date.
 func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, currency func() (string, bool)) (waits int) {
 	now = toSecond(now)
 	inSpec := func(a v1alpha1.AppliedPriceWeight) int {
@@ -528,6 +531,9 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		}
 	}
 	superseded := func(a v1alpha1.AppliedPriceWeight) bool { return inSpec(a) < 0 && byTime(a, inForce) < 0 }
+	followed := func(a v1alpha1.AppliedPriceWeight) bool { // by the entry of its date that has the currency
+		return a.CurrencyUnread && slices.ContainsFunc(out, func(b v1alpha1.AppliedPriceWeight) bool { return b.From.Equal(&a.From) && !b.CurrencyUnread })
+	}
 	for _, a := range out {
 		if j := inSpec(a); j >= 0 {
 			ignored = ignored || !samePrice(obj.Spec.Pricing[j], a.PriceWeight)
@@ -546,23 +552,29 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		}
 		a := v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: metav1.NewTime(eff)}
 		i := slices.IndexFunc(obj.Status.AppliedPricing, func(s v1alpha1.AppliedPriceWeight) bool { return toSecond(s.From.Time).Equal(p.From.Time) })
-		if i >= 0 && samePrice(obj.Status.AppliedPricing[i].PriceWeight, p) {
+		if i >= 0 && samePrice(obj.Status.AppliedPricing[i].PriceWeight, p) && !obj.Status.AppliedPricing[i].CurrencyUnread {
 			a.Currency = obj.Status.AppliedPricing[i].Currency
 		} else if c, known := currency(); known {
 			a.Currency = c
 		} else {
+			a.CurrencyUnread = true
 			waits++
-			if i >= 0 {
-				out = append(out, obj.Status.AppliedPricing[i])
-			}
-			continue
 		}
 		out = append(out, a)
 	}
+	// Unless another price takes its place right now.
+	if inForce.CurrencyUnread && !slices.ContainsFunc(out, func(a v1alpha1.AppliedPriceWeight) bool { return a.EffectiveFrom.Time.Equal(first) }) {
+		if c, known := currency(); known {
+			out = append(out, v1alpha1.AppliedPriceWeight{PriceWeight: inForce.PriceWeight, EffectiveFrom: metav1.NewTime(first), Currency: c})
+		} else {
+			waits++
+		}
+	}
 	slices.SortStableFunc(out, byTime)
 	excess := len(out) - maxAppliedPricing
-	st.AppliedPricing = slices.DeleteFunc(out, func(a v1alpha1.AppliedPriceWeight) bool {
-		drop := excess > 0 && superseded(a)
+	keep := slices.Clone(out) // DeleteFunc moves the entries that followed reads
+	st.AppliedPricing = slices.DeleteFunc(keep, func(a v1alpha1.AppliedPriceWeight) bool {
+		drop := excess > 0 && (superseded(a) || followed(a))
 		if drop {
 			excess--
 		}
@@ -579,7 +591,7 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	if waits > 0 {
 		c = poolCondition(v1alpha1.PoolConditionPricingApplied, false, "", v1alpha1.PoolReasonCurrencyUnread,
 			fmt.Sprintf("%d new or edited weights of spec.pricing wait: billingCurrency cannot be read from the policy parameters, or is no currency; "+
-				"until then the prices stay as applied, and hours without a price stay without one", waits), obj.Generation)
+				"until then an hour costs the lower of the price before and the new one, in the currency of the price before, and hours without a price stay without one", waits), obj.Generation)
 	}
 	setPricingApplied(obj, st, c)
 	return waits

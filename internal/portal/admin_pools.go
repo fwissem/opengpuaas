@@ -1278,7 +1278,7 @@ func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
 	// The entry in force: the latest effectiveFrom not after now, then from.
 	var in *v1alpha1.AppliedPriceWeight
 	for i, a := range o.Status.AppliedPricing {
-		if a.EffectiveFrom.After(now) {
+		if a.EffectiveFrom.After(now) || a.CurrencyUnread {
 			continue
 		}
 		if in == nil || a.EffectiveFrom.After(in.EffectiveFrom.Time) || a.EffectiveFrom.Equal(&in.EffectiveFrom) && !a.From.Before(&in.From) {

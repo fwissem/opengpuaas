@@ -248,6 +248,7 @@ func TestPriceClockWorlds(t *testing.T) {
 // lowerHour is what an hour from at costs a slice of 1 GB, or a card of 20 GB,
 // read from the lists of the pool by hand: the price of the last entry in
 // force, by the GB for a card without a card price, and the lower of two lists.
+// One without a known currency counts only below the price before.
 func lowerHour(pool *v1alpha1.GPUPool, at time.Time, card bool) int {
 	hourOf := func(list []v1alpha1.AppliedPriceWeight) (cost int) {
 		for _, a := range list { // in time order
@@ -255,12 +256,16 @@ func lowerHour(pool *v1alpha1.GPUPool, at time.Time, card bool) int {
 				break
 			}
 			gb, _ := strconv.Atoi(a.CostPerGBHour)
+			before := cost
 			cost = gb
 			if card {
 				cost = 20 * gb
 				if n, err := strconv.Atoi(a.CostPerCardHour); err == nil {
 					cost = n
 				}
+			}
+			if a.CurrencyUnread {
+				cost = min(cost, before)
 			}
 		}
 		return cost // 0 without a price

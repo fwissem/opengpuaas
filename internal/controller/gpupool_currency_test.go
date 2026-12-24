@@ -93,9 +93,9 @@ func TestAppliedPricingCurrency(t *testing.T) {
 }
 
 // TestAppliedPricingWaitsForTheCurrency: while the currency has not been read
-// a new or edited price is not applied, since it would keep the wrong unit
-// for good; the prices seen before stay, the one that is edited too: it is in
-// force once its date comes.
+// a new or edited price has none and is marked, since it would keep the wrong
+// unit for good; the others stay as they are. Once it is read, the last one in
+// force counts in full from then on, not one superseded meanwhile.
 func TestAppliedPricingWaitsForTheCurrency(t *testing.T) {
 	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
 	hour := func(n int) time.Time { return now.Add(time.Duration(n) * time.Hour) }
@@ -108,30 +108,62 @@ func TestAppliedPricingWaitsForTheCurrency(t *testing.T) {
 	w.price(hour(2), "2.5")
 	w.price(hour(1), "4")
 	for _, at := range []time.Time{now.Add(time.Minute), hour(3)} {
-		if got := w.pass(at); len(got) != 3 || got[hour(-2)] != "1 EUR" || got[hour(2)] != "2 EUR" || got[hour(8)] != "3 EUR" {
-			t.Errorf("before the currency is read, at %s: %v, want the three prices seen before", at, got)
+		got := w.pass(at)
+		if len(got) != 4 || got[hour(-2)] != "1 EUR" || got[hour(1)] != "4 " || got[hour(2)] != "2.5 " || got[hour(8)] != "3 EUR" {
+			t.Errorf("before the currency is read, at %s: %v, want the edited ones without a currency", at, got)
+		}
+		for _, a := range w.pool.Status.AppliedPricing {
+			if a.CurrencyUnread != (a.Currency == "") {
+				t.Errorf("at %s: the mark of %+v", at, a)
+			}
 		}
 	}
 	w.unread = false
-	if got := w.pass(hour(4)); len(got) != 4 || got[hour(2)] != "2 EUR" || got[hour(1)] != "4 EUR" {
-		t.Errorf("once it is read: %v", got)
+	for range 2 { // and only once
+		if got := w.pass(hour(4)); len(w.pool.Status.AppliedPricing) != 5 || got[hour(2)] != "2.5 EUR" || got[hour(1)] != "4 " {
+			t.Errorf("once it is read: %+v", w.pool.Status.AppliedPricing)
+		}
 	}
-	if at, _ := billing.NewTariff(w.pool.Status.AppliedPricing).At(hour(3)); at.PerGBHour.String() != "2" {
-		t.Errorf("price %s at an hour already counted, want 2", at.PerGBHour)
+	if at, _ := billing.NewTariff(w.pool.Status.AppliedPricing).At(hour(4)); !at.From.Equal(hour(4)) || at.Currency != "EUR" {
+		t.Errorf("once it is read: the price in force is %+v, want the edited one from now", at)
+	}
+}
+
+// TestAppliedPricingWithTwoEntriesOfADate: an entry that was in force without
+// a currency, and the one that followed it, both stay; the first goes before
+// the list is longer than the CRD allows, the date never being seen again.
+func TestAppliedPricingWithTwoEntriesOfADate(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 10, 0, 0, 0, time.UTC)
+	w := &currencyWorld{t: t, pool: gpuPool("pool-x", "", 3)}
+	for i := range maxAppliedPricing / 2 {
+		w.unread = true
+		w.price(now.Add(time.Duration(2*i)*time.Hour), "1")
+		w.pass(now.Add(time.Duration(2*i) * time.Hour))
+		w.unread = false
+		w.pass(now.Add(time.Duration(2*i+1) * time.Hour))
+	}
+	if n := len(w.pool.Status.AppliedPricing); n != maxAppliedPricing {
+		t.Fatalf("%d entries, want two for each date", n)
+	}
+	w.price(now.Add(1000*time.Hour), "2")
+	w.pass(now.Add(500 * time.Hour))
+	if got := w.pool.Status.AppliedPricing; len(got) != maxAppliedPricing || got[0].CurrencyUnread || !got[0].From.Time.Equal(now) || !got[1].CurrencyUnread {
+		t.Errorf("%d entries, the first %+v; want the oldest without a currency gone", len(got), got[0])
 	}
 }
 
 // TestAnnouncedPriceWhileItsEditWaits: while the currency of an edited price is
-// not known the announced one stays, and is in force once its date comes, as
-// while no controller runs: a cut does not disappear (9.6 in review R2).
+// not known, an hour costs the lower of the price before and of the edited one,
+// never the announced one that is no longer wanted; once it is known the
+// edited price counts.
 func TestAnnouncedPriceWhileItsEditWaits(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
 	for _, tc := range []struct{ old, edited, want string }{
-		{"0.5", "0.4", "8.500000"},
-		{"0.5", "3", "8.500000"},
-		{"3", "2", "26.000000"},
-		{"3", "5", "26.000000"},
+		{"0.5", "0.4", "7.800000"}, // review R2: 9.6 when the cut disappeared
+		{"0.5", "3", "20.000000"},
+		{"3", "2", "16.000000"}, // 1 until 16:00, then 2
+		{"3", "5", "28.000000"},
 	} {
 		w := &currencyWorld{t: t, pool: gpuPool("pool-x", "", 3)}
 		w.price(hour(-9), "1")
@@ -238,14 +270,14 @@ func TestWaitingPricesAreSaid(t *testing.T) {
 	if err := s.pass(p); !errors.Is(err, errPricesWait) {
 		t.Errorf("the pass: %v, want an error, so that it is tried again", err)
 	}
-	if got := said(); got != "False "+v1alpha1.PoolReasonCurrencyUnread || len(s.pool.Status.AppliedPricing) != 0 {
+	if got := said(); got != "False "+v1alpha1.PoolReasonCurrencyUnread || len(s.pool.Status.AppliedPricing) != 1 || !s.pool.Status.AppliedPricing[0].CurrencyUnread {
 		t.Errorf("while the price waits: %s, applied %v", got, s.pool.Status.AppliedPricing)
 	}
 	known = true
 	if err := s.pass(p); err != nil {
 		t.Error(err)
 	}
-	if got := said(); got != "True "+v1alpha1.PoolReasonPricingApplied || len(s.pool.Status.AppliedPricing) != 1 {
+	if got := said(); got != "True "+v1alpha1.PoolReasonPricingApplied || len(s.pool.Status.AppliedPricing) != 2 || s.pool.Status.AppliedPricing[1].Currency != "EUR" {
 		t.Errorf("once it is read: %s, applied %v", got, s.pool.Status.AppliedPricing)
 	}
 }
