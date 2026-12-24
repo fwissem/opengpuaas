@@ -5790,8 +5790,7 @@ spec:
     messageExpression: '"spec.requester must be your own user name (" + request.userInfo.username
       + ") or be left empty, not " + variables.requester'
     reason: Forbidden
-  - expression: variables.isCreate || variables.isPortal || variables.requester ==
-      variables.oldRequester
+  - expression: variables.isCreate || variables.requester == variables.oldRequester
     message: spec.requester cannot be changed
     messageExpression: '"spec.requester cannot be changed: keep it as \"" + variables.oldRequester
       + "\""'
@@ -5833,6 +5832,14 @@ spec:
     message: spec.approval.by must be your own user name
     messageExpression: '"spec.approval.by must be your own user name (" + request.userInfo.username
       + ")"'
+    reason: Forbidden
+  - expression: '!variables.approvalChanged || !has(object.spec.approval) || (!variables.isCreate
+      && variables.requester != "" && variables.requester != object.spec.approval.by)'
+    message: You requested this reservation. Another administrator must decide.
+    messageExpression: '!variables.isCreate && variables.requester == "" ? "This reservation
+      names no requester, so it may be your own request. Make it again in the portal,
+      or with spec.requester set to the user name of who creates it, then an administrator
+      decides." : "You requested this reservation. Another administrator must decide."'
     reason: Forbidden
   - expression: '!variables.reclaimSet || (!variables.isCreate && variables.isPortal)
       || variables.isClusterAdmin'
