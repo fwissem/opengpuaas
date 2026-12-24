@@ -14,7 +14,9 @@ import (
 )
 
 // TestBillingCurrency: a price takes the currency set when it is added, the
-// open interval splits at it, and another currency later changes neither.
+// open interval splits at it, and another currency later changes neither. A cut
+// added while the setting is no currency counts at once in the currency before,
+// and in its own once there is one.
 func TestBillingCurrency(t *testing.T) { forEachStore(t, billingCurrency) }
 
 func billingCurrency(t *testing.T, store billing.Store) {
@@ -30,8 +32,17 @@ func billingCurrency(t *testing.T, store billing.Store) {
 	nextSecond()
 	second := v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Minute)), CostPerGBHour: "0.1"}
 	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = []v1alpha1.PriceWeight{first, second} })
-	rec := waitForRecord(t, store, ga, "split at the price in USD", intervals(3, true))
-	for i, want := range []string{"", "EUR", "USD"} {
+	waitForRecord(t, store, ga, "split at the price in USD", intervals(3, true))
+
+	setParamKey(t, billing.ParamCurrency, "euro")
+	nextSecond()
+	cut := v1alpha1.PriceWeight{From: metav1.NewTime(time.Now()), CostPerGBHour: "0.05"}
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Pricing = []v1alpha1.PriceWeight{first, second, cut} })
+	waitForRecord(t, store, ga, "split at the cut without a currency", intervals(4, true))
+	nextSecond()
+	setParamKey(t, billing.ParamCurrency, "EUR")
+	rec := waitForRecord(t, store, ga, "split at the cut in EUR", intervals(5, true))
+	for i, want := range []string{"", "EUR", "USD", "USD", "EUR"} {
 		if got := rec.Intervals[i].Weights.Currency; got != want {
 			t.Errorf("interval %d is priced in %q, want %q", i, got, want)
 		}

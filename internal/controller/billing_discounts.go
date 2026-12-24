@@ -142,10 +142,37 @@ func (p *TeamPublisher) writeTeamStatus(ctx context.Context, gt *v1alpha1.GPUTea
 			p.prices.uncertain(teamPriceKey(gt.Name), before.ResourceVersion)
 		}
 	}
+	if err == nil {
+		p.remember(ctx, gt)
+	}
 	if err == nil && waits { // no event says when the time is known: the publisher tries again
 		return fmt.Errorf("%w: the discounts of team %s", errPricesWait, gt.Spec.Team)
 	}
 	return err
+}
+
+// remember keeps the discounts of gt as just written, in what is kept for when
+// it is deleted: else a date that was withdrawn since the last billing record
+// would still count then. The caller holds the lock.
+func (p *TeamPublisher) remember(ctx context.Context, gt *v1alpha1.GPUTeam) {
+	gts := []v1alpha1.GPUTeam{*gt}
+	if !billing.OneGPUTeam(gt.Spec.Team) {
+		all, err := gpuTeamsOf(ctx, p.reader, gt.Spec.Team)
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "what the team has off is remembered at its next billing record only", "team", gt.Spec.Team)
+			return
+		}
+		for i := range all {
+			if all[i].Name != gt.Name { // the cache may not have gt as it is now
+				gts = append(gts, all[i])
+			}
+		}
+	}
+	var tariff billing.Tariff
+	if err := tariff.SetTeam(gt.Spec.Team, gts); err != nil {
+		return // not judged yet: no record takes them either
+	}
+	p.prices.discounts.Complete(&tariff, gt.Spec.Team, true, func() time.Time { return time.Time{} })
 }
 
 // largerOfTwo is what the condition says of two lists.

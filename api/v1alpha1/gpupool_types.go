@@ -404,6 +404,12 @@ type AppliedPriceWeight struct {
 	// +kubebuilder:validation:MaxLength=3
 	// +kubebuilder:validation:Pattern=`^[A-Z]{3}$`
 	Currency string `json:"currency,omitempty"`
+	// CurrencyUnread: the currency was not known when the entry was seen or
+	// edited. An hour costs it only where that is less than the price before,
+	// in the currency of that one. In force when the currency is known, it
+	// is followed by an entry of the same date that has it.
+	// +optional
+	CurrencyUnread bool `json:"currencyUnread,omitempty"`
 }
 
 // PoolMode is how a pool hands out its cards.

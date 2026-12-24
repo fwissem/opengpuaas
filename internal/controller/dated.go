@@ -12,9 +12,11 @@ const maxAppliedPricing = 64
 
 // datedEntry is an entry of a list of the spec that counts from a date, or the
 // controller's copy of one in the status: from is its date, effective when it
-// took or takes effect (zero in the spec).
+// took or takes effect (zero in the spec). unread: what it is stored as was not
+// all known (applyDated).
 type datedEntry[T any] struct {
 	from, effective time.Time
+	unread          bool
 	value           T
 }
 
@@ -33,8 +35,9 @@ type datedEntry[T any] struct {
 //
 // same tells whether two entries of one date say the same. take is what an
 // entry not frozen is stored as, given the stored one that says the same
-// (nil: new or edited); false: not now, and waits counts it. The stored entry
-// that an edit replaces then stays, as while no controller runs.
+// (nil: new or edited); false: not all of it is known, the entry is unread and
+// waits counts it. It is frozen on its date like any other; when it is in force
+// and all is known, one of the same date that is not unread follows it.
 func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same func(a, b T) bool,
 	take func(value T, seen *T) (T, bool)) (out []datedEntry[T], edited bool, waits int) {
 	now = toSecond(now)
@@ -58,6 +61,9 @@ func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same func(a,
 		}
 	}
 	superseded := func(a datedEntry[T]) bool { return onDate(spec, a.from) < 0 && byTime(a, inForce) < 0 }
+	followed := func(a datedEntry[T]) bool {
+		return a.unread && slices.ContainsFunc(out, func(b datedEntry[T]) bool { return !b.unread && toSecond(b.from).Equal(toSecond(a.from)) })
+	}
 	for _, a := range out {
 		if j := onDate(spec, a.from); j >= 0 {
 			edited = edited || !same(spec[j].value, a.value)
@@ -76,28 +82,31 @@ func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same func(a,
 		}
 		var seen *T
 		i := onDate(stored, s.from)
-		if i >= 0 && same(stored[i].value, s.value) {
+		if i >= 0 && !stored[i].unread && same(stored[i].value, s.value) {
 			seen = &stored[i].value
 		}
 		v, ok := take(s.value, seen)
-		if !ok {
+		if s.value, s.unread = v, !ok; !ok {
 			waits++
-			if i >= 0 {
-				out = append(out, stored[i])
-			}
-			continue
 		}
-		s.value = v
 		out = append(out, s)
+	}
+	// Unless another entry takes its place right now.
+	if inForce.unread && !slices.ContainsFunc(out, func(a datedEntry[T]) bool { return a.effective.Equal(first) }) {
+		if v, ok := take(inForce.value, nil); ok {
+			out = append(out, datedEntry[T]{from: inForce.from, effective: first, value: v})
+		} else {
+			waits++
+		}
 	}
 	slices.SortStableFunc(out, byTime)
 	excess := len(out) - maxAppliedPricing
-	out = slices.DeleteFunc(out, func(a datedEntry[T]) bool {
-		drop := excess > 0 && superseded(a)
+	kept := slices.DeleteFunc(slices.Clone(out), func(a datedEntry[T]) bool { // followed reads out
+		drop := excess > 0 && (superseded(a) || followed(a))
 		if drop {
 			excess--
 		}
 		return drop
 	})
-	return out, edited, waits
+	return kept, edited, waits
 }
