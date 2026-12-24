@@ -2,44 +2,200 @@ package billing
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// stubOC answers the three calls of unpriced.sh from files of its folder.
-const stubOC = `#!/bin/bash
-case "$1 $2" in
-"auth whoami") cat stub-now ;;
-"get gpupools.opengpuaas.io") cat stub-pools ;;
-"get gpuusagerecords.opengpuaas.io") [ ! -e stub-fail ] || { echo "injected" >&2; exit 1; }; cat stub-records ;;
-*) echo "unexpected call: $*" >&2; exit 1 ;;
-esac
-`
+// stubOC runs this test binary as oc: see ocStub.
+const stubOC = "#!/bin/bash\nMSYS2_ARG_CONV_EXCL='*' OC_STUB=1 exec \"$OC_STUB_BIN\" \"$@\"\n"
 
-// unpricedScript is unpriced.sh as docs/admin/backup-and-restore.md prints it.
-func unpricedScript(t *testing.T) string {
+// ocStub answers the calls of the page's scripts from the files of its folder,
+// a go-template with the package that oc itself uses.
+func ocStub(args []string) error {
+	var words []string
+	var file, output, selector string
+	for i := 0; i < len(args); i++ {
+		if a := args[i]; slices.Contains([]string{"-f", "-o", "-l", "-n"}, a) {
+			i++
+			switch a {
+			case "-f":
+				file = args[i]
+			case "-o":
+				output = args[i]
+			case "-l":
+				selector = args[i]
+			}
+		} else {
+			words = append(words, a)
+		}
+	}
+	var objects []any
+	switch call := strings.Join(words, " "); {
+	case call == "auth whoami":
+		now, err := os.ReadFile("stub-now")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(now))
+		return nil
+	case call == "get gpupools.opengpuaas.io":
+		b, err := os.ReadFile("stub-pools")
+		if err != nil {
+			return err
+		}
+		fmt.Print(string(b))
+		return nil
+	case call == "get gpuusagerecords.opengpuaas.io":
+		if _, err := os.Stat("stub-fail"); err == nil {
+			return errors.New("injected")
+		}
+		list, err := readObjects("stub-records")
+		if err != nil {
+			return err
+		}
+		objects = []any{map[string]any{"items": list}}
+	case strings.HasPrefix(call, "get gpuusagerecords.opengpuaas.io ") && words[len(words)-1] == "--ignore-not-found":
+		list, err := readObjects("stub-records")
+		if err != nil {
+			return err
+		}
+		for _, o := range list {
+			if name, _, _ := unstructured.NestedString(o.(map[string]any), "metadata", "name"); name == words[2] {
+				objects = append(objects, o)
+			}
+		}
+	case call == "create --dry-run=client":
+		list, err := readObjects(file)
+		if err != nil {
+			return err
+		}
+		want, err := labels.Parse(selector)
+		if err != nil {
+			return err
+		}
+		for _, o := range list {
+			if has, _, _ := unstructured.NestedStringMap(o.(map[string]any), "metadata", "labels"); want.Matches(labels.Set(has)) {
+				objects = append(objects, o)
+			}
+		}
+	default:
+		return fmt.Errorf("unexpected call: %q", args)
+	}
+	kind, text, _ := strings.Cut(output, "=")
+	for _, o := range objects {
+		var err error
+		switch kind {
+		case "go-template":
+			var tmpl *template.Template
+			if tmpl, err = template.New("").Parse(text); err == nil {
+				err = tmpl.Execute(os.Stdout, o)
+			}
+		case "jsonpath":
+			if text != `{@}{"\n"}` {
+				return fmt.Errorf("unexpected output %q", output)
+			}
+			err = json.NewEncoder(os.Stdout).Encode(o)
+		default:
+			err = fmt.Errorf("unexpected output %q", output)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// readObjects are the objects of a file, "-" for the standard input: one
+// object, or a List of them.
+func readObjects(file string) ([]any, error) {
+	read := func() ([]byte, error) { return os.ReadFile(file) }
+	if file == "-" {
+		read = func() ([]byte, error) { return io.ReadAll(os.Stdin) }
+	}
+	b, err := read()
+	if err != nil {
+		return nil, err
+	}
+	var o map[string]any
+	if err := yaml.Unmarshal(b, &o); err != nil {
+		return nil, err
+	}
+	if items, ok := o["items"].([]any); ok {
+		return items, nil
+	}
+	return []any{o}, nil
+}
+
+// pageScript is the script name as docs/admin/backup-and-restore.md prints it.
+func pageScript(t *testing.T, name string) string {
 	t.Helper()
 	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "admin", "backup-and-restore.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, script, found := strings.Cut(strings.ReplaceAll(string(page), "\r\n", "\n"), "cat > unpriced.sh <<'EOF'\n")
+	_, script, found := strings.Cut(strings.ReplaceAll(string(page), "\r\n", "\n"), "cat > "+name+" <<'EOF'\n")
 	script, _, ended := strings.Cut(script, "\n   EOF\n")
 	if !found || !ended {
-		t.Fatal("the page does not print unpriced.sh")
+		t.Fatalf("the page does not print %s", name)
 	}
 	return strings.ReplaceAll("\n"+script+"\n", "\n   ", "\n")
+}
+
+// runPageScript runs the script name of the page in a new folder with files,
+// and with ocStub as oc.
+func runPageScript(t *testing.T, name string, files map[string]string) (dir string, lines []string, failed bool) {
+	t.Helper()
+	dir = t.TempDir()
+	files[name], files["oc"] = pageScript(t, name), stubOC
+	for file, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+			t.Fatal(err)
+		}
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to run the page's script: %v", err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), bash, name)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "OC_STUB_BIN="+self, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	return dir, strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n"), err != nil
+}
+
+// recordList is a List of records as oc saves it.
+func recordList(t *testing.T, records ...Record) string {
+	t.Helper()
+	items := []any{}
+	for _, rec := range records {
+		items = append(items, (&CRStore{Namespace: "opengpuaas"}).toObject(rec))
+	}
+	b, err := yaml.Marshal(map[string]any{"items": items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // unpricedRun is one run of unpriced.sh: pools maps each lost pool to the
@@ -53,28 +209,6 @@ type unpricedRun struct {
 
 func (r unpricedRun) run(t *testing.T) (lines []string, failed bool) {
 	t.Helper()
-	script := unpricedScript(t)
-	var items []any
-	for _, rec := range r.records {
-		b, err := json.Marshal((&CRStore{Namespace: "opengpuaas"}).toObject(rec))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var o any
-		if err := json.Unmarshal(b, &o); err != nil {
-			t.Fatal(err)
-		}
-		items = append(items, o)
-	}
-	// oc renders the script's template with the same package.
-	m := regexp.MustCompile(`gpuusagerecords.* -o go-template='([^']*)'`).FindStringSubmatch(script)
-	if m == nil {
-		t.Fatal("unpriced.sh reads the records without a go-template")
-	}
-	var rendered strings.Builder
-	if err := template.Must(template.New("").Parse(m[1])).Execute(&rendered, map[string]any{"items": items}); err != nil {
-		t.Fatal(err)
-	}
 	var saved, now strings.Builder
 	for name, spec := range r.pools {
 		saved.WriteString(name + "\told-" + name + "\t" + spec + "\n")
@@ -83,27 +217,14 @@ func (r unpricedRun) run(t *testing.T) (lines []string, failed bool) {
 	saved.WriteString("kept\tuid\t" + `{"pricing":[{"costPerGBHour":"9","from":"2026-01-01T00:00:00Z"}]}` + "\n")
 	now.WriteString("kept\tuid\n")
 	files := map[string]string{
-		"unpriced.sh": script, "oc": stubOC, "backup-time.txt": r.backup, "pools.txt": saved.String(),
-		"stub-now": r.now, "stub-pools": now.String(), "stub-records": rendered.String(),
+		"backup-time.txt": r.backup, "pools.txt": saved.String(),
+		"stub-now": r.now, "stub-pools": now.String(), "stub-records": recordList(t, r.records...),
 	}
 	if r.fail {
 		files["stub-fail"] = ""
 	}
-	dir := t.TempDir()
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
-			t.Fatal(err)
-		}
-	}
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash is needed to run the page's script: %v", err)
-	}
-	cmd := exec.CommandContext(t.Context(), bash, "unpriced.sh")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := cmd.CombinedOutput()
-	return strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n"), err != nil
+	_, lines, failed = runPageScript(t, "unpriced.sh", files)
+	return lines, failed
 }
 
 // unpricedPart is a part of a hold without a price; end "" is still open.
@@ -153,7 +274,17 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 		}
 		return string(b)
 	}
+	factors := func(p v1alpha1.PriceWeight, levelFactors ...v1alpha1.LevelFactor) v1alpha1.PriceWeight {
+		p.LevelFactors = levelFactors
+		return p
+	}
+	gold, free := v1alpha1.LevelFactor{Level: "gold", Factor: "0.1"}, v1alpha1.LevelFactor{Level: "free.tier", Factor: "0"}
 	gap := unpricedPart("08:30", "10:00")
+	atLevel := func(level string) Interval {
+		iv := gap
+		iv.Level = level
+		return iv
+	}
 	undated, wrongEnd := gap, gap
 	undated.Undated, wrongEnd.WrongEnd = true, true
 	flagged := unpricedRecord("r", "lost", 0, gap)
@@ -188,6 +319,18 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 		{"set aside: undated", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 0, undated), []string{"DONE"}},
 		{"set aside: wrong end", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 0, wrongEnd), []string{"DONE"}},
 		{"set aside: more hours than possible", text(spec(price(from, "0.5", ""))), flagged, []string{"DONE"}},
+		{"a price with factors alone", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, atLevel("gold")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour, x 0.1 for level gold"), "DONE"}},
+		{"a level that is free", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, atLevel("free.tier")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour, x 0 for level free.tier"), "DONE"}},
+		{"a level without a factor", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, atLevel("golden")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
+		{"no level", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, gap),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
+		{"a price with factors after one without", text(spec(price(from, "5", ""), factors(price("2026-02-01T00:00:00Z", "0.5", ""), gold))), unpricedRecord("r", "lost", 0, atLevel("gold")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour, x 0.1 for level gold"), "DONE"}},
+		{"factors that end in the gap, whole cards", text(spec(factors(price(from, "0.5", "3"), gold), price("2026-12-20T09:30:00Z", "0.5", "4"))), unpricedRecord("r", "lost", 2, atLevel("gold")),
+			[]string{line("08:30", "09:30", "1.0000", "2 whole cards", "3 a card-hour, x 0.1 for level gold"), line("09:30", "10:00", "0.5000", "2 whole cards", "4 a card-hour"), "DONE"}},
 		{"a date with a time zone", `{"pricing":[{"costPerGBHour":"0.5","from":"2026-12-20T11:30:00+02:00"}]}`, unpricedRecord("r", "lost", 0, gap),
 			[]string{"STOPPED: write these dates of pools.txt in UTC, as 2026-12-31T00:00:00Z, and run it again: lost 2026-12-20T11:30:00+02:00"}},
 	}
@@ -214,13 +357,58 @@ func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
 		pools:   map[string]string{"lost": `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`},
 		records: []Record{unpricedRecord("r", "lost", 0, unpricedPart("08:30", "10:00"))},
 	}
-	noBackup, noNow, noRecords := good, good, good
+	noBackup, noNow, noRecords, damaged := good, good, good, good
+	damaged.pools = map[string]string{"lost": `{"pricing":[{"costPerGBHour":"0.5",`}
 	noBackup.backup, noNow.now, noRecords.fail = "", "", true
-	for name, r := range map[string]unpricedRun{"no time of the backup": noBackup, "no time now": noNow, "records not read": noRecords} {
+	for name, r := range map[string]unpricedRun{"no time of the backup": noBackup, "no time now": noNow, "records not read": noRecords, "settings of the pool cut off": damaged} {
 		t.Run(name, func(t *testing.T) {
 			got, failed := r.run(t)
 			if out := strings.Join(got, "\n"); !failed || strings.Contains(out, "DONE") || strings.Contains(out, "BY HAND") {
 				t.Errorf("failed = %v, says:\n%s", failed, out)
+			}
+		})
+	}
+}
+
+// TestRestoreOpenComparesThePrice runs the page's restore-open.sh on a record
+// that is in the cluster again: it is kept only when its hours cost the same,
+// and by-hand.txt has everything that an hour's cost comes from.
+func TestRestoreOpenComparesThePrice(t *testing.T) {
+	weight, _ := ParseWeight("2")
+	factor, _ := ParseFactor("0.1")
+	other, _ := ParseFactor("1.5")
+	saved := unpricedPart("06:00", "")
+	saved.Level = "gold"
+	saved.Weights = Weights{PerGBHour: &weight, From: restoreTime("05:00"), Currency: "EUR", Factor: &factor}
+	tests := []struct {
+		name   string
+		change func(*Weights)
+		kept   bool
+	}{
+		{"the same", func(*Weights) {}, true},
+		{"another currency", func(w *Weights) { w.Currency = "USD" }, false},
+		{"no currency", func(w *Weights) { w.Currency = "" }, false},
+		{"another factor", func(w *Weights) { w.Factor = &other }, false},
+		{"no factor", func(w *Weights) { w.Factor = nil }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			now := saved
+			tt.change(&now.Weights)
+			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
+				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
+				"billing-records.yaml": recordList(t, unpricedRecord("r", "p", 0, saved)), "stub-records": recordList(t, unpricedRecord("r", "p", 0, now)),
+			})
+			want, wantFile := "kept     ns/r\nDONE", ""
+			if !tt.kept {
+				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup\nDONE"
+				wantFile = "ns/r: memory 20Gi\n  2026-12-20T06:00:00Z to the backup, team red, price 2 a GB-hour, none a card-hour, in EUR, x 0.1 for level gold\n"
+			}
+			if got := strings.Join(lines, "\n"); failed || got != want {
+				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "by-hand.txt")); err != nil || string(got) != wantFile {
+				t.Errorf("by-hand.txt (err %v):\n%s\nwant:\n%s", err, got, wantFile)
 			}
 		})
 	}

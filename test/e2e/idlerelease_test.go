@@ -456,7 +456,7 @@ func idleReleaseLifetime(t *testing.T) {
 	team := newTeam(t, "idle-lt")
 	ns := teamNamespaces(t, team, 1)[0]
 	setTeamPools(t, team, lifetimePool("20Gi"))
-	ga := lifetimeRequest(ns, "forever")
+	ga := lifetimeRequest(t, ns, "forever")
 	reserved(t, ga)
 	approveAsClusterAdmin(t, ga)
 	active := waitActive(t, ga)

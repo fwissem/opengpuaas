@@ -46,6 +46,7 @@ resources:
   - gpureservation-orphan-delete.yaml
   - gpureservation-ended-claim.yaml
   - gpupool-write-protection.yaml
+  - gpunodelayout-write-protection.yaml
   - gputeam-write-protection.yaml
   - gpuusagerecord-write-protection.yaml
   - gpuusagehistory-write-protection.yaml
