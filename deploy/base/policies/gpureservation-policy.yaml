@@ -8,7 +8,7 @@
 # with a message that says what to fix. The rules that read the pool's
 # GPUPool (switched off, sizes offered) are in gpureservation-pool-policy: a
 # policy reads one kind of parameters. The rules that read no configuration
-# value (b, b2, d, e to e4, f, f2, g, g2: who writes the finalizers, the
+# value (b, b2, d, e to e4, f to f3, g, g2: who writes the finalizers, the
 # approval, the Reclaim-now annotation and the requester, and the shape of
 # the duration, the memory and the owner references) are in
 # gpureservation-static-policy, which takes no parameters (decision 79).

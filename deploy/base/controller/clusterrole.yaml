@@ -27,6 +27,13 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpupools/status"]
     verbs: ["update", "patch"]
+  # Observe GPU node layouts and publish only their status. No request or node write.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpunodelayouts"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpunodelayouts/status"]
+    verbs: ["update", "patch"]
   # Write the usage histories (decision 38): a reservation's in its
   # namespace, the cards' in the application namespace, the pools'. Read by
   # name only and never cached: no list and no watch, so no informer can hold
