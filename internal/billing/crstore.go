@@ -312,7 +312,7 @@ func toInterval(iv Interval) v1alpha1.UsageInterval {
 	if !iv.ClaimCreated.IsZero() {
 		out.ClaimCreated = &metav1.Time{Time: iv.ClaimCreated}
 	}
-	out.WrongEnd, out.Undated = iv.WrongEnd, iv.Undated
+	out.WrongEnd, out.Undated, out.PausedCards = iv.WrongEnd, iv.Undated, iv.PausedCards
 	if w := iv.Weights; w.PerGBHour != nil || w.PerCardHour != nil {
 		out.CostPerGBHour, out.CostPerCardHour = weightString(w.PerGBHour), weightString(w.PerCardHour)
 		out.PriceFrom, out.Currency, out.LevelFactor = &metav1.Time{Time: w.From}, w.Currency, weightString(w.Factor)
@@ -359,7 +359,7 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 		if in.ClaimCreated != nil {
 			iv.ClaimCreated = in.ClaimCreated.UTC()
 		}
-		iv.WrongEnd, iv.Undated = in.WrongEnd, in.Undated
+		iv.WrongEnd, iv.Undated, iv.PausedCards = in.WrongEnd, in.Undated, in.PausedCards
 		var errs []error
 		iv.Weights.Currency = in.Currency
 		iv.Weights.PerGBHour, errs = parseOptional(in.CostPerGBHour, errs)

@@ -111,7 +111,7 @@ type Row struct {
 	Attrs
 	Start, End     time.Time // End zero: open, counted up to now
 	Seconds        int64     // in the month
-	Memory         int64
+	Memory         int64     // billed: without the paused cards
 	Cards          int32
 	Cost           *big.Rat // in cost units; nil: not priced in them
 	Amount         *big.Rat // in Weights.Currency; nil: no price in a currency
@@ -165,13 +165,14 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			if secs <= 0 && !stray { // a wrong end leaves no hour, and is shown
 				continue
 			}
+			b := r.billed(iv)
 			row := Row{
 				Namespace: r.Namespace, Reservation: r.Name, UID: r.UID, Pool: r.Pool, Model: r.Model, Node: r.Node, Attrs: iv.Attrs,
-				Start: start, Seconds: secs, Memory: r.Memory, Cards: r.Cards,
+				Start: start, Seconds: secs, Memory: b.Memory, Cards: b.Cards,
 				UsedGPUSeconds: used(iv, secs), CloseReason: iv.CloseReason, EndReason: r.EndReason,
 				Estimated: iv.CloseReason == v1alpha1.UsageCloseOrphaned,
 			}
-			row.charge(cost(r, iv, secs))
+			row.charge(cost(b, iv, secs))
 			if !iv.Open() || end.Equal(m.End()) { // an open interval ends in the row only at the month's end
 				row.End = end
 			}
@@ -187,12 +188,22 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			}
 			if row.Impossible { // the one place that sets a row aside, whatever the reason
 				row.Seconds, row.UsedGPUSeconds = 0, nil
-				row.charge(cost(r, iv, 0))
+				row.charge(cost(b, iv, 0))
 			}
 			rows = append(rows, row)
 		}
 	}
 	return rows
+}
+
+// billed is r with what iv is billed for: of several whole cards, those that
+// were not paused (Interval.PausedCards).
+func (r Record) billed(iv Interval) Record {
+	if iv.PausedCards > 0 && r.Cards > 0 {
+		n := max(r.Cards-iv.PausedCards, 0)
+		r.Memory, r.Cards = r.Memory/int64(r.Cards)*int64(n), n
+	}
+	return r
 }
 
 // Figures sums the records over m, open intervals up to now, grouped by

@@ -66,6 +66,8 @@ type Interval struct {
 	// hold's start (the controller's clock changed meanwhile), so it ends at
 	// that start and the hours really held are not known.
 	WrongEnd bool
+	// PausedCards is how many of the record's cards are not billed (Record.billed).
+	PausedCards int32
 	// GPUSecondsAtStart and GPUSecondsAtEnd are the activity counter at the
 	// two ends; nil: not measured. A split dated in the past (kind, weights)
 	// carries the counter read when it is written, so the activity up to then
@@ -201,6 +203,9 @@ type Observation struct {
 	// the record may not show yet (decision 86). While there are any,
 	// HoldEndedAt only dates an earlier hold that is not among them.
 	PendingCloses []Hold
+	// PausedCards is how many of several whole cards are not billed in the
+	// hold that goes on: a change of it is a new hold for the record.
+	PausedCards int32
 	// Unhealthy is true when HoldEndedAt is a pause of the billing for an
 	// unhealthy card (status.billingPausedAt, decision 85), not the end of
 	// condition Reserved: an interval closed there is labelled CardUnhealthy.
@@ -249,6 +254,7 @@ type Hold struct {
 	// ClaimCreated and Undated are as in Observation.
 	ClaimCreated time.Time
 	Undated      bool
+	PausedCards  int32
 }
 
 // Settled tells whether the record needs nothing more from the pending
@@ -354,7 +360,8 @@ func (r *Record) closeHold(h Hold, o Observation) (changed, blocked bool) {
 	}
 	a := o.Attrs
 	a.Weights, _ = o.Tariff.At(o.pricedAt(start), a)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, Undated: h.Undated, GPUSecondsAtStart: o.GPUSeconds})
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, Undated: h.Undated,
+		PausedCards: h.PausedCards, GPUSecondsAtStart: o.GPUSeconds})
 	r.closeAt(end, h.Reason, o)
 	return true, false
 }
@@ -482,7 +489,8 @@ func (r *Record) start(o Observation) bool {
 	}
 	a := o.Attrs
 	a.Weights, _ = o.Tariff.At(o.pricedAt(at), a)
-	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, Undated: o.Undated, GPUSecondsAtStart: o.GPUSeconds})
+	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, Undated: o.Undated,
+		PausedCards: o.PausedCards, GPUSecondsAtStart: o.GPUSeconds})
 	return true
 }
 
@@ -617,7 +625,8 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) (cha
 			last.CloseReason = v1alpha1.UsageCloseSplitsExhausted
 			return true
 		}
-		nextIv := Interval{Attrs: attrs, Start: from, ClaimCreated: last.ClaimCreated, Undated: last.Undated, GPUSecondsAtStart: gpuSeconds}
+		nextIv := Interval{Attrs: attrs, Start: from, ClaimCreated: last.ClaimCreated, Undated: last.Undated,
+			PausedCards: last.PausedCards, GPUSecondsAtStart: gpuSeconds}
 		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, gpuSeconds
 		last.WrongEnd = c.at.Before(last.Start) // by a clock that is behind: it had hours
 		r.Intervals = append(r.Intervals, nextIv)

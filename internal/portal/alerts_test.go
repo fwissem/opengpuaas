@@ -20,6 +20,7 @@ var (
 	alertLabels = map[string][]string{
 		"opengpuaas_namespace_label_fence_present":      {},
 		"opengpuaas_policy_params_present":              {},
+		"opengpuaas_new_requests_held":                  {},
 		"opengpuaas_usage_history_writes_total":         {"kind", "result"},
 		"opengpuaas_portal_signouts_refused_total":      {"reason"},
 		"opengpuaas_waiting_list_oldest_seconds":        {"pool", "size"},
@@ -124,7 +125,7 @@ func TestAlertsUseOnlyServedMetrics(t *testing.T) {
 	}
 	want := []string{"OpenGPUaaSLabelFenceMissing", "OpenGPUaaSHistoryWritesFailed", "OpenGPUaaSSignOutListFull", "OpenGPUaaSWaitingListStuck", "OpenGPUaaSCardUnhealthy", "OpenGPUaaSLabelFenceUnknown",
 		"OpenGPUaaSPolicyParamsMissing", "OpenGPUaaSPolicyParamsUnknown", "OpenGPUaaSDevicePluginGPUsOnPoolNode",
-		"OpenGPUaaSControllerDown", "OpenGPUaaSPortalDown", "OpenGPUaaSBillingClockWrong", "OpenGPUaaSBillNotCharged"}
+		"OpenGPUaaSControllerDown", "OpenGPUaaSPortalDown", "OpenGPUaaSBillingClockWrong", "OpenGPUaaSBillNotCharged", "OpenGPUaaSRequestsHeld"}
 	if !slices.Equal(alerts, want) {
 		t.Errorf("alerts = %v, want %v, in this order (the kustomization's patch example counts on it)", alerts, want)
 	}
