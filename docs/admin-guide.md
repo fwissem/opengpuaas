@@ -538,6 +538,7 @@ With a Git tool that keeps the cluster in step with its files:
 | Renew or shorten a reservation | `GPUReservation`: `spec.duration` | - |
 | Request Lifetime | `GPUReservation`: `spec.kind` | - |
 | Reserve a GPU | `GPUReservation`: create it with `spec.pool`, `spec.memory` or `spec.cards`, `spec.duration`, `spec.kind` | While its file is in Git, the tool makes the reservation again, for a new full duration, each time it has ended or was released, deleted or reclaimed: remove the file first. `spec.requester` must be the name of who writes it, or be left out: the portal then shows "(created with oc)", and nobody can decide its Lifetime request. |
+| Review the changes of the reservation notices | none | Shows the confirmation page. It changes no object: "Turn reservation notices on or off" does. |
 | Save a pool's settings | `GPUPool`: `spec.displayName`, `spec.enabled`, `spec.default`, `spec.level`, `spec.teamQuota`, `spec.lifetimeLimit`, `spec.mode`, `spec.strictOrder`, `spec.wholeCardOnlyCards` | (1) |
 | Set a namespace's team and level | `Namespace`: `metadata.labels[opengpuaas.io/team]`, `metadata.labels[opengpuaas.io/level]` | The label keys are those of Settings. Without the portal nobody is shown the reservations that a move to another team touches. |
 | Set a team's access, quota, lifetime limit and namespace caps in a pool | `GPUTeam`: `spec.pools[].pool`, `spec.pools[].access`, `spec.pools[].quota`, `spec.pools[].lifetimeLimit`, `spec.pools[].namespaceCaps` | (1) |
@@ -548,6 +549,7 @@ With a Git tool that keeps the cluster in step with its files:
 | Switch the pools back on for a team | `GPUTeam`: `spec.pools[].access` | (1) |
 | Take a node out of OpenGPUaaS, or bring it back | `Node`: `metadata.labels[opengpuaas.io/managed]` | The portal does not bring a node back while pods use its GPUs, or when it cannot read them. No policy checks that: look for such pods first. A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that. |
 | The first save of a team | `GPUTeam`: create it with `spec.team`, `spec.enabled` | (1) The object has the team's name; when that is no valid object name, a name of your choice with a dot in it. |
+| Turn reservation notices on or off | `OpenGPUaaS`: `spec.notifications.events` | The field is the whole list of the events that are on. Only where the operator installs the application. An install with Kustomize has no such object: there the list is the value `notificationEvents` of the overlay, and the portal cannot change it. |
 | Use the pool's own settings for a team | `GPUTeam`: `spec.pools` | (1) The team's entry of the pool is removed. |
 
 1. The portal writes it for a portal administrator. With `oc` or from Git it takes the right to write `gpupools` or `gputeams`, which the role `opengpuaas-admin` does not hold. A cluster administrator can give that right, and no more, to the Git tool's account.
