@@ -1,0 +1,121 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// chooseClassNodes is the administrator's edit of the pool's nodes. The
+// operator has not judged it yet.
+func chooseClassNodes(t *testing.T, pool string, nodes ...string) {
+	t.Helper()
+	patch, err := json.Marshal(map[string]any{"spec": map[string]any{"allNodes": nil, "nodes": nodes}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adminClient.Patch(testCtx(t), managedClass(t, pool), client.RawPatch(types.MergePatchType, patch)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestManagedPoolOfChosenNodes goes once through the life of a pool of chosen
+// nodes with the controller's own identity, rights and policies: the claim and
+// its pod name the nodes, no other node is given, an edit counts once it is
+// judged and also when the controller is replaced just then, and a reservation
+// on a node that left runs on but is not made longer.
+func TestManagedPoolOfChosenNodes(t *testing.T) {
+	const second = "chosen-node-b"
+	requirePoolBFree(t)
+	useManagedPool(t, testPoolB)
+	chooseClassNodes(t, testPoolB, testNode)
+	judgeClass(t, testPoolB)
+	ns := newNamespace(t, true)
+
+	// made waits for a claim and a pod that name these nodes and no other.
+	made := func(ga *v1alpha1.GPUReservation, nodes ...string) (*resourcev1.ResourceClaim, *corev1.Pod) {
+		t.Helper()
+		var claim *resourcev1.ResourceClaim
+		var pod corev1.Pod
+		eventually(t, waitTimeout, fmt.Sprintf("a claim and a pod for the nodes %v", nodes), func(ctx context.Context) (bool, string) {
+			var err error
+			if claim, err = getClaim(ctx, ga); err != nil {
+				return false, err.Error()
+			}
+			if err := k8sClient.Get(ctx, podKey(ga), &pod); err != nil {
+				return false, err.Error()
+			}
+			return claim.Annotations[AnnotationNodes] == nodesText(nodes) && podNodesHash(&pod) == nodesHash(nodes) && pod.DeletionTimestamp.IsZero(),
+				fmt.Sprintf("claim for %q, pod affinity %+v", claim.Annotations[AnnotationNodes], pod.Spec.Affinity)
+		})
+		return claim, &pod
+	}
+	ga := createAssignment(t, ns, "chosen", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	first, _ := made(ga, testNode)
+	wantDenied(t, "an allocation on another node", allocateClaimOn(testCtx(t), claimKey(ga), second, client.DryRunAll), chosenNodeDenial)
+
+	chooseClassNodes(t, testPoolB, testNode, second)
+	late := createAssignment(t, ns, "late", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, late) })
+	waitForAssignment(t, late, "told that the pool is being changed", func(g *v1alpha1.GPUReservation) bool {
+		return reservedMessage(g) == poolChangingText
+	})
+	assertNoClaim(t, late)
+	if now, err := getClaim(testCtx(t), ga); err != nil || now.UID != first.UID {
+		t.Errorf("the waiting claim: %v, UID %s, want %s kept while the edit is not judged", err, now.UID, first.UID)
+	}
+
+	judgeClass(t, testPoolB)
+	restartManager(t)
+	claim, pod := made(ga, testNode, second)
+	if claim.UID == first.UID {
+		t.Error("the claim has another list and the same UID")
+	}
+	made(late, testNode, second)
+	updateClaimStatus(t, ga, func(c *resourcev1.ResourceClaim) {
+		c.Status.Allocation = onNode(c, testDriverB, testNode, "gpu-0-partition-0")
+		c.Status.Allocation.Devices.Results[0].Pool = testSlicePool
+		c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(pod.Name, pod.UID))
+	})
+	waitForPodGone(t, ga)
+	removeEntry(t, ga, pod.UID)
+	running := waitForAssignment(t, ga, "reserved on the chosen node", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Node == testNode && g.Status.ExpiresAt != nil
+	})
+
+	chooseClassNodes(t, testPoolB, second)
+	judgeClass(t, testPoolB)
+	// No card is on the second node: the waiting request loses its claim.
+	eventually(t, waitTimeout, "the edit seen", func(ctx context.Context) (bool, string) {
+		_, err := getClaim(ctx, late)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	setDuration := func(d time.Duration) *v1alpha1.GPUReservation {
+		t.Helper()
+		if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: d} }); err != nil {
+			t.Fatalf("set the duration to %s: %v", d, err)
+		}
+		return waitForAssignment(t, ga, "duration seen", func(g *v1alpha1.GPUReservation) bool { return g.Status.ObservedGeneration == g.Generation })
+	}
+	if got := setDuration(2 * time.Hour); got.Status.Phase != v1alpha1.PhaseReserved || !got.Status.ExpiresAt.Equal(running.Status.ExpiresAt) {
+		t.Errorf("on a node that left: %s, ends %s; want it running and not made longer than %s", got.Status.Phase, got.Status.ExpiresAt, running.Status.ExpiresAt)
+	}
+	if got := setDuration(30 * time.Minute); !got.Status.ExpiresAt.Before(running.Status.ExpiresAt) {
+		t.Errorf("not made shorter: ends at %s, was %s", got.Status.ExpiresAt, running.Status.ExpiresAt)
+	}
+	if now, err := getClaim(testCtx(t), ga); err != nil || now.UID != claim.UID || now.Status.Allocation == nil {
+		t.Errorf("the claim of the running reservation: %v, UID %s, want %s kept", err, now.UID, claim.UID)
+	}
+}

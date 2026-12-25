@@ -1325,6 +1325,17 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 			wantDenied(t, tc.name, controller.Create(testCtx(t), pod, client.DryRunAll), tc.want)
 		})
 	}
+	// An API server's own validation refuses some of the wrong shapes too: the
+	// right ones must pass, the wrong ones must not.
+	for name, s := range affinityShapes() {
+		t.Run("affinity: "+name, func(t *testing.T) {
+			pod := conformingPod(t, on)
+			pod.Spec.Affinity = s.affinity
+			if err := controller.Create(testCtx(t), pod, client.DryRunAll); (err == nil) != s.admitted || err != nil && !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+				t.Errorf("%v, want admitted %t", err, s.admitted)
+			}
+		})
+	}
 }
 
 func TestPolicyControllerPodDelete(t *testing.T) {

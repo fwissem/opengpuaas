@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,7 +27,8 @@ import (
 const holdOfOperator = "opengpuaas.io/pool"
 
 // managedPoolRights are the rights the controller needs for the managed pools
-// and no others: the slot tests run with them.
+// beside those of its ClusterRole, which has the read of their write protection
+// already, and no others: the tests of managed pools run with them.
 func managedPoolRights(t *testing.T) {
 	t.Helper()
 	const name = "envtest-controller-managed-pools"
@@ -36,8 +36,6 @@ func managedPoolRights(t *testing.T) {
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupoolclasses"}, Verbs: []string{"get", "list", "watch"}},
 			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupoolclasses/status"}, Verbs: []string{"patch"}},
-			{APIGroups: []string{admissionregistrationv1.GroupName}, Resources: []string{"validatingadmissionpolicies", "validatingadmissionpolicybindings"},
-				Verbs: []string{"get"}, ResourceNames: []string{poolguard.Policy}},
 		}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
