@@ -1,0 +1,394 @@
+package operator
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// chosenNodesServed is the one switch of pools with chosen nodes. While it is
+// false a GPUPoolClass with nodes is refused, because nothing keeps a claim
+// on them yet: the allocation pod, the counts and the check at the allocation
+// come with part 3c of the feature, which sets it to true. The rules for two
+// pools that want one node are complete and tested either way.
+const chosenNodesServed = false
+
+// maxUsedPoolNames bounds the list of the used names. When it is full no new
+// pool is accepted: its name could not be kept from a later one.
+const maxUsedPoolNames = 256
+
+// Reasons of the verdict on a GPUPoolClass.
+const (
+	ReasonPoolAccepted          = "Accepted"
+	ReasonPoolBeingRemoved      = "BeingRemoved"
+	ReasonPoolUnprotectedWrite  = "WrittenUnprotected"
+	ReasonPoolModelChanged      = "ModelChanged"
+	ReasonPoolNameTaken         = "NameTaken"
+	ReasonPoolNameUsedBefore    = "NameUsedBefore"
+	ReasonPoolNamesExhausted    = "PoolNamesExhausted"
+	ReasonPoolTooMany           = "TooManyPools"
+	ReasonPoolNodesNotSaid      = "NodesNotSaid"
+	ReasonPoolNodesNotServed    = "ChosenNodesNotSupported"
+	ReasonPoolNodeTaken         = "NodeInAnotherPool"
+	ReasonPoolCardsInHandMade   = "CardsInHandMadePool"
+	ReasonPoolModelNotPublished = "ModelNotPublished"
+)
+
+// UsedPoolName is a pool name that is never given to another pool.
+type UsedPoolName struct {
+	Name string
+	// UID is the GPUPoolClass that has or had the name; empty for a pool of
+	// the hand-made list.
+	UID types.UID
+	// Model is the card model that GPUPoolClass was accepted with; empty for
+	// a pool of the hand-made list.
+	Model string
+}
+
+// PublishedCards says that a node publishes cards of a model.
+type PublishedCards struct {
+	Model string
+	// Node is empty for cards published for several nodes.
+	Node string
+	// HandMadePools are the pools of the hand-made list whose DeviceClass
+	// selects at least one of these cards.
+	HandMadePools []string
+}
+
+// PoolClassInput is all that the verdicts depend on, as the API server has it
+// now. A caller that could not read a part of it does not judge: missing
+// cards or names would be taken for the truth.
+type PoolClassInput struct {
+	// Classes are all GPUPoolClasses, those being deleted included.
+	Classes []v1alpha1.GPUPoolClass
+	// HandMade are the pools whose DeviceClass is made by hand
+	// (OpenGPUaaS spec.pools).
+	HandMade []string
+	// ForeignClasses are the other DeviceClasses that the operator did not
+	// make.
+	ForeignClasses []string
+	// Used are the names noted so far.
+	Used []UsedPoolName
+	// Published are the cards the GPU driver publishes.
+	Published []PublishedCards
+	// Untrusted gives, for a GPUPoolClass that existed while its write
+	// protection was missing, the highest generation that may have been
+	// written then.
+	Untrusted map[types.UID]int64
+
+	// chosenNodes is chosenNodesServed, but for tests.
+	chosenNodes bool
+}
+
+// PoolClassVerdict is what the operator writes in the status of one
+// GPUPoolClass.
+type PoolClassVerdict struct {
+	Name string
+	// Accepted: the present spec is the one in force, so new requests may get
+	// a GPU on Nodes.
+	Accepted bool
+	// Reason and Message are for the administrator. An accepted pool has
+	// another reason than ReasonPoolAccepted when no node publishes its model
+	// any more.
+	Reason, Message string
+	// Nodes is the new status.accepted; nil: absent.
+	Nodes *v1alpha1.PoolClassNodes
+}
+
+// PoolClassJudgement is the result of one look at all GPUPoolClasses.
+type PoolClassJudgement struct {
+	// Note are the names to add to the used ones, before any verdict is
+	// written: a name that was given and not noted could be given again.
+	Note []UsedPoolName
+	// Verdicts has one for every GPUPoolClass, in the order in which they are
+	// written: a pool that gives up a node comes before the one that gets it.
+	// So after any number of writes, no two pools have the same node. When a
+	// write fails, those behind it are not made; the classes are read and
+	// judged again.
+	Verdicts []PoolClassVerdict
+}
+
+// JudgePoolClasses tells for every GPUPoolClass whether its present spec is
+// accepted, and which nodes it has.
+func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
+	in.chosenNodes = chosenNodesServed
+	return judgePoolClasses(in)
+}
+
+// judgePoolClasses judges the oldest pool first and starts again from it after
+// each accepted spec, until a whole round accepts none: a node that a younger
+// pool gives up goes to the oldest one that asks for it. A spec is accepted
+// only if no other pool has one of its nodes; what a waiting pool asks for
+// counts for nothing. It ends, as a spec is accepted at most once.
+func judgePoolClasses(in PoolClassInput) PoolClassJudgement {
+	j := newPoolJudge(in)
+	var written []*judgedPool
+	for {
+		p := j.nextAccepted()
+		if p == nil {
+			break
+		}
+		if !p.noted {
+			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.class.Spec.Model})
+			p.noted = true
+		}
+		p.nodes = p.wants
+		written = append(written, p)
+	}
+	for _, p := range j.pools {
+		if !slices.Contains(written, p) {
+			written = append(written, p)
+		}
+	}
+	out := PoolClassJudgement{Note: j.notes}
+	for _, p := range written {
+		out.Verdicts = append(out.Verdicts, j.verdict(p))
+	}
+	return out
+}
+
+// judgedPool is one GPUPoolClass during the judgement.
+type judgedPool struct {
+	class *v1alpha1.GPUPoolClass
+	// wants is the node choice of the spec, nodes the one in force; nil: none.
+	// Both are sorted copies.
+	wants, nodes *v1alpha1.PoolClassNodes
+	// model is the one the nodes in force are of.
+	model string
+	// noted: the name is among the used ones as this pool's.
+	noted bool
+}
+
+// inForce: the spec asks for nothing that the pool does not have already.
+func (p *judgedPool) inForce() bool {
+	return p.nodes != nil && p.nodes.AllNodes == p.wants.AllNodes && slices.Equal(p.nodes.Nodes, p.wants.Nodes)
+}
+
+type poolJudge struct {
+	in PoolClassInput
+	// pools are all of them, the oldest first.
+	pools []*judgedPool
+	notes []UsedPoolName
+}
+
+func newPoolJudge(in PoolClassInput) *poolJudge {
+	j := &poolJudge{in: in}
+	// The names of the hand-made pools come first: one that is taken off the
+	// list later must not be given to a managed pool.
+	for _, name := range slices.Sorted(slices.Values(in.HandMade)) {
+		if !slices.ContainsFunc(slices.Concat(in.Used, j.notes), func(u UsedPoolName) bool { return u.Name == name }) {
+			j.note(UsedPoolName{Name: name})
+		}
+	}
+	for i := range in.Classes {
+		c := &in.Classes[i]
+		p := &judgedPool{class: c, model: c.Spec.Model, wants: nodeChoice(c.Spec.AllNodes, c.Spec.Nodes)}
+		if a := c.Status.Accepted; a != nil && (a.AllNodes || len(a.Nodes) > 0) {
+			p.nodes = nodeChoice(a.AllNodes, a.Nodes)
+		}
+		for _, u := range in.Used {
+			if u.Name == c.Name && u.UID == c.UID {
+				p.noted, p.model = true, cmp.Or(u.Model, p.model)
+			}
+		}
+		j.pools = append(j.pools, p)
+	}
+	slices.SortFunc(j.pools, func(a, b *judgedPool) int {
+		return cmp.Or(a.class.CreationTimestamp.Compare(b.class.CreationTimestamp.Time), cmp.Compare(a.class.Name, b.class.Name))
+	})
+	for _, p := range j.pools {
+		if p.nodes != nil && !p.noted {
+			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model})
+			p.noted = true
+		}
+	}
+	return j
+}
+
+func nodeChoice(all bool, nodes []string) *v1alpha1.PoolClassNodes {
+	if all {
+		return &v1alpha1.PoolClassNodes{AllNodes: true}
+	}
+	return &v1alpha1.PoolClassNodes{Nodes: slices.Compact(slices.Sorted(slices.Values(nodes)))}
+}
+
+// namesFull: no name can be noted any more.
+func (j *poolJudge) namesFull() bool { return len(j.in.Used)+len(j.notes) >= maxUsedPoolNames }
+
+// note adds a used name while there is room. Without room nothing is lost: no
+// pool is accepted any more, so no name is given again.
+func (j *poolJudge) note(u UsedPoolName) {
+	if !j.namesFull() {
+		j.notes = append(j.notes, u)
+	}
+}
+
+// nextAccepted is the oldest pool whose spec is not in force and may be; nil:
+// none.
+func (j *poolJudge) nextAccepted() *judgedPool {
+	for _, p := range j.pools {
+		if !p.inForce() {
+			if reason, _ := j.objection(p); reason == "" {
+				return p
+			}
+		}
+	}
+	return nil
+}
+
+func (j *poolJudge) verdict(p *judgedPool) PoolClassVerdict {
+	v := PoolClassVerdict{Name: p.class.Name, Nodes: p.nodes}
+	v.Reason, v.Message = j.objection(p)
+	switch v.Reason {
+	case "":
+		v.Accepted, v.Reason, v.Message = true, ReasonPoolAccepted, "The pool is accepted."
+	case ReasonPoolModelNotPublished:
+		// The cards of a pool in use may go for a while, as when the driver
+		// restarts. That takes nothing from the pool.
+		v.Accepted = p.inForce()
+	}
+	return v
+}
+
+// objection is the first thing that speaks against the spec of the pool, as
+// the pools stand now; empty: nothing. What cannot be trusted, or never be
+// corrected, comes first, and a wait that needs nobody comes last.
+func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
+	c := p.class
+	usedBefore := slices.ContainsFunc(j.in.Used, func(u UsedPoolName) bool { return u.Name == c.Name && u.UID != c.UID })
+	untrusted, wasUnprotected := j.in.Untrusted[c.UID]
+	switch {
+	case !c.DeletionTimestamp.IsZero():
+		return ReasonPoolBeingRemoved, "This pool is being removed. It takes no new requests."
+	case wasUnprotected && c.Generation <= untrusted && p.nodes == nil:
+		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then delete it and create it again."
+	case wasUnprotected && c.Generation <= untrusted:
+		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then change its nodes and put them back." + p.consequence()
+	case c.Spec.Model != p.model:
+		return ReasonPoolModelChanged, fmt.Sprintf("The card model of a pool cannot be changed. Set it back to %q, or make a new pool for the other model.", p.model)
+	case slices.Contains(j.in.HandMade, c.Name) && p.nodes != nil:
+		return ReasonPoolNameTaken, "The name " + c.Name + " is also on the list of the pools made by hand. Take it off that list." + p.consequence()
+	case slices.Contains(j.in.HandMade, c.Name):
+		return ReasonPoolNameTaken, "The name " + c.Name + " belongs to a pool that was made by hand. " + chooseAnotherName
+	case slices.Contains(j.in.ForeignClasses, c.Name) && p.nodes != nil:
+		return ReasonPoolNameTaken, "The DeviceClass " + c.Name + " was not made by OpenGPUaaS." + p.consequence()
+	case slices.Contains(j.in.ForeignClasses, c.Name):
+		return ReasonPoolNameTaken, "The name " + c.Name + " belongs to a DeviceClass that OpenGPUaaS did not make. " + chooseAnotherName
+	case usedBefore:
+		return ReasonPoolNameUsedBefore, "This name was used before. " + chooseAnotherName
+	case c.Spec.AllNodes == (len(c.Spec.Nodes) > 0):
+		// The kind refuses it already.
+		return ReasonPoolNodesNotSaid, "Say which nodes: either allNodes: true, or nodes with at least one name." + p.consequence()
+	case !p.wants.AllNodes && !j.in.chosenNodes:
+		return ReasonPoolNodesNotServed, "Choosing nodes is not supported yet. Set allNodes: true." + p.consequence()
+	case p.nodes == nil && !p.noted && j.namesFull():
+		return ReasonPoolNamesExhausted, fmt.Sprintf("%d pool names were used on this cluster, and no more can be kept. No new pool can be made.", maxUsedPoolNames)
+	case p.nodes == nil && j.places() >= maxPools:
+		return ReasonPoolTooMany, fmt.Sprintf("There are already %d pools, the most there can be. Remove one first.", maxPools)
+	}
+	if what, taken := j.takenByPool(p); taken {
+		return ReasonPoolNodeTaken, what + p.consequence()
+	}
+	if what, taken := j.takenByHand(p); taken {
+		return ReasonPoolCardsInHandMade, what + p.consequence()
+	}
+	if slices.ContainsFunc(j.in.Published, func(c PublishedCards) bool { return c.Model == p.model }) {
+		return "", ""
+	}
+	message = fmt.Sprintf("No node publishes cards of the model %q", p.model)
+	switch {
+	case p.inForce():
+		message += " now."
+	case p.nodes != nil:
+		message += " now. This change is applied when one does."
+	default:
+		message += ". The pool starts by itself when one does. If the model is misspelt, delete the pool and create it again."
+	}
+	return ReasonPoolModelNotPublished, message
+}
+
+const chooseAnotherName = "Choose another name; the name shown to users can stay the same."
+
+// consequence says what an objection means for the requests of the pool.
+func (p *judgedPool) consequence() string {
+	switch {
+	case p.nodes == nil:
+		return " This pool gives no GPU until the list is corrected."
+	case p.inForce():
+		return " New requests in this pool wait until this is corrected. What runs goes on."
+	}
+	return " This change is not applied, and new requests in this pool wait until the list is corrected. " +
+		"What runs goes on, and a request already being placed can still get its GPU on the pool's present nodes."
+}
+
+// places counts the pools of both kinds; one that is refused takes no place,
+// one being deleted keeps its own until it is gone.
+func (j *poolJudge) places() int {
+	n := len(j.in.HandMade)
+	for _, p := range j.pools {
+		if p.nodes != nil {
+			n++
+		}
+	}
+	return n
+}
+
+// takenByPool tells whether another managed pool of the model has a node that
+// the pool wants, and names the first one.
+func (j *poolJudge) takenByPool(p *judgedPool) (what string, taken bool) {
+	node, holder := "", ""
+	for _, o := range j.pools {
+		if o == p || o.nodes == nil || o.model != p.class.Spec.Model {
+			continue
+		}
+		if n, ok := commonNode(p.wants, o.nodes); ok && (!taken || n < node) {
+			node, holder, taken = n, o.class.Name, true
+		}
+	}
+	if node == "" {
+		return "Every node with this card model already belongs to pool " + holder + ".", taken
+	}
+	return "Node " + node + " already belongs to pool " + holder + ".", taken
+}
+
+// commonNode is the first node that two choices have in common; empty when
+// both are every node. Every node is also one that does not exist yet.
+func commonNode(a, b *v1alpha1.PoolClassNodes) (string, bool) {
+	switch {
+	case a.AllNodes && b.AllNodes:
+		return "", true
+	case a.AllNodes:
+		return b.Nodes[0], true
+	case b.AllNodes:
+		return a.Nodes[0], true
+	}
+	i := slices.IndexFunc(a.Nodes, func(n string) bool { return slices.Contains(b.Nodes, n) })
+	if i < 0 {
+		return "", false
+	}
+	return a.Nodes[i], true
+}
+
+// takenByHand tells whether a pool made by hand has a card that the pool
+// wants, and names the first one. Its DeviceClass can select cards by
+// anything, so only the published cards can tell, and again when one arrives.
+func (j *poolJudge) takenByHand(p *judgedPool) (what string, taken bool) {
+	node, pool := "", ""
+	for _, c := range j.in.Published {
+		if c.Model != p.class.Spec.Model || len(c.HandMadePools) == 0 || (!p.wants.AllNodes && !slices.Contains(p.wants.Nodes, c.Node)) {
+			continue
+		}
+		if by := slices.Min(c.HandMadePools); !taken || cmp.Or(cmp.Compare(c.Node, node), cmp.Compare(by, pool)) < 0 {
+			node, pool, taken = c.Node, by, true
+		}
+	}
+	where := "on node " + node
+	if node == "" {
+		where = "published for several nodes"
+	}
+	return "Cards of this model " + where + " already belong to pool " + pool + ", which was made by hand.", taken
+}

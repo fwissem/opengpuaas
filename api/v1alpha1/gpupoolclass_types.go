@@ -51,11 +51,34 @@ type GPUPoolClassStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Accepted is the node choice in force: the last one of the spec that the
+	// operator accepted. It is what the pool's requests are placed on, and no
+	// other pool of the same model gets these nodes. A choice that is refused
+	// or not judged yet leaves it as it is. Absent: nothing was accepted, and
+	// the pool gives no GPU; it never means every node.
+	// +optional
+	Accepted *PoolClassNodes `json:"accepted,omitempty"`
 	// Allocation is where the controller stands with the claims of the pool.
 	// Once the object is being deleted and allocation.slot is absent, no new
 	// claim of the pool can appear.
 	// +optional
 	Allocation *PoolAllocation `json:"allocation,omitempty"`
+}
+
+// PoolClassNodes is a node choice: every node, or the ones named.
+// +kubebuilder:validation:XValidation:rule="has(self.nodes) != (has(self.allNodes) && self.allNodes)",message="either allNodes is true, or nodes has at least one name"
+type PoolClassNodes struct {
+	// AllNodes true: every node with a card of the model, also one that comes
+	// later.
+	// +optional
+	AllNodes bool `json:"allNodes,omitempty"`
+	// Nodes are the names of the nodes, sorted.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MaxLength=253
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 // PoolAllocation is written by the controller only, always on the version of

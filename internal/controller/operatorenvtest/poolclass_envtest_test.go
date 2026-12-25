@@ -189,6 +189,9 @@ func TestPoolClassWriteProtection(t *testing.T) {
 		"status and allocation": func(c client.Client) error {
 			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":7,"allocation":{"controller":"x"}}}`)), client.DryRunAll)
 		},
+		"accepted nodes": func(c client.Client) error {
+			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"accepted":{"allNodes":true}}}`)), client.DryRunAll)
+		},
 		"our hold": func(c client.Client) error {
 			return mergePatch(c, name, `{"metadata":{"finalizers":["`+operator.PoolClassFinalizer+`"]}}`, client.DryRunAll)
 		},
@@ -227,7 +230,7 @@ func TestPoolClassWriteProtection(t *testing.T) {
 		{"portal token of an editor", ids.portalEditor, nil},
 		{"portal account", ids.portalAccount, nil},
 		{"cluster-wide editor", ids.editor, nil},
-		{"operator", ids.operator, []string{"status", "our hold"}},
+		{"operator", ids.operator, []string{"status", "accepted nodes", "our hold"}},
 		{"account with the operator's name and another UID", ids.operatorOtherUID, nil},
 		{"controller", ids.controller, []string{"allocation"}},
 	} {
@@ -425,6 +428,54 @@ func TestPoolClassSchema(t *testing.T) {
 				t.Errorf("%v, want invalid", err)
 			}
 		})
+	}
+}
+
+// TestPoolClassAcceptedSchema: the nodes in force are every node, or some, and
+// never neither, which a reader could take for every node. The longest list
+// passes the protection too, and once it is stored the controller can neither
+// change it nor take it out.
+func TestPoolClassAcceptedSchema(t *testing.T) {
+	ids := identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	const name = "accepted.example.com"
+	createdPoolClass(t, name)
+	accept := func(c client.Client, accepted string, opts ...client.SubResourcePatchOption) error {
+		return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"accepted":`+accepted+`}}`)), opts...)
+	}
+	list := func(n int) string {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf("%q", fmt.Sprintf("node-%03d.", i)+strings.Repeat(strings.Repeat("a", 60)+".", 4)[:244])
+		}
+		return `{"nodes":[` + strings.Join(names, ",") + `]}`
+	}
+	for _, tc := range []struct{ name, accepted string }{
+		{"neither", `{}`},
+		{"not all, and none named", `{"allNodes":false}`},
+		{"an empty list", `{"nodes":[]}`},
+		{"all, and one", `{"allNodes":true,"nodes":["node-1"]}`},
+		{"257 nodes", list(257)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := accept(ids.operator, tc.accepted, client.DryRunAll); !apierrors.IsInvalid(err) {
+				t.Errorf("%v, want invalid", err)
+			}
+		})
+	}
+	if err := accept(ids.operator, list(256)); err != nil {
+		t.Fatalf("256 long names: %v", err)
+	}
+	for _, accepted := range []string{`null`, `{"nodes":["node-1"]}`, `{"nodes":null,"allNodes":true}`} {
+		if err := refusedByPoolClassPolicy(accept(ids.controller, accepted, client.DryRunAll)); err != nil {
+			t.Errorf("the controller writes accepted %s: %v", accepted, err)
+		}
+	}
+	if err := ids.controller.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"allocation":{"controller":"x"}}}`)), client.DryRunAll); err != nil {
+		t.Errorf("the controller writes its allocation beside the longest list: %v", err)
+	}
+	if err := accept(ids.operator, `{"nodes":null,"allNodes":true}`); err != nil {
+		t.Errorf("from chosen nodes to all: %v", err)
 	}
 }
 

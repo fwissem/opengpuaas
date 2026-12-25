@@ -52,7 +52,7 @@ const poolClassWriters = `variables.isPortalToken ? (variables.subResource == ""
 // poolClassAllocation the one the controller writes. Each may not change the
 // other's (TestPoolClassStatusHasOneWriterPerField keeps the two lists whole).
 var (
-	poolClassReport     = []string{"observedGeneration", "conditions"}
+	poolClassReport     = []string{"observedGeneration", "conditions", "accepted"}
 	poolClassAllocation = []string{"allocation"}
 )
 
