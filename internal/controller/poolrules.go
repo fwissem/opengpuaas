@@ -44,8 +44,8 @@ const eventPoolNotOpen = v1alpha1.ReasonPoolNotOpen
 // namespace of rank nsRank (namespaceLevel) under the settings s the
 // reconcile read, from the cached GPUPools and the team's GPUTeams, and gives
 // the level that opens the pool. A listed pool without a GPUPool takes the
-// newPoolsDefault setting; a kind the API server does not serve counts as no
-// object.
+// newPoolsDefault setting, a managed one is closed; a kind the API server
+// does not serve counts as no object.
 func (r *GPUReservationReconciler) poolAccess(ctx context.Context, s Settings, pool, team string,
 	nsRank int) (pools.Access, string, error) {
 	var gps v1alpha1.GPUPoolList
@@ -57,7 +57,7 @@ func (r *GPUReservationReconciler) poolAccess(ctx context.Context, s Settings, p
 	if err != nil && !meta.IsNoMatchError(err) {
 		return pools.Access{}, "", fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
 	}
-	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels}
+	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels, Managed: r.cfg.ManagedPools}
 	p, _ := pools.NewCatalog(r.cfg.Pools, gps.Items, nil, opts).Pool(pool)
 	p.Name = pool
 	return pools.ForTeam(p, teams.Lookup(gts.Items, team), nsRank), p.Level, nil

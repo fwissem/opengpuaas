@@ -12,7 +12,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,14 +32,6 @@ func installObjects(t *testing.T, objs ...client.Object) {
 		}
 		t.Cleanup(func() { _ = admin.Delete(context.Background(), obj) })
 	}
-}
-
-// refusedWith returns nil when err is a refusal that says text.
-func refusedWith(err error, text string) error {
-	if apierrors.IsForbidden(err) && strings.Contains(err.Error(), text) {
-		return nil
-	}
-	return fmt.Errorf("not refused with %q: %v", text, err)
 }
 
 // TestChosenNodeClaimsEnforced: the API server refuses the allocation of a

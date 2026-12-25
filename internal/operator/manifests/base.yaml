@@ -5865,22 +5865,42 @@ spec:
       resources:
       - gpupools
       - gpupools/status
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - DELETE
+      resources:
+      - gpupools
   validations:
   - expression: '!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()'
     message: the status of a GPUPool is written only by the GPU portal controller
       and cluster administrators
     reason: Forbidden
   - expression: '!variables.isController || variables.isStatus || request.operation
-      != "CREATE" || (object.metadata.name in variables.pools && object.spec.enabled
-      == true && (!has(object.spec.mode) || object.spec.mode == "Sliced") && (!has(object.spec.strictOrder)
-      || object.spec.strictOrder == false) && (!has(object.spec.displayName) || object.spec.displayName
-      == "") && !has(object.spec.teamQuota) && !has(object.spec.level) && !has(object.spec.lifetimeLimit)
+      != "CREATE" || (object.metadata.name in variables.pools && (object.spec.enabled
+      == true || object.metadata.name in variables.managedPools) && (!has(object.spec.mode)
+      || object.spec.mode == "Sliced") && (!has(object.spec.strictOrder) || object.spec.strictOrder
+      == false) && (!has(object.spec.displayName) || object.spec.displayName == "")
+      && !has(object.spec.teamQuota) && !has(object.spec.level) && !has(object.spec.lifetimeLimit)
       && !has(object.spec.wholeCardOnlyCards) && !has(object.spec.maintenance) &&
       !has(object.spec.pricing) && (!has(object.spec.openshiftAI) || object.spec.openshiftAI
       == false) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
-    message: the GPU portal controller may create a GPUPool only for a pool it offers,
-      switched on, without a display name, team quota, level, lifetime limit, whole-card-only
-      cards, maintenance, pricing, OpenShift AI, owner or finalizer
+    message: 'the GPU portal controller may create a GPUPool only for a pool it offers,
+      switched on (a managed pool: switched off), without a display name, team quota,
+      level, lifetime limit, whole-card-only cards, maintenance, pricing, OpenShift
+      AI, owner or finalizer'
+    reason: Forbidden
+  - expression: '!variables.isController || variables.isStatus || request.operation
+      != "CREATE" || !(object.metadata.name in variables.managedPools) || (object.spec.enabled
+      == false && object.spec.default == false)'
+    message: 'the GPU portal controller creates the settings of a managed pool closed:
+      switched off and not a default pool'
+    reason: Forbidden
+  - expression: request.operation != "DELETE" || !(oldObject.metadata.name in variables.managedPools)
+    message: 'the settings of a managed pool cannot be deleted while its GPUPoolClass
+      exists: switch the pool off instead, or delete its GPUPoolClass'
     reason: Forbidden
   - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not change the owner references or finalizers of
@@ -5893,6 +5913,8 @@ spec:
     name: pools
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     name: portalServiceAccount
+  - expression: '[]'
+    name: managedPools
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
   - expression: request.userInfo.username == variables.portalServiceAccount

@@ -264,6 +264,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// change of the keys re-evaluates every assignment (keysChanged).
 	tp := NewTeamPublisher(mgr.GetCache(), r.client, r.cfg.PolicyParams)
 	tp.pools = r.cfg.Pools
+	tp.managed = r.cfg.ManagedPools
 	tp.recorder = r.recorder
 	tp.measuresIdle = r.cfg.Activity.Source != ActivityNone
 	r.teamPublisher = tp
@@ -379,6 +380,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The assignment and quota gauges, read from the cache at scrape time.
 	stateMetrics.setSource(&stateSource{
 		reader: mgr.GetCache(), pools: r.cfg.Pools, keys: tp.Keys, elected: mgr.Elected(),
+		managed:         r.cfg.ManagedPools,
 		newPoolsDefault: func() bool { return tp.Settings().NewPoolsDefault },
 		levels:          func() teams.Levels { return tp.Settings().Levels },
 	})
@@ -2820,14 +2822,16 @@ func expiryText(ga *v1alpha1.GPUReservation) string {
 // poolEnabled reads spec.enabled, spec.mode and spec.strictOrder of the
 // pool's GPUPool from the cache, in one read; strict is true only on a
 // WholeCard pool (decision 83). A missing GPUPool counts as switched on and
-// Sliced: it is never a reason to refuse. So does a GPUPool kind the API
+// Sliced: it is never a reason to refuse, except in a managed pool, where it
+// counts as switched off (decision 116). So does a GPUPool kind the API
 // server does not serve, as for admission, which fails open without GPUPool
 // objects.
 func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (on bool, mode v1alpha1.PoolMode, strict bool, err error) {
 	var gp v1alpha1.GPUPool
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return true, v1alpha1.PoolModeSliced, false, nil
+			// A managed pool without its settings is closed.
+			return !slices.Contains(r.cfg.ManagedPools, pool), v1alpha1.PoolModeSliced, false, nil
 		}
 		return false, "", false, fmt.Errorf("get GPUPool %s: %w", pool, err)
 	}

@@ -606,6 +606,7 @@ func useManagedPool(t *testing.T, pool string) {
 	testManagedPools = []string{pool}
 	restartManager(t)
 	testReconciler.setSerializePerPool(false)
+	managedPoolsWired(t, testManagedPools)
 	t.Cleanup(func() {
 		testManagedPools = nil
 		restartManager(t)

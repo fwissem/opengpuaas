@@ -60,6 +60,8 @@ type TeamPublisher struct {
 	params types.NamespacedName
 	// pools are the listed pools (--pools), whose usage the status gives.
 	pools []string
+	// managed are those of pools with a GPUPoolClass (--managed-pools).
+	managed []string
 	// noReservationQuota, tests only, keeps no reservation quota (decision
 	// 70): envtest runs no quota controller, and the API server refuses
 	// every create that a quota without a status counts.
@@ -819,7 +821,7 @@ func (p *TeamPublisher) readUsage(ctx context.Context, resolved *teams.Teams) (t
 		return teamUsage{}, err
 	}
 	s := p.Settings()
-	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels}
+	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels, Managed: p.managed}
 	return teamUsage{catalog: pools.NewCatalog(p.pools, gps.Items, nil, opts), held: held, lifetime: life, levels: s.Levels}, nil
 }
 

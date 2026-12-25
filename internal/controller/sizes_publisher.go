@@ -87,7 +87,8 @@ type SizesPublisher struct {
 	writer client.Client
 	cache  cache.Cache
 	pools  []string
-	// managed are those of pools with a GPUPoolClass: created closed.
+	// managed are those of pools with a GPUPoolClass: their settings are created
+	// closed, and they have the accepted nodes of the class.
 	managed []string
 	// pricing is held for writing while the applied prices of a pool are
 	// dated and written, for reading while a billing record reads them from
