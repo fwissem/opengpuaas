@@ -74,9 +74,10 @@ func PoolTariff(pool *v1alpha1.GPUPool) *Tariff {
 // settled is the list of t, without that of the other clock, for the holding of
 // r at each of levels: a price whose currency was not known counts only where r
 // pays less by it than by the price before, both in the currency of that one. So
-// nobody pays more than if it had been known, nor than before; without a price
-// before the hours stay unpriced. A level that keeps the price before keeps its date too
-// when keep is set: of two lists in two currencies the older price counts (forHolding).
+// nobody pays more than if it had been known, nor than before, within this list: between
+// two lists in two currencies the older price counts (forHolding). Without a price
+// before the hours stay unpriced. With keep, for that choice, a level that keeps the
+// price before keeps its date too.
 func (t *Tariff) settled(r Record, levels map[string]bool, keep bool) *Tariff {
 	one := &Tariff{prices: make([]tariffPrice, 0, len(t.prices))}
 	var before tariffPrice

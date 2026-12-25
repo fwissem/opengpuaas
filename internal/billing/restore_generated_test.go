@@ -34,8 +34,9 @@ var listStates = []string{
 
 // generated is one combination: a pool as it was saved.
 type generated struct {
-	name string
-	pool v1alpha1.GPUPool
+	name         string
+	node, server string // the states of the two lists; "": a random pool
+	pool         v1alpha1.GPUPool
 	// unclear: a price has no known currency, or was never applied: a restore may ask.
 	unclear bool
 }
@@ -54,7 +55,7 @@ func generatedPools() []generated {
 					if server == second && (age != 0 || currency != "EUR") {
 						continue
 					}
-					g := generated{name: fmt.Sprintf("node: %s; server: %s, %v later, in %s", node, server, age, currency)}
+					g := generated{name: fmt.Sprintf("node: %s; server: %s, %v later, in %s", node, server, age, currency), node: node, server: server}
 					scale := big.NewRat(5, 4)
 					if currency != "EUR" {
 						scale = big.NewRat(1, 1) // two currencies, the same number
@@ -176,6 +177,40 @@ func randomPools(seed uint64, n int) []generated {
 	return all
 }
 
+// comparedPools are the combinations and random pools to compare: one of every, from
+// first on, since the scripts start many processes for each. The set has each state of
+// each list, and with pairs each pair of states (checked). OPENGPUAAS_RESTORE_ALL=1 takes all.
+func comparedPools(t *testing.T, first, every int, pairs bool) []generated {
+	t.Helper()
+	all := slices.Concat(generatedPools(), randomPools(1, 150), randomPools(2, 150), randomPools(3, 150))
+	if os.Getenv("OPENGPUAAS_RESTORE_ALL") != "" {
+		return all
+	}
+	states := func(pools []generated) map[string]bool {
+		seen := map[string]bool{}
+		for _, g := range pools {
+			seen["node: "+g.node], seen["server: "+g.server] = true, true
+			if pairs {
+				seen[g.node+"; "+g.server] = true
+			}
+		}
+		return seen
+	}
+	var some []generated
+	for i, g := range all {
+		if i%every == first || pairs && g.server == "none" { // one list: there is only one of each
+			some = append(some, g)
+		}
+	}
+	seen := states(some)
+	for state := range states(all) {
+		if !seen[state] {
+			t.Errorf("no pool of the small set has %q", state)
+		}
+	}
+	return some
+}
+
 // generatedHolds are the reservations that each pool is billed for: they had no price
 // from the backup, at 08:00, to 11:00. Of the cards of level gold one of two is paused.
 func generatedHolds(pool string) []Record {
@@ -202,7 +237,7 @@ const generatedRuns = 8 // at a time
 // product charged for it, and says NOT CHARGED of every other hour.
 func TestUnpricedBillsWhatTheProductCharged(t *testing.T) {
 	t.Parallel()
-	all := slices.Concat(generatedPools(), randomPools(1, 150), randomPools(2, 150), randomPools(3, 150))
+	all := comparedPools(t, 0, 5, true)
 	t.Logf("%d pools, %d moments", len(all), len(all)*len(generatedHolds(""))*len(gapMoments()))
 	for run := range generatedRuns {
 		t.Run(strconv.Itoa(run), func(t *testing.T) {
@@ -320,8 +355,7 @@ func generatedJSON(t *testing.T, pool v1alpha1.GPUPool) (spec, status string) {
 // what it charged. A question is allowed only where both lists cannot keep the bill, or
 // a price is not clear. The tests of internal/controller run the whole script.
 //
-// It takes one of nine combinations and some random pools, because each needs dozens of
-// processes; OPENGPUAAS_RESTORE_ALL=1 runs all (half a minute on Linux).
+// Each pool needs dozens of processes, so the small set is smaller here.
 func TestRestoredPoolChargesWhatTheProductCharged(t *testing.T) {
 	t.Parallel()
 	functions, _, found := strings.Cut(pagescript.Script(t, "restore-pools.sh"), "\nstay() {")
@@ -337,14 +371,7 @@ while IFS=$'\t' read -r name at saved status; do
   printf '\t%s\n' "$(billed "$name" "$BACK" "A $at 2026-01-01T00:00:00Z 9 none - XXX" | grep "$at to")"
 done < generated.txt
 `
-	all := slices.Concat(generatedPools(), randomPools(1, 150), randomPools(2, 150), randomPools(3, 150))
-	if os.Getenv("OPENGPUAAS_RESTORE_ALL") == "" {
-		kept := all[:0]
-		for i := 0; i < len(all); i += 9 {
-			kept = append(kept, all[i])
-		}
-		all = kept
-	}
+	all := comparedPools(t, 14, 25, false)
 	t.Logf("%d pools", len(all))
 	for run := range generatedRuns {
 		t.Run(strconv.Itoa(run), func(t *testing.T) {
