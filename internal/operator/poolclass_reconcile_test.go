@@ -1083,3 +1083,54 @@ func TestPoolClassesRequest(t *testing.T) {
 		t.Errorf("%+v, %v: want a look every %s", res, err, resyncPeriod)
 	}
 }
+
+// TestPoolClassPolicyStatusWrite: Kubernetes writes the result of its type
+// check in the status of a policy just after each change of it, so between
+// the operator's read and its record. That is no gap, and holds nothing back.
+// An annotation written by somebody else then is not overwritten.
+func TestPoolClassPolicyStatusWrite(t *testing.T) {
+	policy := vap + "/" + PoolClassProtectionPolicy
+	g := newPoolRig(t)
+	g.add("a", cardA)
+	g.look()
+	between := func(times int, write func(u *unstructured.Unstructured)) {
+		n := 0
+		g.before = func(r string) error {
+			// The first patch of a pass takes out what narrows the policy.
+			if r == "patch "+policy {
+				if n++; n > 1 && n <= times+1 {
+					u := g.objs[policy].DeepCopy()
+					write(u)
+					g.store(policy, u)
+				}
+			}
+			return nil
+		}
+	}
+	checked := func(u *unstructured.Unstructured) {
+		u.Object["status"] = map[string]any{"observedGeneration": u.GetGeneration(), "note": fmt.Sprint(g.last)}
+	}
+	between(2, checked)
+	if err := g.r.ProtectPoolClassesFor(t.Context(), "system:serviceaccount:ns:controller"); err != nil {
+		t.Fatalf("a status write in between: %v", err)
+	}
+	g.before = nil
+	g.look()
+	g.want("the type check was written in between", "a", true, ReasonPoolAccepted)
+
+	between(1000, checked)
+	if err := g.r.ProtectPoolClassesFor(t.Context(), "system:serviceaccount:ns:other"); !apierrors.IsConflict(err) {
+		t.Errorf("a status that never rests: %v, want a conflict", err)
+	}
+	between(1, func(u *unstructured.Unstructured) {
+		notes := u.GetAnnotations()
+		notes[usedPoolNamesConfirmed] = "2026-12-25"
+		u.SetAnnotations(notes)
+	})
+	g.add("b", cardB)
+	g.annotate(vap, AnnotationPoolClassRecord, nil)
+	g.fails("an annotation written in between")
+	if _, ok := g.annotation(vap, usedPoolNamesConfirmed); !ok {
+		t.Error("the annotation of the administrator is gone")
+	}
+}

@@ -104,15 +104,35 @@ func strictJSON(text string, into any) error {
 // annotate changes annotations of one of the two objects, on the version read
 // (nil removes one). It is a merge patch, so the regular apply, which sends no
 // annotation, neither owns nor removes them. u becomes the new version.
+//
+// Kubernetes writes the status of a policy just after each change of it. That
+// alone is no reason to give up: with the same generation and annotations,
+// what the operator read still holds.
 func (r *Reconciler) annotate(ctx context.Context, u *unstructured.Unstructured, changes map[string]any) error {
-	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": u.GetResourceVersion(), "annotations": changes}})
-	if err != nil {
-		return err
+	const tries = 5
+	for try := 1; ; try++ {
+		body, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": u.GetResourceVersion(), "annotations": changes}})
+		if err != nil {
+			return err
+		}
+		err = r.Kube.Patch(ctx, u, client.RawPatch(types.MergePatchType, body))
+		if err == nil {
+			return nil
+		}
+		err = fmt.Errorf("annotate %s %s: %w", u.GetKind(), u.GetName(), err)
+		if !apierrors.IsConflict(err) || try == tries {
+			return err
+		}
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(u.GroupVersionKind())
+		if getErr := r.Kube.Get(ctx, client.ObjectKeyFromObject(u), live); getErr != nil {
+			return errors.Join(err, getErr)
+		}
+		if appliedOf(live) != appliedOf(u) || !maps.Equal(live.GetAnnotations(), u.GetAnnotations()) {
+			return err
+		}
+		live.DeepCopyInto(u)
 	}
-	if err := r.Kube.Patch(ctx, u, client.RawPatch(types.MergePatchType, body)); err != nil {
-		return fmt.Errorf("annotate %s %s: %w", u.GetKind(), u.GetName(), err)
-	}
-	return nil
 }
 
 func (r *Reconciler) writePoolClassRecord(ctx context.Context, g poolClassGuard, rec poolClassRecord) error {
