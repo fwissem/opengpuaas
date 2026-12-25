@@ -658,7 +658,7 @@ func TestAssignmentExpires(t *testing.T) {
 			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed) &&
 			hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved)
 	})
-	if want := got.CreationTimestamp.Add(2 * time.Second); !got.Status.ExpiresAt.Time.Equal(want) {
+	if want := heldDurationAnchor(t, got).Add(2 * time.Second); !got.Status.ExpiresAt.Time.Equal(want) {
 		t.Errorf("expiresAt = %s, want %s", got.Status.ExpiresAt, want)
 	}
 
@@ -929,13 +929,13 @@ func waitForEvent(t *testing.T, ga *v1alpha1.GPUReservation, eventType, reason s
 }
 
 // TestAssignmentRenewAndShorten checks that a change of spec.duration
-// before expiry moves expiresAt to creation + the new duration, later
+// before expiry moves expiresAt to first hold + the new duration, later
 // (Renewed) or earlier (Shortened), and leaves the reservation alone.
 func TestAssignmentRenewAndShorten(t *testing.T) {
 	ns := newNamespace(t, true)
 	ga := createAssignment(t, ns, "renew", time.Hour)
 	before := reserve(t, ga)
-	created := before.CreationTimestamp.Time
+	anchor := heldDurationAnchor(t, before)
 
 	for _, step := range []struct {
 		d      time.Duration
@@ -946,8 +946,8 @@ func TestAssignmentRenewAndShorten(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("set duration %s: %v", step.d, err)
 		}
-		want := created.Add(step.d)
-		got := waitForAssignment(t, ga, fmt.Sprintf("expiresAt at creation + %s", step.d), func(g *v1alpha1.GPUReservation) bool {
+		want := anchor.Add(step.d)
+		got := waitForAssignment(t, ga, fmt.Sprintf("expiresAt at first hold + %s", step.d), func(g *v1alpha1.GPUReservation) bool {
 			return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 		})
 		waitForEvent(t, ga, corev1.EventTypeNormal, step.reason)
@@ -964,7 +964,7 @@ func TestAssignmentRenewAndShorten(t *testing.T) {
 // TestExtensionCappedAtMaximum (replaces TestAssignmentRenewBound): a
 // duration edited above the level's maximum after admission (a path
 // admission did not see) neither rejects the reservation nor extends it
-// beyond creation + the maximum; a further edit, with the expiry already at
+// beyond first hold + the maximum; a further edit, with the expiry already at
 // that bound, moves nothing and is told with a RenewalCapped event.
 func TestExtensionCappedAtMaximum(t *testing.T) {
 	ns := newNamespace(t, true)
@@ -976,7 +976,7 @@ func TestExtensionCappedAtMaximum(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("edit duration: %v", err)
 	}
-	want := before.CreationTimestamp.Add(testMaximum)
+	want := heldDurationAnchor(t, before).Add(testMaximum)
 	got := waitForAssignment(t, ga, "expiresAt at the bound", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Generation > before.Generation &&
 			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
@@ -1036,7 +1036,7 @@ func TestExpiredAssignmentRenewed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("renew: %v", err)
 	}
-	want := expired.CreationTimestamp.Add(time.Hour)
+	want := heldDurationAnchor(t, expired).Add(time.Hour)
 	got := waitForAssignment(t, ga, "renewed to Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved &&
 			hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed) &&
@@ -1624,7 +1624,7 @@ func TestPoolSwitchedOff(t *testing.T) {
 	assertNoClaim(t, waiting)
 
 	patchPoolSpec(t, testDeviceClass, map[string]any{"enabled": true})
-	renewed := reserved.CreationTimestamp.Add(2 * time.Hour)
+	renewed := heldDurationAnchor(t, reserved).Add(2 * time.Hour)
 	got = waitForAssignment(t, held, "PoolEnabled=True and the renewal applied", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionPoolEnabled, metav1.ConditionTrue, v1alpha1.ReasonPoolEnabled) &&
 			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed)
@@ -1856,12 +1856,15 @@ func TestTellHeldRenewal(t *testing.T) {
 	}
 }
 
-// durationFromReserved switches reservationDurationFrom to Reserved until
-// the test ends.
-func durationFromReserved(t *testing.T) {
+// heldDurationAnchor returns the first hold recorded for a Timed reservation
+// under the installed Reserved default. A missing anchor must fail the test,
+// not silently fall back to creation.
+func heldDurationAnchor(t *testing.T, g *v1alpha1.GPUReservation) time.Time {
 	t.Helper()
-	setReadSetting(t, reservation.ParamDurationFrom, reservation.DurationFromReserved,
-		func(s Settings) bool { return s.DurationFromReserved }, true)
+	if g.Status.ReservedAt == nil {
+		t.Fatalf("no first hold recorded: %s", describe(g))
+	}
+	return g.Status.ReservedAt.Time
 }
 
 // expiresAt is the stored expiry of g, in UTC.
@@ -1880,7 +1883,12 @@ func expiresAt(t *testing.T, g *v1alpha1.GPUReservation) time.Time {
 // it waited no longer shortens it. A lost and re-placed hold keeps the
 // anchor and the stop date.
 func TestDurationCountsFromReserved(t *testing.T) {
-	durationFromReserved(t)
+	if initialParams[reservation.ParamDurationFrom] != reservation.DurationFromReserved {
+		t.Fatal("expected Reserved in the installed 0.3 parameters")
+	}
+	eventually(t, waitTimeout, "the installed duration origin", func(context.Context) (bool, string) {
+		return testReconciler.teamPublisher.Settings().DurationFromReserved, "duration origin is not Reserved"
+	})
 	ga := createAssignment(t, newNamespace(t, true), "from-reserved", time.Hour)
 	created := ga.CreationTimestamp.UTC()
 	pending := waitForAssignment(t, ga, "an expiry while it waits", func(g *v1alpha1.GPUReservation) bool {
@@ -1912,12 +1920,14 @@ func TestDurationCountsFromReserved(t *testing.T) {
 	}
 }
 
-// TestDurationFromReservedKeepsExistingStopDate (decision 85): without the
-// setting (the default) a request that waited still expires at creation +
+// TestDurationFromReservedKeepsExistingStopDate (decision 85): with the
+// Creation override a request that waited still expires at creation +
 // duration; one that held before the setting was switched on keeps its stop
 // date and gets no reservedAt, even when it loses its hold and is placed
 // again.
 func TestDurationFromReservedKeepsExistingStopDate(t *testing.T) {
+	setReadSetting(t, reservation.ParamDurationFrom, reservation.DurationFromCreation,
+		func(s Settings) bool { return s.DurationFromReserved }, false, true)
 	ga := createAssignment(t, newNamespace(t, true), "from-creation", time.Hour)
 	created := ga.CreationTimestamp.UTC()
 	time.Sleep(2 * time.Second)
@@ -1925,7 +1935,8 @@ func TestDurationFromReservedKeepsExistingStopDate(t *testing.T) {
 	if got := expiresAt(t, held); !got.Equal(created.Add(time.Hour)) || held.Status.ReservedAt != nil {
 		t.Fatalf("setting off: expires %s, reservedAt %v; want %s from the creation", got, held.Status.ReservedAt, created.Add(time.Hour))
 	}
-	durationFromReserved(t)
+	setReadSetting(t, reservation.ParamDurationFrom, reservation.DurationFromReserved,
+		func(s Settings) bool { return s.DurationFromReserved }, true, true)
 	loseAndPlaceAgain(t, held)
 	again := waitForAssignment(t, ga, "reserved again", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
 	if !expiresAt(t, again).Equal(created.Add(time.Hour)) || again.Status.ReservedAt != nil {

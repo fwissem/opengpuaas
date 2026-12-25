@@ -55,7 +55,7 @@
 <input type="hidden" name="{{$field}}" value="{{$csrf}}">
 <input type="hidden" name="uid" value="{{.UID}}">
 <input type="hidden" name="generation" value="{{.Generation}}">
-<label>New duration from creation: <input type="text" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required></label>
+<label>New total duration: <input type="text" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required></label>
 <button type="submit" class="btn btn-secondary">Renew</button>
 </form></li>{{end}}
 {{if .CanMakeLifetime}}<li><a href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime…</a></li>{{end}}

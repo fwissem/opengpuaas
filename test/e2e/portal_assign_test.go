@@ -220,8 +220,8 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	if code, _, _, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusConflict {
 		t.Errorf("POST extend with a stale generation: %d (%v), want 409", code, err)
 	}
-	want := reserved.CreationTimestamp.Add(25 * time.Hour)
-	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 1h + 1 day", func(g *v1alpha1.GPUReservation) bool {
+	want := heldDurationAnchor(t, reserved).Add(25 * time.Hour)
+	waitForAssignment(t, ga, time.Minute, "expiresAt moved to duration start + 1h + 1 day", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 

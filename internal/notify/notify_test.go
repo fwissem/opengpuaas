@@ -311,13 +311,21 @@ func TestWebhookDeliveryID(t *testing.T) {
 func TestWebhookDialRefusesLocal(t *testing.T) {
 	for _, a := range []string{"127.0.0.1:443", "127.9.9.9:443", "[::1]:443", "[::ffff:127.0.0.1]:443", "0.0.0.0:443", "0.0.0.1:443",
 		"[::]:443", "169.254.169.254:443", "[::ffff:169.254.169.254]:443", "[fe80::1]:443", "224.0.0.1:443", "[ff02::1]:443",
-		"255.255.255.255:443", "[::ffff:0.0.0.1]:443", "[::ffff:255.255.255.255]:443", "not-an-address"} {
+		"255.255.255.255:443", "[::ffff:0.0.0.1]:443", "[::ffff:255.255.255.255]:443", "not-an-address",
+		// The same addresses inside the other IPv6 forms that carry an IPv4
+		// one: NAT64, 6to4 and IPv4-compatible.
+		"[64:ff9b::a9fe:a9fe]:443", "[64:ff9b::7f00:1]:443", "[64:ff9b:1::a9fe:a9fe]:443", "[2002:a9fe:a9fe::1]:443",
+		"[2002:7f00:1::]:443", "[::a9fe:a9fe]:443", "[::7f00:1]:443",
+		// Cloud metadata outside link-local.
+		"[fd00:ec2::254]:443", "100.100.100.200:443", "168.63.129.16:443", "[::ffff:100.100.100.200]:443",
+		"[64:ff9b::6464:64c8]:443"} {
 		if err := checkDialed(refuseLocal, a); !errors.Is(err, errLocalAddress) {
 			t.Errorf("%s: got %v, want refused", a, err)
 		}
 	}
 	for _, a := range []string{"10.1.2.3:443", "172.16.0.1:443", "192.168.1.1:443", "100.64.0.1:443", "8.8.8.8:443",
-		"[2001:db8::1]:443", "[fd00::1]:443", "[::ffff:10.0.0.1]:443"} {
+		"[2001:db8::1]:443", "[fd00::1]:443", "[::ffff:10.0.0.1]:443",
+		"[64:ff9b::a01:203]:443", "[2002:a01:203::1]:443", "[fd00:ec2::1]:443", "100.100.100.201:443"} {
 		if err := checkDialed(refuseLocal, a); err != nil {
 			t.Errorf("%s: refused: %v", a, err)
 		}

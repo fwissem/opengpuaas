@@ -260,6 +260,23 @@ func parityEntries() map[string][]parityEntry {
 				_, patches := f.calls()
 				return rec, append(writes, patchesOf(t, "OpenGPUaaS", patches)...)
 			}}}},
+		routeNoticePreview: {{Action: "Review the changes of the reservation notices", Gap: "Shows the confirmation page. It changes no object: \"Turn reservation notices on or off\" does.",
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
+				s, f := noticeSettingsServer(t, true)
+				rec, writes := s.parity(t, routeNoticePreview, "root", noticeSelection())
+				_, patches := f.calls()
+				return rec, append(writes, patchesOf(t, "OpenGPUaaS", patches)...)
+			}}}},
+		routeNoticeApply: {{Action: "Turn reservation notices on or off", Object: "OpenGPUaaS", Fields: []string{"spec.notifications.events"},
+			Gap: "The field is the whole list of the events that are on. Only where the operator installs the application. An install with Kustomize has no such object: there the list is the value `notificationEvents` of the overlay, and the portal cannot change it.",
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
+				s, f := noticeSettingsServer(t, true)
+				form := noticeSelection()
+				form.Set(fieldConfirm, confirmYes)
+				rec, writes := s.parity(t, routeNoticeApply, "root", form)
+				_, patches := f.calls()
+				return rec, append(writes, patchesOf(t, "OpenGPUaaS", patches)...)
+			}}}},
 		routeSignOut: {{Action: "Sign out", Gap: "Ends the browser's session in the portal. It changes no object, so there is nothing to do in its place.",
 			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
 				return newTestServer(t).parity(t, routeSignOut, "alice", url.Values{})

@@ -350,14 +350,19 @@ func plainPoolTitle(cat *pools.Catalog, pool string) string {
 // readParams reads the data of the policy parameters: nil, and no error,
 // when they are not configured.
 func (s *Server) readParams(ctx context.Context) (map[string]string, error) {
-	if s.cfg.PolicyParams.Name == "" {
-		return nil, nil
-	}
+	cm, err := s.readPolicyMap(ctx)
+	return cm.Data, err
+}
+
+func (s *Server) readPolicyMap(ctx context.Context) (corev1.ConfigMap, error) {
 	var cm corev1.ConfigMap
-	if err := s.kube.Get(ctx, s.cfg.PolicyParams, &cm); err != nil {
-		return nil, err
+	if s.cfg.PolicyParams.Name == "" {
+		return cm, nil
 	}
-	return cm.Data, nil
+	if err := s.kube.Get(ctx, s.cfg.PolicyParams, &cm); err != nil {
+		return corev1.ConfigMap{}, err
+	}
+	return cm, nil
 }
 
 // paramsOrNil is the data readParams returned, nil on an error, which it
@@ -1583,7 +1588,10 @@ func (s *Server) userListing(w http.ResponseWriter, r *http.Request, id auth.Ide
 
 // namespacesPage is the data of My reservations.
 type namespacesPage struct {
-	Namespaces []NamespaceView
+	Notices []reservationNotice
+	// OlderNotices is how many more there are than shown.
+	OlderNotices int
+	Namespaces   []NamespaceView
 	// AnyWritable tells whether the user may request a GPU somewhere.
 	AnyWritable bool
 	// Releases are the reservations with a release for inactivity
@@ -1606,6 +1614,76 @@ type namespacesPage struct {
 	LiveAnchor       string
 	// FiguresAsOf is when the quota figures were read, said once per page.
 	FiguresAsOf string
+}
+
+type reservationNotice struct {
+	Namespace, Name, Text string
+	at                    time.Time
+}
+
+// maxNotices is how many notices My reservations shows: they stand above the
+// reservations.
+const maxNotices = 10
+
+// Use only the namespace reads authorized for this page. Markers describe
+// past events, not current state or the outcome of a webhook delivery.
+func (page *namespacesPage) addReservationNotices(n listedNamespace, reads *namespaceReads, now time.Time) {
+	if !n.canList || reads.reservationsErr[n.Name] != nil {
+		return
+	}
+	for i := range reads.reservations[n.Name] {
+		r := &reads.reservations[n.Name][i]
+		if r.Namespace != n.Name {
+			continue
+		}
+		for _, marker := range r.Status.Notified {
+			if text, at := reservationNoticeText(marker, &r.Status, now); text != "" {
+				page.Notices = append(page.Notices, reservationNotice{Namespace: n.Name, Name: r.Name, Text: text, at: at})
+			}
+		}
+	}
+}
+
+// limitNotices keeps the newest notices, the newest date first.
+func (page *namespacesPage) limitNotices() {
+	slices.SortStableFunc(page.Notices, func(a, b reservationNotice) int { return b.at.Compare(a.at) })
+	if more := len(page.Notices) - maxNotices; more > 0 {
+		page.Notices, page.OlderNotices = page.Notices[:maxNotices], more
+	}
+}
+
+// reservationNoticeText is "" for an expiry warning whose date has passed or
+// is no longer the reservation's end.
+func reservationNoticeText(marker string, st *v1alpha1.GPUReservationStatus, now time.Time) (string, time.Time) {
+	if marker == "served" {
+		var at time.Time
+		if st.ReservedAt != nil {
+			at = st.ReservedAt.Time
+		}
+		return "The waiting request received a GPU.", at
+	}
+	kind, stamp, ok := strings.Cut(marker, "@")
+	if !ok {
+		return "", time.Time{}
+	}
+	at, err := time.Parse(time.RFC3339, stamp)
+	if err != nil {
+		return "", time.Time{}
+	}
+	when := at.UTC().Format(time.DateTime) + " UTC"
+	switch kind {
+	case "expiry_soon":
+		if st.ExpiresAt == nil || !st.ExpiresAt.Time.Equal(at) || !now.Before(at) {
+			return "", time.Time{}
+		}
+		return "Expiry warning: the reservation ends at " + when + ".", at
+	case "stop_time":
+		return "The pods still using the GPU were stopped at " + when + ".", at
+	case "idle":
+		return "Inactivity was detected starting at " + when + ".", at
+	default:
+		return "", time.Time{}
+	}
 }
 
 func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
@@ -1661,6 +1739,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 	teamed := 0
 	for _, n := range listed {
 		v := s.namespaceView(n, levels, cat, reads)
+		page.addReservationNotices(n, reads, s.now())
 		if n.NoTeam {
 			v.NoTeamYet = true
 			noTeam = append(noTeam, v)
@@ -1680,6 +1759,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	page.limitNotices()
 	if page.AnyWritable {
 		s.addTeams(r.Context(), page.Namespaces, keys)
 		for _, v := range page.Namespaces {

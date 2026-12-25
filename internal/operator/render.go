@@ -387,6 +387,11 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 	return unstructured.SetNestedSlice(u.Object, subjects, "subjects")
 }
 
+const (
+	paramNotificationEvents = "notificationEvents"
+	paramExpiryNoticeHours  = "expiryNoticeHours"
+)
+
 // paramsData is the parameter ConfigMap's data the operator owns.
 func paramsData(s Settings) map[string]any {
 	data := map[string]any{
@@ -423,6 +428,13 @@ func paramsData(s Settings) map[string]any {
 		// read live by the controller.
 		hwprofile.ParamProfiles: strconv.FormatBool(s.OpenShiftAIProfiles),
 	}
+	// Keep the legacy parameter map unchanged until a site configures notices.
+	if len(s.NotificationEvents) != 0 {
+		data[paramNotificationEvents] = strings.Join(s.NotificationEvents, ",")
+	}
+	if len(s.NotificationEvents) != 0 || s.ExpiryNoticeHours != DefaultExpiryNoticeHours {
+		data[paramExpiryNoticeHours] = strconv.Itoa(int(s.ExpiryNoticeHours))
+	}
 	for _, l := range s.Levels {
 		t := s.Reservation.Timed[l]
 		data[reservation.DefaultKeyPrefix+l] = formatDuration(t.Default)
@@ -442,8 +454,8 @@ func isLevelKey(k string) bool {
 // fullCardOnly.* an older release read, now ignored) are never in the applied
 // object, so server-side apply leaves them to whoever set them. The base
 // must carry exactly those keys, each level family counting as one, except
-// minimumDuration, which it leaves out so that a Kustomize install gets the
-// default that follows its levels (decision 66).
+// minimumDuration (which follows the installed levels, decision 66) and
+// the optional reservation notice settings (off in the base).
 func setParams(u *unstructured.Unstructured, s Settings) error {
 	data := paramsData(s)
 	old, _, _ := unstructured.NestedMap(u.Object, "data")
@@ -453,7 +465,11 @@ func setParams(u *unstructured.Unstructured, s Settings) error {
 		}
 	}
 	for k := range data {
-		if _, ok := old[k]; !ok && !isLevelKey(k) && k != reservation.ParamMinimumDuration {
+		switch k {
+		case reservation.ParamMinimumDuration, paramNotificationEvents, paramExpiryNoticeHours:
+			continue
+		}
+		if _, ok := old[k]; !ok && !isLevelKey(k) {
 			return fmt.Errorf("deploy/base no longer sets the key %s", k)
 		}
 	}

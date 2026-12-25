@@ -62,6 +62,7 @@ make build     # build bin/controller and bin/portal
 make build-operator # build bin/operator
 make e2e       # end-to-end tests against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e)
                # E2E_PARALLEL=4 (default) runs that many t.Parallel() scenarios at once, after the serial ones
+               # E2E_NOTIFICATIONS=1 adds the webhook scenario (needs deploy/components/maintenance-webhook; image: E2E_RECEIVER_IMAGE)
 make e2e-dynamic # the whole suite on dynamic MIG (switches the cluster with make sim-mode, then back to static)
 make release-check # gate before a tag (see below); SKIP_CI=1 offline
 ```

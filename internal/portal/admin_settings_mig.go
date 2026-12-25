@@ -29,7 +29,7 @@ import (
 )
 
 // The MIG switch of the Settings page (decision 35, docs/architecture.md
-// sections 4 and 9): the one setting the portal writes, and only with the
+// sections 4 and 9): a setting the portal writes, and only with the
 // administrator's OWN rights, as the Namespaces page writes labels (decision
 // 24). The switch is offered to a portal administrator who passes two fresh
 // access reviews as himself, patch on the OpenGPUaaS cluster and escalate on
@@ -37,8 +37,7 @@ import (
 // administrator), and whose own token reads a trusted install object. The
 // merge patch goes out with that token and writes spec.mig.mode,
 // spec.mig.technologyPreviewAcknowledged and the trail annotation, nothing
-// else; the policy opengpuaas-write-protection admits no more from a portal
-// token. The portal's ServiceAccount has no right on the install object.
+// else; the policy guards the install object. The portal's ServiceAccount has no right on the install object.
 const (
 	routeAdminSettingsMIG = "/admin/settings/mig"
 	// reasonAdminMIGModeChanged records a switch, on the OpenGPUaaS
@@ -231,40 +230,40 @@ func otherMIGMode(mode string) string {
 // says why the card stays read-only. The token is read only after both
 // reviews pass; the reviews are the cached ones of a read page, the
 // confirmation and the write ask afresh.
-func (s *Server) migSwitch(r *http.Request, id auth.Identity, v *migSettingView) {
+func (s *Server) migSwitch(r *http.Request, id auth.Identity, v *migSettingView) *unstructured.Unstructured {
 	if !v.Known || s.installObject == nil {
-		return
+		return nil
 	}
 	ctx := r.Context()
 	ok, err := mayPatchInstallObject(ctx, s.checker.Can, id)
 	if err != nil {
 		s.log.Warn("access review failed: the MIG card is drawn read-only", "user", id.User, "error", err)
 		v.Why = "Your rights cannot be checked now, so the switch is not shown."
-		return
+		return nil
 	}
 	if !ok {
 		v.Why = textMIGOnlyClusterAdmin
-		return
+		return nil
 	}
 	token, err := s.authn.Token(r)
 	if err != nil {
 		s.log.Warn("the request's token cannot be read: the MIG card is drawn read-only", "user", id.User, "error", err)
 		v.Why = "Your session's token cannot be read now, so the switch is not shown."
-		return
+		return nil
 	}
 	obj, err := s.installObject.Get(ctx, token)
 	switch {
 	case noInstallObject(err):
 		v.Why = textMIGKustomize
-		return
+		return nil
 	case err != nil:
 		s.log.Warn("reading the OpenGPUaaS with the administrator's token failed: the MIG card is drawn read-only", "user", id.User,
 			"reason", apierrors.ReasonForError(err), "message", apiMessage(err))
 		v.Why = "The OpenGPUaaS cannot be read with your rights now, so the switch is not shown."
-		return
+		return nil
 	case untrustedSpec(obj):
 		v.Why = textMIGUntrusted
-		return
+		return nil
 	}
 	set := specMIGMode(obj)
 	if set != v.Mode {
@@ -280,6 +279,7 @@ func (s *Server) migSwitch(r *http.Request, id auth.Identity, v *migSettingView)
 		v.Trail = append(v.Trail, shorten(row.What, trailWhatMax)+", by "+shorten(row.By, trailByMax)+", "+shorten(row.When, 40))
 	}
 	v.CanSwitch, v.Target = true, otherMIGMode(set)
+	return obj
 }
 
 // migPoolRow is a pool of the confirmation: its readable title, the mode its

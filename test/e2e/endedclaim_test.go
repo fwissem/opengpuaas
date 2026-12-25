@@ -176,7 +176,7 @@ func TestEndedReservationRenewal(t *testing.T) {
 	}
 
 	mustSetDuration(t, ga, 2*time.Hour)
-	want := ga.CreationTimestamp.Add(2 * time.Hour)
+	want := heldDurationAnchor(t, ga).Add(2 * time.Hour)
 	waitForAssignment(t, ga, time.Minute, "extended, still Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want)
 	})

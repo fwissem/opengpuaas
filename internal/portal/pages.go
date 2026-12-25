@@ -494,8 +494,9 @@ var flashTexts = map[string]string{
 	"lifetime-set":      "Made Lifetime.",
 
 	// The MIG switch of the Settings page.
-	"mig-dynamic": "MIG mode set to Dynamic. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
-	"mig-static":  "MIG mode set to Static. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+	"notifications-changed": "Reservation notification settings saved.",
+	"mig-dynamic":           "MIG mode set to Dynamic. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
+	"mig-static":            "MIG mode set to Static. The operator applies it within seconds; the driver's Dynamic MIG setting (an alpha feature gate) is still yours to change.",
 
 	// The node switch of Pools and cards (decision 91).
 	// What happens to the node's GPU setup depends on the setting

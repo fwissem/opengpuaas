@@ -11,6 +11,15 @@
     <button type="button" class="btn btn-secondary" data-live-pause hidden>Pause updates</button></p>{{end}}
   <div class="pf-v6-screen-reader" id="live-status" role="status" aria-live="polite"></div>
 </div>
+{{with .NS.Notices}}
+<section class="card" id="notices" aria-labelledby="notices-title">
+  <h2 id="notices-title">Notices</h2>
+  <ul>
+    {{range .}}<li><strong>{{.Namespace}}/{{.Name}}</strong> — {{.Text}}</li>{{end}}
+  </ul>
+  {{with $.NS.OlderNotices}}<p class="muted">{{.}} older {{if eq . 1}}notice is{{else}}notices are{{end}} not shown.</p>{{end}}
+</section>
+{{end}}
 {{range .NS.Releases}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}{{with .Usage.ReleaseIn}} <span class="label">In {{.}}</span>{{end}}</div>
 {{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}

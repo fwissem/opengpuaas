@@ -255,6 +255,8 @@ var problemHints = map[string]problemHint{
 	v1alpha1.ReasonKueueProject:       notProblem,
 	v1alpha1.ReasonNotMarked:          notProblem,
 	v1alpha1.ReasonProfileWriteFailed: notProblem,
+	"ReservationWebhookFailed": {Level: levelWarning, Told: byEvent,
+		Fix: "Read the cause in the message. Check that the webhook answers, or change the name it cannot send. My reservations still shows the notice."},
 
 	// Waiting its turn, starting, running, renewed.
 	v1alpha1.ReasonNoCapacity:           notProblem,
