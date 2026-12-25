@@ -418,7 +418,8 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	}
 	// One list of GPUPool per build. Only the listed pools are looked up in
 	// it: a GPUPool alone offers nothing. Unreadable, every pool counts as
-	// switched on with no published sizes, as admission does without one.
+	// switched on with no published sizes, as admission does without one; a
+	// managed pool counts as switched off (pools.CatalogOptions.Managed).
 	var gpuPools v1alpha1.GPUPoolList
 	poolsKnown := true
 	if err := i.reader.List(ctx, &gpuPools); err != nil && !meta.IsNoMatchError(err) {
@@ -469,7 +470,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		invs[name] = pool
 		view.allocated[name] = allocatedBy(claims)
 	}
-	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels, NumberUntitled: true})
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels, NumberUntitled: true, Managed: i.managed})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {
