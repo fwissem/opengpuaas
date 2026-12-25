@@ -11,19 +11,19 @@ The commands need `oc` and bash. They use the application namespace `opengpuaas`
 
 What is not saved is lost: a daily backup loses at most a day of bills.
 
-1. Make a new folder that only you can read. The files name teams, namespaces and reservations. They hold no password.
+1. Make a new folder that only you can read. The files name teams, namespaces, reservations and nodes. They hold no password.
 
    ```sh
    umask 077 && mkdir billing-backup && cd billing-backup
    ```
 
-2. As a portal administrator (`opengpuaas-admin`) or a cluster administrator, save the time, by the cluster's clock, then the records, the pools and the teams. Go on only when it says "SAVED", with the number of records you expect.
+2. As a portal administrator (`opengpuaas-admin`) or a cluster administrator, save the time, by the cluster's clock, then the records, the pools with the prices they charge, and the teams. Go on only when it says "SAVED", with the number of records you expect.
 
    ```sh
    oc auth whoami -o jsonpath='{.metadata.creationTimestamp}' > backup-time.txt && grep -q 'Z$' backup-time.txt &&
    oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o yaml > billing-records.yaml &&
-   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.spec}{"\n"}{end}' > pools.txt &&
-   oc get gputeams.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec}{"\n"}{end}' > teams.txt &&
+   oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.spec}{"\t"}{.status}{"\n"}{end}' > pools.txt &&
+   oc get gputeams.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\t"}{.spec}{"\t"}{.status}{"\n"}{end}' > teams.txt &&
    sha256sum backup-time.txt billing-records.yaml pools.txt teams.txt > checksums.txt &&
    echo "SAVED: $(grep -c '^  kind: GPUUsageRecord$' billing-records.yaml) records"
    ```
@@ -60,46 +60,221 @@ Only a cluster administrator can. These steps only add records that are missing.
    oc create --dry-run=client -f billing-records.yaml -o jsonpath='{.metadata.labels.billing\.opengpuaas\.io/end-month}{"\n"}' | sort | head -n 1
    ```
 
-4. Only when pools or teams are lost too, and then before anything else: the controller has made a lost pool again, open and without its price and quota. The script closes such a pool, puts its settings and the missing teams back, checks them, and opens the pool last. While a pool is closed its running reservations go on, and new requests are refused or wait. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again from the moment the controller sees it, while the pool is still closed; step 10 lists the hours without one. The discount of a lost team, too, counts again only from the moment the team is back: the hours in between cost the full price, and **no list shows them**. Look them up in the export, and take off what `discounts` in `teams.txt` says for that team.
+4. Only when pools or teams are lost too, and then before anything else: the controller has made a lost pool again, open and without its price and quota. The script closes such a pool, puts its settings and the missing teams back, checks them, and opens the pool last. While a pool is closed its running reservations go on, and new requests are refused or wait. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again from the moment the script puts it back, while the pool is still closed; step 10 lists the hours without one. The discount of a lost team, too, counts again only from when the team is back: the script lists the periods without it.
+
+   The prices come back in their own currency, whatever currency is set now, and also while the controller does not run. The script writes them where the controller keeps the prices it has applied (`status.appliedPricing`), which only a cluster administrator and the controller may do, and then the settings. It opens a pool only when it charges the same numbers, with the same factors of the service levels, in the same currency as at the backup.
 
    ```sh
    cat > restore-pools.sh <<'EOF'
    set -euo pipefail
-   P=gpupools.opengpuaas.io END=$(cat backup-time.txt)
+   export LC_ALL=C
+   P=gpupools.opengpuaas.io END=$(cat backup-time.txt) GIVEN=" $* "
+   clock() { NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}' < /dev/null); }
+   clock
+   if [[ ! "$END" =~ ^20[0-9-]{8}T[0-9:]{8}Z$ || "$END" > "$NOW" ]]; then echo "STOPPED: the time of the backup, '$END', is wrong or later than now, '$NOW'"; exit 1; fi
+   for arg in "$@"; do
+     if [[ ! "$arg" =~ ^[a-z0-9.-]+=([A-Z]{3}|none)$ ]]; then echo "STOPPED: '$arg' is not a pool with the currency of its prices, as gpu=EUR, or gpu=none for cost units"; exit 1; fi
+   done
    # change <pool> <version read> <mark> <settings>: refused when the pool changed since it was read.
    change() { oc patch $P "$1" --type=merge -p "{\"metadata\":{\"resourceVersion\":\"$2\",\"annotations\":{\"opengpuaas.io/restore\":$3}},\"spec\":$4}" < /dev/null > /dev/null; }
-   version() { oc get $P "$1" -o jsonpath='{.metadata.resourceVersion}' < /dev/null; }
-   : > lost-pools.txt
-   while IFS=$'\t' read -r name uid saved; do
+   # saved <pool> <settings> <status> <output> [kind]: reads a pool or a team of the backup as oc reads one of the cluster.
+   saved() { printf '{"apiVersion":"opengpuaas.io/v1alpha1","kind":"%s","metadata":{"name":"%s"},"spec":%s,"status":%s}\n' "${5:-GPUPool}" "$1" "$2" "$3" | oc create --dry-run=client -f - -o "$4"; }
+   # The prices of a pool: P in its settings, A as the controller applied them, with their currency, S the same by the other clock.
+   # A price has its two costs and the factors of the levels, as gold=1.5,free=0, or - for none.
+   COSTS='{{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{range .levelFactors}}{{.level}}={{.factor}},{{else}}-{{end}}'
+   SEEN='{{.effectiveFrom}} {{.from}} '"$COSTS"' {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{"\n"}}'
+   PRICES="go-template={{range .spec.pricing}}P {{.from}} $COSTS{{\"\\n\"}}{{end}}{{with .status}}{{range .appliedPricing}}A $SEEN{{end}}{{range \$k, \$v := .}}{{if eq \$k \"pricingByServerClock\"}}S{{\"\\n\"}}{{range \$v.applied}}S $SEEN{{end}}{{end}}{{end}}{{end}}"
+   # plan <prices> <A or S> <currency>: what holds from now on, as the controller does it: "0 date numbers currency" for a price
+   # that is over, 1 for the one in force, 2 for one to come. An applied price stays, unless it is still to come and the settings
+   # say another number; one that is only in the settings counts from now at the earliest. The currency is for those that have none.
+   plan() {
+     awk -v list="$2" -v cur="$3" -v now="$NOW" '
+       function sorted(f, a, n, i, j, x) { n = split(f, a, ",") - 1; if (n < 1) return f
+         for (i = 2; i <= n; i++) for (j = i; j > 1 && a[j] < a[j - 1]; j--) { x = a[j]; a[j] = a[j - 1]; a[j - 1] = x }
+         f = ""; for (i = 1; i <= n; i++) f = f a[i] ","; return f }
+       function begun(key, i) { if (key " " from[i] > top) { top = key " " from[i]; last = i } }
+       $1 == "P" { p[$2] = $3 " " $4 " " sorted($5) }
+       $1 == list && NF == 7 { n++; key[n] = $2; from[n] = $3; cost[n] = $4 " " $5 " " sorted($6); unit[n] = $7 == "?" ? cur : $7; seen[$3] = $3 <= now || p[$3] == cost[n] }
+       END {
+         for (f in p) if (!seen[f] && p[f] != "") { n++; key[n] = "~"; from[n] = f; cost[n] = p[f]; unit[n] = cur; add[n] = 1 }
+         for (i = 1; i <= n; i++) if (from[i] <= now) begun(key[i], i)
+         for (i = 1; i <= n; i++) {
+           if (from[i] > now) { if (add[i] || p[from[i]] == cost[i]) print 2, from[i], cost[i], unit[i] }
+           else if (i == last) print 1, from[i], cost[i], unit[i]
+           else if ((from[i] in p) && from[i] != from[last] && !done[from[i]]++) print 0, from[i], cost[i], unit[i]
+         } }' <<< "$1" | sort
+   }
+   # prices <prices> <currency>: the plan, and that of the other clock when it does not charge the same.
+   prices() {
+     local a s
+     a=$(plan "$1" A "$2") || return 1
+     if grep -q '^S' <<< "$1"; then s=$(plan "$1" S "$2") || return 1; if [ "$(sed '/^0/d' <<< "$s")" != "$(sed '/^0/d' <<< "$a")" ]; then a+=$'\nclock\n'$s; fi; fi
+     printf '%s' "$a"
+   }
+   show() {
+     awk -v what="$1" 'function by_level(f, a, i, n, t, x) { n = split(f, a, ",") - 1; for (i = 1; i <= n; i++) { split(a[i], x, "="); t = t ", x " x[2] " for level " x[1] }; return t }
+       !NF || $1 == 0 { next } $1 == "clock" { if (!n) print "             " what ": no price"; n = 0; what = what ", by the other clock"; next }
+       { n++; print "             " what ": " ($1 == 1 ? "in force" : "from " $2) ": " $3 " a GB-hour, " $4 " a card-hour, in " ($6 == "?" ? "a currency that is not known" : $6 == "units" ? "cost units" : $6) by_level($5) }
+       END { if (!n) print "             " what ": no price" }' <<< "$2"
+   }
+   # charged <prices> <currency> <time>: what these prices charge at that time, by the other clock too when that differs.
+   charged() {
+     local NOW=$3 a s
+     a=$(show '' "$(plan "$1" A "$2" | sed -n '/^1/p')")
+     if grep -q '^S' <<< "$1"; then s=$(show '' "$(plan "$1" S "$2" | sed -n '/^1/p')"); if [ "$s" != "$a" ]; then a+=", or $s by the other clock"; fi; fi
+     sed 's/  *: in force: / /g; s/  *: no price/ no price/g; s/^ //' <<< "$a"
+   }
+   # currency <pool>: that of its prices as the command line says it, in UNIT.
+   currency() { UNIT='?'; if [[ "$GIVEN" =~ " $1="([A-Za-z]+)" " ]]; then UNIT=${BASH_REMATCH[1]}; if [ "$UNIT" = none ]; then UNIT=units; fi; fi; }
+   # billed <pool> <saved prices> <its prices>: when it was billed at another price than the saved one of that time, each period
+   # since its first price, with both. A price counts from when the controller applied it, not from its own date.
+   billed() {
+     local from='' to was is all='' wrong=
+     while read -r to; do
+       if [ -n "$from" ]; then
+         is=$(charged "$(awk -v t="$from" 'NF == 1 || NF == 7 && $2 <= t' <<< "$3")" '?' "$from") was=$(charged "$2" "$UNIT" "$from")
+         if [ "$is" = "$was" ]; then was="the same"; else wrong=1; fi
+         all+="             $from to $to: billed $is; at the backup $was"$'\n'
+       fi
+       from=$to
+     done < <({ sed 's/^/is /' <<< "$3"; sed 's/^/was /' <<< "$2"; } | awk -v now="$NOW" '
+       $1 == "is" && NF == 8 && ($3 < now || $4 < now) { at[$3]; if (first == "" || $3 < first) first = $3; if ($3 > now) ahead = 1 }
+       $1 == "was" && NF > 2 && $3 < now { at[$3] }
+       END { if (first == "") exit; for (t in at) if (t >= first) print t; print ahead ? "the restore" : now }' | sort)
+     if [ -n "$wrong" ]; then echo "CHECK      pool $1 was billed at other prices than those of the backup. All it was billed at until now:"; printf '%s' "$all"; fi
+   }
+   # look <pool> <saved settings> <saved status>: the prices that the pool needs (WANT), those it has in its settings (ITS)
+   # and applied (APPLIED), and what these charge with the saved settings (IS).
+   look() {
+     local now
+     currency "$1"
+     BACK=$(saved "$1" "$2" "$3" "$PRICES")
+     WANT=$(prices "$BACK" "$UNIT")
+     VERSION=$(oc get $P "$1" -o jsonpath='{.metadata.resourceVersion}' < /dev/null)
+     SPEC=$(oc get $P "$1" -o jsonpath='{.spec}' < /dev/null)
+     now=$(oc get $P "$1" -o "$PRICES" < /dev/null)
+     ITS=$(sed '/^[AS]/d' <<< "$now") APPLIED=$(sed '/^P/d' <<< "$now")
+     IS=$(prices "$(sed '/^[AS]/d' <<< "$BACK")"$'\n'"$APPLIED" '?')
+     CLOSED=${2/\"enabled\":true/\"enabled\":false}
+   }
+   # as_status <plan>: the plan as a status holds it. What has begun counts from now; the last of them is in force.
+   as_status() {
+     awk -v now="$NOW" 'function levels(f, a, i, n, t, x) { n = split(f, a, ",") - 1; if (n < 1) return ""
+         for (i = 1; i <= n; i++) { split(a[i], x, "="); t = t (i > 1 ? "," : "") "{\"level\":\"" x[1] "\",\"factor\":\"" x[2] "\"}" }; return ",\"levelFactors\":[" t "]" }
+       NF { printf "%s{\"from\":\"%s\",\"effectiveFrom\":\"%s\"%s%s%s%s}", (n++ ? "," : ""), $2, ($1 == 2 ? $2 : now), ($3 == "none" ? "" : ",\"costPerGBHour\":\"" $3 "\""),
+       ($4 == "none" ? "" : ",\"costPerCardHour\":\"" $4 "\""), levels($5), ($6 == "?" ? ",\"currencyUnread\":true" : $6 == "units" ? "" : ",\"currency\":\"" $6 "\"") }' <<< "$1"
+   }
+   # put_prices <pool>: writes WANT where the controller keeps the prices it has applied. It never changes the currency of one that is there.
+   put_prices() {
+     local other=null
+     if [[ "$WANT" == *clock* ]]; then other="{\"applied\":[$(as_status "${WANT#*clock}")]}"; fi
+     oc patch $P "$1" --subresource=status --type=merge -p "{\"metadata\":{\"resourceVersion\":\"$VERSION\"},\"status\":{\"appliedPricing\":[$(as_status "${WANT%clock*}")],\"pricingByServerClock\":$other}}" < /dev/null > /dev/null
+   }
+   # The discounts of a team, in the form of the prices of a pool, so that plan reads them: the percent, and % for the second cost.
+   OFF='go-template={{range .spec.discounts}}P {{.from}} {{.percent}} % -{{"\n"}}{{end}}{{with .status}}{{range .appliedDiscounts}}A {{.effectiveFrom}} {{.from}} {{.percent}} % - units{{"\n"}}{{end}}{{range $k, $v := .}}{{if eq $k "discountsByServerClock"}}S{{"\n"}}{{range $v.applied}}S {{.effectiveFrom}} {{.from}} {{.percent}} % - units{{"\n"}}{{end}}{{end}}{{end}}{{end}}'
+   # had <discounts> <time> [all]: what a team has off at that time, the larger by the two clocks; with "all" what is to come too.
+   had() {
+     local NOW=$2
+     { plan "$1" A units; if grep -q '^S' <<< "$1"; then plan "$1" S units; fi; } | awk -v all="${3-}" '
+       $1 == 1 && $3 + 0 > most { most = $3 + 0 } all && $1 == 2 && !seen[$2]++ { later = later ", " $3 + 0 " % off from " $2 }
+       END { print (most ? most " % off" : "nothing off") later }'
+   }
+   # discounted <team> <saved discounts> <its discounts>: when it had something else off than at the backup, each period since then.
+   discounted() {
+     local from=$END to was is all='' wrong=
+     while read -r to; do
+       if [ "$to" = on ]; then is=$(had "$3" "$NOW" all) was=$(had "$2" "$NOW" all) from="from now"
+       else is=$(had "$(awk -v t="$from" 'NF == 1 || NF == 7 && $2 <= t' <<< "$3")" "$from") was=$(had "$2" "$from") from+=" to"; fi
+       if [ "$is" = "$was" ]; then was="the same"; else wrong=1; fi
+       all+="             $from $to: $is; at the backup $was"$'\n'
+       from=$to
+     done < <(awk -v end="$END" -v now="$NOW" 'NF > 1 && $2 > end && $2 < now { print $2 } END { print now; print "on" }' <<< "$2"$'\n'"$3" | sort -u)
+     if [ -n "$wrong" ]; then echo "CHECK      team $1 did not have the discounts of the backup. All it had off since the backup:"; printf '%s' "$all"; fi
+   }
+   stay() { echo "STOPPED    pool $1 stays closed: $2"; echo "$1" >> stay-closed.txt; }
+   : > lost-pools.txt; : > ready-pools.txt; : > stay-closed.txt
+   while IFS=$'\t' read -r name uid saved status; do
      row=$(oc get $P "$name" -o go-template='{{.metadata.uid}} {{.metadata.generation}} {{.metadata.resourceVersion}} {{with .metadata.annotations}}{{index . "opengpuaas.io/restore"}}{{end}}' < /dev/null)
      read -r now generation version mark <<< "$row"
      spec=$(oc get $P "$name" -o jsonpath='{.spec}' < /dev/null)
+     if [ -z "$status" ]; then status='{}'; fi
      if [ "$now" != "$uid" ] && { [ "$generation" = 1 ] || [ "$mark" = closed ]; }; then
        change "$name" "$version" '"closed"' '{"enabled":false}'
-       printf '%s\t%s\n' "$name" "$saved" >> lost-pools.txt; echo "closed     pool $name"
-     elif [ "$spec" = "$saved" ]; then echo "same       pool $name"; else echo "DIFFERENT  pool $name: kept"; fi
+       printf '%s\t%s\t%s\n' "$name" "$saved" "$status" >> lost-pools.txt; echo "closed     pool $name"
+       continue
+     fi
+     if [ "$spec" = "$saved" ]; then echo "same       pool $name"; else echo "DIFFERENT  pool $name: kept"; fi
+     if [ "$now" != "$uid" ]; then
+       back=$(saved "$name" "$saved" "$status" "$PRICES") pool=$(oc get $P "$name" -o "$PRICES" < /dev/null)
+       had=$(prices "$back" '?') is=$(prices "$pool" '?')
+       if [ "$(sed '/^0/d' <<< "$is")" != "$(sed '/^0/d' <<< "$had")" ]; then echo "CHECK      pool $name, made again since the backup, does not charge the same"; show "at the backup" "$had"; show "now" "$is"; fi
+       currency "$name"; billed "$name" "$back" "$pool"
+     fi
    done < pools.txt
-   while IFS=$'\t' read -r name saved; do
-     closed=${saved/\"enabled\":true/\"enabled\":false} v=$(version "$name")
-     change "$name" "$v" '"closed"' "$closed"
-     spec=$(oc get $P "$name" -o jsonpath='{.spec}' < /dev/null)
-     [ "$spec" = "$closed" ] || { echo "STOPPED: pool $name does not have its saved settings"; exit 1; }
-     echo "put back   pool $name"
+   while IFS=$'\t' read -r name saved status; do
+     clock # once: a price that is written again counts from the same time
+     look "$name" "$saved" "$status"
+     other=$(awk '$1 == "P" && $2 !~ /^20[0-9-]+T[0-9:]+Z$/ { printf " %s", $2 }' <<< "$BACK")
+     if [ -n "$other" ]; then stay "$name" "write these dates of pools.txt in UTC, as 2026-12-31T00:00:00Z, and run it again:$other"; continue; fi
+     if grep -q '^[12].*?$' <<< "$WANT"; then stay "$name" "the backup does not say the currency of its prices. Run it again with that currency, for example: bash restore-pools.sh $name=EUR, or $name=none for cost units"; show "at the backup" "$WANT"; continue; fi
+     other=$(awk '$1 == 0 { over[$2] } $1 == 1 { for (d in over) if (d > $2) print " " d; split("", over) }' <<< "$WANT" | sort -u | tr -d '\n')
+     if [ -n "$other" ]; then stay "$name" "take the prices of these dates out of its settings in pools.txt, and in your Git tool, because an older one had replaced them, and run it again:$other"; show "at the backup" "$WANT"; continue; fi
+     billed "$name" "$BACK" "$APPLIED"
+     # First closed and no price in the settings, then the applied prices, then the settings: the controller must not see a price there
+     # that is not applied, it would give it the currency of today. A price to come stays applied only with the settings, so the
+     # applied prices are looked at again after them.
+     put=
+     for i in {1..10}; do
+       if [ "$SPEC" != "$CLOSED" ] && { [ -n "$ITS" ] || [[ "$SPEC" == *'"enabled":true'* ]]; }; then change "$name" "$VERSION" '"closed"' '{"enabled":false,"pricing":null}' || sleep 1
+       elif [ "$(sed '/^2/d' <<< "$IS")" != "$(sed '/^2/d' <<< "$WANT")" ]; then put_prices "$name" || sleep 1
+       elif [ "$SPEC" != "$CLOSED" ]; then change "$name" "$VERSION" '"closed"' "$CLOSED" || sleep 1
+       elif [ "$IS" != "$WANT" ]; then put_prices "$name" || sleep 1
+       else put=1; break; fi
+       look "$name" "$saved" "$status"
+     done
+     if [ -z "$put" ]; then stay "$name" "its settings or its prices do not stay as they were saved. Stop the tool that changes them, or correct the error shown, and run it again"; show "needed" "$WANT"; show "now" "$IS"; continue; fi
+     printf '%s\t%s\t%s\n' "$name" "$saved" "$status" >> ready-pools.txt; echo "put back   pool $name"
    done < lost-pools.txt
-   while IFS=$'\t' read -r name saved; do
-     spec=$(oc get gputeams.opengpuaas.io "$name" --ignore-not-found -o jsonpath='{.spec}' < /dev/null)
+   TEAMS=gputeams.opengpuaas.io stopped=
+   while IFS=$'\t' read -r name uid saved status; do
+     if [ -z "$status" ]; then status='{}'; fi
+     clock
+     back=$(saved "$name" "$saved" "$status" "$OFF" GPUTeam)
+     spec=$(oc get $TEAMS "$name" --ignore-not-found -o jsonpath='{.spec}' < /dev/null)
      if [ "$spec" = "$saved" ]; then echo "same       team $name"
      elif [ -n "$spec" ]; then echo "DIFFERENT  team $name: kept"
-     else echo "{\"apiVersion\":\"opengpuaas.io/v1alpha1\",\"kind\":\"GPUTeam\",\"metadata\":{\"name\":\"$name\"},\"spec\":$saved}" | oc create --validate=strict -f - > /dev/null; echo "added      team $name"; fi
+     else
+       other=$(awk '$1 == "P" && $2 !~ /^20[0-9-]+T[0-9:]+Z$/ { printf " %s", $2 }' <<< "$back")
+       if [ -n "$other" ]; then stopped=1; echo "STOPPED    team $name is not added: write these dates of teams.txt in UTC, as 2026-12-31T00:00:00Z, and run it again:$other"; continue; fi
+       was=$(had "$back" "$NOW" all) is=$(had "$(sed '/^[AS]/d' <<< "$back")" "$NOW" all)
+       if [ "$is" != "$was" ]; then stopped=1; echo "STOPPED    team $name is not added: with its settings in teams.txt it would not have what it had off. Correct its discounts there, and in your Git tool, and run it again"
+         echo "             at the backup: $was"; echo "             with its settings: $is"; continue; fi
+       echo "{\"apiVersion\":\"opengpuaas.io/v1alpha1\",\"kind\":\"GPUTeam\",\"metadata\":{\"name\":\"$name\"},\"spec\":$saved}" | oc create --validate=strict -f - > /dev/null; echo "added      team $name"
+     fi
+     if [ "$(oc get $TEAMS "$name" -o jsonpath='{.metadata.uid}' < /dev/null)" = "$uid" ]; then continue; fi
+     # Another object than at the backup: its discounts count from when the controller takes them over.
+     for i in {1..30}; do
+       its=$(oc get $TEAMS "$name" -o "$OFF" < /dev/null)
+       if [[ "$its" != P* || "$its" == *$'\n'[AS]* ]]; then break; fi
+       sleep 1
+     done
+     if [[ "$its" == P* && "$its" != *$'\n'[AS]* ]]; then stopped=1; echo "STOPPED    team $name: the controller does not take over its discounts. Find out why, and run it again"; continue; fi
+     clock
+     discounted "$name" "$back" "$its"
    done < teams.txt
+   if [ -n "$stopped" ]; then echo "STOPPED: the pools it closed stay closed until these teams are right"; exit 1; fi
    oc get gpureservations.opengpuaas.io -A -o go-template='{{range .items}}{{.spec.pool}} {{.metadata.creationTimestamp}} {{.metadata.namespace}}/{{.metadata.name}}{{range .status.conditions}}{{if and (eq .type "Reserved") (eq .status "True")}} holds a GPU since {{.lastTransitionTime}}{{end}}{{end}}{{"\n"}}{{end}}' > reservations.txt
    while read -r pool created what; do
      if [[ "$created" > "$END" ]] && cut -f1 lost-pools.txt | grep -qxF "$pool"; then echo "CAME IN    pool $pool, $created, $what" | tee -a came-in.txt; fi
    done < reservations.txt
-   while IFS=$'\t' read -r name saved; do
+   while IFS=$'\t' read -r name saved status; do
      on=true; [[ "$saved" == *'"enabled":true'* ]] || on=false
-     v=$(version "$name"); change "$name" "$v" null "{\"enabled\":$on}"; echo "enabled=$on  pool $name"
-   done < lost-pools.txt
+     clock
+     look "$name" "$saved" "$status"
+     if [ "$SPEC" != "$CLOSED" ] || [ "$IS" != "$WANT" ] || ! change "$name" "$VERSION" null "{\"enabled\":$on}"; then stay "$name" "it was changed while this script ran. Run it again"; continue; fi
+     echo "enabled=$on  pool $name"
+   done < ready-pools.txt
+   if [ -s stay-closed.txt ]; then echo "STOPPED: these pools stay closed: $(paste -sd ' ' stay-closed.txt)"; exit 1; fi
    echo "DONE"
    EOF
    ```
@@ -108,7 +283,20 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash restore-pools.sh
    ```
 
-   It must end with "DONE". If it stops before, the pools it closed stay closed: nobody gets a new GPU there, and what runs goes on. Correct the error it shows and run it again; do not change these pools meanwhile. "CAME IN" lines, also in `came-in.txt`, are reservations made in a lost pool since the backup. Some may have come in without a quota or a right check while the pool was open: look at each one.
+   It must end with "DONE". If it stops before, the pools it closed stay closed: nobody gets a new GPU there, and what runs goes on. Correct the error it shows and run it again; do not change these pools meanwhile, and stop a Git tool that applies them. "CAME IN" lines, also in `came-in.txt`, are reservations made in a lost pool since the backup. Some may have come in without a quota or a right check while the pool was open: look at each one.
+
+   "STOPPED    team ..." keeps every closed pool closed, since its hours would cost something else than before. A team "is not added" when its settings do not say what it had off, for example because an edit of a discount already in force was ignored, or because an older date was added later. Correct its line in your copy of `teams.txt`, so that "with its settings" becomes what is shown "at the backup"; keep the original file.
+
+   "STOPPED ... stays closed" says what to do. Two cases need an answer from you:
+
+   - **"the backup does not say the currency of its prices"**: the controller had not seen a price yet, or could not read the currency. Find the currency in the last export of **Usage and billing**, and check the prices shown "at the backup". Then name it for each such pool, for example `bash restore-pools.sh gpu-a=EUR gpu-b=none`; `none` is for cost units. The currency setting stays as it is.
+   - **"take the prices of these dates out of its settings"**: a price with an older date had replaced them. Take exactly these entries out of the line of the pool in your copy of `pools.txt`; keep the original file.
+
+   "CHECK" says that running reservations are, or were, billed at other prices than those of the backup. Keep what the script shows, also when you run it again: a later run does not repeat the periods of a pool it has put back.
+
+   - "was billed at other prices than those of the backup": something gave the new pool prices before the restore, for example a Git tool, and they had the currency of that day. Below it is each period, with the price that was billed and the one "at the backup" for that same period. In your billing system, correct the hours of each period to the price "at the backup" of that period, and leave those with "the same" as they are. An hour of a service level that is named costs the price times the number after "x"; when only that number differs, correct only the hours of that level. Step 10 does not list these hours, because they have a price. "to the restore" is a period whose start the clock of the controller put later than now: look for its hours in the export. A lost pool has its saved prices again from the time where the last period ends.
+   - "made again since the backup, does not charge the same": somebody has changed the new pool, so it is kept as it is, in service. Its running reservations are billed at the prices shown "now". If these are wrong, add a new price from now on, and correct the hours before it in your billing system: those of the periods as above, and those since the script ran.
+   - "team ... did not have the discounts of the backup": the team was lost for a while, or somebody made it again with other discounts. The hours of its reservations have a price, so step 10 does not list them. Below it is each period since the backup, with what the team had off and what it has off "at the backup" for that same period; when two clocks differed, the larger discount counts. In your billing system, correct the hours of each period to the discount "at the backup", and leave those with "the same" as they are. The first period begins at the backup, and the team was lost later: in the export for administrators, the hours that already show the discount of the backup in `discount_percent` are right. When the line "from now on" differs, the team is kept as somebody made it: add the right discount to it from now on, and correct the hours until then.
 5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
 
    ```sh
@@ -125,10 +313,11 @@ Only a cluster administrator can. These steps only add records that are missing.
    set -euo pipefail
    R=gpuusagerecords.opengpuaas.io END=$(cat backup-time.txt) NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}')
    if [[ ! "$END" =~ ^20[0-9-]{8}T[0-9:]{8}Z$ || "$END" > "$NOW" ]]; then echo "STOPPED: the time of the backup, '$END', is wrong or later than now, $NOW"; exit 1; fi
-   INTERVALS='{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}} {{.currency}} {{.levelFactor}} {{.discountPercent}} {{or .pausedCards 0}}{{"\n"}}{{end}}'
+   # All that decides an amount. An end is final: an interval without one can have ended since.
+   INTERVALS='size {{.spec.memory}} {{or .spec.cards 0}}{{"\n"}}{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}} {{.currency}} {{.levelFactor}} {{.discountPercent}} {{or .pausedCards 0}}{{"\n"}}{{if .end}}end {{.start}} {{.end}} {{.claimCreated}} {{.undated}} {{.wrongEnd}}{{"\n"}}{{end}}{{if .undated}}undated {{.start}}{{"\n"}}{{end}}{{end}}{{range .spec.overruns}}over {{.start}}{{"\n"}}{{end}}'
    by_hand() {
      echo "BY HAND  $rns/$rname: $1"
-     oc create --dry-run=client -f one.json -o go-template='{{$r := .spec}}{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{with .currency}}, in {{.}}{{end}}{{if .levelFactor}}, x {{.levelFactor}} for level {{.level}}{{end}}{{with .discountPercent}}, {{.}} % off{{end}}{{if .undated}}, NOT CHARGED: undated{{end}}{{if .wrongEnd}}, NOT CHARGED: wrong end{{end}}{{if and .pausedCards $r.cards}} PAUSED {{$r.memory}} {{$r.cards}} {{.pausedCards}}{{end}}{{"\n"}}{{end}}{{range .spec.overruns}}  NOT CHARGED after {{.possibleEnd}}: the hours that start {{.start}}{{"\n"}}{{end}}' |
+     oc create --dry-run=client -f one.json -o go-template='{{$r := .spec}}{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{if or .costPerGBHour .costPerCardHour}}, in {{or .currency "cost units"}}{{end}}{{if .levelFactor}}, x {{.levelFactor}} for level {{.level}}{{end}}{{with .discountPercent}}, {{.}} % off{{end}}{{if .undated}}, NOT CHARGED: undated{{end}}{{if .wrongEnd}}, NOT CHARGED: wrong end{{end}}{{if and .pausedCards $r.cards}} PAUSED {{$r.memory}} {{$r.cards}} {{.pausedCards}}{{end}}{{"\n"}}{{end}}{{range .spec.overruns}}  NOT CHARGED after {{.possibleEnd}}: the hours that start {{.start}}{{"\n"}}{{end}}' |
        awk '# Cards whose billing was paused: the size without them.
          match($0, / PAUSED .*$/) { split(substr($0, RSTART + 1), p, " "); n = p[4] + 0 < p[3] + 0 ? p[3] - p[4] : 0; unit = p[2]; sub(/^[0-9.]+/, "", unit)
            $0 = substr($0, 1, RSTART - 1) ", ONLY FOR memory " p[2] / p[3] * n unit ", " n " whole cards" }
@@ -146,7 +335,7 @@ Only a cluster administrator can. These steps only add records that are missing.
      oc get $R "$name" -n opengpuaas --ignore-not-found -o go-template="$INTERVALS" < /dev/null > now.txt
      if [ -s now.txt ]; then
        oc create --dry-run=client -f one.json -o go-template="$INTERVALS" > saved.txt
-       if grep -vxFf now.txt saved.txt > /dev/null; then by_hand "its record was written again and lacks hours of the backup"; else echo "kept     $rns/$rname"; fi
+       if grep -vxFf now.txt saved.txt > /dev/null; then by_hand "its record was written again and lacks hours of the backup, or has them with another price or size"; else echo "kept     $rns/$rname"; fi
        continue
      fi
      row=$(oc get gpureservations.opengpuaas.io "$rname" -n "$rns" --ignore-not-found -o go-template='{{.metadata.uid}}{{range .status.conditions}}{{if eq .type "Reserved"}} {{.status}} {{.lastTransitionTime}}{{end}}{{end}}' < /dev/null)
@@ -181,7 +370,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    ```
 
    Keep what it shows: the records it "added" or "closed". If you find later that the backup was the wrong one, leave these records as they are: they can hold new hours by then. Compare them with the right backup in the export of **Usage and billing**, and correct the amounts in your billing system.
-7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team and price. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. Where it shows two prices, whole cards pay the card price and all else the GB price, never both. An hour costs that price times the number after "x", less the "% off", when there are any, in the currency shown; without a currency it is in cost units. Bill the hours of a line with "ONLY FOR" for the size it shows, not for the whole reservation: the billing of the other cards was paused. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price. In the export, cut a row that began before that time.
+7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team, price and currency. Cost units are not money. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. Where it shows two prices, whole cards pay the card price and all else the GB price, never both. An hour costs that price times the number after "x", less the "% off", when there are any. Bill the hours of a line with "ONLY FOR" for the size it shows, not for the whole reservation: the billing of the other cards was paused. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price. In the export, cut a row that began before that time.
 8. Restart the controller, so that the metrics count the records:
 
    ```sh
@@ -198,7 +387,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash restore-open.sh
    ```
 
-10. Only when pools were lost: list the hours that have no price, because their pool had none for a while. First write this file, once:
+10. Only when pools were lost: list the hours that have no price, because their pool had none for a while. It uses the prices the pool charged at the backup, each in its own currency. First write this file, once:
 
    ```sh
    cat > unpriced.sh <<'EOF'
@@ -206,25 +395,28 @@ Only a cluster administrator can. These steps only add records that are missing.
    END=$(cat backup-time.txt) NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}')
    if [[ ! "$END" =~ ^20[0-9-]{8}T[0-9:]{8}Z$ || "$END" > "$NOW" ]]; then echo "STOPPED: the time of the backup, '$END', is wrong or later than now, '$NOW'"; exit 1; fi
    oc get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.uid}{"\n"}{end}' > pools-now.txt
-   # The saved prices of each pool that was lost: it is another object now.
-   while IFS=$'\t' read -r name uid saved; do
+   # The saved prices of each pool that was lost: it is another object now. A is a price as the
+   # controller applied it, with its currency; P one of the settings: it counts only when no A has its date.
+   while IFS=$'\t' read -r name uid saved status; do
      if grep -qxF "$name"$'\t'"$uid" pools-now.txt; then continue; fi
-     # oc reads the settings; it sends nothing to the cluster. After the two costs come the factors of the levels.
-     echo "{\"apiVersion\":\"opengpuaas.io/v1alpha1\",\"kind\":\"GPUPool\",\"metadata\":{\"name\":\"$name\"},\"spec\":$saved}" |
-       oc create --dry-run=client -f - -o go-template='{{$pool := .metadata.name}}{{range .spec.pricing}}P {{$pool}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}}{{range .levelFactors}} {{.level}}={{.factor}}{{end}}{{"\n"}}{{end}}'
-   done < pools.txt | sort > prices.txt
-   other=$(awk '$3 !~ /^20[0-9-]+T[0-9:]+Z$/ { printf " %s %s", $2, $3 }' prices.txt)
+     if [ -z "$status" ]; then status='{}'; fi
+     printf '{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPool","metadata":{"name":"%s"},"spec":%s,"status":%s}\n' "$name" "$saved" "$status" |
+       oc create --dry-run=client -f - -o go-template='{{$n := .metadata.name}}{{with .status}}{{range .appliedPricing}}A {{$n}} {{.effectiveFrom}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{range .levelFactors}} {{.level}}={{.factor}}{{end}}{{"\n"}}{{end}}{{range $k, $v := .}}{{if eq $k "pricingByServerClock"}}N {{$n}}{{"\n"}}{{end}}{{end}}{{end}}{{range .spec.pricing}}P {{$n}} {{.from}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} ?{{range .levelFactors}} {{.level}}={{.factor}}{{end}}{{"\n"}}{{end}}'
+   done < pools.txt > applied.txt
+   other=$(awk '$1 == "P" && $3 !~ /^20[0-9-]+T[0-9:]+Z$/ { printf " %s %s", $2, $3 }' applied.txt)
    if [ -n "$other" ]; then echo "STOPPED: write these dates of pools.txt in UTC, as 2026-12-31T00:00:00Z, and run it again:$other"; exit 1; fi
+   awk '$1 == "A" { seen[$2, $4] = 1 } $1 != "P" || !(($2, $4) in seen)' applied.txt | sed 's/^A/P/' | LC_ALL=C sort > prices.txt
    # The intervals without a price, but not those that are set aside.
    oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o go-template='{{range .items}}{{$r := .spec}}{{range .spec.intervals}}{{$start := .start}}{{$no := or .costPerGBHour .costPerCardHour .undated .wrongEnd}}{{range $r.overruns}}{{if eq .start $start}}{{$no = true}}{{end}}{{end}}{{if not $no}}I {{$r.pool}} {{.start}} {{or .end "open"}} {{$r.reservation.namespace}}/{{$r.reservation.name}} {{.team}} {{$r.memory}} {{or $r.cards 0}} {{or .level "-"}} {{or .discountPercent "-"}} {{or .pausedCards 0}}{{"\n"}}{{end}}{{end}}{{end}}' > intervals.txt
    cat prices.txt intervals.txt | awk -v backup="$END" -v now="$NOW" '
      function sec(t, a, y, m) { split(t, a, /[-T:Z]/); y = a[1]; m = a[2] - 3; if (m < 0) { m += 12; y-- }
        return (365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * m + 2) / 5) + a[3]) * 86400 + a[4] * 3600 + a[5] * 60 + a[6] }
-     $1 == "P" { i = ++n[$2]; from[$2, i] = $3; gb[$2, i] = $4; card[$2, i] = $5
-       for (j = 6; j <= NF; j++) { split($j, f, "="); factor[$2, i, f[1]] = f[2] }; next }
+     $1 == "N" { note = note "NOTE     pool " $2 " had two lists of prices, because two clocks differed: where status.pricingByServerClock in pools.txt gives a lower price for an hour, bill that one\n"; next }
+     $1 == "P" { i = ++n[$2]; from[$2, i] = $3; gb[$2, i] = $5; card[$2, i] = $6; unit[$2, i] = $7 == "?" ? "a currency that the backup does not say" : $7 == "units" ? "cost units" : $7
+       for (j = 8; j <= NF; j++) { split($j, f, "="); factor[$2, i, f[1]] = f[2] }; next }
      $8 > 0 && $11 > 0 { # cards whose billing was paused: the size without them
          if ($11 >= $8) next
-         unit = $7; sub(/^[0-9.]+/, "", unit); $7 = $7 / $8 * ($8 - $11) unit; $8 -= $11 }
+         size = $7; sub(/^[0-9.]+/, "", size); $7 = $7 / $8 * ($8 - $11) size; $8 -= $11 }
      { a = $3 < backup ? backup : $3; b = $4 == "open" ? now : $4
        for (i = 1; i <= n[$2]; i++) {
          s = from[$2, i] > a ? from[$2, i] : a; e = i < n[$2] && from[$2, i + 1] < b ? from[$2, i + 1] : b
@@ -236,9 +428,9 @@ Only a cluster administrator can. These steps only add records that are missing.
          else continue
          if (($2, i, $9) in factor) what = what ", x " factor[$2, i, $9] " for level " $9
          if ($10 != "-") what = what ", " $10 " % off"
-         printf "BY HAND  %s, team %s: %s to %s, %.4f hours, %s\n", $5, $6, s, e, (sec(e) - sec(s)) / 3600, what
+         printf "BY HAND  %s, team %s: %s to %s, %.4f hours, %s, in %s\n", $5, $6, s, e, (sec(e) - sec(s)) / 3600, what, unit[$2, i]
        } }
-     END { print wait ? "STOPPED: give these pools their price, or wait a minute, and run it again" : "DONE"; exit wait }' | tee unpriced.txt
+     END { printf "%s", note; print wait ? "STOPPED: give these pools their price, or wait a minute, and run it again" : "DONE"; exit wait }' | tee unpriced.txt
    EOF
    ```
 
@@ -246,7 +438,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash unpriced.sh
    ```
 
-   When it says "DONE", bill exactly these hours by hand, at the saved price shown, and no others: from the end of each line on, the product bills the hold itself. The amount of a line is its hours times its whole cards, or its memory in Gi (one GB of the bill is 1 Gi), times the price, times the number after "x", less the "% off", when there are any. It is in the currency that `settings.yaml` shows as `billingCurrency`, in cost units without one. Cards whose billing was paused are already left out of a line. A line shows the last discount of its hours: when an `effectiveFrom` in `status.appliedDiscounts` of the `GPUTeam` lies inside the line, bill the hours before it with the discount in force before it. "NOT YET" can stay for a reservation with the warning `SplitsExhausted`: its record is full and takes no price any more, so bill its hours without a price by hand once it has ended. The export has the same hours as rows without a price. Leave a line out when its row in the export says `impossible_hours` or `wrong_dates`.
+   When it says "DONE", bill exactly these hours by hand, at the saved price and in the currency shown, and no others: from the end of each line on, the product bills the hold itself. The amount of a line is its hours times its whole cards, or its memory in Gi (one GB of the bill is 1 Gi), times the price, times the number after "x", less the "% off", when there are any. Cards whose billing was paused are already left out of it. A line shows the last discount in the record of the reservation. When step 4 named a period of that team, or an `effectiveFrom` in `status.appliedDiscounts` of the `GPUTeam` lies inside the line, bill each part with the discount of its own time. "NOT YET" can stay for a reservation with the warning `SplitsExhausted`: its record is full and takes no price any more, so bill its hours without a price by hand once it has ended. The export has the same hours as rows without a price. Where the backup does not say the currency, take the one of the same pool in the last export. A "NOTE" line is about a pool whose prices were stored by two clocks that differed: the product charges the lower price of the two. Leave a line out when its row in the export says `impossible_hours` or `wrong_dates`.
 11. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup, and by the column `flag`: it says `not_checked` for a restored record, because the time its bill was closed is not kept. Its hours are charged as recorded. **A row that said `impossible_hours` in the file you kept can be charged now: leave it out in your billing system.** What the record itself says (undated, a wrong end, a finding kept in it) stays not charged.
 
    One hold can have several parts with a gap of time between them, when the clocks of two controllers differed. The hours of the gap belong to nobody. The restore keeps the parts as they are; do not join them or fill the gap in your billing system either.
