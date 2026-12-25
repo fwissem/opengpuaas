@@ -93,14 +93,19 @@ func TestPoolClassesQueue(t *testing.T) {
 	})
 }
 
-// TestPoolClassesHandlerEvents: every kind of event asks for one look, a few
-// seconds late, also in a queue without priorities.
+// TestPoolClassesHandlerEvents: every kind of event, and the start, asks for
+// one look at low priority, a few seconds late, also in a queue without priorities.
 func TestPoolClassesHandlerEvents(t *testing.T) {
 	send := map[string]func(poolClassesQueue){
 		"create":  func(q poolClassesQueue) { poolClassesHandler.Create(t.Context(), event.CreateEvent{}, q) },
 		"update":  func(q poolClassesQueue) { poolClassesHandler.Update(t.Context(), event.UpdateEvent{}, q) },
 		"delete":  func(q poolClassesQueue) { poolClassesHandler.Delete(t.Context(), event.DeleteEvent{}, q) },
 		"generic": func(q poolClassesQueue) { poolClassesHandler.Generic(t.Context(), event.GenericEvent{}, q) },
+		"start": func(q poolClassesQueue) {
+			if err := poolClassesStart(t.Context(), q); err != nil {
+				t.Error(err)
+			}
+		},
 	}
 	queues := map[string]func() poolClassesQueue{
 		"priorities": func() poolClassesQueue { return priorityqueue.New[ctrl.Request]("pool-classes-test") },
@@ -117,7 +122,15 @@ func TestPoolClassesHandlerEvents(t *testing.T) {
 					event(q)
 					event(q)
 					start := time.Now()
-					req, _ := q.Get()
+					var req ctrl.Request
+					if pq, ok := q.(priorityqueue.PriorityQueue[ctrl.Request]); ok {
+						var priority int
+						if req, priority, _ = pq.GetWithPriority(); priority != handler.LowPriority {
+							t.Errorf("priority %d, want %d, that of an install nothing changed", priority, handler.LowPriority)
+						}
+					} else {
+						req, _ = q.Get()
+					}
 					if late := time.Since(start); req != poolClassesRequest || late < time.Second || late > 10*time.Second {
 						t.Errorf("%v after %s, want %v a few seconds late", req, late, poolClassesRequest)
 					}

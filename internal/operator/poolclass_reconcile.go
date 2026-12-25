@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -59,6 +60,15 @@ var poolClassesHandler = handler.Funcs{
 	DeleteFunc:  func(_ context.Context, _ event.DeleteEvent, q poolClassesQueue) { lookAtPoolClasses(q) },
 	GenericFunc: func(_ context.Context, _ event.GenericEvent, q poolClassesQueue) { lookAtPoolClasses(q) },
 }
+
+// poolClassesStart asks for the first look when the controller starts. That one
+// settles the record of the gap before the start and asks for the next: without
+// it the first pool class of a new cluster, however late, would be taken for
+// one written in that gap.
+var poolClassesStart = source.Func(func(_ context.Context, q poolClassesQueue) error {
+	lookAtPoolClasses(q)
+	return nil
+})
 
 type poolClassesQueue = workqueue.TypedRateLimitingInterface[reconcile.Request]
 

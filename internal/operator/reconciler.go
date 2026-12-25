@@ -170,7 +170,8 @@ func (r *Reconciler) fenceSettle() time.Duration {
 // built with CacheOptions); the rest of the application is repaired on
 // every resync. What the verdicts on the GPUPoolClasses depend on is watched
 // for them: the classes (their spec), the DeviceClasses and ResourceSlices,
-// and the OpenGPUaaS with its status, which holds the pools in force.
+// and the OpenGPUaaS with its status, which holds the pools in force. One look
+// is asked for at the start, as a cluster may have none of these yet.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("opengpuaas").
@@ -182,6 +183,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&resourcev1.DeviceClass{}, poolClassesHandler, builder.OnlyMetadata).
 		Watches(&resourcev1.ResourceSlice{}, poolClassesHandler, builder.OnlyMetadata).
 		Watches(&v1alpha1.OpenGPUaaS{}, poolClassesHandler).
+		WatchesRawSource(poolClassesStart).
 		Complete(r)
 }
 

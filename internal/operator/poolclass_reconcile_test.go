@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -21,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -590,6 +592,67 @@ func TestPoolClassesStopAtFailedVerdict(t *testing.T) {
 	g.fails("the status cannot be written")
 }
 
+// TestPoolClassesGoneBeforeVerdict: a class deleted within the look is no
+// failure, and holds the others back for a second only.
+func TestPoolClassesGoneBeforeVerdict(t *testing.T) {
+	g := newPoolRig(t)
+	g.add("a", cardA)
+	g.add("b", cardB)
+	g.before = func(r string) error {
+		if r == "status GPUPoolClass/a" {
+			delete(g.objs, "GPUPoolClass/a")
+		}
+		return nil
+	}
+	if res, err := g.r.ReconcilePoolClasses(t.Context()); err != nil || res.RequeueAfter != time.Second {
+		t.Errorf("%+v, %v: want another look in a second", res, err)
+	}
+	g.look()
+	g.want("next look", "b", true, ReasonPoolAccepted)
+}
+
+// errorLog keeps the errors that are logged.
+type errorLog struct {
+	logr.LogSink
+	errs []string
+}
+
+func (l *errorLog) WithValues(...any) logr.LogSink      { return l }
+func (l *errorLog) Init(logr.RuntimeInfo)               {}
+func (l *errorLog) Enabled(int) bool                    { return false }
+func (l *errorLog) Error(err error, _ string, _ ...any) { l.errs = append(l.errs, err.Error()) }
+
+// TestPoolNamesLostLogged: the log says once for each loss that the list is
+// gone. Without any class it is the only place that does.
+func TestPoolNamesLostLogged(t *testing.T) {
+	g := newPoolRig(t)
+	l := &errorLog{}
+	looks := func(when string, logged int) {
+		t.Helper()
+		for range 3 {
+			if _, err := g.r.ReconcilePoolClasses(ctrl.LoggerInto(t.Context(), logr.New(l))); err != nil {
+				t.Fatal(err)
+			}
+			g.later(time.Minute)
+		}
+		if len(l.errs) != logged {
+			t.Errorf("%s: logged %q, want %d errors so far", when, l.errs, logged)
+		}
+	}
+	garble := func() {
+		for _, kind := range []string{vap, vapBinding} {
+			g.annotate(kind, AnnotationUsedPoolNames, ptr("x"))
+		}
+	}
+	looks("a good list", 0)
+	garble()
+	looks("lost", 1)
+	g.annotate(vap, usedPoolNamesConfirmed, ptr("2026-12-25"))
+	looks("confirmed", 1)
+	garble()
+	looks("lost again", 2)
+}
+
 // TestPoolClassesHandMade: the hand-made pools keep their names and cards.
 func TestPoolClassesHandMade(t *testing.T) {
 	g := newPoolRig(t)
@@ -760,6 +823,28 @@ func TestPoolClassGap(t *testing.T) {
 					u := g.objs[vap+"/"+PoolClassProtectionPolicy].DeepCopy()
 					u.Object["spec"].(map[string]any)["failurePolicy"] = "Ignore"
 					g.store(vap+"/"+PoolClassProtectionPolicy, u)
+				}
+				return nil
+			}
+		},
+		"binding only warns while the operator repairs": func(g *poolRig) {
+			first := true
+			g.before = func(r string) error {
+				if first && r == "patch "+vapBinding+"/"+PoolClassProtectionPolicy {
+					first = false
+					u := g.objs[vapBinding+"/"+PoolClassProtectionPolicy].DeepCopy()
+					u.Object["spec"].(map[string]any)["validationActions"] = []any{"Warn"}
+					g.store(vapBinding+"/"+PoolClassProtectionPolicy, u)
+				}
+				return nil
+			}
+		},
+		"policy deleted while the operator repairs, and made again by its own apply": func(g *poolRig) {
+			first := true
+			g.before = func(r string) error {
+				if first && r == "apply "+vap+"/"+PoolClassProtectionPolicy {
+					first = false
+					delete(g.objs, vap+"/"+PoolClassProtectionPolicy)
 				}
 				return nil
 			}

@@ -1,6 +1,8 @@
 package inventory
 
 import (
+	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -85,6 +87,11 @@ func TestNodeModels(t *testing.T) {
 			want:   []NodeModel{{Model: "A", Node: "n1"}},
 		},
 		{
+			name:   "two drivers with card models",
+			slices: []resourcev1.ResourceSlice{modelSlice("gpu", "n1", "n1", 1, "A"), modelSlice("other-gpu", "n2", "n2", 1, "B")},
+			want:   []NodeModel{{Model: "A", Node: "n1"}, {Model: "B", Node: "n2"}},
+		},
+		{
 			name:    "a selector that does not compile",
 			classes: []resourcev1.DeviceClass{classSelecting("broken", "device.")},
 			wantErr: "device class broken",
@@ -102,5 +109,16 @@ func TestNodeModels(t *testing.T) {
 				t.Errorf("%+v, %v; want %+v", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// TestNodeModelsCancelled: a look cut short is no answer. A selector that was
+// not evaluated is not one that matches nothing.
+func TestNodeModelsCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	got, err := NodeModels(ctx, []resourcev1.DeviceClass{classSelecting("all")}, []resourcev1.ResourceSlice{modelSlice("gpu", "n1", "n1", 1, "A")}, "model")
+	if !errors.Is(err, context.Canceled) || got != nil {
+		t.Errorf("%+v, %v; want only the error of the context", got, err)
 	}
 }
