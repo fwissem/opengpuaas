@@ -121,7 +121,14 @@ func TestPoolClassesHandlerEvents(t *testing.T) {
 					defer q.ShutDown()
 					event(q)
 					event(q)
-					start := time.Now()
+					time.Sleep(time.Second)
+					if n := q.Len(); n != 0 {
+						t.Errorf("%d requests at once, want none before a few seconds", n)
+					}
+					time.Sleep(9 * time.Second)
+					if n := q.Len(); n != 1 { // Get would wait for ever
+						t.Fatalf("%d requests after 10 seconds, want 1", n)
+					}
 					var req ctrl.Request
 					if pq, ok := q.(priorityqueue.PriorityQueue[ctrl.Request]); ok {
 						var priority int
@@ -131,8 +138,8 @@ func TestPoolClassesHandlerEvents(t *testing.T) {
 					} else {
 						req, _ = q.Get()
 					}
-					if late := time.Since(start); req != poolClassesRequest || late < time.Second || late > 10*time.Second {
-						t.Errorf("%v after %s, want %v a few seconds late", req, late, poolClassesRequest)
+					if req != poolClassesRequest {
+						t.Errorf("%v, want %v", req, poolClassesRequest)
 					}
 					q.Done(req)
 					time.Sleep(time.Minute)

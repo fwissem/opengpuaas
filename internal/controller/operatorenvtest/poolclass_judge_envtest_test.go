@@ -479,6 +479,11 @@ func TestPoolNamesOneGoodCopy(t *testing.T) {
 		}
 	}
 
+	// Both want the same cards, so the name of the second is noted only when
+	// the first is gone.
+	if err := admin.Delete(ctx, newPoolClass(first)); err != nil {
+		t.Fatal(err)
+	}
 	createdPoolClass(t, second)
 	stopping := *rec
 	stopping.Kube = bindingPatchFails{rec.Kube}
