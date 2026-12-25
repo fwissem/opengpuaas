@@ -1254,6 +1254,8 @@ type priceRow struct {
 type poolPricing struct {
 	InForcePerGB, InForcePerCard, InForceUnit, EffectiveFrom string
 	HasInForce                                               bool
+	// TwoLists: the prices by the API server's clock count too, and are others.
+	TwoLists bool
 	// NewUnit is what an entry added now is in; "": the setting cannot be read.
 	NewUnit string
 	Rows    []priceRow
@@ -1287,7 +1289,7 @@ func priceUnit(currency string) string { return cmp.Or(currency, "cost units") }
 func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
 	now = now.UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	p := poolPricing{Today: today.Format(time.DateOnly), Tomorrow: today.AddDate(0, 0, 1).Format(time.DateOnly)}
+	p := poolPricing{TwoLists: o.Status.PricingByServerClock != nil, Today: today.Format(time.DateOnly), Tomorrow: today.AddDate(0, 0, 1).Format(time.DateOnly)}
 	// The entry in force: the latest effectiveFrom not after now, then from.
 	var in *v1alpha1.AppliedPriceWeight
 	for i, a := range o.Status.AppliedPricing {

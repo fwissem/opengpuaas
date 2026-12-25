@@ -373,13 +373,16 @@ func TestUnpricedCurrency(t *testing.T) {
 			"BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T09:30:00Z, 1.0000 hours, memory 20Gi, saved price 0.5 a GB-hour, in EUR\n" +
 				"BY HAND  ns/r, team red: 2026-12-20T09:30:00Z to 2026-12-20T10:00:00Z, 0.5000 hours, memory 20Gi, saved price 0.7 a GB-hour, in USD\n"},
 		{"two clocks", spec, applied(january, january, "0.5", eur), applied(january, june, "0.5", eur),
-			whole("0.5 a GB-hour, in EUR") + "NOTE     pool lost had two lists of prices, because two clocks differed: where status.pricingByServerClock in pools.txt gives a lower price for an hour, bill that one; of two prices in different currencies, bill the one that counts since longer (effectiveFrom)\n"},
+			whole("0.5 a GB-hour, in EUR")},
+		{"two clocks, neither with a currency", spec, applied(january, january, "0.5", `,"currencyUnread":true`), applied(january, june, "0.4", `,"currencyUnread":true`),
+			whole("0.4 a GB-hour, in a currency that the backup does not say")},
+		{"two clocks, a price in the settings that one had not seen", spec, applied(january, january, "0.5", eur), "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			status := `{"appliedPricing":[` + tt.applied + `]`
-			if tt.other != "" {
+			if strings.HasPrefix(tt.name, "two clocks") {
 				status += `,"pricingByServerClock":{"applied":[` + tt.other + `]}`
 			}
 			got, failed := unpricedRun{
@@ -412,13 +415,34 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 	}
 	off := golden
 	off.Weights = Weights{Discount: &percent, DiscountFrom: off.Start}
+	all, err := ParsePercent("100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allOff := golden // the price is chosen without the discount
+	allOff.Weights = Weights{Discount: &all, DiscountFrom: off.Start}
 	at := func(clock string, p v1alpha1.PriceWeight, currency string) v1alpha1.AppliedPriceWeight {
 		p.From = metav1.NewTime(restoreTime(clock))
 		return v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: p.From, Currency: strings.Trim(currency, "?"), CurrencyUnread: currency == "?"}
 	}
 	seenLater := at("07:00", gb("3"), "EUR") // the same price when its currency was read
 	seenLater.EffectiveFrom = metav1.NewTime(restoreTime("09:30"))
-	for name, prices := range map[string][]v1alpha1.AppliedPriceWeight{
+	type list = []v1alpha1.AppliedPriceWeight
+	byServer := map[string]list{ // the second list of those that are by two clocks
+		"no slice price by the server": {at("05:00", cardless, "EUR")}, "no slice price by the node": {at("05:00", both, "EUR")},
+		"the server's not read, none before": {at("06:00", gb("2"), "?")},
+		"the node's 0":                       {at("05:00", gb("2"), "EUR")}, "the server's 0": {at("05:00", gb("0"), "EUR")}, "the older by the server": {at("05:00", gb("3"), "EUR")},
+		"as old": {at("06:00", gb("1"), "EUR")}, "one currency": {at("05:00", gb("3"), "EUR"), at("09:30", gb("1"), "EUR")},
+		"not read, and lower by the server only":  {at("05:00", gb("3"), "EUR"), at("09:00", gb("1"), "?")},
+		"a price that begins later by the server": {at("09:15", gb("1"), "EUR")}, "currencies in turn": {at("08:30", gb("3"), "EUR"), at("09:30", gb("0"), "USD")},
+	}
+	for name, prices := range map[string]list{
+		"no slice price by the server": {at("06:00", gb("2"), "EUR")}, "no slice price by the node": {at("06:00", cardless, "USD")},
+		"the server's not read, none before": {at("06:00", gb("2"), "EUR")},
+		"the node's 0":                       {at("06:00", gb("0"), "USD")}, "the server's 0": {at("06:00", gb("2"), "USD")}, "the older by the server": {at("06:00", gb("2"), "USD")},
+		"as old": {at("06:00", gb("2"), "USD")}, "one currency": {at("06:00", gb("2"), "EUR")},
+		"not read, and lower by the server only":  {at("06:00", gb("1"), "USD"), at("09:00", gb("1"), "?")},
+		"a price that begins later by the server": {at("06:00", gb("2"), "EUR")}, "currencies in turn": {at("06:00", gb("2"), "USD"), at("09:00", gb("4"), "EUR")},
 		"a rise":                           {at("06:00", gb("1"), "EUR"), at("07:00", gb("3"), "?")},
 		"a rise after the backup":          {at("06:00", gb("1"), "EUR"), at("09:00", gb("3"), "?")},
 		"a fall":                           {at("06:00", gb("3"), "EUR"), at("09:00", gb("1"), "?")},
@@ -436,10 +460,15 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 		for kind, rec := range map[string]Record{
 			"a slice": unpricedRecord("r", "lost", 0, unpricedPart("08:00", "10:00")), "a card": unpricedRecord("r", "lost", 1, unpricedPart("08:00", "10:00")),
 			"a slice of level gold": unpricedRecord("r", "lost", 0, golden), "a card of level gold with a discount": unpricedRecord("r", "lost", 1, off),
+			"a slice of level gold with all off": unpricedRecord("r", "lost", 0, allOff),
 		} {
 			t.Run(name+", "+kind, func(t *testing.T) {
 				t.Parallel()
-				status, err := json.Marshal(v1alpha1.GPUPoolStatus{AppliedPricing: prices})
+				pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: prices}}
+				if server := byServer[name]; server != nil {
+					pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: server}
+				}
+				status, err := json.Marshal(pool.Status)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -450,7 +479,7 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 					t.Fatalf("it fails:\n%s", strings.Join(got, "\n"))
 				}
 				for now := restoreTime("08:05"); now.Before(restoreTime("10:00")); now = now.Add(15 * time.Minute) {
-					w, _ := NewTariff(prices).forHolding(rec).At(now, rec.Intervals[0].Attrs)
+					w, _ := PoolTariff(pool).forHolding(rec).At(now, rec.Intervals[0].Attrs)
 					want := "no price"
 					currency := w.Currency
 					if currency == "" {
@@ -471,8 +500,8 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 							listed = strings.TrimSuffix(line[strings.Index(line, "saved price"):], "\n")
 						}
 					}
-					if want != "no price" && rec.Intervals[0].Weights.Discount != nil {
-						want = strings.Replace(want, ", in ", ", 12.5 % off, in ", 1)
+					if d := rec.Intervals[0].Weights.Discount; want != "no price" && d != nil {
+						want = strings.Replace(want, ", in ", ", "+d.String()+" % off, in ", 1)
 					}
 					if strings.NewReplacer("1.0 a", "1 a", ", x 1 for level gold", "").Replace(listed) != want {
 						t.Errorf("at %s it lists %q, the product bills %q:\n%s", now.Format("15:04"), listed, want, strings.Join(got, "\n"))
