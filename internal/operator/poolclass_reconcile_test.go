@@ -1134,3 +1134,73 @@ func TestPoolClassPolicyStatusWrite(t *testing.T) {
 		t.Error("the annotation of the administrator is gone")
 	}
 }
+
+// TestPoolClassesWithinOneLook: what happens between two requests of one look
+// is not taken for what was there before.
+func TestPoolClassesWithinOneLook(t *testing.T) {
+	// at runs do before the n-th such request, and gives its answer.
+	at := func(g *poolRig, n int, request string, do func() error) {
+		g.before = func(r string) error {
+			if r != request {
+				return nil
+			}
+			if n--; n != 0 {
+				return nil
+			}
+			return do()
+		}
+	}
+	policy := vap + "/" + PoolClassProtectionPolicy
+	t.Run("the policy is loosened after the record", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		done := false
+		// Before the repair, after it, and for the names.
+		at(g, 3, "get "+policy, func() error {
+			done = true
+			u := g.objs[policy].DeepCopy()
+			u.Object["spec"].(map[string]any)["failurePolicy"] = "Ignore"
+			g.store(policy, u)
+			return nil
+		})
+		g.fails("loosened after the record")
+		if c := g.class("a"); !done || len(c.Status.Conditions) > 0 {
+			t.Errorf("loosened: %v; verdict %+v, want none", done, c.Status)
+		}
+		g.before = nil
+		g.look()
+		g.want("next look", "a", false, ReasonPoolUnprotectedWrite)
+	})
+	t.Run("a class appears before the record is settled", func(t *testing.T) {
+		g := bareRig(t)
+		at(g, 2, "list GPUPoolClass", func() error {
+			g.add("slipped-in", cardA)
+			return nil
+		})
+		g.look()
+		g.want("same look", "slipped-in", false, ReasonPoolUnprotectedWrite)
+		g.before = nil
+		g.later(time.Minute)
+		g.look()
+		g.want("settled", "slipped-in", false, ReasonPoolUnprotectedWrite)
+	})
+	t.Run("a policy that could not be read once is no gap", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		at(g, 1, "get "+policy, func() error { return apierrors.NewServiceUnavailable("injected") })
+		g.fails("the first read")
+		g.look()
+		g.want("next look", "a", true, ReasonPoolAccepted)
+	})
+	t.Run("the install object is unreadable the second time", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.install("hand")
+		g.add("hand", cardA)
+		at(g, 2, "get OpenGPUaaS/cluster", func() error { return apierrors.NewServiceUnavailable("injected") })
+		g.fails("the second read")
+		if c := g.class("hand"); len(c.Status.Conditions) > 0 {
+			t.Errorf("judged without the hand-made pools: %+v", c.Status)
+		}
+	})
+}
