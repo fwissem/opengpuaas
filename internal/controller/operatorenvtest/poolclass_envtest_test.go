@@ -479,6 +479,36 @@ func TestPoolClassAcceptedSchema(t *testing.T) {
 	}
 }
 
+// TestPoolClassReviewed: a confirmation raises the generation and changes
+// nothing else, and only who may write the pool can give it.
+func TestPoolClassReviewed(t *testing.T) {
+	ids := identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	const name = "reviewed.example.com"
+	before := createdPoolClass(t, name)
+	review := func(c client.Client, text string) error {
+		return mergePatch(c, name, fmt.Sprintf(`{"spec":{"reviewed":%q}}`, text))
+	}
+	for who, c := range map[string]client.Client{"editor": ids.editor, "operator": ids.operator, "controller": ids.controller} {
+		if err := refusedByPoolClassPolicy(review(c, "2026-12-25")); err != nil {
+			t.Errorf("%s: %v", who, err)
+		}
+	}
+	if err := review(ids.admin, strings.Repeat("a", 254)); !apierrors.IsInvalid(err) {
+		t.Errorf("254 characters: %v, want invalid", err)
+	}
+	if err := review(ids.admin, strings.Repeat("a", 253)); err != nil {
+		t.Fatal(err)
+	}
+	var after v1alpha1.GPUPoolClass
+	if err := admin.Get(ctx, client.ObjectKey{Name: name}, &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.Generation != before.Generation+1 || after.Spec.Model != before.Spec.Model || !after.Spec.AllNodes || after.Spec.Nodes != nil {
+		t.Errorf("generation %d after %d, spec %+v", after.Generation, before.Generation, after.Spec)
+	}
+}
+
 // poolClassFile is a GPUPoolClass as a file says it: the Go type would leave
 // an empty field out.
 func poolClassFile(t *testing.T, name, spec string) *unstructured.Unstructured {

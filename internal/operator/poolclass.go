@@ -177,13 +177,6 @@ type poolJudge struct {
 
 func newPoolJudge(in PoolClassInput) *poolJudge {
 	j := &poolJudge{in: in}
-	// The names of the hand-made pools come first: one that is taken off the
-	// list later must not be given to a managed pool.
-	for _, name := range slices.Sorted(slices.Values(in.HandMade)) {
-		if !slices.ContainsFunc(slices.Concat(in.Used, j.notes), func(u UsedPoolName) bool { return u.Name == name }) {
-			j.note(UsedPoolName{Name: name})
-		}
-	}
 	for i := range in.Classes {
 		c := &in.Classes[i]
 		p := &judgedPool{class: c, model: c.Spec.Model, wants: nodeChoice(c.Spec.AllNodes, c.Spec.Nodes)}
@@ -200,13 +193,28 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	slices.SortFunc(j.pools, func(a, b *judgedPool) int {
 		return cmp.Or(a.class.CreationTimestamp.Compare(b.class.CreationTimestamp.Time), cmp.Compare(a.class.Name, b.class.Name))
 	})
+	// The pools in use come first: with the names lost, one whose name is on
+	// the hand-made list by mistake must not lose it for good. Nodes in the
+	// status do not give a pool a name that was used before.
 	for _, p := range j.pools {
-		if p.nodes != nil && !p.noted {
+		if p.nodes != nil && !j.usedBefore(p) {
 			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model})
 			p.noted = true
 		}
 	}
+	// A name taken off the hand-made list later must not be given to a
+	// managed pool.
+	for _, name := range slices.Sorted(slices.Values(in.HandMade)) {
+		if !slices.ContainsFunc(slices.Concat(in.Used, j.notes), func(u UsedPoolName) bool { return u.Name == name }) {
+			j.note(UsedPoolName{Name: name})
+		}
+	}
 	return j
+}
+
+// usedBefore: the name was given, and not to this pool.
+func (j *poolJudge) usedBefore(p *judgedPool) bool {
+	return !p.noted && slices.ContainsFunc(j.in.Used, func(u UsedPoolName) bool { return u.Name == p.class.Name })
 }
 
 func nodeChoice(all bool, nodes []string) *v1alpha1.PoolClassNodes {
@@ -259,17 +267,17 @@ func (j *poolJudge) verdict(p *judgedPool) PoolClassVerdict {
 // corrected, comes first, and a wait that needs nobody comes last.
 func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	c := p.class
-	usedBefore := slices.ContainsFunc(j.in.Used, func(u UsedPoolName) bool { return u.Name == c.Name && u.UID != c.UID })
 	untrusted, wasUnprotected := j.in.Untrusted[c.UID]
 	switch {
 	case !c.DeletionTimestamp.IsZero():
 		return ReasonPoolBeingRemoved, "This pool is being removed. It takes no new requests."
-	case wasUnprotected && c.Generation <= untrusted && p.nodes == nil:
-		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then delete it and create it again."
 	case wasUnprotected && c.Generation <= untrusted:
-		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then change its nodes and put them back." + p.consequence()
+		// Never advise to delete the pool or to change its nodes: its name
+		// could not be used again, and another pool could get the nodes.
+		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then change spec.reviewed (a date or a name). " +
+			"Until then new requests in this pool wait, and no reservation is made longer. What runs goes on."
 	case c.Spec.Model != p.model:
-		return ReasonPoolModelChanged, fmt.Sprintf("The card model of a pool cannot be changed. Set it back to %q, or make a new pool for the other model.", p.model)
+		return ReasonPoolModelChanged, fmt.Sprintf("The card model of a pool cannot be changed. Set it back to %q, or make a new pool for the other model.", p.model) + p.consequence()
 	case slices.Contains(j.in.HandMade, c.Name) && p.nodes != nil:
 		return ReasonPoolNameTaken, "The name " + c.Name + " is also on the list of the pools made by hand. Take it off that list." + p.consequence()
 	case slices.Contains(j.in.HandMade, c.Name):
@@ -278,7 +286,9 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		return ReasonPoolNameTaken, "The DeviceClass " + c.Name + " was not made by OpenGPUaaS." + p.consequence()
 	case slices.Contains(j.in.ForeignClasses, c.Name):
 		return ReasonPoolNameTaken, "The name " + c.Name + " belongs to a DeviceClass that OpenGPUaaS did not make. " + chooseAnotherName
-	case usedBefore:
+	case j.usedBefore(p) && p.nodes != nil:
+		return ReasonPoolNameUsedBefore, "This name was used before. " + chooseAnotherName + p.consequence()
+	case j.usedBefore(p):
 		return ReasonPoolNameUsedBefore, "This name was used before. " + chooseAnotherName
 	case c.Spec.AllNodes == (len(c.Spec.Nodes) > 0):
 		// The kind refuses it already.
@@ -317,7 +327,7 @@ const chooseAnotherName = "Choose another name; the name shown to users can stay
 func (p *judgedPool) consequence() string {
 	switch {
 	case p.nodes == nil:
-		return " This pool gives no GPU until the list is corrected."
+		return " This pool gives no GPU until this is solved."
 	case p.inForce():
 		return " New requests in this pool wait until this is corrected. What runs goes on."
 	}
@@ -366,11 +376,17 @@ func commonNode(a, b *v1alpha1.PoolClassNodes) (string, bool) {
 	case b.AllNodes:
 		return a.Nodes[0], true
 	}
-	i := slices.IndexFunc(a.Nodes, func(n string) bool { return slices.Contains(b.Nodes, n) })
+	i := slices.IndexFunc(a.Nodes, func(n string) bool { return hasNode(b, n) })
 	if i < 0 {
 		return "", false
 	}
 	return a.Nodes[i], true
+}
+
+// hasNode: the choice names the node. Its list is sorted.
+func hasNode(c *v1alpha1.PoolClassNodes, node string) bool {
+	_, found := slices.BinarySearch(c.Nodes, node)
+	return found
 }
 
 // takenByHand tells whether a pool made by hand has a card that the pool
@@ -379,7 +395,7 @@ func commonNode(a, b *v1alpha1.PoolClassNodes) (string, bool) {
 func (j *poolJudge) takenByHand(p *judgedPool) (what string, taken bool) {
 	node, pool := "", ""
 	for _, c := range j.in.Published {
-		if c.Model != p.class.Spec.Model || len(c.HandMadePools) == 0 || (!p.wants.AllNodes && !slices.Contains(p.wants.Nodes, c.Node)) {
+		if c.Model != p.class.Spec.Model || len(c.HandMadePools) == 0 || (!p.wants.AllNodes && !hasNode(p.wants, c.Node)) {
 			continue
 		}
 		if by := slices.Min(c.HandMadePools); !taken || cmp.Or(cmp.Compare(c.Node, node), cmp.Compare(by, pool)) < 0 {

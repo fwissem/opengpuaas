@@ -94,6 +94,14 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+              reviewed:
+                description: |-
+                  Reviewed has no effect on the pool. A cluster administrator changes it
+                  (to a date, a ticket, a name) after checking a pool that the operator
+                  reports as WrittenUnprotected: any change of the spec raises
+                  metadata.generation, and this one gives up no node.
+                maxLength: 253
+                type: string
             required:
             - model
             type: object

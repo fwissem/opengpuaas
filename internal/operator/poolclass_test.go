@@ -72,6 +72,21 @@ func (w *poolWorld) edit(name string, nodes ...string) {
 	w.class(name).Generation++
 }
 
+// review confirms the spec as it is.
+func (w *poolWorld) review(name string) {
+	c := w.class(name)
+	c.Generation++
+	c.Spec.Reviewed = fmt.Sprint(c.Generation)
+}
+
+// gap is a time without the write protection, up to now.
+func (w *poolWorld) gap() {
+	w.in.Untrusted = map[types.UID]int64{}
+	for _, c := range w.in.Classes {
+		w.in.Untrusted[c.UID] = c.Generation
+	}
+}
+
 // remove is a delete that waits for the pool to be empty.
 func (w *poolWorld) remove(name string) {
 	now := metav1.NewTime(time.Date(2026, 12, 25, 1, 0, 0, 0, time.UTC))
@@ -315,6 +330,37 @@ func TestJudgePoolClassesNames(t *testing.T) {
 			t.Errorf("noted twice: %v", j.Note)
 		}
 	})
+	t.Run("the names are lost while a pool in use is on the hand-made list by mistake", func(t *testing.T) {
+		w := newPoolWorld()
+		w.create("a", cardA, every)
+		w.judge()
+		w.in.Used, w.in.HandMade = nil, []string{"a"}
+		if j := w.judge(); len(j.Note) != 1 || j.Note[0].UID != "uid-1" {
+			t.Errorf("notes %v, want the pool in use only", j.Note)
+		}
+		w.in.HandMade = nil
+		checkOutcome(t, "taken off again", outcome(w.judge()), map[string]string{"a": ReasonPoolAccepted + " " + every})
+	})
+	t.Run("the pool's own entry counts, whatever else is noted", func(t *testing.T) {
+		w := newPoolWorld()
+		w.create("a", cardA, every)
+		w.in.Used = []UsedPoolName{{Name: "a"}, {Name: "a", UID: "uid-1", Model: cardA}}
+		checkOutcome(t, "", outcome(w.judge()), map[string]string{"a": ReasonPoolAccepted + " " + every})
+	})
+	t.Run("nodes in the status do not give a used name", func(t *testing.T) {
+		w := newPoolWorld()
+		w.create("a", cardA, every)
+		w.in.Used = []UsedPoolName{{Name: "a", UID: "older"}}
+		w.class("a").Status.Accepted = &v1alpha1.PoolClassNodes{AllNodes: true}
+		j := w.judge()
+		checkOutcome(t, "", outcome(j), map[string]string{"a": ReasonPoolNameUsedBefore + " " + every})
+		if len(j.Note) != 0 {
+			t.Errorf("noted: %v", j.Note)
+		}
+		if m := j.Verdicts[0].Message; !strings.HasSuffix(m, "New requests in this pool wait until this is corrected. What runs goes on.") {
+			t.Errorf("message %q", m)
+		}
+	})
 	t.Run("a pool in use whose name was lost is noted again", func(t *testing.T) {
 		w := newPoolWorld()
 		w.create("a", cardA, every)
@@ -434,6 +480,9 @@ func TestJudgePoolClassesModel(t *testing.T) {
 		checkOutcome(t, "it keeps the nodes for its first model only", outcome(w.judge()), map[string]string{
 			"a": ReasonPoolModelChanged + " n1", "b": ReasonPoolAccepted + " n1", "c": ReasonPoolNodeTaken + " nothing",
 		})
+		if m := verdictOf(t, w.judge(), "a").Message; !strings.Contains(m, "This change is not applied, and new requests in this pool wait") {
+			t.Errorf("message %q", m)
+		}
 	})
 }
 
@@ -449,12 +498,52 @@ func TestJudgePoolClassesUnprotected(t *testing.T) {
 	checkOutcome(t, "written meanwhile", outcome(w.judge()), map[string]string{
 		"a": ReasonPoolUnprotectedWrite + " n1", "b": ReasonPoolUnprotectedWrite + " nothing",
 	})
-	w.edit("a", "n1", "n2")
-	w.edit("b", "n3")
-	checkOutcome(t, "written again", outcome(w.judge()), map[string]string{
+	w.review("a")
+	w.review("b")
+	checkOutcome(t, "reviewed", outcome(w.judge()), map[string]string{
 		"a": ReasonPoolAccepted + " n1,n2", "b": ReasonPoolAccepted + " n3",
 	})
 }
+
+// TestJudgePoolClassesReview: the administrator who does what the message says
+// after a gap in the protection gets the pool back, with its nodes and name.
+func TestJudgePoolClassesReview(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*poolWorld)
+		want  map[string]string
+	}{
+		{"in use, and another pool waits for its nodes", func(w *poolWorld) {
+			w.judge()
+			w.gap()
+			w.create("b", cardA, "n2")
+		}, map[string]string{"a": ReasonPoolAccepted + " " + every, "b": ReasonPoolNodeTaken + " nothing"}},
+		{"its nodes were taken out meanwhile", func(w *poolWorld) {
+			w.judge()
+			w.class("a").Status.Accepted = nil
+			w.gap()
+		}, map[string]string{"a": ReasonPoolAccepted + " " + every}},
+		{"the operator stopped between the name and the verdict", func(w *poolWorld) {
+			w.write(judgePoolClasses(w.in), 1)
+			w.gap()
+		}, map[string]string{"a": ReasonPoolAccepted + " " + every}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPoolWorld()
+			w.create("a", cardA, every)
+			tc.setup(w)
+			v := verdictOf(t, w.judge(), "a")
+			if v.Accepted || v.Reason != ReasonPoolUnprotectedWrite || v.Message != unprotectedMessage {
+				t.Errorf("before the review: %+v", v)
+			}
+			w.review("a")
+			checkOutcome(t, "reviewed", outcome(w.judge()), tc.want)
+		})
+	}
+}
+
+const unprotectedMessage = "This pool may have been written while its write protection was missing. Check it, then change spec.reviewed (a date or a name). " +
+	"Until then new requests in this pool wait, and no reservation is made longer. What runs goes on."
 
 // TestJudgePoolClassesHandMadeCards: a pool never shares a card with one made
 // by hand, also when the card comes later.
@@ -530,10 +619,10 @@ func TestJudgePoolClassesMessages(t *testing.T) {
 		"b":    "Node n1 already belongs to pool a." + tail,
 		"old":  "This name was used before. Choose another name; the name shown to users can stay the same.",
 		"hand": "The name hand belongs to a pool that was made by hand. Choose another name; the name shown to users can stay the same.",
-		"new":  "Node n2 already belongs to pool a. This pool gives no GPU until the list is corrected.",
-		"both": "Every node with this card model already belongs to pool c. This pool gives no GPU until the list is corrected.",
+		"new":  "Node n2 already belongs to pool a. This pool gives no GPU until this is solved.",
+		"both": "Every node with this card model already belongs to pool c. This pool gives no GPU until this is solved.",
 		"typo": `No node publishes cards of the model "NVIDIA A1000". The pool starts by itself when one does. If the model is misspelt, delete the pool and create it again.`,
-		"late": "This pool may have been written while its write protection was missing. Check it, then delete it and create it again.",
+		"late": unprotectedMessage,
 	} {
 		if got := verdictOf(t, j, name).Message; got != want {
 			t.Errorf("%s:\n got %s\nwant %s", name, got, want)
@@ -664,6 +753,26 @@ func TestJudgePoolClassesRandomEdits(t *testing.T) {
 				}
 			}
 
+			// Somebody edits a pool between two writes: the write of its verdict
+			// fails, and those behind it are not made.
+			if len(j.Verdicts) == 0 {
+				continue
+			}
+			s, edited, at := w.copy(), j.Verdicts[r.IntN(len(j.Verdicts))].Name, r.IntN(len(j.Verdicts))
+			s.write(j, 1)
+			for i := range j.Verdicts {
+				if i == at {
+					s.edit(edited, choice()...)
+				}
+				if i >= at && j.Verdicts[i].Name == edited {
+					break
+				}
+				s.write(PoolClassJudgement{Verdicts: j.Verdicts[i:]}, 2)
+				s.checkNobodyShares(t, when+", edited between two writes")
+			}
+			s.judge()
+			s.checkNobodyShares(t, when+", edited between two writes, then judged again")
+
 			w.write(j, len(j.Verdicts)+1)
 			for _, v := range j.Verdicts {
 				old, now := before.class(v.Name), w.class(v.Name)
@@ -693,5 +802,22 @@ func TestJudgePoolClassesRandomEdits(t *testing.T) {
 	}
 	if accepted < 1000 || waited < 1000 || refusedEdits < 500 {
 		t.Errorf("the lives are too quiet to prove anything: %d accepted, %d waited, %d refused edits", accepted, waited, refusedEdits)
+	}
+}
+
+// BenchmarkJudgePoolClasses is the largest cluster the limits allow: 32 pools
+// of 256 nodes each. The operator judges again whenever a card changes.
+func BenchmarkJudgePoolClasses(b *testing.B) {
+	w := newPoolWorld()
+	for p := range maxPools {
+		var nodes []string
+		for n := range 256 {
+			nodes = append(nodes, fmt.Sprintf("node-%03d-%02d", n, p))
+		}
+		w.create(fmt.Sprintf("pool-%02d", p), cardA, nodes...)
+	}
+	w.judge()
+	for b.Loop() {
+		judgePoolClasses(w.in)
 	}
 }

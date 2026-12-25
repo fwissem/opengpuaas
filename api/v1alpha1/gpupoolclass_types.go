@@ -38,6 +38,14 @@ type GPUPoolClassSpec struct {
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	Nodes []string `json:"nodes,omitempty"`
+
+	// Reviewed has no effect on the pool. A cluster administrator changes it
+	// (to a date, a ticket, a name) after checking a pool that the operator
+	// reports as WrittenUnprotected: any change of the spec raises
+	// metadata.generation, and this one gives up no node.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Reviewed string `json:"reviewed,omitempty"`
 }
 
 // GPUPoolClassStatus is what the operator reports, and the allocation, which
