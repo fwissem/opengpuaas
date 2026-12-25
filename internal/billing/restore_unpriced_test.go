@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,14 +20,12 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/test/pagescript"
 )
 
-// stubOC runs this test binary as oc: see ocStub.
-const stubOC = "#!/bin/bash\nMSYS2_ARG_CONV_EXCL='*' OC_STUB=1 exec \"$OC_STUB_BIN\" \"$@\"\n"
-
-// ocStub answers the calls of the page's scripts from the files of its folder,
-// a go-template with the package that oc itself uses.
-func ocStub(args []string) error {
+// ocStub answers the calls of the page's scripts from the files of the folder
+// dir, a go-template with the package that oc itself uses.
+func ocStub(dir string, args []string, in []byte, out io.Writer) error {
 	var words []string
 	var file, output, selector string
 	for i := 0; i < len(args); i++ {
@@ -49,30 +46,30 @@ func ocStub(args []string) error {
 	var objects []any
 	switch call := strings.Join(words, " "); {
 	case call == "auth whoami":
-		now, err := os.ReadFile("stub-now")
+		now, err := os.ReadFile(filepath.Join(dir, "stub-now"))
 		if err != nil {
 			return err
 		}
-		fmt.Print(string(now))
-		return nil
+		_, err = out.Write(now)
+		return err
 	case call == "get gpupools.opengpuaas.io":
-		b, err := os.ReadFile("stub-pools")
+		b, err := os.ReadFile(filepath.Join(dir, "stub-pools"))
 		if err != nil {
 			return err
 		}
-		fmt.Print(string(b))
-		return nil
+		_, err = out.Write(b)
+		return err
 	case call == "get gpuusagerecords.opengpuaas.io":
-		if _, err := os.Stat("stub-fail"); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "stub-fail")); err == nil {
 			return errors.New("injected")
 		}
-		list, err := readObjects("stub-records")
+		list, err := readObjects(filepath.Join(dir, "stub-records"), nil)
 		if err != nil {
 			return err
 		}
 		objects = []any{map[string]any{"items": list}}
 	case strings.HasPrefix(call, "get gpuusagerecords.opengpuaas.io ") && words[len(words)-1] == "--ignore-not-found":
-		list, err := readObjects("stub-records")
+		list, err := readObjects(filepath.Join(dir, "stub-records"), nil)
 		if err != nil {
 			return err
 		}
@@ -82,7 +79,7 @@ func ocStub(args []string) error {
 			}
 		}
 	case call == "create --dry-run=client":
-		list, err := readObjects(file)
+		list, err := readObjects(filepath.Join(dir, file), in)
 		if err != nil {
 			return err
 		}
@@ -105,13 +102,13 @@ func ocStub(args []string) error {
 		case "go-template":
 			var tmpl *template.Template
 			if tmpl, err = template.New("").Parse(text); err == nil {
-				err = tmpl.Execute(os.Stdout, o)
+				err = tmpl.Execute(out, o)
 			}
 		case "jsonpath":
 			if text != `{@}{"\n"}` {
 				return fmt.Errorf("unexpected output %q", output)
 			}
-			err = json.NewEncoder(os.Stdout).Encode(o)
+			err = json.NewEncoder(out).Encode(o)
 		default:
 			err = fmt.Errorf("unexpected output %q", output)
 		}
@@ -122,16 +119,15 @@ func ocStub(args []string) error {
 	return nil
 }
 
-// readObjects are the objects of a file, "-" for the standard input: one
+// readObjects are the objects of a file, or of in when there is one: one
 // object, or a List of them.
-func readObjects(file string) ([]any, error) {
-	read := func() ([]byte, error) { return os.ReadFile(file) }
-	if file == "-" {
-		read = func() ([]byte, error) { return io.ReadAll(os.Stdin) }
-	}
-	b, err := read()
-	if err != nil {
-		return nil, err
+func readObjects(file string, in []byte) ([]any, error) {
+	b := in
+	if b == nil {
+		var err error
+		if b, err = os.ReadFile(file); err != nil {
+			return nil, err
+		}
 	}
 	var o map[string]any
 	if err := yaml.Unmarshal(b, &o); err != nil {
@@ -143,45 +139,19 @@ func readObjects(file string) ([]any, error) {
 	return []any{o}, nil
 }
 
-// pageScript is the script name as docs/admin/backup-and-restore.md prints it.
-func pageScript(t *testing.T, name string) string {
-	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "admin", "backup-and-restore.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, script, found := strings.Cut(strings.ReplaceAll(string(page), "\r\n", "\n"), "cat > "+name+" <<'EOF'\n")
-	script, _, ended := strings.Cut(script, "\n   EOF\n")
-	if !found || !ended {
-		t.Fatalf("the page does not print %s", name)
-	}
-	return strings.ReplaceAll("\n"+script+"\n", "\n   ", "\n")
-}
-
 // runPageScript runs the script name of the page in a new folder with files,
 // and with ocStub as oc.
 func runPageScript(t *testing.T, name string, files map[string]string) (dir string, lines []string, failed bool) {
 	t.Helper()
 	dir = t.TempDir()
-	files[name], files["oc"] = pageScript(t, name), stubOC
+	files[name] = pagescript.Script(t, name)
 	for file, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash is needed to run the page's script: %v", err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), bash, name)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "OC_STUB_BIN="+self, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := cmd.CombinedOutput()
-	return dir, strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n"), err != nil
+	out, failed := pagescript.Run(t, dir, func(args []string, in []byte, out io.Writer) error { return ocStub(dir, args, in, out) }, name)
+	return dir, strings.Split(strings.TrimSpace(out), "\n"), failed
 }
 
 // recordList is a List of records as oc saves it.
@@ -253,6 +223,7 @@ func unpricedRecord(name, pool string, cards int32, parts ...Interval) Record {
 // had no price because their pool was lost, each at the price the product
 // would have charged, and says DONE only when it could judge all of them.
 func TestUnpricedHoursOfARestore(t *testing.T) {
+	t.Parallel()
 	const from = "2026-01-01T00:00:00Z"
 	spec := func(prices ...v1alpha1.PriceWeight) v1alpha1.GPUPoolSpec {
 		return v1alpha1.GPUPoolSpec{Pricing: prices}
@@ -328,6 +299,7 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			got, failed := unpricedRun{
 				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.saved}, records: []Record{tt.record},
 			}.run(t)
@@ -344,6 +316,7 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 // TestUnpricedCurrency: the hours are at the prices that the controller had
 // applied, each with its own currency, whatever the settings said since.
 func TestUnpricedCurrency(t *testing.T) {
+	t.Parallel()
 	const spec = `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`
 	applied := func(from, effective, gb, unit string) string {
 		return `{"costPerGBHour":"` + gb + `","from":"` + from + `","effectiveFrom":"` + effective + `"` + unit + `}`
@@ -368,6 +341,7 @@ func TestUnpricedCurrency(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			status := `{"appliedPricing":[` + tt.applied + `]`
 			if tt.other != "" {
 				status += `,"pricingByServerClock":{"applied":[` + tt.other + `]}`
@@ -386,6 +360,7 @@ func TestUnpricedCurrency(t *testing.T) {
 // TestUnpricedNeverDoneOnMissingData: without one of its inputs the script
 // stops, since a missing hour would never be billed.
 func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
+	t.Parallel()
 	good := unpricedRun{
 		backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z",
 		pools:   map[string]string{"lost": `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`},
@@ -395,6 +370,7 @@ func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
 	noBackup.backup, noNow.now, noRecords.fail = "", "", true
 	for name, r := range map[string]unpricedRun{"no time of the backup": noBackup, "no time now": noNow, "records not read": noRecords} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, failed := r.run(t)
 			if out := strings.Join(got, "\n"); !failed || strings.Contains(out, "DONE") || strings.Contains(out, "BY HAND") {
 				t.Errorf("failed = %v, says:\n%s", failed, out)
@@ -407,6 +383,7 @@ func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
 // is in the cluster again: it is kept only when as many cards were paused, and
 // by-hand.txt has the size that each of its hours is billed for.
 func TestRestoreOpenPausedCards(t *testing.T) {
+	t.Parallel()
 	weight, _ := ParseWeight("2")
 	// A hold of two cards of which paused[i] were not billed in part i.
 	hold := func(paused ...int32) Record {
@@ -435,6 +412,7 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
 				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
 				"billing-records.yaml": recordList(t, hold(0, 1, 0)), "stub-records": recordList(t, tt.now),
@@ -461,7 +439,9 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 // controller wrote again: it is kept only when every hour of the backup is in it
 // with all that decides its amount. A record that only went on since is kept.
 func TestRestoreOpenComparesTheBill(t *testing.T) {
+	t.Parallel()
 	weight, _ := ParseWeight("2")
+	other, _ := ParseWeight("3")
 	hold := func(edit func(*Record)) Record {
 		closed, open := unpricedPart("05:00", "06:00"), unpricedPart("06:00", "")
 		for _, iv := range []*Interval{&closed, &open} {
@@ -501,10 +481,20 @@ func TestRestoreOpenComparesTheBill(t *testing.T) {
 		{"set aside in both", flag, flag, true},
 		{"set aside now only", nil, func(r *Record) { r.Intervals[0].Undated = true }, false},
 		{"another end", nil, func(r *Record) { r.Intervals[0].End = restoreTime("05:45") }, false},
+		{"another GB price", nil, func(r *Record) { r.Intervals[1].Weights.PerGBHour = &other }, false},
+		{"no GB price", nil, func(r *Record) { r.Intervals[1].Weights.PerGBHour = nil }, false},
+		{"a card price", nil, func(r *Record) { r.Intervals[1].Weights.PerCardHour = &other }, false},
+		{"another team", nil, func(r *Record) { r.Intervals[1].Team = "blue" }, false},
+		{"another organisation", nil, func(r *Record) { r.Intervals[1].Organisation = "south" }, false},
+		{"another level", nil, func(r *Record) { r.Intervals[1].Level = "gold" }, false},
+		{"another kind", nil, func(r *Record) { r.Intervals[1].Kind = v1alpha1.KindLifetime }, false},
+		{"another number of paused cards", nil, func(r *Record) { r.Intervals[1].PausedCards = 1 }, false},
+		{"another time of the claim", nil, func(r *Record) { r.Intervals[0].ClaimCreated = restoreTime("05:10") }, false},
 		{"another size", nil, func(r *Record) { r.Memory = 10 << 30 }, false},
 		{"another number of cards", func(r *Record) { r.Cards = 2 }, func(r *Record) { r.Cards = 1 }, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
 				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
 				"billing-records.yaml": recordList(t, hold(tt.saved)), "stub-records": recordList(t, hold(tt.now)),
@@ -533,6 +523,7 @@ func TestRestoreOpenComparesTheBill(t *testing.T) {
 
 // TestRestoreOpenNoPrice: hours without a price have no currency in by-hand.txt.
 func TestRestoreOpenNoPrice(t *testing.T) {
+	t.Parallel()
 	saved, now := unpricedRecord("r", "p", 0, unpricedPart("05:00", "")), unpricedRecord("r", "p", 0, unpricedPart("09:00", ""))
 	dir, _, failed := runPageScript(t, "restore-open.sh", map[string]string{
 		"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",

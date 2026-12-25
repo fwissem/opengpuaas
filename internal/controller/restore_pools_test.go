@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,19 +15,21 @@ import (
 	"text/template"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/test/pagescript"
 )
 
 // Tests of restore-pools.sh of docs/admin/backup-and-restore.md: a pool that was
 // lost is in service again only when it charges what it charged, in the same
-// currency. They run the page's own commands with bash; oc is this test binary
-// (restoreStub), which keeps the cluster in files, and after each write the
-// controller's applyPricing looks at the pool, as the publisher does.
+// currency. They run the page's own commands with bash; restoreCluster is their
+// oc, and after each write of a pool the controller's applyPricing looks at it,
+// as the publisher does.
 
-// restoreCluster is that cluster: cluster.json in the folder of the backup.
+// restoreCluster is what the API server has, and the state of the controller.
 type restoreCluster struct {
 	Now      time.Time                 // of the API server and of the controller
 	Currency string                    // the parameter billingCurrency
@@ -40,20 +41,13 @@ type restoreCluster struct {
 	Teams    map[string]any
 }
 
-func readCluster(dir string) (c restoreCluster, err error) {
-	b, err := os.ReadFile(filepath.Join(dir, "cluster.json"))
-	if err == nil {
-		err = json.Unmarshal(b, &c)
-	}
-	return c, err
-}
-
-func (c restoreCluster) write(dir string) error {
+// stored is c as an API server gives it back: only what JSON says.
+func (c restoreCluster) stored() (s restoreCluster, err error) {
 	b, err := json.Marshal(c)
-	if err != nil {
-		return err
+	if err == nil {
+		err = json.Unmarshal(b, &s)
 	}
-	return os.WriteFile(filepath.Join(dir, "cluster.json"), b, 0o600)
+	return s, err
 }
 
 func (c restoreCluster) pool(name string) (*v1alpha1.GPUPool, error) {
@@ -88,15 +82,21 @@ func (c restoreCluster) control(name string) error {
 	return nil
 }
 
-// put is a write of the spec of the pool name, then a pass of the controller.
+// put is a write of the spec of the pool name.
 func (c restoreCluster) put(name string, spec any) error {
+	c.Pools[name]["spec"] = spec
+	return c.wrote(name, 1)
+}
+
+// wrote is what follows a write of the pool name: a new version, more
+// generations, and a pass of the controller.
+func (c restoreCluster) wrote(name string, generations float64) error {
 	meta := field(c.Pools[name], "metadata").(map[string]any)      //nolint:errcheck,forcetypeassert // written by this test
 	version, err := strconv.Atoi(meta["resourceVersion"].(string)) //nolint:errcheck,forcetypeassert // written by this test
 	if err != nil {
 		return err
 	}
-	meta["resourceVersion"], meta["generation"] = strconv.Itoa(version+1), meta["generation"].(float64)+1 //nolint:errcheck,forcetypeassert // written by this test
-	c.Pools[name]["spec"] = spec
+	meta["resourceVersion"], meta["generation"] = strconv.Itoa(version+1), meta["generation"].(float64)+generations //nolint:errcheck,forcetypeassert // written by this test
 	return c.control(name)
 }
 
@@ -142,12 +142,8 @@ func jsonPath(tmpl string, o any) string {
 	})
 }
 
-// restoreStub answers one call of oc from cluster.json of its folder.
-func restoreStub(args []string) error {
-	c, err := readCluster(".")
-	if err != nil {
-		return err
-	}
+// oc answers one call of oc.
+func (c *restoreCluster) oc(args []string, in []byte, out io.Writer) error {
 	var words []string
 	flags := map[string]string{}
 	for i := 0; i < len(args); i++ {
@@ -180,19 +176,15 @@ func restoreStub(args []string) error {
 		if o = c.Pools[words[2]]; c.Pools[words[2]] == nil {
 			return errors.New("not found")
 		}
-	case strings.HasPrefix(call, "patch gpupools.opengpuaas.io ") && words[3] == "--type=merge":
-		return c.patch(words[2], flags["-p"])
+	case strings.HasPrefix(call, "patch gpupools.opengpuaas.io ") && strings.HasSuffix(call, " --type=merge"):
+		return c.patch(words[2], flags["-p"], words[3] == "--subresource=status")
 	case strings.HasPrefix(call, "create "):
-		b, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return err
-		}
-		if err := json.Unmarshal(b, &o); err != nil {
+		if err := json.Unmarshal(in, &o); err != nil {
 			return err
 		}
 		if words[1] != "--dry-run=client" {
 			c.Teams[fmt.Sprint(field(o, "metadata.name"))] = o
-			return c.write(".")
+			return nil
 		}
 	default:
 		return fmt.Errorf("unexpected call: %q", args)
@@ -204,27 +196,19 @@ func restoreStub(args []string) error {
 		if err != nil {
 			return err
 		}
-		return tmpl.Execute(os.Stdout, o)
+		return tmpl.Execute(out, o)
 	case "jsonpath":
-		_, err := fmt.Print(jsonPath(text, o))
+		_, err := io.WriteString(out, jsonPath(text, o))
 		return err
 	}
 	return fmt.Errorf("unexpected output of %q", args)
 }
 
-func (c restoreCluster) patch(name, body string) error {
+// patch is a merge patch of a pool: of its status alone, or of the rest, and then
+// a pass of the controller.
+func (c *restoreCluster) patch(name, body string, status bool) error {
 	if c.FailAt--; c.FailAt == 0 {
-		return errors.Join(errors.New("injected"), c.write("."))
-	}
-	var p struct {
-		Metadata struct {
-			ResourceVersion string
-			Annotations     map[string]any
-		}
-		Spec map[string]any
-	}
-	if err := json.Unmarshal([]byte(body), &p); err != nil {
-		return err
+		return errors.New("injected")
 	}
 	pool := c.Pools[name]
 	if c.Clash {
@@ -233,24 +217,39 @@ func (c restoreCluster) patch(name, body string) error {
 			return err
 		}
 	}
-	if p.Metadata.ResourceVersion != field(pool, "metadata.resourceVersion") {
-		return errors.Join(errors.New("conflict"), c.write("."))
+	var p map[string]any
+	if err := json.Unmarshal([]byte(body), &p); err != nil {
+		return err
 	}
-	marks, _ := field(pool, "metadata.annotations").(map[string]any)
-	if marks == nil {
-		marks = map[string]any{}
+	if field(p, "metadata.resourceVersion") != field(pool, "metadata.resourceVersion") {
+		return errors.New("conflict")
 	}
-	for k, v := range p.Metadata.Annotations {
-		if marks[k] = v; v == nil {
-			delete(marks, k)
+	if status {
+		merge(pool, map[string]any{"status": p["status"]})
+		return c.wrote(name, 0)
+	}
+	delete(p, "status")
+	merge(pool, p)
+	return c.wrote(name, 1)
+}
+
+// merge is a JSON merge patch.
+func merge(into, patch map[string]any) {
+	for k, v := range patch {
+		m, isMap := v.(map[string]any)
+		switch old, _ := into[k].(map[string]any); {
+		case v == nil:
+			delete(into, k)
+		case !isMap:
+			into[k] = v
+		default:
+			if old == nil {
+				old = map[string]any{}
+			}
+			into[k] = old
+			merge(old, m)
 		}
 	}
-	pool["metadata"].(map[string]any)["annotations"] = marks //nolint:errcheck,forcetypeassert // written by this test
-	spec := pool["spec"].(map[string]any)                    //nolint:errcheck,forcetypeassert // written by this test
-	for k, v := range p.Spec {
-		spec[k] = v
-	}
-	return errors.Join(c.put(name, spec), c.write("."))
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -267,21 +266,20 @@ func sortedKeys[V any](m map[string]V) []string {
 type lostPools struct {
 	*testing.T
 	dir     string
-	charged map[string]*billing.Tariff // what each pool charged at the backup
+	charged map[string]*v1alpha1.GPUPool // each pool at the backup
 	c       restoreCluster
+	before  func(call string) // before oc answers a call, nil: nothing
 }
 
 // newLostPools is a cluster at 10:00 with the pools of prices, each seen by the
 // controller at 08:00, by when the currency was that of the site.
 func newLostPools(t *testing.T, currency string, prices map[string][]v1alpha1.PriceWeight) *lostPools {
 	t.Helper()
-	l := &lostPools{T: t, dir: t.TempDir(), charged: map[string]*billing.Tariff{}}
+	l := &lostPools{T: t, dir: t.TempDir(), charged: map[string]*v1alpha1.GPUPool{}}
 	l.c = restoreCluster{Now: poolTime("08:00"), Currency: currency, Pools: map[string]map[string]any{}, Teams: map[string]any{}}
 	for name, p := range prices {
 		l.c.Pools[name] = newPoolObject("old-"+name, v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, DisplayName: "Pool & <" + name + ">", Pricing: p})
-		if err := l.c.control(name); err != nil {
-			t.Fatal(err)
-		}
+		l.control(name)
 	}
 	l.c.Now = poolTime("10:00")
 	return l
@@ -307,18 +305,36 @@ func newPoolObject(uid string, spec v1alpha1.GPUPoolSpec) map[string]any {
 	return map[string]any{"metadata": map[string]any{"name": spec.DeviceClassName, "uid": uid, "generation": float64(1), "resourceVersion": "1"}, "spec": s}
 }
 
-// edit is an edit of the prices of a pool at the time and in the currency of
-// the cluster now.
-func (l *lostPools) edit(name string, prices ...v1alpha1.PriceWeight) {
+func (l *lostPools) pool(name string) *v1alpha1.GPUPool {
 	l.Helper()
 	p, err := l.c.pool(name)
 	if err != nil {
 		l.Fatal(err)
 	}
+	return p
+}
+
+func (l *lostPools) control(name string) {
+	l.Helper()
+	if err := l.c.control(name); err != nil {
+		l.Fatal(err)
+	}
+}
+
+// edit is an edit of the prices of a pool at the time and in the currency of
+// the cluster now.
+func (l *lostPools) edit(name string, prices ...v1alpha1.PriceWeight) {
+	l.Helper()
+	p := l.pool(name)
 	p.Spec.Pricing = prices
 	if err := l.c.put(name, field(newPoolObject("", p.Spec), "spec")); err != nil {
 		l.Fatal(err)
 	}
+}
+
+// asMade gives the pool name the generation of one that nobody changed.
+func (l *lostPools) asMade(name string) {
+	field(l.c.Pools[name], "metadata").(map[string]any)["generation"] = 1 //nolint:errcheck,forcetypeassert // written by this test
 }
 
 // backup saves the pools with the page's own command, then they are lost at
@@ -326,13 +342,9 @@ func (l *lostPools) edit(name string, prices ...v1alpha1.PriceWeight) {
 func (l *lostPools) backup() {
 	l.Helper()
 	for name := range l.c.Pools {
-		p, err := l.c.pool(name)
-		if err != nil {
-			l.Fatal(err)
-		}
-		l.charged[name] = billing.PoolTariff(p)
+		l.charged[name] = l.pool(name)
 	}
-	page := restorePage(l.T)
+	page := pagescript.Page(l.T)
 	i := strings.Index(page, "oc get gpupools.opengpuaas.io -o jsonpath=")
 	save, _, found := strings.Cut(page[max(i, 0):], " > pools.txt")
 	if i < 0 || !found {
@@ -341,9 +353,8 @@ func (l *lostPools) backup() {
 	l.file("save.sh", save+" > pools.txt\n")
 	l.file("backup-time.txt", l.c.Now.Format(time.RFC3339))
 	l.file("teams.txt", "red\t{\"pools\":[]}\n")
-	l.file("oc", "#!/bin/bash\nMSYS2_ARG_CONV_EXCL='*' OC_STUB=1 exec \"$OC_STUB_BIN\" \"$@\"\n")
 	l.file("sleep", "#!/bin/bash\n")
-	l.file("restore-pools.sh", pageHeredoc(l.T, "restore-pools.sh"))
+	l.file("restore-pools.sh", pagescript.Script(l.T, "restore-pools.sh"))
 	if out, failed := l.bash("save.sh"); failed {
 		l.Fatalf("the backup failed: %s", out)
 	}
@@ -360,49 +371,29 @@ func (l *lostPools) file(name, body string) {
 	}
 }
 
-func restorePage(t *testing.T) string {
-	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "admin", "backup-and-restore.md"))
+// saved changes the saved pools, as an administrator does with an editor.
+func (l *lostPools) saved(change func(string) string) {
+	l.Helper()
+	b, err := os.ReadFile(filepath.Join(l.dir, "pools.txt"))
 	if err != nil {
-		t.Fatal(err)
+		l.Fatal(err)
 	}
-	return strings.ReplaceAll(string(page), "\r\n", "\n")
-}
-
-// pageHeredoc is the script name as the page prints it.
-func pageHeredoc(t *testing.T, name string) string {
-	t.Helper()
-	_, script, found := strings.Cut(restorePage(t), "cat > "+name+" <<'EOF'\n")
-	script, _, ended := strings.Cut(script, "\n   EOF\n")
-	if !found || !ended {
-		t.Fatalf("the page does not print %s", name)
-	}
-	return strings.ReplaceAll("\n"+script+"\n", "\n   ", "\n")
+	l.file("pools.txt", change(string(b)))
 }
 
 func (l *lostPools) bash(args ...string) (out string, failed bool) {
 	l.Helper()
-	if err := l.c.write(l.dir); err != nil {
-		l.Fatal(err)
-	}
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		l.Fatalf("bash is needed to run the page's script: %v", err)
-	}
-	self, err := os.Executable()
+	c, err := l.c.stored()
 	if err != nil {
 		l.Fatal(err)
-	}
-	cmd := exec.CommandContext(l.Context(), bash, args...)
-	cmd.Dir = l.dir
-	cmd.Env = append(os.Environ(), "OC_STUB_BIN="+self, "PATH="+l.dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	b, err := cmd.CombinedOutput()
-	c, readErr := readCluster(l.dir)
-	if readErr != nil {
-		l.Fatal(readErr)
 	}
 	l.c = c
-	return strings.ReplaceAll(string(b), "\r\n", "\n"), err != nil
+	return pagescript.Run(l.T, l.dir, func(args []string, in []byte, out io.Writer) error {
+		if l.before != nil {
+			l.before(strings.Join(args, " "))
+		}
+		return l.c.oc(args, in, out)
+	}, args...)
 }
 
 // restore runs restore-pools.sh and checks what holds after every run, whatever
@@ -412,15 +403,10 @@ func (l *lostPools) restore(args ...string) (out string, open []string) {
 	l.Helper()
 	out, failed := l.bash(append([]string{"restore-pools.sh"}, args...)...)
 	for _, name := range sortedKeys(l.c.Pools) {
-		p, err := l.c.pool(name)
-		if err != nil {
-			l.Fatal(err)
+		if l.pool(name).Spec.Enabled {
+			open = append(open, name)
+			l.sameCharge(name, out)
 		}
-		if !p.Spec.Enabled {
-			continue
-		}
-		open = append(open, name)
-		l.sameCharge(name, billing.PoolTariff(p), out)
 	}
 	if done := strings.HasSuffix(out, "\nDONE\n"); done == failed || done != (len(open) == len(l.c.Pools)) {
 		l.Errorf("failed = %v with %v open of %d pools, says:\n%s", failed, open, len(l.c.Pools), out)
@@ -428,19 +414,27 @@ func (l *lostPools) restore(args ...string) (out string, open []string) {
 	return out, open
 }
 
-func (l *lostPools) sameCharge(name string, now *billing.Tariff, out string) {
+func (l *lostPools) sameCharge(name, out string) {
 	l.Helper()
 	for at := l.c.Now.Add(time.Minute); at.Before(l.c.Now.AddDate(0, 0, 40)); at = at.Add(12 * time.Hour) {
-		if got, want := charge(now, at), charge(l.charged[name], at); got != want {
+		if got, want := charge(l.pool(name), at), charge(l.charged[name], at); got != want {
 			l.Errorf("pool %s is in service and charges %s at %s, want %s as at the backup; the script says:\n%s", name, got, at.Format(time.RFC3339), want, out)
 			return
 		}
 	}
 }
 
-func charge(t *billing.Tariff, at time.Time) string {
-	w, _ := t.At(at)
-	return fmt.Sprintf("%v a GB-hour, %v a card-hour in %q", w.PerGBHour, w.PerCardHour, w.Currency)
+// charge is the price of p at the time at, by both clocks when they differ.
+func charge(p *v1alpha1.GPUPool, at time.Time) string {
+	one := func(applied []v1alpha1.AppliedPriceWeight) string {
+		w, _ := billing.NewTariff(applied).At(at)
+		return fmt.Sprintf("%v a GB-hour, %v a card-hour in %q", w.PerGBHour, w.PerCardHour, w.Currency)
+	}
+	price := one(p.Status.AppliedPricing)
+	if other := p.Status.PricingByServerClock; other != nil && one(other.Applied) != price {
+		price += " or " + one(other.Applied)
+	}
+	return price
 }
 
 func gbPrice(from time.Time, gb string) v1alpha1.PriceWeight {
@@ -466,16 +460,17 @@ func onePool(prices ...v1alpha1.PriceWeight) map[string][]v1alpha1.PriceWeight {
 }
 
 // TestRestorePoolsKeepsTheCurrency: the currency of the installation was
-// changed after the price of a pool, and the pool is lost. Its price must not
-// become one in the new currency: the pool stays closed until the currency is
-// the old one, and once it is in service the setting changes nothing any more.
+// changed after the price of a pool, and the pool is lost. Its prices come back
+// in their own currency, whatever is set now, and nobody has to set anything.
 func TestRestorePoolsKeepsTheCurrency(t *testing.T) {
-	for _, tt := range []struct{ name, was, is, says string }{
-		{"another currency", "EUR", "USD", "Set the currency to EUR"},
-		{"cost units before", "", "EUR", "Set the currency to none (cost units)"},
-		{"another installation, without a currency", "EUR", "", "Set the currency to EUR"},
-		{"the setting is no currency", "EUR", "euro", "Set the currency to EUR"},
-		{"the setting has a space", "EUR", "EUR USD", "Set the currency to EUR"},
+	t.Parallel()
+	for _, tt := range []struct{ name, was, is string }{
+		{"the same", "EUR", "EUR"},
+		{"another currency", "EUR", "USD"},
+		{"cost units before", "", "EUR"},
+		{"another installation, without a currency", "EUR", ""},
+		{"the setting is no currency", "EUR", "euro"},
+		{"the setting has a space", "EUR", "EUR USD"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -483,130 +478,116 @@ func TestRestorePoolsKeepsTheCurrency(t *testing.T) {
 			l.backup()
 			l.c.Currency = tt.is
 			out, open := l.restore()
-			p, _ := l.c.pool("gpu")
-			if len(open) != 0 || len(p.Spec.Pricing) != 0 {
-				t.Errorf("open: %v with the prices %v, want it closed and without a price: a running reservation would be billed by it", open, p.Spec.Pricing)
+			if len(open) != 1 || strings.Contains(out, "CHECK") {
+				t.Fatalf("open: %v, want it back in service without a question:\n%s", open, out)
 			}
-			l.says(out, tt.says, "STOPPED: these pools stay closed: gpu")
-			l.c.Currency = tt.was
-			if out, open := l.restore(); len(open) != 1 {
-				t.Fatalf("with the currency set back it stays closed:\n%s", out)
+			// From its old date the older price would count for the hours since the loss.
+			if got := charge(l.pool("gpu"), poolTime("10:59")); got != charge(&v1alpha1.GPUPool{}, l.c.Now) {
+				t.Errorf("before the restore it charges %s, want no price: the hours in between are billed by hand", got)
 			}
-			l.c.Currency = tt.is
+			// The settings are the saved ones: a tool that applies them again changes nothing.
+			if got, want := l.pool("gpu").Spec, l.charged["gpu"].Spec; !equality.Semantic.DeepEqual(got, want) {
+				t.Errorf("settings %+v, want %+v", got, want)
+			}
 			l.c.Now = poolTime("12:00")
-			out, _ = l.restore() // again, with the other currency back
+			l.control("gpu")
+			l.sameCharge("gpu", out)
+			out, _ = l.restore()
 			l.says(out, "same       pool gpu")
 		})
 	}
 }
 
-// TestRestorePoolsWithTheSameCurrency: what comes back by itself.
-func TestRestorePoolsWithTheSameCurrency(t *testing.T) {
+// TestRestorePoolsPrices: what a pool charged can be other than its settings
+// say, and comes back all the same.
+func TestRestorePoolsPrices(t *testing.T) {
+	t.Parallel()
 	card := gbPrice(autumn, "2")
 	card.CostPerCardHour = "7"
-	for name, prices := range map[string][]v1alpha1.PriceWeight{
-		"one price":                         {gbPrice(summer, "2")},
-		"a card price too":                  {card},
-		"a card price alone":                {{From: metav1.NewTime(summer), CostPerCardHour: "7"}},
-		"one in force, one before, to come": {gbPrice(january, "4"), gbPrice(summer, "3"), gbPrice(autumn, "2")},
-		"only one to come":                  {gbPrice(january, "4")},
-		"a price that came since":           {gbPrice(summer, "3"), gbPrice(poolTime("10:30"), "2")},
-		"no price":                          nil,
+	for name, change := range map[string]func(l *lostPools){
+		"no price":         func(*lostPools) {},
+		"a card price too": func(l *lostPools) { l.edit("gpu", card) },
+		"a card price alone": func(l *lostPools) {
+			l.edit("gpu", v1alpha1.PriceWeight{From: metav1.NewTime(summer), CostPerCardHour: "7"})
+		},
+		"one in force, one before, to come": func(l *lostPools) { l.edit("gpu", gbPrice(january, "4"), gbPrice(summer, "3"), gbPrice(autumn, "2")) },
+		"only one to come":                  func(l *lostPools) { l.edit("gpu", gbPrice(january, "4")) },
+		"one that came since":               func(l *lostPools) { l.edit("gpu", gbPrice(summer, "3"), gbPrice(poolTime("10:30"), "2")) },
+		"two currencies": func(l *lostPools) {
+			l.edit("gpu", gbPrice(summer, "2"))
+			l.c.Currency = "GBP"
+			l.edit("gpu", gbPrice(summer, "2"), gbPrice(january, "9"))
+		},
+		"an edit of the price in force, ignored": func(l *lostPools) {
+			l.edit("gpu", gbPrice(summer, "2"))
+			l.edit("gpu", gbPrice(summer, "5"))
+		},
+		"the price in force taken out of the settings": func(l *lostPools) {
+			l.edit("gpu", gbPrice(summer, "2"))
+			l.edit("gpu")
+		},
+		"a price replaced within a second": func(l *lostPools) {
+			l.edit("gpu", gbPrice(summer, "3"))
+			l.edit("gpu", gbPrice(summer, "3"), gbPrice(autumn, "2"))
+		},
+		"a price that is over, of an unknown currency": func(l *lostPools) {
+			l.c.Unread = true
+			l.edit("gpu", gbPrice(summer, "3"))
+			l.c.Unread, l.c.Now = false, poolTime("10:10")
+			l.edit("gpu", gbPrice(summer, "3"), gbPrice(autumn, "2"))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			l := newLostPools(t, "EUR", onePool(prices...))
+			l := newLostPools(t, "EUR", onePool())
+			change(l)
+			if name != "one that came since" {
+				l.c.Now = poolTime("10:20")
+			}
 			l.backup()
+			l.c.Currency = "USD"
 			if out, open := l.restore(); len(open) != 1 {
 				t.Errorf("the pool stays closed:\n%s", out)
 			}
+			l.c.Now = poolTime("12:00")
+			l.control("gpu")
+			l.sameCharge("gpu", "")
 		})
 	}
-	t.Run("units before the currency", func(t *testing.T) {
-		t.Parallel()
-		l := newLostPools(t, "", onePool(gbPrice(summer, "3")))
-		l.c.Currency = "EUR"
-		l.edit("gpu", gbPrice(summer, "3"), gbPrice(poolTime("09:00"), "2")) // in EUR from 10:00
-		l.backup()
-		if out, open := l.restore(); len(open) != 1 {
-			t.Errorf("a price that is over needs no currency, and the pool stays closed:\n%s", out)
-		}
-	})
 }
 
-// TestRestorePoolsByHand: the settings of these pools do not give back what
-// they charged, whatever the currency is. The script opens none and shows what
-// each charged; the administrator puts the prices in, each with its currency,
-// and names the pool.
-func TestRestorePoolsByHand(t *testing.T) {
-	type step struct { // of the administrator, in the closed pool
-		currency string
-		prices   []v1alpha1.PriceWeight
+// TestRestorePoolsOldPriceInForce: an older date was added after another, so its
+// price replaced it. In one second the controller takes the later date, so the
+// settings cannot come back as they are: the script names the date to take out.
+func TestRestorePoolsOldPriceInForce(t *testing.T) {
+	t.Parallel()
+	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "5")))
+	l.edit("gpu", gbPrice(autumn, "5"), gbPrice(summer, "2"))
+	l.c.Now = poolTime("10:10")
+	l.backup()
+	out, open := l.restore()
+	if len(open) != 0 || len(l.pool("gpu").Spec.Pricing) != 0 {
+		t.Fatalf("open: %v, want it closed and without a price", open)
 	}
-	now := gbPrice(poolTime("11:00"), "2")
-	inForce := []step{{"EUR", []v1alpha1.PriceWeight{now}}}
-	for _, tt := range []struct {
-		name  string
-		pool  func(l *lostPools)
-		says  string
-		steps []step
-	}{
-		{"two currencies", func(l *lostPools) {
-			l.edit("gpu", gbPrice(summer, "2"))
-			l.c.Currency = "USD"
-			l.edit("gpu", gbPrice(summer, "2"), gbPrice(january, "9"))
-		}, "from 2027-01-01T00:00:00Z: 9 a GB-hour, none a card-hour, in USD", []step{{"EUR", []v1alpha1.PriceWeight{now}}, {"USD", []v1alpha1.PriceWeight{now, gbPrice(january, "9")}}}},
-		{"an edit of the price in force, ignored", func(l *lostPools) {
-			l.edit("gpu", gbPrice(summer, "2"))
-			l.edit("gpu", gbPrice(summer, "5"))
-		}, "in force: 2 a GB-hour", inForce},
-		{"the price in force taken out of the settings", func(l *lostPools) {
-			l.edit("gpu", gbPrice(summer, "2"))
-			l.edit("gpu")
-		}, "in force: 2 a GB-hour", inForce},
-		{"a price dated before the one it replaced", func(l *lostPools) {
-			l.edit("gpu", gbPrice(autumn, "5"))
-			l.c.Now = poolTime("10:10")
-			l.edit("gpu", gbPrice(autumn, "5"), gbPrice(summer, "2"))
-		}, "in force: 2 a GB-hour", inForce},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			l := newLostPools(t, "EUR", onePool())
-			tt.pool(l)
-			l.backup()
-			l.c.Currency = "EUR"
-			out, open := l.restore()
-			if p, _ := l.c.pool("gpu"); len(open) != 0 || len(p.Spec.Pricing) != 0 {
-				t.Fatalf("open: %v with the prices %v, want it closed and without a price", open, p.Spec.Pricing)
-			}
-			l.says(out, "bash restore-pools.sh gpu", tt.says)
-			for _, s := range tt.steps {
-				l.c.Currency = s.currency
-				l.edit("gpu", s.prices...)
-			}
-			if out, open := l.restore("gpu"); len(open) != 1 {
-				t.Errorf("with its prices put in by hand it stays closed:\n%s", out)
-			}
-			if p, _ := l.c.pool("gpu"); p.Spec.DisplayName != "Pool & <gpu>" || len(p.Spec.Pricing) != len(tt.steps[len(tt.steps)-1].prices) {
-				t.Errorf("restored as %+v, want its saved settings with the prices put in by hand", p.Spec)
-			}
-		})
+	date := autumn.Format(time.RFC3339)
+	l.says(out, "take the prices of these dates out of its settings in pools.txt", date, "in force: 2 a GB-hour")
+	l.saved(func(s string) string { return strings.Replace(s, `{"costPerGBHour":"5","from":"`+date+`"},`, "", 1) })
+	if out, open = l.restore(); len(open) != 1 {
+		t.Errorf("without the old price it stays closed:\n%s", out)
 	}
 }
 
 // TestRestorePoolsCurrencyNotKnown: a backup that does not say the currency, or
 // a price whose currency the controller had not been able to read. Nothing is
-// guessed.
+// guessed: the administrator names it.
 func TestRestorePoolsCurrencyNotKnown(t *testing.T) {
+	t.Parallel()
 	for name, lose := range map[string]func(l *lostPools){
 		"a backup without the applied prices": func(l *lostPools) {
 			l.backup()
-			b, err := os.ReadFile(filepath.Join(l.dir, "pools.txt"))
-			if err != nil {
-				l.Fatal(err)
-			}
-			l.file("pools.txt", strings.Join(strings.Split(strings.TrimSuffix(string(b), "\n"), "\t")[:3], "\t")+"\n")
+			l.saved(func(s string) string {
+				return strings.Join(strings.Split(strings.TrimSuffix(s, "\n"), "\t")[:3], "\t") + "\n"
+			})
 		},
 		"saved before the controller saw the price": func(l *lostPools) {
 			delete(l.c.Pools["gpu"], "status")
@@ -614,7 +595,7 @@ func TestRestorePoolsCurrencyNotKnown(t *testing.T) {
 		},
 		"the currency was not read": func(l *lostPools) {
 			l.c.Unread = true
-			l.edit("gpu", gbPrice(summer, "2"), gbPrice(poolTime("09:00"), "1"))
+			l.edit("gpu", gbPrice(summer, "2"), gbPrice(poolTime("09:00"), "1"), gbPrice(january, "9"))
 			l.backup()
 			l.c.Unread = false
 		},
@@ -623,106 +604,71 @@ func TestRestorePoolsCurrencyNotKnown(t *testing.T) {
 			t.Parallel()
 			l := newLostPools(t, "EUR", onePool(gbPrice(summer, "2")))
 			lose(l)
-			out, open := l.restore()
-			if len(open) != 0 {
-				t.Fatalf("open with a currency that nobody knows:\n%s", out)
+			l.c.Currency = "USD"
+			for _, args := range [][]string{nil, {"other=EUR"}} {
+				out, open := l.restore(args...)
+				if len(open) != 0 || len(l.pool("gpu").Status.AppliedPricing) != 0 {
+					t.Fatalf("a price in a currency that nobody knows, open: %v:\n%s", open, out)
+				}
+				l.says(out, "bash restore-pools.sh gpu=EUR", "in a currency that is not known")
 			}
-			l.says(out, "bash restore-pools.sh gpu")
-			out, open = l.restore("gpu") // named without a price put in
-			if len(open) != 0 {
-				t.Errorf("open without a price:\n%s", out)
-			}
-			l.c.Unread = true
-			l.edit("gpu", gbPrice(poolTime("11:00"), "2"))
-			if out, open = l.restore("gpu"); len(open) != 0 {
-				t.Errorf("open with a price whose currency was not read:\n%s", out)
-			}
-			l.c.Unread, l.c.Now = false, poolTime("11:05")
-			if err := l.c.control("gpu"); err != nil {
-				t.Fatal(err)
-			}
-			p, err := l.c.pool("gpu")
-			if err != nil {
-				t.Fatal(err)
-			}
-			l.charged["gpu"] = billing.PoolTariff(p) // the administrator decides here
-			if got := charge(l.charged["gpu"], poolTime("12:00")); got != "2 a GB-hour, <nil> a card-hour in \"EUR\"" {
-				t.Fatalf("the price put in by hand charges %s", got)
-			}
-			if out, open = l.restore("gpu"); len(open) != 1 {
-				t.Errorf("with a price put in by hand it stays closed:\n%s", out)
+			for arg, currency := range map[string]string{"gpu=EUR": "EUR", "gpu=none": ""} {
+				c, err := l.c.stored()
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := &v1alpha1.GPUPool{Spec: l.charged["gpu"].Spec}
+				for _, p := range want.Spec.Pricing {
+					want.Status.AppliedPricing = append(want.Status.AppliedPricing, v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: p.From, Currency: currency})
+				}
+				named := &lostPools{T: t, dir: l.dir, charged: map[string]*v1alpha1.GPUPool{"gpu": want}, c: c}
+				if out, open := named.restore(arg); len(open) != 1 {
+					t.Errorf("with %s it stays closed:\n%s", arg, out)
+				}
 			}
 		})
 	}
-}
-
-// TestRestorePoolsByHandChecked: naming a pool does not open it by itself. Its
-// own prices must be those of the backup, with a currency that is known.
-func TestRestorePoolsByHandChecked(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		wrong func(l *lostPools)
-	}{
-		{"no price put in", func(*lostPools) {}},
-		{"another currency", func(l *lostPools) { l.c.Currency = "USD"; l.edit("gpu", gbPrice(poolTime("11:00"), "2")) }},
-		{"another number", func(l *lostPools) { l.edit("gpu", gbPrice(poolTime("11:00"), "20")) }},
-		{"a currency that cannot be read", func(l *lostPools) { l.c.Unread = true; l.edit("gpu", gbPrice(poolTime("11:00"), "2")) }},
-		{"only from tomorrow", func(l *lostPools) { l.edit("gpu", gbPrice(poolTime("11:00").AddDate(0, 0, 1), "2")) }},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
-			l.edit("gpu") // taken out of the settings, still in force
-			l.backup()
-			if out, open := l.restore(); len(open) != 0 {
-				t.Fatalf("open with settings that have no price:\n%s", out)
+	t.Run("not a currency", func(t *testing.T) {
+		t.Parallel()
+		l := newLostPools(t, "EUR", onePool(gbPrice(summer, "2")))
+		l.backup()
+		for _, arg := range []string{"gpu", "gpu=euro", "gpu=", "=EUR"} {
+			out, failed := l.bash("restore-pools.sh", arg)
+			if !failed || !l.pool("gpu").Spec.Enabled {
+				t.Errorf("%s: failed = %v, want a stop before anything is written:\n%s", arg, failed, out)
 			}
-			tt.wrong(l)
-			out, open := l.restore("gpu")
-			if len(open) != 0 {
-				t.Errorf("open:\n%s", out)
-			}
-			l.says(out, "its own prices are not those of the backup")
-			l.c.Currency, l.c.Unread, l.c.Now = "EUR", false, poolTime("11:05")
-			l.edit("gpu", gbPrice(poolTime("11:00"), "2"), gbPrice(poolTime("11:05"), "2"))
-			if out, open := l.restore("gpu"); len(open) != 1 {
-				t.Errorf("with the right price it stays closed:\n%s", out)
-			}
-		})
-	}
-}
-
-// TestRestorePoolsAnnouncedPrice: the pool that was made again has another
-// number for a date still to come. The saved settings replace it.
-func TestRestorePoolsAnnouncedPrice(t *testing.T) {
-	l := newLostPools(t, "EUR", onePool(gbPrice(january, "4")))
-	l.backup()
-	l.edit("gpu", gbPrice(january, "9"))
-	field(l.c.Pools["gpu"], "metadata").(map[string]any)["generation"] = 1 //nolint:errcheck,forcetypeassert // written by this test
-	if out, open := l.restore(); len(open) != 1 {
-		t.Errorf("the pool stays closed:\n%s", out)
-	}
+			l.says(out, "STOPPED: '"+arg+"' is not")
+		}
+	})
 }
 
 // TestRestorePoolsOfTwoClocks: the clocks differed when the prices were changed,
-// and the pool had two lists of prices: an hour cost the lower.
+// and the pool had two lists of prices: an hour costs the lower, now as then.
 func TestRestorePoolsOfTwoClocks(t *testing.T) {
-	for _, tt := range []struct {
-		name, other string
-		open        int
-	}{{"the same from now on", "2", 1}, {"another price", "1", 0}} {
-		t.Run(tt.name, func(t *testing.T) {
+	t.Parallel()
+	for name, other := range map[string][]v1alpha1.AppliedPriceWeight{
+		"the same from now on": {{PriceWeight: gbPrice(autumn, "2"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "EUR"}},
+		"another price":        {{PriceWeight: gbPrice(autumn, "1"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "EUR"}},
+		"another currency":     {{PriceWeight: gbPrice(autumn, "2"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "USD"}},
+		"no price by one":      {},
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
-			other := v1alpha1.AppliedPriceWeight{PriceWeight: gbPrice(autumn, tt.other), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "EUR"}
-			field(l.c.Pools["gpu"], "status").(map[string]any)["pricingByServerClock"] = v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{other}} //nolint:errcheck,forcetypeassert // written by this test
+			field(l.c.Pools["gpu"], "status").(map[string]any)["pricingByServerClock"] = v1alpha1.PricingByClock{Applied: other} //nolint:errcheck,forcetypeassert // written by this test
 			l.backup()
-			out, open := l.restore()
-			if len(open) != tt.open {
-				t.Errorf("%d pools open, want %d:\n%s", len(open), tt.open, out)
+			l.c.Currency = "USD"
+			if name == "no price by one" { // its settings have a price that this clock had not seen: its currency is not known
+				out, open := l.restore()
+				if len(open) != 0 {
+					t.Errorf("open:\n%s", out)
+				}
+				l.says(out, "bash restore-pools.sh gpu=EUR", "by the other clock")
+				return
 			}
-			if tt.open == 0 {
-				l.says(out, "by the other clock", "in force: 1 a GB-hour")
+			out, open := l.restore()
+			if two := l.pool("gpu").Status.PricingByServerClock != nil; len(open) != 1 || two != (name != "the same from now on") {
+				t.Errorf("open: %v, two lists: %v:\n%s", open, two, out)
 			}
 		})
 	}
@@ -730,35 +676,22 @@ func TestRestorePoolsOfTwoClocks(t *testing.T) {
 
 // TestRestorePoolsPricedAgainBefore: a tool that applies the settings from Git
 // makes the lost pool again with its prices, and the controller gives them the
-// currency of today, before anybody restores. They are frozen: the pool goes
-// into service only with a new price in the right currency.
+// currency of today, before anybody restores. The pool gets the saved prices, and
+// the script says which hours were billed at the others.
 func TestRestorePoolsPricedAgainBefore(t *testing.T) {
-	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
-	l.backup()
-	l.c.Currency = "USD"
-	l.edit("gpu", gbPrice(autumn, "2"))
-	field(l.c.Pools["gpu"], "metadata").(map[string]any)["generation"] = 1 //nolint:errcheck,forcetypeassert // written by this test
-	out, open := l.restore()
-	if len(open) != 0 {
-		t.Fatal("open with a price in USD")
-	}
-	l.says(out, "bash restore-pools.sh gpu", "in USD", "in EUR")
-	l.c.Currency = "EUR"
-	if out, open = l.restore(); len(open) != 0 { // the currency alone does not help
-		t.Fatalf("open with a price in USD:\n%s", out)
-	}
-	pricing := []any{map[string]any{"from": autumn.Format(time.RFC3339), "costPerGBHour": "2"}, map[string]any{"from": "2026-12-20T13:00:00+02:00", "costPerGBHour": "2"}}
-	field(l.c.Pools["gpu"], "spec").(map[string]any)["pricing"] = pricing //nolint:errcheck,forcetypeassert // written by this test
-	if err := l.c.control("gpu"); err != nil {
-		t.Fatal(err)
-	}
-	if out, open = l.restore("gpu"); len(open) != 0 {
-		t.Fatalf("open with a date that cannot be compared:\n%s", out)
-	}
-	l.says(out, "write these dates of its own prices in UTC", "2026-12-20T13:00:00+02:00")
-	l.edit("gpu", gbPrice(autumn, "2"), gbPrice(poolTime("11:00"), "2"))
-	if out, open = l.restore("gpu"); len(open) != 1 {
-		t.Errorf("with the new price it stays closed:\n%s", out)
+	t.Parallel()
+	for _, down := range []bool{false, true} {
+		l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2"), gbPrice(january, "4")))
+		l.backup()
+		l.c.Currency = "USD"
+		l.edit("gpu", gbPrice(autumn, "2"), gbPrice(january, "9"))
+		l.asMade("gpu")
+		l.c.Now, l.c.Down = poolTime("11:20"), down
+		out, open := l.restore()
+		if len(open) != 1 {
+			t.Fatalf("it stays closed:\n%s", out)
+		}
+		l.says(out, "CHECK      pool gpu was billed at other prices from 2026-12-20T11:00:00Z to 2026-12-20T11:20:00Z", "in EUR", "in USD")
 	}
 }
 
@@ -766,6 +699,7 @@ func TestRestorePoolsPricedAgainBefore(t *testing.T) {
 // pool since: it is not a lost one any more, and is in service. The script
 // leaves it alone, and says that its prices are not those of the backup.
 func TestRestorePoolsPricedAndChanged(t *testing.T) {
+	t.Parallel()
 	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
 	l.backup()
 	l.c.Currency = "USD"
@@ -777,84 +711,136 @@ func TestRestorePoolsPricedAndChanged(t *testing.T) {
 	l.says(out, "CHECK      pool gpu", "in EUR", "in USD")
 }
 
-// TestRestorePoolsOfTwoCurrencies: two pools, each with its own currency. The
-// one that fits comes back, the other waits for its currency; neither run
-// undoes the other.
-func TestRestorePoolsOfTwoCurrencies(t *testing.T) {
-	l := newLostPools(t, "EUR", map[string][]v1alpha1.PriceWeight{"eur": {gbPrice(autumn, "2")}, "usd": nil})
-	l.c.Currency = "USD"
-	l.edit("usd", gbPrice(autumn, "2"))
-	l.backup()
-	l.c.Currency = "EUR"
-	out, open := l.restore()
-	if !slices.Equal(open, []string{"eur"}) {
-		t.Fatalf("open: %v, want eur alone:\n%s", open, out)
-	}
-	l.says(out, "Set the currency to USD")
-	l.c.Currency = "USD"
-	if out, open = l.restore(); len(open) != 2 {
-		t.Errorf("open: %v, want both:\n%s", open, out)
-	}
-	if len(l.c.Teams) != 1 {
-		t.Errorf("teams: %v, want the missing one added", l.c.Teams)
+// TestRestorePoolsAtEveryPoint: a pool comes back while the controller stops,
+// starts or runs and somebody sets another currency. Each of these happens
+// before and after every write of the script in turn. A running reservation of
+// the closed pool never has another price than the saved one.
+func TestRestorePoolsAtEveryPoint(t *testing.T) {
+	t.Parallel()
+	// It is closed, gets its prices, its settings, its price to come again when
+	// the controller has seen that first, and opens; nothing follows the last.
+	const points = 2*5 - 1
+	for name, happens := range map[string]func(c *restoreCluster){
+		"the currency changes":                         func(c *restoreCluster) { c.Currency = "USD" },
+		"the controller stops":                         func(c *restoreCluster) { c.Down = true },
+		"the controller starts, in the other currency": func(c *restoreCluster) { c.Down, c.Currency = false, "USD" },
+	} {
+		for at := 1; at <= points; at++ {
+			t.Run(fmt.Sprintf("%s at %d", name, at), func(t *testing.T) {
+				t.Parallel()
+				l := newLostPools(t, "EUR", onePool(gbPrice(summer, "3"), gbPrice(autumn, "2"), gbPrice(january, "4")))
+				l.backup()
+				l.c.Down = strings.Contains(name, "starts")
+				point, wrote := 0, false
+				l.before = func(call string) {
+					l.c.Now = l.c.Now.Add(time.Second)
+					write := strings.HasPrefix(call, "patch")
+					if write || wrote {
+						if point++; point == at {
+							happens(&l.c)
+						}
+					}
+					wrote = write
+					if point >= at {
+						l.control("gpu")
+					}
+					if got, want := charge(l.pool("gpu"), l.c.Now), charge(l.charged["gpu"], l.c.Now); got != want && got != charge(&v1alpha1.GPUPool{}, l.c.Now) {
+						t.Errorf("before %.60q it bills %s, want %s", call, got, want)
+					}
+				}
+				if out, open := l.restore(); len(open) != 1 || strings.Contains(out, "CHECK") {
+					t.Errorf("open: %v:\n%s", open, out)
+				}
+				if point != points && point != points-2 {
+					t.Errorf("%d points, want %d, or 2 less when the prices are written once", point, points)
+				}
+			})
+		}
 	}
 }
 
-// TestRestorePoolsControllerNotReady: the prices are written, but the
-// controller does not run, or cannot read the currency. The pool stays closed
-// until it has them, and the next run goes on.
-func TestRestorePoolsControllerNotReady(t *testing.T) {
-	for name, set := range map[string]func(c *restoreCluster, broken bool){
-		"it does not run":              func(c *restoreCluster, broken bool) { c.Down = broken },
-		"it cannot read the parameter": func(c *restoreCluster, broken bool) { c.Unread = broken },
-	} {
-		t.Run(name, func(t *testing.T) {
+// TestRestorePoolsOfTwoCurrencies: two lost pools, each with its own currency,
+// and a missing team come back in one run.
+func TestRestorePoolsOfTwoCurrencies(t *testing.T) {
+	t.Parallel()
+	l := newLostPools(t, "EUR", map[string][]v1alpha1.PriceWeight{"eur": {gbPrice(autumn, "2"), gbPrice(january, "4")}, "usd": nil})
+	l.c.Currency = "USD"
+	l.edit("usd", gbPrice(autumn, "2"), gbPrice(january, "4"))
+	l.backup()
+	l.c.Currency = "GBP"
+	if out, open := l.restore(); len(open) != 2 || len(l.c.Teams) != 1 {
+		t.Errorf("open: %v, teams: %v:\n%s", open, l.c.Teams, out)
+	}
+}
+
+// TestRestorePoolsEditedMeanwhile: somebody gives a closed pool another price,
+// or opens it, after the script has put it back. The script opens it only with
+// what it checked.
+func TestRestorePoolsEditedMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, point := range []string{"get gpureservations.opengpuaas.io", "patch gpupools.opengpuaas.io gpu"} {
+		t.Run(point, func(t *testing.T) {
 			t.Parallel()
-			l := newLostPools(t, "EUR", onePool(gbPrice(summer, "3"), gbPrice(autumn, "2"), gbPrice(january, "4")))
+			l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
 			l.backup()
-			set(&l.c, true)
+			l.before = func(call string) {
+				if strings.HasPrefix(call, point) && (strings.HasPrefix(point, "get") || strings.Contains(call, `/restore":null`)) {
+					l.before = nil
+					l.edit("gpu", gbPrice(autumn, "2"), gbPrice(l.c.Now, "20"))
+				}
+			}
 			out, open := l.restore()
 			if len(open) != 0 {
-				t.Fatalf("open before the controller has its prices:\n%s", out)
+				t.Errorf("open with a price that nobody checked:\n%s", out)
 			}
-			l.says(out, "run it again")
-			if out, open = l.restore(); len(open) != 0 {
-				t.Fatalf("open before the controller has its prices:\n%s", out)
-			}
-			set(&l.c, false)
-			l.c.Now = poolTime("11:30")
-			if err := l.c.control("gpu"); err != nil {
-				t.Fatal(err)
-			}
-			l.c.Now = poolTime("11:31")
+			l.says(out, "pool gpu stays closed: it was changed while this script ran")
+			l.c.Now = poolTime("11:20")
 			if out, open = l.restore(); len(open) != 1 {
-				t.Errorf("it stays closed once the controller has its prices:\n%s", out)
+				t.Errorf("the next run leaves it closed:\n%s", out)
 			}
+			l.says(out, "CHECK      pool gpu was billed at other prices", "20 a GB-hour")
 		})
 	}
 }
 
+// TestRestorePoolsSwitchedOff: a pool that was switched off at the backup is
+// put back, and stays off.
+func TestRestorePoolsSwitchedOff(t *testing.T) {
+	t.Parallel()
+	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
+	spec := l.pool("gpu").Spec
+	spec.Enabled = false
+	if err := l.c.put("gpu", field(newPoolObject("", spec), "spec")); err != nil {
+		t.Fatal(err)
+	}
+	l.backup()
+	out, failed := l.bash("restore-pools.sh")
+	if p := l.pool("gpu"); failed || p.Spec.Enabled || len(p.Annotations) != 0 {
+		t.Errorf("failed: %v, enabled: %v, marks: %v, want it back, switched off:\n%s", failed, p.Spec.Enabled, p.Annotations, out)
+	}
+	l.sameCharge("gpu", out)
+}
+
 // TestRestorePoolsInterrupted: a write that fails, or a pool that somebody
-// else writes meanwhile, stops the script at any point. What is open is right
-// (restore checks it), and the next run finishes.
+// else writes meanwhile, leaves nothing wrong at any point (restore checks
+// it), and the next run finishes.
 func TestRestorePoolsInterrupted(t *testing.T) {
-	for at := range 7 { // 0: another writer; two pools have three writes each
+	t.Parallel()
+	for at := range 9 { // 0: another writer; two pools have four writes each
 		t.Run(strconv.Itoa(at), func(t *testing.T) {
 			t.Parallel()
 			l := newLostPools(t, "EUR", map[string][]v1alpha1.PriceWeight{"a": {gbPrice(autumn, "2")}, "b": {gbPrice(summer, "3"), gbPrice(autumn, "1")}})
 			l.backup()
+			l.c.Currency = "USD"
 			l.c.FailAt, l.c.Clash = at, at == 0
-			if out, failed := l.bash("restore-pools.sh"); !failed || strings.Contains(out, "DONE") {
+			out, failed := l.bash("restore-pools.sh")
+			if closing := at <= 2; closing && !failed || failed == strings.HasSuffix(out, "\nDONE\n") {
 				t.Fatalf("failed = %v after an error, says:\n%s", failed, out)
 			}
 			for name := range l.c.Pools {
-				p, err := l.c.pool(name)
-				if err != nil {
-					t.Fatal(err)
-				}
 				// Not reached yet: as the controller made it, open and without a price.
-				if p.Spec.Enabled && len(p.Spec.Pricing) > 0 {
-					l.sameCharge(name, billing.PoolTariff(p), "")
+				if p := l.pool(name); p.Spec.Enabled && len(p.Spec.Pricing) > 0 {
+					l.sameCharge(name, out)
 				}
 			}
 			if at == 0 { // the other writer has it now: it is kept, and shown
@@ -872,9 +858,10 @@ func TestRestorePoolsInterrupted(t *testing.T) {
 	}
 }
 
-// TestRestorePoolsRefusals: without a right time or with a date that cannot be
-// compared the script stops before it opens anything.
+// TestRestorePoolsRefusals: without a right time, with a date that cannot be
+// compared, or when the pool does not take its settings, nothing opens.
 func TestRestorePoolsRefusals(t *testing.T) {
+	t.Parallel()
 	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
 	l.backup()
 	l.file("backup-time.txt", "2026-12-21T10:00:00Z")
@@ -882,18 +869,26 @@ func TestRestorePoolsRefusals(t *testing.T) {
 		t.Errorf("a backup of tomorrow: %s", out)
 	}
 	l.file("backup-time.txt", "2026-12-20T10:00:00Z")
-	b, err := os.ReadFile(filepath.Join(l.dir, "pools.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	utc := autumn.Format(time.RFC3339)
-	l.file("pools.txt", strings.Replace(string(b), utc, autumn.In(time.FixedZone("", 7200)).Format(time.RFC3339), 1))
+	utc, zone := autumn.Format(time.RFC3339), autumn.In(time.FixedZone("", 7200)).Format(time.RFC3339)
+	l.saved(func(s string) string { return strings.Replace(s, utc, zone, 1) })
 	out, open := l.restore()
 	if len(open) != 0 {
 		t.Error("open with a date that cannot be compared")
 	}
-	l.says(out, "write these dates of pools.txt in UTC")
-	l.file("pools.txt", string(b))
+	l.says(out, "write these dates of pools.txt in UTC", zone)
+	l.saved(func(s string) string { return strings.Replace(s, zone, utc, 1) })
+	l.before = func(call string) { // another tool takes its settings away again
+		if strings.HasPrefix(call, "get gpupools.opengpuaas.io gpu") {
+			spec := l.pool("gpu").Spec
+			spec.DisplayName = "of the tool"
+			l.c.Pools["gpu"]["spec"] = field(newPoolObject("", spec), "spec")
+		}
+	}
+	if out, open = l.restore(); len(open) != 0 {
+		t.Errorf("open without its saved settings:\n%s", out)
+	}
+	l.says(out, "its settings or its prices do not stay as they were saved")
+	l.before = nil
 	if out, open := l.restore(); len(open) != 1 {
 		t.Errorf("with the date in UTC it stays closed:\n%s", out)
 	}
