@@ -80,7 +80,8 @@ func judgeObjects() (*admissionregistrationv1.ValidatingAdmissionPolicy, *admiss
 	return &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: m}, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: m}
 }
 
-// loseProtection deletes the policy and its binding, with all they carry.
+// loseProtection deletes the policy and its binding, with all they carry, and
+// waits until the API server enforces them no more, which takes a moment.
 func loseProtection(t *testing.T) {
 	t.Helper()
 	policy, binding := judgeObjects()
@@ -89,6 +90,9 @@ func loseProtection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	eventually(t, "the policy is enforced no more", func() error {
+		return editor.Create(ctx, newPoolClass("not-enforced-any-more"), client.DryRunAll)
+	})
 }
 
 func judge(t *testing.T) {

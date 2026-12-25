@@ -90,7 +90,23 @@ func TestChosenNodeClaimsEnforced(t *testing.T) {
 	}
 	listed, plain, long := newClaim("chosen-listed", "n1,n2"), newClaim("chosen-plain", ""), newClaim("chosen-long", strings.Join(names, ","))
 	eventually(t, "the policy is enforced", func() error { return refusedWith(allocate(listed, "n3", nil, client.DryRunAll), denial) })
+	// term is another allocation than on one node by name.
+	term := func(change func(*corev1.NodeSelector)) func(*resourcev1.ResourceClaim) {
+		return func(c *resourcev1.ResourceClaim) { change(c.Status.Allocation.NodeSelector) }
+	}
+	zone := []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpExists}}
+	if err := allocate(listed, "n1", term(func(s *corev1.NodeSelector) { s.NodeSelectorTerms[0].MatchFields[0].Values = []string{"n1", "n3"} }), client.DryRunAll); err == nil {
+		t.Error("allocated on two names in one term, one of them not listed")
+	}
 	for what, err := range map[string]error{
+		"on a second term not listed": allocate(listed, "n1", term(func(s *corev1.NodeSelector) {
+			s.NodeSelectorTerms = append(s.NodeSelectorTerms, *s.NodeSelectorTerms[0].DeepCopy())
+			s.NodeSelectorTerms[1].MatchFields[0].Values[0] = "n3"
+		}), client.DryRunAll),
+		"anywhere but on a listed node": allocate(listed, "n1", term(func(s *corev1.NodeSelector) {
+			s.NodeSelectorTerms[0].MatchFields[0].Operator = corev1.NodeSelectorOpNotIn
+		}), client.DryRunAll),
+		"by label too":             allocate(listed, "n1", term(func(s *corev1.NodeSelector) { s.NodeSelectorTerms[0].MatchExpressions = zone }), client.DryRunAll),
 		"without a node":           allocate(listed, "", nil, client.DryRunAll),
 		"on a part of a name":      allocate(listed, "n", nil, client.DryRunAll),
 		"on a node only the write": allocate(listed, "n3", func(c *resourcev1.ResourceClaim) { c.Annotations[controller.AnnotationNodes] = "n3" }, client.DryRunAll),
