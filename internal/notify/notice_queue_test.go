@@ -184,15 +184,17 @@ func TestNoticeExpiryHourAfterAFailure(t *testing.T) {
 		n, _, _ := noticeDeliveryFixture(t, secretKey, func(r *http.Request) (*http.Response, error) {
 			_ = r.Body.Close()
 			tries++
-			return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+			return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody}, nil
 		})
-		end := time.Now().Add(20 * time.Hour)
-		if got := n.deliver(t.Context(), noticeOf("alpha", "one", "expiry_soon", end)); got != ResultFailed || tries != 1 {
-			t.Fatalf("deliver = %s after %d tries, want failed after 1", got, tries)
+		n.waits = []time.Duration{10 * time.Second, 30 * time.Second, 90 * time.Second}
+		first := time.Now()
+		end := first.Add(20 * time.Hour)
+		if got := n.deliver(t.Context(), noticeOf("alpha", "one", "expiry_soon", end)); got != ResultFailed || tries != 4 {
+			t.Fatalf("deliver = %s after %d tries, want failed after 4", got, tries)
 		}
 		moved := noticeOf("alpha", "one", "expiry_soon", end.Add(time.Hour))
 		n.Enqueue(moved)
-		time.Sleep(expiryEvery - time.Second)
+		time.Sleep(time.Until(first.Add(expiryEvery - time.Second)))
 		if _, ok := n.nextQueued(0); ok {
 			t.Error("the warning of the new end left within the hour")
 		}

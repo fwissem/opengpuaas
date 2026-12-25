@@ -74,14 +74,14 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 
 ### Reservation notifications
 
-With an operator install, Settings shows the reservation notification choices, the expiry warning time and whether a webhook is set. New reservation notices are off by default. Choose notices for expiry warnings, stop times, requests served or idle reservations. The maintenance warnings remain separate; they use the same webhook.
+With an operator install, a cluster administrator who may patch the trusted install object sees in Settings the reservation notification choices, the expiry warning time and whether a webhook is set. Other administrators see a read-only card without these values. New reservation notices are off by default. Choose notices for expiry warnings, stop times, requests served or idle reservations. The maintenance warnings remain separate; they use the same webhook.
 
-- `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one warning an hour, counted from its first try, also when it could not be delivered. An end that comes within that hour, or that already had its notice, gets no new one; the portal always shows the right end.
+- `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one warning an hour, counted from its first try, also when it could not be delivered. A restart of the controller, or a change of its leader, can allow one more within the hour. An end that comes within that hour, or that already had its notice, gets no new one; the portal always shows the right end.
 - `stop_time`: the pods still using the GPU of an ended reservation were stopped. Nothing is sent when no pod uses the GPU then, nor when the stop delay is as long as the grace period: the pods then stop when the reservation is deleted.
 - `request_served`: a request that waited received its GPU.
 - `idle_warning`: a reservation was found idle.
 
-An administrator with access to the trusted operator install can review changes. Review changes opens a confirmation page for turning notices on or off. Webhook delivery requires a signing key. The portal shows only whether the webhook is set and never displays its URL.
+Only that cluster administrator can review and make changes. Review changes opens a confirmation page for turning notices on or off. Webhook delivery requires a signing key. The portal shows only whether the webhook is set and never displays its URL.
 
 With a Kustomize install, the portal shows read-only instructions. Known limit of 0.3: Settings then does not show which events are on, the expiry warning time or the result of the last test notice. Read the first two in the `opengpuaas-policy-params` ConfigMap, and the result in the events of that ConfigMap (`NotificationTestSucceeded` or `NotificationTestFailed`; Kubernetes keeps events for a limited time). Set the following keys in the `data` of that ConfigMap in your overlay's patch, then apply the overlay:
 
