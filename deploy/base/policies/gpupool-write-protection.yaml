@@ -15,6 +15,11 @@
 #    recreates switched on) and no finalizer.
 #    It cannot prepare the spec of a pool it would adopt later (it may not
 #    update or delete a GPUPool at all: its ClusterRole grants neither).
+#  - the settings of a managed pool (one with a GPUPoolClass) are created by
+#    the controller closed: switched off and not default, whatever
+#    newPoolsDefault says. Nobody deletes them while the class exists, not
+#    even a cluster administrator or a Git tool that prunes: the price in
+#    force would go with them, and the pool would close under its users.
 #  - the portal's ServiceAccount edits the spec of a GPUPool (the Pools page)
 #    but may not change metadata.ownerReferences or metadata.finalizers: an
 #    owner reference would let the garbage collector delete the pool, which
@@ -22,8 +27,8 @@
 #    stolen portal token could otherwise do both. What the portal may write
 #    is also bounded by its ClusterRole (update, never create, delete or
 #    status).
-# Cluster administrators keep full control: they create GPUPools and edit
-# their spec and metadata.
+# Cluster administrators keep full control of the rest: they create GPUPools
+# and edit their spec and metadata.
 #
 # The policy matches GPUPool writes only and takes no parameters, so it
 # never blocks anything else. Its settings are the first variables, which
@@ -46,6 +51,11 @@ spec:
         apiVersions: ["*"]
         operations: ["UPDATE"]
         resources: ["gpupools", "gpupools/status"]
+      # Judged by oldObject: a delete of the collection carries no name.
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["DELETE"]
+        resources: ["gpupools"]
   variables:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
@@ -55,6 +65,11 @@ spec:
       expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     - name: portalServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    # The pools that have a GPUPoolClass, also one being deleted; a literal,
+    # so that a class that is missing or late never blocks a write. Empty: no
+    # pool is managed.
+    - name: managedPools
+      expression: '[]'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -78,7 +93,8 @@ spec:
       reason: Forbidden
     - expression: >-
         !variables.isController || variables.isStatus || request.operation != "CREATE" ||
-        (object.metadata.name in variables.pools && object.spec.enabled == true &&
+        (object.metadata.name in variables.pools &&
+        (object.spec.enabled == true || object.metadata.name in variables.managedPools) &&
         (!has(object.spec.mode) || object.spec.mode == "Sliced") &&
         (!has(object.spec.strictOrder) || object.spec.strictOrder == false) &&
         (!has(object.spec.displayName) || object.spec.displayName == "") &&
@@ -88,6 +104,15 @@ spec:
         (!has(object.spec.openshiftAI) || object.spec.openshiftAI == false) &&
         !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
       message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, OpenShift AI, owner or finalizer"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || variables.isStatus || request.operation != "CREATE" ||
+        !(object.metadata.name in variables.managedPools) ||
+        (object.spec.enabled == false && object.spec.default == false)
+      message: "the GPU portal controller creates the settings of a managed pool closed: switched off and not a default pool"
+      reason: Forbidden
+    - expression: 'request.operation != "DELETE" || !(oldObject.metadata.name in variables.managedPools)'
+      message: "the settings of a managed pool cannot be deleted while its GPUPoolClass exists: switch the pool off instead, or delete its GPUPoolClass"
       reason: Forbidden
     - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
       message: "the GPU portal may not change the owner references or finalizers of a GPUPool: only cluster administrators may"

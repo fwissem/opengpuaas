@@ -48,7 +48,7 @@ var policySettings = map[string][]string{
 	"gpureservation-orphan-delete":        nil,
 	"gpureservation-ended-claim":          nil,
 	"gpunodelayout-write-protection":      {"controllerServiceAccount"},
-	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
+	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount", "managedPools"},
 	"gputeam-write-protection":            {"portalServiceAccount", "controllerServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
 	"gpuusagehistory-write-protection":    {"controllerServiceAccount", "applicationNamespace"},
@@ -221,6 +221,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 	// the operator renders them (organisations are off in base).
 	literal["levelLabel"] = strconv.Quote(teams.DefaultLevelKey)
 	literal["organisationLabel"] = strconv.Quote("")
+	// No pool of deploy/base has a GPUPoolClass (no --managed-pools).
+	literal["managedPools"] = "[]"
 	// The fence's literal keys, to compare with the parameter ConfigMap's.
 	fence := map[string]string{}
 	if param["controllerServiceAccount"] != controllerSA {
@@ -684,7 +686,7 @@ func TestPolicyGPUPoolCreateNamesEverySpecField(t *testing.T) {
 		if p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok {
 			for _, v := range p.Spec.Validations {
 				if strings.Contains(v.Expression, `request.operation != "CREATE"`) {
-					rule = v.Expression
+					rule += v.Expression
 				}
 			}
 		}
