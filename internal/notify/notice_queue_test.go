@@ -68,9 +68,9 @@ func TestNoticeQueueOneTeamNeverCostsAnother(t *testing.T) {
 			n.Enqueue(quiet)
 		})
 		got := ids()
-		// The flood is capped at the team's places, whatever is free.
-		if len(got) != teamPlaces+1 {
-			t.Errorf("%d notices sent, want the %d places of a team and the quiet team's", len(got), teamPlaces)
+		// The flood is capped at a team's places, the 64 of the guide, whatever is free.
+		if len(got) != 64+1 {
+			t.Errorf("%d notices sent, want the 64 places of a team and the quiet team's", len(got))
 		}
 		at := slices.Index(got, quiet.ID())
 		if at < 0 || at > 1 {
@@ -172,6 +172,33 @@ func TestNoticeExpiryOncePerHour(t *testing.T) {
 		time.Sleep(15 * time.Minute)
 		if got := ids(); !slices.Equal(got, append(want, last.ID())) {
 			t.Fatalf("after the hour: %d sent, want the newest end once more", len(got))
+		}
+	})
+}
+
+// TestNoticeExpiryHourAfterAFailure: the hour counts from the first try of a
+// warning, also when it could not be delivered (N-c, as the guide says).
+func TestNoticeExpiryHourAfterAFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tries := 0
+		n, _, _ := noticeDeliveryFixture(t, secretKey, func(r *http.Request) (*http.Response, error) {
+			_ = r.Body.Close()
+			tries++
+			return &http.Response{StatusCode: http.StatusBadRequest, Body: http.NoBody}, nil
+		})
+		end := time.Now().Add(20 * time.Hour)
+		if got := n.deliver(t.Context(), noticeOf("alpha", "one", "expiry_soon", end)); got != ResultFailed || tries != 1 {
+			t.Fatalf("deliver = %s after %d tries, want failed after 1", got, tries)
+		}
+		moved := noticeOf("alpha", "one", "expiry_soon", end.Add(time.Hour))
+		n.Enqueue(moved)
+		time.Sleep(expiryEvery - time.Second)
+		if _, ok := n.nextQueued(0); ok {
+			t.Error("the warning of the new end left within the hour")
+		}
+		time.Sleep(time.Second)
+		if got, ok := n.nextQueued(0); !ok || got.ID() != moved.ID() {
+			t.Error("the warning of the new end did not leave after the hour")
 		}
 	})
 }

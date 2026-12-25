@@ -74,16 +74,16 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
 
 ### Reservation notifications
 
-Settings shows the reservation notification choices, the expiry warning time and whether a webhook is set. New reservation notices are off by default. Choose notices for expiry warnings, stop times, requests served or idle reservations. The maintenance warnings remain separate; they use the same webhook.
+With an operator install, Settings shows the reservation notification choices, the expiry warning time and whether a webhook is set. New reservation notices are off by default. Choose notices for expiry warnings, stop times, requests served or idle reservations. The maintenance warnings remain separate; they use the same webhook.
 
-- `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one try an hour, also when the last one failed. An end that comes within that hour, or that already had its notice, gets no new one; the portal always shows the right end.
+- `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one warning an hour, counted from its first try, also when it could not be delivered. An end that comes within that hour, or that already had its notice, gets no new one; the portal always shows the right end.
 - `stop_time`: the pods still using the GPU of an ended reservation were stopped. Nothing is sent when no pod uses the GPU then, nor when the stop delay is as long as the grace period: the pods then stop when the reservation is deleted.
 - `request_served`: a request that waited received its GPU.
 - `idle_warning`: a reservation was found idle.
 
 An administrator with access to the trusted operator install can review changes. Review changes opens a confirmation page for turning notices on or off. Webhook delivery requires a signing key. The portal shows only whether the webhook is set and never displays its URL.
 
-With a Kustomize install, the portal shows read-only instructions. Set the following keys in the `data` of the `opengpuaas-policy-params` ConfigMap in your overlay's patch, then apply the overlay:
+With a Kustomize install, the portal shows read-only instructions. Known limit of 0.3: Settings then does not show which events are on, the expiry warning time or the result of the last test notice. Read the first two in the `opengpuaas-policy-params` ConfigMap, and the result in the events of that ConfigMap (`NotificationTestSucceeded` or `NotificationTestFailed`; Kubernetes keeps events for a limited time). Set the following keys in the `data` of that ConfigMap in your overlay's patch, then apply the overlay:
 
 ```yaml
 notificationEvents: "expiry_soon,stop_time,request_served,idle_warning"
@@ -98,6 +98,6 @@ Reservation notices are JSON (`Content-Type: application/json`). The fields are 
 
 Pool and team names are sent as they are. They may hold letters, digits, spaces and `. - ( ) + _ / , & ' : # [ ]` with the long dashes; a notice with any other character, a link (`://`) or link markup is refused, counted, and told in a Warning event `ReservationWebhookFailed` on the GPUPool, which says whether the pool or the team name is the cause. A test notice names no pool, so "Test delivered" does not check the names. A pool without a display name or a single card model is sent as `unnamed pool`.
 
-Before every try the controller reads the settings and the reservation again. A notice whose event was switched off, whose date has passed or whose reservation is gone, was renewed or shortened is not sent and counts as `withdrawn`; so does one replaced by a newer notice of the same reservation and event. When either cannot be read, the notice counts as `dropped`. At most 192 reservation notices wait, 64 of one team. The teams are served in turn, and a full queue takes a place from the team with the most waiting notices, so one team cannot make another lose its own. A notice that is not sent is not sent later; it stays in the portal.
+Before every try the controller reads the settings and the reservation again. A notice whose event was switched off, whose date has passed or whose reservation is gone, was renewed or shortened is not sent and counts as `withdrawn`; so does one replaced by a newer notice of the same reservation and event. When either cannot be read, the notice counts as `dropped`. At most 192 reservation notices wait, 64 of one team, the expiry warnings that wait for their hour included. The teams are served in turn, and a full queue takes a place from the team with the most waiting notices, so one team cannot make another lose its own. A notice that is not sent is not sent later; it stays in the portal.
 
 The last recorded test notice is historical and does not verify the current configuration. A changed configuration can trigger a test notice. The controller records the current configuration before sending, so a restart or leader change does not repeat the attempt for the same configuration. A crash can lose the notice. Turning off all events is silent and clears the marker when observed. Enabling events again after that observation can trigger a new test notice. Changes between polls may be missed.
