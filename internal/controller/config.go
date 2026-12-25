@@ -100,6 +100,10 @@ type Config struct {
 	// Pools are the DeviceClasses an assignment may name in spec.pool, in the
 	// order the operator listed them. At least one is needed.
 	Pools []string
+	// ManagedPools are those of Pools that have a GPUPoolClass: a claim is
+	// made in one only with its slot (poolSlots). Empty: the controller never
+	// asks for a GPUPoolClass.
+	ManagedPools []string
 	// ProductAttribute is the device attribute that holds the product name
 	// (status.model). Empty means DefaultProductAttribute.
 	ProductAttribute string
@@ -349,6 +353,11 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("pool %s is listed twice", p))
 		}
 		seen[p] = true
+	}
+	for _, p := range c.ManagedPools {
+		if !seen[p] {
+			errs = append(errs, fmt.Errorf("managed pool %s is not one of the pools", p))
+		}
 	}
 	if c.ProductAttribute == "" {
 		c.ProductAttribute = DefaultProductAttribute

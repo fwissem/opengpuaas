@@ -24,7 +24,7 @@ func TestMetricNames(t *testing.T) {
 		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched, nodesWithoutDevices, poolNodesWithDevicePluginGPUs,
 		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors, billingClockDifference,
 		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
-		requestsRejectedByPool, requestsWaited, demandMetrics, waitlistMetrics, historyWrites, historyBytes, reconcileConflicts, requestsHeld,
+		requestsRejectedByPool, requestsWaited, demandMetrics, waitlistMetrics, historyWrites, historyBytes, reconcileConflicts, requestsHeld, poolRequestsHeld,
 		policyParamsPresent, unmanagedNodesReadFailures}
 	collectors = append(collectors, notify.Collectors()...)
 	var want []string

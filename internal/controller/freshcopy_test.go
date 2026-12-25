@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -117,13 +118,18 @@ func (m *memCluster) Get(_ context.Context, key client.ObjectKey, obj client.Obj
 		o.(*resourcev1.ResourceClaim).DeepCopyInto(into)
 	case *corev1.Namespace:
 		o.(*corev1.Namespace).DeepCopyInto(into)
+	case *v1alpha1.GPUPoolClass:
+		o.(*v1alpha1.GPUPoolClass).DeepCopyInto(into)
+	case *v1alpha1.GPUReservation:
+		o.(*v1alpha1.GPUReservation).DeepCopyInto(into)
 	default:
 		return fmt.Errorf("get %T is not supported", obj)
 	}
 	return nil
 }
 
-func (m *memCluster) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+func (m *memCluster) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	asked := (&client.ListOptions{}).ApplyOptions(opts)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.lists++
@@ -133,6 +139,9 @@ func (m *memCluster) List(_ context.Context, list client.ObjectList, _ ...client
 	var items []runtime.Object
 	partial, isPartial := list.(*metav1.PartialObjectMetadataList)
 	for _, o := range m.objs {
+		if asked.LabelSelector != nil && !asked.LabelSelector.Matches(labels.Set(o.GetLabels())) {
+			continue
+		}
 		kind := ""
 		switch o.(type) {
 		case *v1alpha1.GPUReservation:
@@ -348,6 +357,13 @@ func TestFreshCopy(t *testing.T) {
 		changed.ResourceVersion, made.ResourceVersion = "998", "999"
 		copied.objs[memKey(changed)], copied.objs[memKey(made)] = changed, made
 		decides(t, "newer", look(0))
+	})
+	t.Run("a claim that is not ours", func(t *testing.T) {
+		live, copied, look := start(t)
+		other := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "a", Name: "other", UID: "other"}}
+		live.put(other)
+		copied.catchUp(live)
+		decides(t, "a copy that holds it too", look(0))
 	})
 	t.Run("deleted while it waits", func(t *testing.T) {
 		live, _, look := start(t)

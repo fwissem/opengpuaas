@@ -57,7 +57,7 @@ func refusedByPoolClassPolicy(err error) error {
 // Kubernetes' own identities, whose real rights apply: only the policy stands
 // between them and the write.
 type poolClassIdentities struct {
-	admin, git, gitNoCluster, portalAdmin, portalEditor, portalAccount, editor, operator, operatorOtherUID, collector client.Client
+	admin, git, gitNoCluster, portalAdmin, portalEditor, portalAccount, editor, operator, operatorOtherUID, controller, collector client.Client
 }
 
 func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
@@ -80,6 +80,7 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 		clusterAdmin  = "envtest-pool-admin"
 		poolEditor    = "envtest-pool-editor"
 		portalAccount = "system:serviceaccount:" + appNS + ":" + operator.PortalSA
+		controller    = "system:serviceaccount:" + appNS + ":" + operator.ControllerSA
 		// What OLM generates for an owned CRD: every verb on the resource
 		// itself. The subresources are added here to test the policy, not RBAC.
 		writers = "envtest-gpupoolclasses-writers"
@@ -97,7 +98,7 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 		}}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: writers},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: writers},
-			Subjects: user(gitPlain, poolEditor, portalAccount, editorUser, operatorUser)},
+			Subjects: user(gitPlain, poolEditor, portalAccount, controller, editorUser, operatorUser)},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "envtest-pool-cluster-admins"},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cluster-admin"},
 			Subjects: user(gitUser, clusterAdmin)},
@@ -117,6 +118,7 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 		editor:           editor,
 		operator:         opClient,
 		operatorOtherUID: sameName,
+		controller:       as(controller, false),
 		// Its rights are the ones the API server gives it at start.
 		collector: as("system:serviceaccount:kube-system:generic-garbage-collector", false, "system:serviceaccounts", "system:serviceaccounts:kube-system"),
 	}
@@ -126,7 +128,8 @@ func identitiesForPoolClasses(t *testing.T) poolClassIdentities {
 // until the API server enforces it.
 func protectPoolClasses(t *testing.T) {
 	t.Helper()
-	if err := rec.ProtectPoolClasses(ctx); err != nil {
+	// As with an installed application, whose controller writes the allocation.
+	if err := rec.ProtectPoolClassesFor(ctx, "system:serviceaccount:"+appNS+":"+operator.ControllerSA); err != nil {
 		t.Fatalf("the operator applies the policy with its own rights: %v", err)
 	}
 	eventually(t, "the policy is enforced", func() error {
@@ -180,6 +183,15 @@ func TestPoolClassWriteProtection(t *testing.T) {
 		"status": func(c client.Client) error {
 			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":7}}`)), client.DryRunAll)
 		},
+		"allocation": func(c client.Client) error {
+			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"allocation":{"controller":"x"}}}`)), client.DryRunAll)
+		},
+		"status and allocation": func(c client.Client) error {
+			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":7,"allocation":{"controller":"x"}}}`)), client.DryRunAll)
+		},
+		"accepted nodes": func(c client.Client) error {
+			return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"accepted":{"allNodes":true}}}`)), client.DryRunAll)
+		},
 		"our hold": func(c client.Client) error {
 			return mergePatch(c, name, `{"metadata":{"finalizers":["`+operator.PoolClassFinalizer+`"]}}`, client.DryRunAll)
 		},
@@ -218,8 +230,9 @@ func TestPoolClassWriteProtection(t *testing.T) {
 		{"portal token of an editor", ids.portalEditor, nil},
 		{"portal account", ids.portalAccount, nil},
 		{"cluster-wide editor", ids.editor, nil},
-		{"operator", ids.operator, []string{"status", "our hold"}},
+		{"operator", ids.operator, []string{"status", "accepted nodes", "our hold"}},
 		{"account with the operator's name and another UID", ids.operatorOtherUID, nil},
+		{"controller", ids.controller, []string{"allocation"}},
 	} {
 		t.Run(id.name, func(t *testing.T) {
 			for what, write := range writes {
@@ -351,6 +364,10 @@ func (f poolClassFailingKube) Apply(ctx context.Context, u *unstructured.Unstruc
 // GPUPoolClass policy cannot be applied, the reconcile says so and still
 // repairs the application.
 func testPoolClassProtectionFailure(t *testing.T) {
+	// The application is installed: the policy names its controller.
+	if got, want := policyLiteral(t, operator.PoolClassProtectionPolicy, "controllerServiceAccount"), fmt.Sprintf("%q", "system:serviceaccount:"+appNS+":"+operator.ControllerSA); got != want {
+		t.Errorf("the policy names the controller %s, want %s", got, want)
+	}
 	repaired := client.ObjectKey{Name: "gpu-claim-write-protection"}
 	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: repaired.Name}}); err != nil {
 		t.Fatal(err)
@@ -411,6 +428,84 @@ func TestPoolClassSchema(t *testing.T) {
 				t.Errorf("%v, want invalid", err)
 			}
 		})
+	}
+}
+
+// TestPoolClassAcceptedSchema: the nodes in force are every node, or some, and
+// never neither, which a reader could take for every node. The longest list
+// passes the protection too, and once it is stored the controller can neither
+// change it nor take it out.
+func TestPoolClassAcceptedSchema(t *testing.T) {
+	ids := identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	const name = "accepted.example.com"
+	createdPoolClass(t, name)
+	accept := func(c client.Client, accepted string, opts ...client.SubResourcePatchOption) error {
+		return c.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"accepted":`+accepted+`}}`)), opts...)
+	}
+	list := func(n int) string {
+		names := make([]string, n)
+		for i := range names {
+			names[i] = fmt.Sprintf("%q", fmt.Sprintf("node-%03d.", i)+strings.Repeat(strings.Repeat("a", 60)+".", 4)[:244])
+		}
+		return `{"nodes":[` + strings.Join(names, ",") + `]}`
+	}
+	for _, tc := range []struct{ name, accepted string }{
+		{"neither", `{}`},
+		{"not all, and none named", `{"allNodes":false}`},
+		{"an empty list", `{"nodes":[]}`},
+		{"all, and one", `{"allNodes":true,"nodes":["node-1"]}`},
+		{"257 nodes", list(257)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := accept(ids.operator, tc.accepted, client.DryRunAll); !apierrors.IsInvalid(err) {
+				t.Errorf("%v, want invalid", err)
+			}
+		})
+	}
+	if err := accept(ids.operator, list(256)); err != nil {
+		t.Fatalf("256 long names: %v", err)
+	}
+	for _, accepted := range []string{`null`, `{"nodes":["node-1"]}`, `{"nodes":null,"allNodes":true}`} {
+		if err := refusedByPoolClassPolicy(accept(ids.controller, accepted, client.DryRunAll)); err != nil {
+			t.Errorf("the controller writes accepted %s: %v", accepted, err)
+		}
+	}
+	if err := ids.controller.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"allocation":{"controller":"x"}}}`)), client.DryRunAll); err != nil {
+		t.Errorf("the controller writes its allocation beside the longest list: %v", err)
+	}
+	if err := accept(ids.operator, `{"nodes":null,"allNodes":true}`); err != nil {
+		t.Errorf("from chosen nodes to all: %v", err)
+	}
+}
+
+// TestPoolClassReviewed: a confirmation raises the generation and changes
+// nothing else, and only who may write the pool can give it.
+func TestPoolClassReviewed(t *testing.T) {
+	ids := identitiesForPoolClasses(t)
+	protectPoolClasses(t)
+	const name = "reviewed.example.com"
+	before := createdPoolClass(t, name)
+	review := func(c client.Client, text string) error {
+		return mergePatch(c, name, fmt.Sprintf(`{"spec":{"reviewed":%q}}`, text))
+	}
+	for who, c := range map[string]client.Client{"editor": ids.editor, "operator": ids.operator, "controller": ids.controller} {
+		if err := refusedByPoolClassPolicy(review(c, "2026-12-25")); err != nil {
+			t.Errorf("%s: %v", who, err)
+		}
+	}
+	if err := review(ids.admin, strings.Repeat("a", 254)); !apierrors.IsInvalid(err) {
+		t.Errorf("254 characters: %v, want invalid", err)
+	}
+	if err := review(ids.admin, strings.Repeat("a", 253)); err != nil {
+		t.Fatal(err)
+	}
+	var after v1alpha1.GPUPoolClass
+	if err := admin.Get(ctx, client.ObjectKey{Name: name}, &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.Generation != before.Generation+1 || after.Spec.Model != before.Spec.Model || !after.Spec.AllNodes || after.Spec.Nodes != nil {
+		t.Errorf("generation %d after %d, spec %+v", after.Generation, before.Generation, after.Spec)
 	}
 }
 
@@ -508,9 +603,7 @@ func TestPoolClassProtectionTightened(t *testing.T) {
 	}
 	// A pass that finds nothing to repair writes nothing.
 	before := rv(t, policy) + rv(t, binding)
-	if err := rec.ProtectPoolClasses(ctx); err != nil {
-		t.Fatal(err)
-	}
+	protectPoolClasses(t)
 	if after := rv(t, policy) + rv(t, binding); after != before {
 		t.Error("the operator writes the policy or its binding although nothing changed")
 	}

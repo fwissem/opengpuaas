@@ -282,6 +282,10 @@ func restartManager(t *testing.T) {
 	stopManager = stop
 }
 
+// testManagedPools are the pools of testPools that the next manager started
+// manages (useManagedPool); none by default.
+var testManagedPools []string
+
 // testClient wraps the client of the next controller started; nil: as it is.
 var testClient func(client.Client) client.Client
 
@@ -302,6 +306,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	}
 	r, err := NewGPUReservationReconciler(mgr, Config{
 		Pools:              testPools,
+		ManagedPools:       testManagedPools,
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,

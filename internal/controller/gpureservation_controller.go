@@ -105,6 +105,8 @@ const (
 	eventNoCapacity      = "NoCapacity"
 	eventPoolDisabled    = "PoolDisabled"
 	eventPoolEnabled     = "PoolEnabled"
+	// eventPoolBeingRemoved: the reservation's pool is being removed.
+	eventPoolBeingRemoved = "PoolBeingRemoved"
 	// eventPlacementFallback: the scheduler allocated a packed claim through
 	// its "any" alternative, on another card than the preferred one.
 	eventPlacementFallback = "PlacementFallback"
@@ -141,6 +143,9 @@ type GPUReservationReconciler struct {
 	warned *sync.Map
 	// queues is the per-pool gate of --serialize-per-pool.
 	queues *poolQueues
+	// slots keeps the slots of the managed pools (poolslot.go); nil without
+	// one.
+	slots *poolSlots
 	// fresh holds a new controller's first decision back until its copy of the
 	// cluster is complete (freshcopy.go); nil: never.
 	fresh *freshCopy
@@ -225,6 +230,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
+		slots:    newPoolSlots(cfg.ManagedPools, mgr.GetClient(), mgr.GetAPIReader()),
 		fresh:    newFreshCopy(mgr.GetClient(), mgr.GetAPIReader()),
 		wakes:    newWakeSet(),
 		wakeNext: make(chan event.GenericEvent),
@@ -291,7 +297,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := r.observeCreations(mgr); err != nil {
 		return err
 	}
-	err := ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named(ControllerName).
 		// A panic is recovered, so a deferred turn.done always releases the
 		// pool's lock (enterPool). The rate limiter caps the backoff of a
@@ -357,9 +363,16 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// A reservation whose usage is due for a write (the usage poller).
 		WatchesRawSource(source.Channel(r.usageChanged, &handler.EnqueueRequestForObject{})).
 		// A waiting-list member woken that did not place passes the wake on.
-		WatchesRawSource(source.Channel(r.wakeNext, &handler.EnqueueRequestForObject{})).
-		Complete(r)
-	if err != nil {
+		WatchesRawSource(source.Channel(r.wakeNext, &handler.EnqueueRequestForObject{}))
+	if r.slots != nil {
+		// The deletion of a managed pool re-evaluates its assignments.
+		b = b.Watches(&v1alpha1.GPUPoolClass{}, handler.EnqueueRequestsFromMapFunc(r.assignmentsOfPool),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}))
+		if err := mgr.Add(manager.RunnableFunc(r.tendSlots)); err != nil {
+			return fmt.Errorf("add the slots of the managed pools: %w", err)
+		}
+	}
+	if err := b.Complete(r); err != nil {
 		return fmt.Errorf("set up %s: %w", ControllerName, err)
 	}
 	// The assignment and quota gauges, read from the cache at scrape time.
@@ -569,7 +582,8 @@ func sliceAffects(ga *v1alpha1.GPUReservation, slice *resourcev1.ResourceSlice) 
 		v1alpha1.ReasonWaitingForAllocation, v1alpha1.ReasonUnschedulable, v1alpha1.ReasonQuotaHeldByUnpublished)
 }
 
-// assignmentsOfPool maps a GPUPool to the assignments of its pool.
+// assignmentsOfPool maps a GPUPool, or a GPUPoolClass, to the assignments of
+// its pool.
 func (r *GPUReservationReconciler) assignmentsOfPool(ctx context.Context, obj client.Object) []reconcile.Request {
 	ctx, cancel := context.WithTimeout(ctx, mapTimeout)
 	defer cancel()
@@ -878,11 +892,17 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// The pool's switch decides the renewal and the PoolEnabled condition in
 	// the same way; while it cannot be read, a renewal is held.
 	poolOn, mode, strict, poolErr := r.poolEnabled(ctx, ga.Spec.Pool)
+	// A pool being removed is off for good, whatever its switch says.
+	poolRemoved := false
+	if poolErr == nil {
+		poolRemoved, poolErr = r.slots.removed(ctx, r.client, ga.Spec.Pool)
+		poolOn = poolOn && !poolRemoved
+	}
 	// The pool's access at the namespace's level and the team's quota
 	// decide the renewal and the PoolAccess and WithinQuota conditions in
 	// the same way.
 	rules := r.poolRules(ctx, &ga, ns, team)
-	rules.strictOrder = strict
+	rules.strictOrder, rules.poolRemoved = strict, poolRemoved
 	// The maximum of the namespace's level bounds an extension (decision
 	// 20); while it is not known an extension is held: DurationAllowed is
 	// Unknown without a level or maximum, and kept as it was while the
@@ -936,7 +956,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	} else {
 		err = errors.Join(err, nsErr)
 	}
-	r.applyPoolState(&ga, poolOn, poolErr, pending)
+	if poolRemoved {
+		r.applyPoolRemoved(&ga, pending)
+	} else {
+		r.applyPoolState(&ga, poolOn, poolErr, pending)
+	}
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
 	if wait := r.keepProfile(ctx, orig, &ga, ns); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
@@ -1362,6 +1386,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if poolErr != nil {
 			return nil, false, 0, nil
 		}
+		if rules.poolRemoved {
+			r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
+			return nil, false, 0, nil
+		}
 		if !poolOn {
 			r.setPending(ga, v1alpha1.ReasonPoolDisabled, poolOffMessage(ga.Spec.Pool))
 			return nil, false, 0, nil
@@ -1473,6 +1501,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			// differ in memory): no quota decision on a guess.
 			r.cardMemoryUnknown(ga, heldCardsUnknownMessage(className))
 			return nil, false, noCapacityRequeue, nil
+		}
+		if held, after := r.slotHeld(ga, err); held {
+			return nil, false, after, nil
 		}
 		if err != nil {
 			return nil, false, 0, err
@@ -1602,7 +1633,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, markingTooLargeRequeue, nil
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
+		// A managed pool: the slot is stored before the claim is made, and
+		// left when the answer is certain. Without a certain one it stays, until
+		// the next request in the pool, or tendSlots, settles it (enter).
+		if err := r.slots.takeSlot(ctx, turn.class, ga); err != nil {
+			if held, after := r.slotHeld(ga, err); held {
+				return nil, false, after, nil
+			}
+			return nil, false, 0, err
+		}
 		err = r.client.Create(ctx, want)
+		r.slots.claimAnswered(ctx, turn.class, ga, err)
 		switch {
 		case err == nil:
 			claim, created = want, true
