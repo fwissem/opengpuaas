@@ -3652,6 +3652,15 @@ rules:
   - update
   - patch
 - apiGroups:
+  - admissionregistration.k8s.io
+  resourceNames:
+  - gpupoolclass-write-protection
+  resources:
+  - validatingadmissionpolicies
+  - validatingadmissionpolicybindings
+  verbs:
+  - get
+- apiGroups:
   - resource.k8s.io
   resources:
   - resourceclaims
