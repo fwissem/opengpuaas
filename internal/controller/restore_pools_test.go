@@ -691,7 +691,155 @@ func TestRestorePoolsPricedAgainBefore(t *testing.T) {
 		if len(open) != 1 {
 			t.Fatalf("it stays closed:\n%s", out)
 		}
-		l.says(out, "CHECK      pool gpu was billed at other prices from 2026-12-20T11:00:00Z to 2026-12-20T11:20:00Z", "in EUR", "in USD")
+		l.says(out, wrongPeriods, period("11:00", "11:20", "2", "USD", "2", "EUR"))
+	}
+}
+
+const wrongPeriods = "CHECK      pool gpu was billed at other prices than those of the backup. All it was billed at until now:\n"
+
+// period is a line of CHECK: the price that was billed, and the saved one, "" when
+// that is the same.
+func period(from, to, billed, currency, saved, savedCurrency string) string {
+	at := func(clock string) string {
+		if len(clock) == len("11:00") {
+			return poolTime(clock).Format(time.RFC3339)
+		}
+		return clock
+	}
+	price := func(gb, currency string) string { return gb + " a GB-hour, none a card-hour, in " + currency }
+	line := "             " + at(from) + " to " + at(to) + ": billed " + price(billed, currency) + "; at the backup "
+	if saved == "" {
+		return line + "the same\n"
+	}
+	return line + price(saved, savedCurrency) + "\n"
+}
+
+// TestRestorePoolsNamesTheWrongHours: a pool was billed before the restore, and
+// not at one price only. CHECK has each period with the price billed and the one
+// of the backup at that time: the administrator corrects a bill with it.
+func TestRestorePoolsNamesTheWrongHours(t *testing.T) {
+	t.Parallel()
+	half := poolTime("11:30")
+	two, four := gbPrice(autumn, "2"), gbPrice(half, "4")
+	silent := func(l *lostPools) { // the first half hour in USD, then the right price in EUR
+		l.edit("gpu", two)
+		l.c.Now, l.c.Currency = poolTime("11:10"), "EUR"
+		l.edit("gpu", two, four)
+	}
+	older := func(l *lostPools) {
+		l.edit("gpu", two)
+		l.c.Now = half
+		l.edit("gpu", two, gbPrice(summer, "7"))
+	}
+	olderWant := period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "7", "USD", "2", "EUR")
+	silentWant := period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "4", "EUR", "", "")
+	for _, tt := range []struct {
+		name  string
+		saved []v1alpha1.PriceWeight
+		bill  func(l *lostPools)
+		kept  bool // somebody changed the new pool: it is not a lost one
+		want  string
+	}{
+		{"two prices, both wrong", []v1alpha1.PriceWeight{two, four}, func(l *lostPools) { l.edit("gpu", two, four) }, false,
+			period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "4", "USD", "4", "EUR")},
+		{"only the first is wrong", []v1alpha1.PriceWeight{two, four}, silent, false, silentWant},
+		{"only the first is wrong, in a pool that is kept", []v1alpha1.PriceWeight{two, four}, silent, true, silentWant},
+		{"the saved price changes, the one billed does not", []v1alpha1.PriceWeight{two, four}, func(l *lostPools) { l.edit("gpu", two) }, false,
+			period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "2", "USD", "4", "EUR")},
+		{"an older date, seen later", []v1alpha1.PriceWeight{two}, older, false, olderWant},
+		{"an older date, seen later, in a pool that is kept", []v1alpha1.PriceWeight{two}, older, true, olderWant},
+		{"no price yet at the backup", []v1alpha1.PriceWeight{four}, func(l *lostPools) { l.edit("gpu", two) }, false,
+			strings.Replace(period("11:00", "11:30", "2", "USD", "2", "EUR"), "backup 2 a GB-hour, none a card-hour, in EUR", "backup no price", 1) +
+				period("11:30", "12:00", "2", "USD", "4", "EUR")},
+		{"the backup does not say the currency, the command does", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
+			l.saved(func(s string) string { return strings.Replace(s, `"currency":"EUR"`, `"currencyUnread":true`, 1) })
+			l.edit("gpu", two)
+			l.c.Now, l.c.Currency = half, "EUR"
+			l.edit("gpu", two, four)
+		}, false, period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "4", "EUR", "2", "EUR")},
+		{"billed in a currency that was not read", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
+			l.c.Unread = true
+			l.edit("gpu", two)
+		}, false, period("11:00", "12:00", "2", "a currency that is not known", "2", "EUR")},
+		{"the clock of the controller was ahead", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
+			l.c.Now = poolTime("12:05")
+			l.edit("gpu", two)
+		}, false, period("12:05", "the restore", "2", "USD", "2", "EUR")},
+		{"all were right", []v1alpha1.PriceWeight{two, four}, func(l *lostPools) {
+			l.c.Currency = "EUR"
+			l.edit("gpu", two, four)
+		}, false, ""},
+		{"by two clocks", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
+			l.c.Currency = "EUR"
+			l.edit("gpu", two)
+			field(l.c.Pools["gpu"], "status").(map[string]any)["pricingByServerClock"] = v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{ //nolint:errcheck,forcetypeassert // written by this test
+				{PriceWeight: gbPrice(autumn, "1"), EffectiveFrom: metav1.NewTime(poolTime("11:00")), Currency: "EUR"},
+				{PriceWeight: gbPrice(half, "2"), EffectiveFrom: metav1.NewTime(half), Currency: "EUR"},
+			}}
+		}, false, strings.Replace(period("11:00", "11:30", "2", "EUR", "2", "EUR"), ";", ", or 1 a GB-hour, none a card-hour, in EUR by the other clock;", 1) +
+			period("11:30", "12:00", "2", "EUR", "", "")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			l := newLostPools(t, "EUR", onePool(tt.saved...))
+			l.backup()
+			l.c.Currency = "USD"
+			tt.bill(l)
+			if !tt.kept {
+				l.asMade("gpu")
+			}
+			l.c.Now = poolTime("12:00")
+			if !strings.Contains(tt.name, "ahead") {
+				l.control("gpu")
+			}
+			var out string
+			if tt.kept { // in service at its own price
+				out, _ = l.bash("restore-pools.sh", "gpu=EUR")
+			} else {
+				out, _ = l.restore("gpu=EUR")
+			}
+			_, got, _ := strings.Cut(out, wrongPeriods)
+			for i, line := range strings.SplitAfter(got, "\n") {
+				if !strings.HasPrefix(line, "   ") {
+					got = strings.Join(strings.SplitAfter(got, "\n")[:i], "")
+					break
+				}
+			}
+			if !strings.HasSuffix(out, "\nDONE\n") || got != tt.want || strings.Contains(out, "CHECK") != (tt.want != "") {
+				t.Errorf("CHECK names\n%swant\n%sthe script says:\n%s", got, tt.want, out)
+			}
+		})
+	}
+}
+
+// TestRestorePoolsOpenedMeanwhile: somebody opens the closed pool, or it is made
+// again, before the script has put it back. It is closed before anything else.
+func TestRestorePoolsOpenedMeanwhile(t *testing.T) {
+	t.Parallel()
+	for _, madeAgain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("made again: %v", madeAgain), func(t *testing.T) {
+			t.Parallel()
+			l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
+			l.backup()
+			opened := false
+			l.before = func(call string) {
+				spec := l.pool("gpu").Spec
+				if !opened && !spec.Enabled {
+					opened, spec.Enabled = true, true
+					if madeAgain {
+						l.c.Pools["gpu"] = newPoolObject("third", spec)
+					} else if err := l.c.put("gpu", field(newPoolObject("", spec), "spec")); err != nil {
+						t.Error(err)
+					}
+				}
+				if strings.Contains(call, "--subresource=status") && l.pool("gpu").Spec.Enabled {
+					t.Error("it writes the status of a pool that is open")
+				}
+			}
+			if out, open := l.restore(); len(open) != 1 || !opened {
+				t.Errorf("opened meanwhile: %v, open at the end: %v:\n%s", opened, open, out)
+			}
+		})
 	}
 }
 
@@ -782,18 +930,35 @@ func TestRestorePoolsOfTwoCurrencies(t *testing.T) {
 
 // TestRestorePoolsEditedMeanwhile: somebody gives a closed pool another price,
 // or opens it, after the script has put it back. The script opens it only with
-// what it checked.
+// what it checked: the settings, and the applied prices, each also alone.
 func TestRestorePoolsEditedMeanwhile(t *testing.T) {
 	t.Parallel()
-	for _, point := range []string{"get gpureservations.opengpuaas.io", "patch gpupools.opengpuaas.io gpu"} {
-		t.Run(point, func(t *testing.T) {
+	edit := func(l *lostPools) { l.edit("gpu", gbPrice(autumn, "2"), gbPrice(l.c.Now, "20")) }
+	const looks, opens = "get gpureservations.opengpuaas.io", "patch gpupools.opengpuaas.io gpu"
+	for _, tt := range []struct {
+		name, point string
+		change      func(l *lostPools)
+		billed      bool // the other price was applied
+	}{
+		{"before the last look", looks, edit, true},
+		{"after the last look", opens, edit, true},
+		{"the settings alone, the controller does not run", looks, func(l *lostPools) {
+			l.c.Down = true
+			edit(l)
+		}, false},
+		{"the applied prices alone", looks, func(l *lostPools) {
+			l.c.Down = true
+			field(l.c.Pools["gpu"], "status").(map[string]any)["appliedPricing"].([]any)[0].(map[string]any)["costPerGBHour"] = "20" //nolint:errcheck,forcetypeassert // written by this test
+		}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
 			l.backup()
 			l.before = func(call string) {
-				if strings.HasPrefix(call, point) && (strings.HasPrefix(point, "get") || strings.Contains(call, `/restore":null`)) {
+				if strings.HasPrefix(call, tt.point) && (tt.point == looks || strings.Contains(call, `/restore":null`)) {
 					l.before = nil
-					l.edit("gpu", gbPrice(autumn, "2"), gbPrice(l.c.Now, "20"))
+					tt.change(l)
 				}
 			}
 			out, open := l.restore()
@@ -805,7 +970,9 @@ func TestRestorePoolsEditedMeanwhile(t *testing.T) {
 			if out, open = l.restore(); len(open) != 1 {
 				t.Errorf("the next run leaves it closed:\n%s", out)
 			}
-			l.says(out, "CHECK      pool gpu was billed at other prices", "20 a GB-hour")
+			if strings.Contains(out, wrongPeriods) != tt.billed || strings.Contains(out, "billed 20 a GB-hour") != tt.billed {
+				t.Errorf("CHECK, want one: %v:\n%s", tt.billed, out)
+			}
 		})
 	}
 }

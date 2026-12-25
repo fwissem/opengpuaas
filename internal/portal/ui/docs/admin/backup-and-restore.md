@@ -111,13 +111,39 @@ Only a cluster administrator can. These steps only add records that are missing.
        { n++; print "             " what ": " ($1 == 1 ? "in force" : "from " $2) ": " $3 " a GB-hour, " $4 " a card-hour, in " ($5 == "?" ? "a currency that is not known" : $5 == "units" ? "cost units" : $5) }
        END { if (!n) print "             " what ": no price" }' <<< "$2"
    }
+   # charged <prices> <currency> <time>: what these prices charge at that time, by the other clock too when that differs.
+   charged() {
+     local NOW=$3 a s
+     a=$(show '' "$(plan "$1" A "$2" | sed -n '/^1/p')")
+     if grep -q '^S' <<< "$1"; then s=$(show '' "$(plan "$1" S "$2" | sed -n '/^1/p')"); if [ "$s" != "$a" ]; then a+=", or $s by the other clock"; fi; fi
+     sed 's/  *: in force: / /g; s/  *: no price/ no price/g; s/^ //' <<< "$a"
+   }
+   # currency <pool>: that of its prices as the command line says it, in UNIT.
+   currency() { UNIT='?'; if [[ "$GIVEN" =~ " $1="([A-Za-z]+)" " ]]; then UNIT=${BASH_REMATCH[1]}; if [ "$UNIT" = none ]; then UNIT=units; fi; fi; }
+   # billed <pool> <saved prices> <its prices>: when it was billed at another price than the saved one of that time, each period
+   # since its first price, with both. A price counts from when the controller applied it, not from its own date.
+   billed() {
+     local from='' to was is all='' wrong=
+     while read -r to; do
+       if [ -n "$from" ]; then
+         is=$(charged "$(awk -v t="$from" 'NF == 1 || NF == 6 && $2 <= t' <<< "$3")" '?' "$from") was=$(charged "$2" "$UNIT" "$from")
+         if [ "$is" = "$was" ]; then was="the same"; else wrong=1; fi
+         all+="             $from to $to: billed $is; at the backup $was"$'\n'
+       fi
+       from=$to
+     done < <({ sed 's/^/is /' <<< "$3"; sed 's/^/was /' <<< "$2"; } | awk -v now="$NOW" '
+       $1 == "is" && NF == 7 && ($3 < now || $4 < now) { at[$3]; if (first == "" || $3 < first) first = $3; if ($3 > now) ahead = 1 }
+       $1 == "was" && NF > 2 && $3 < now { at[$3] }
+       END { if (first == "") exit; for (t in at) if (t >= first) print t; print ahead ? "the restore" : now }' | sort)
+     if [ -n "$wrong" ]; then echo "CHECK      pool $1 was billed at other prices than those of the backup. All it was billed at until now:"; printf '%s' "$all"; fi
+   }
    # look <pool> <saved settings> <saved status>: the prices that the pool needs (WANT), those it has in its settings (ITS)
    # and applied (APPLIED), and what these charge with the saved settings (IS).
    look() {
-     local unit='?' now
-     if [[ "$GIVEN" =~ " $1="([A-Za-z]+)" " ]]; then unit=${BASH_REMATCH[1]}; if [ "$unit" = none ]; then unit=units; fi; fi
+     local now
+     currency "$1"
      BACK=$(saved "$1" "$2" "$3" "$PRICES")
-     WANT=$(prices "$BACK" "$unit")
+     WANT=$(prices "$BACK" "$UNIT")
      VERSION=$(oc get $P "$1" -o jsonpath='{.metadata.resourceVersion}' < /dev/null)
      SPEC=$(oc get $P "$1" -o jsonpath='{.spec}' < /dev/null)
      now=$(oc get $P "$1" -o "$PRICES" < /dev/null)
@@ -153,6 +179,7 @@ Only a cluster administrator can. These steps only add records that are missing.
        back=$(saved "$name" "$saved" "$status" "$PRICES") pool=$(oc get $P "$name" -o "$PRICES" < /dev/null)
        had=$(prices "$back" '?') is=$(prices "$pool" '?')
        if [ "$(sed '/^0/d' <<< "$is")" != "$(sed '/^0/d' <<< "$had")" ]; then echo "CHECK      pool $name, made again since the backup, does not charge the same"; show "at the backup" "$had"; show "now" "$is"; fi
+       currency "$name"; billed "$name" "$back" "$pool"
      fi
    done < pools.txt
    while IFS=$'\t' read -r name saved status; do
@@ -163,16 +190,13 @@ Only a cluster administrator can. These steps only add records that are missing.
      if grep -q '^[12].*?$' <<< "$WANT"; then stay "$name" "the backup does not say the currency of its prices. Run it again with that currency, for example: bash restore-pools.sh $name=EUR, or $name=none for cost units"; show "at the backup" "$WANT"; continue; fi
      other=$(awk '$1 == 0 { over[$2] } $1 == 1 { for (d in over) if (d > $2) print " " d; split("", over) }' <<< "$WANT" | sort -u | tr -d '\n')
      if [ -n "$other" ]; then stay "$name" "take the prices of these dates out of its settings in pools.txt, and in your Git tool, because an older one had replaced them, and run it again:$other"; show "at the backup" "$WANT"; continue; fi
-     billed=$(prices "$APPLIED" '?' | sed -n '/^1/p')
-     if [ -n "$billed" ] && [ "$billed" != "$(sed -n '/^1/p' <<< "$WANT")" ]; then
-       echo "CHECK      pool $name was billed at other prices from $(awk 'NF == 6 { print $2 }' <<< "$APPLIED" | sort | head -n 1) to $NOW"; show "at the backup" "$WANT"; show "billed" "$billed"
-     fi
-     # First no price in the settings, then the applied prices, then the settings: the controller must not see a price there
+     billed "$name" "$BACK" "$APPLIED"
+     # First closed and no price in the settings, then the applied prices, then the settings: the controller must not see a price there
      # that is not applied, it would give it the currency of today. A price to come stays applied only with the settings, so the
      # applied prices are looked at again after them.
      put=
      for i in {1..10}; do
-       if [ "$SPEC" != "$CLOSED" ] && [ -n "$ITS" ]; then change "$name" "$VERSION" '"closed"' '{"pricing":null}' || sleep 1
+       if [ "$SPEC" != "$CLOSED" ] && { [ -n "$ITS" ] || [[ "$SPEC" == *'"enabled":true'* ]]; }; then change "$name" "$VERSION" '"closed"' '{"enabled":false,"pricing":null}' || sleep 1
        elif [ "$(sed '/^2/d' <<< "$IS")" != "$(sed '/^2/d' <<< "$WANT")" ]; then put_prices "$name" || sleep 1
        elif [ "$SPEC" != "$CLOSED" ]; then change "$name" "$VERSION" '"closed"' "$CLOSED" || sleep 1
        elif [ "$IS" != "$WANT" ]; then put_prices "$name" || sleep 1
@@ -215,10 +239,10 @@ Only a cluster administrator can. These steps only add records that are missing.
    - **"the backup does not say the currency of its prices"**: the controller had not seen a price yet, or could not read the currency. Find the currency in the last export of **Usage and billing**, and check the prices shown "at the backup". Then name it for each such pool, for example `bash restore-pools.sh gpu-a=EUR gpu-b=none`; `none` is for cost units. The currency setting stays as it is.
    - **"take the prices of these dates out of its settings"**: a price with an older date had replaced them. Take exactly these entries out of the line of the pool in your copy of `pools.txt`; keep the original file.
 
-   "CHECK" says that running reservations were billed at other prices than those of the backup:
+   "CHECK" says that running reservations are, or were, billed at other prices than those of the backup. Keep what the script shows, also when you run it again: a later run does not repeat the periods of a pool it has put back.
 
-   - "was billed at other prices from ... to ...": something gave the lost pool prices before the restore, for example a Git tool, and they had today's currency. The pool has its saved prices again. Correct the hours between these two times in your billing system: step 10 does not list them, because they have a price.
-   - "made again since the backup, does not charge the same": somebody has changed the new pool, so it is kept as it is, in service. Its running reservations are billed at the prices shown "now". If these are wrong, add a new price from now on, and correct the hours before it in your billing system.
+   - "was billed at other prices than those of the backup": something gave the new pool prices before the restore, for example a Git tool, and they had the currency of that day. Below it is each period, with the price that was billed and the one "at the backup" for that same period. In your billing system, correct the hours of each period to the price "at the backup" of that period, and leave those with "the same" as they are. Step 10 does not list these hours, because they have a price. "to the restore" is a period whose start the clock of the controller put later than now: look for its hours in the export. A lost pool has its saved prices again from the time where the last period ends.
+   - "made again since the backup, does not charge the same": somebody has changed the new pool, so it is kept as it is, in service. Its running reservations are billed at the prices shown "now". If these are wrong, add a new price from now on, and correct the hours before it in your billing system: those of the periods as above, and those since the script ran.
 5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
 
    ```sh
