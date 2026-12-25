@@ -109,11 +109,11 @@ func call(c net.Conn, dir string, answer OC) error {
 		return err
 	}
 	file := filepath.Join(dir, name)
-	args, err := os.ReadFile(file + ".args")
+	args, err := os.ReadFile(file + ".args") //nolint:gosec // written by the oc of Run in the folder of the test
 	if err != nil {
 		return err
 	}
-	in, err := os.ReadFile(file + ".in")
+	in, err := os.ReadFile(file + ".in") //nolint:gosec // as above
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
