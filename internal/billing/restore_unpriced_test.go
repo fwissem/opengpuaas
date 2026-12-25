@@ -337,13 +337,16 @@ func TestUnpricedCurrency(t *testing.T) {
 			"BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T09:30:00Z, 1.0000 hours, memory 20Gi, saved price 0.5 a GB-hour, in EUR\n" +
 				"BY HAND  ns/r, team red: 2026-12-20T09:30:00Z to 2026-12-20T10:00:00Z, 0.5000 hours, memory 20Gi, saved price 0.7 a GB-hour, in USD\n"},
 		{"two clocks", spec, applied(january, january, "0.5", eur), applied(january, june, "0.5", eur),
-			whole("0.5 a GB-hour, in EUR") + "NOTE     pool lost had two lists of prices, because two clocks differed: compare each of its lines above with status.pricingByServerClock in pools.txt, for the same hours and size. With no price there, bill nothing. Otherwise bill the lower price: 0 is lower than any other amount, in any currency. Only of two amounts above 0 in two currencies bill the one that counts since longer (effectiveFrom), and the one of the line when both count since the same time\n"},
+			whole("0.5 a GB-hour, in EUR")},
+		{"two clocks, neither with a currency", spec, applied(january, january, "0.5", `,"currencyUnread":true`), applied(january, june, "0.4", `,"currencyUnread":true`),
+			whole("0.4 a GB-hour, in a currency that the backup does not say")},
+		{"two clocks, a price in the settings that one had not seen", spec, applied(january, january, "0.5", eur), "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			status := `{"appliedPricing":[` + tt.applied + `]`
-			if tt.other != "" {
+			if strings.HasPrefix(tt.name, "two clocks") {
 				status += `,"pricingByServerClock":{"applied":[` + tt.other + `]}`
 			}
 			got, failed := unpricedRun{
@@ -370,7 +373,22 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 	}
 	seenLater := at("07:00", gb("3"), "EUR") // the same price when its currency was read
 	seenLater.EffectiveFrom = metav1.NewTime(restoreTime("09:30"))
-	for name, prices := range map[string][]v1alpha1.AppliedPriceWeight{
+	type list = []v1alpha1.AppliedPriceWeight
+	byServer := map[string]list{ // the second list of those that are by two clocks
+		"no slice price by the server": {at("05:00", cardless, "EUR")}, "no slice price by the node": {at("05:00", both, "EUR")},
+		"the server's not read, none before": {at("06:00", gb("2"), "?")},
+		"the node's 0":                       {at("05:00", gb("2"), "EUR")}, "the server's 0": {at("05:00", gb("0"), "EUR")}, "the older by the server": {at("05:00", gb("3"), "EUR")},
+		"as old": {at("06:00", gb("1"), "EUR")}, "one currency": {at("05:00", gb("3"), "EUR"), at("09:30", gb("1"), "EUR")},
+		"not read, and lower by the server only":  {at("05:00", gb("3"), "EUR"), at("09:00", gb("1"), "?")},
+		"a price that begins later by the server": {at("09:15", gb("1"), "EUR")}, "currencies in turn": {at("08:30", gb("3"), "EUR"), at("09:30", gb("0"), "USD")},
+	}
+	for name, prices := range map[string]list{
+		"no slice price by the server": {at("06:00", gb("2"), "EUR")}, "no slice price by the node": {at("06:00", cardless, "USD")},
+		"the server's not read, none before": {at("06:00", gb("2"), "EUR")},
+		"the node's 0":                       {at("06:00", gb("0"), "USD")}, "the server's 0": {at("06:00", gb("2"), "USD")}, "the older by the server": {at("06:00", gb("2"), "USD")},
+		"as old": {at("06:00", gb("2"), "USD")}, "one currency": {at("06:00", gb("2"), "EUR")},
+		"not read, and lower by the server only":  {at("06:00", gb("1"), "USD"), at("09:00", gb("1"), "?")},
+		"a price that begins later by the server": {at("06:00", gb("2"), "EUR")}, "currencies in turn": {at("06:00", gb("2"), "USD"), at("09:00", gb("4"), "EUR")},
 		"a rise":                           {at("06:00", gb("1"), "EUR"), at("07:00", gb("3"), "?")},
 		"a rise after the backup":          {at("06:00", gb("1"), "EUR"), at("09:00", gb("3"), "?")},
 		"a fall":                           {at("06:00", gb("3"), "EUR"), at("09:00", gb("1"), "?")},
@@ -387,7 +405,11 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 		} {
 			t.Run(name+", "+kind, func(t *testing.T) {
 				t.Parallel()
-				status, err := json.Marshal(v1alpha1.GPUPoolStatus{AppliedPricing: prices})
+				pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: prices}}
+				if server := byServer[name]; server != nil {
+					pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: server}
+				}
+				status, err := json.Marshal(pool.Status)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -398,7 +420,7 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 					t.Fatalf("it fails:\n%s", strings.Join(got, "\n"))
 				}
 				for now := restoreTime("08:05"); now.Before(restoreTime("10:00")); now = now.Add(15 * time.Minute) {
-					w, _ := NewTariff(prices).forHolding(rec).At(now)
+					w, _ := PoolTariff(pool).forHolding(rec).At(now)
 					want := "no price"
 					currency := w.Currency
 					if currency == "" {

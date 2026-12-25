@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"regexp"
@@ -49,6 +50,9 @@ func settlements() []settlement {
 		}
 	}
 	add("one currency", list{at("08:20", "2", "", "EUR")}, list{at("08:00", "3", "", "EUR")})
+	add("one currency, no slice price by the server", list{at("08:20", "2", "7", "EUR")}, list{at("08:00", "", "8", "EUR")})
+	add("the node's older, no slice price by it", list{at("08:00", "", "7", "USD")}, list{at("08:20", "2", "", "EUR")})
+	add("as old, both 0", list{at("08:20", "0", "", "USD")}, list{at("08:20", "0", "", "EUR")})
 	add("one currency, the server's lower", list{at("08:20", "2", "7", "EUR")}, list{at("08:00", "1", "8", "EUR")})
 	add("cost units, against a currency", list{at("08:20", "2", "", "")}, list{at("08:00", "3", "", "EUR")})
 	add("a currency, against cost units", list{at("08:20", "3", "", "USD")}, list{at("08:00", "2", "", "")})
@@ -67,6 +71,9 @@ func settlements() []settlement {
 	} {
 		add("not read: "+u.name, list{at("08:20", u.node, u.nodeCard, "USD"), later("09:00", u.gb, u.card)}, list{at("08:00", u.server, u.serverCard, "EUR"), later("09:00", u.gb, u.card)})
 	}
+	add("not read: to come, in two currencies", list{at("08:20", "2", "", "USD"), next("9", "?")}, list{at("08:00", "3", "", "EUR"), next("9", "?")})
+	add("not read: to come by the server only", list{at("08:00", "3", "", "USD")}, list{at("08:20", "2", "", "EUR"), next("9", "EUR")})
+	add("not read: none in force by the server", list{at("08:20", "2", "", "USD")}, list{next("9", "EUR")})
 	add("not read, the server's older", list{at("08:20", "2", "", "USD"), later("09:00", "1", "")}, list{at("08:30", "3", "", "EUR"), later("08:50", "1", "")})
 	return all
 }
@@ -133,8 +140,26 @@ func TestRestorePoolsSettlesAsTheProduct(t *testing.T) {
 					t.Errorf("%s: %s: open %v, want %v, the question is %q", name, row.name, isOpen, keeps[name], question)
 				}
 				slice, card := billedAt(l.charged[name], aSlice, l.c.Now), billedAt(l.charged[name], aCard, l.c.Now)
-				if says := fmt.Sprintf("The product charged for a slice %s, and for a whole card %s.", asRead(slice, false), asRead(card, true)); strings.Contains(question, "two clocks") && !strings.Contains(question, says) {
+				if says := fmt.Sprintf("The product charged for a slice %s, and for a whole card %s.", asRead(slice, false), asRead(card, true)); strings.HasPrefix(question, "it had prices in two currencies") && !strings.Contains(question, says) {
 					t.Errorf("%s: it asks %q, want %q", row.name, question, says)
+				}
+				if row.name == "not read: to come, in two currencies" && !strings.HasPrefix(question, "it had prices in two currencies") {
+					t.Errorf("%s: one answer is taken for two questions: %q", row.name, question)
+				}
+				if strings.HasPrefix(question, "it had prices in two currencies") { // it names the list that alone charges the same now, when there is one
+					alone := func(list []v1alpha1.AppliedPriceWeight) bool {
+						p := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: list}}
+						return charge(p, l.c.Now) == charge(l.charged[name], l.c.Now)
+					}
+					answer := "Neither currency alone"
+					for _, list := range [][]v1alpha1.AppliedPriceWeight{row.node, row.server} {
+						if alone(list) {
+							answer = "their currency: bash restore-pools.sh " + name + "=" + cmp.Or(list[0].Currency, "none")
+						}
+					}
+					if !strings.Contains(question, answer) {
+						t.Errorf("%s: it asks %q, want %q", row.name, question, answer)
+					}
 				}
 				shown := shownPrices(out, name)
 				if got, want := readPrices(shown, false), asRead(slice, false); got != want {
@@ -187,6 +212,9 @@ func readPrices(shown string, whole bool) string {
 			return "cannot read " + part
 		}
 		p := price{-1, "no price", m[3], m[4]}
+		if m[3] == "a currency that is not known" {
+			m[1], m[2] = "none", "none"
+		}
 		amount, unit, size := m[1], " a GB-hour", 1.0
 		if whole {
 			size = 20

@@ -744,12 +744,23 @@ func TestRestorePoolsOfTwoClocksInTwoCurrencies(t *testing.T) {
 	if p := l.pool("gpu"); len(open) != 0 || len(p.Status.AppliedPricing) != 0 || len(p.Spec.Pricing) != 0 {
 		t.Fatalf("a price is written, and what the product charged is not kept, open: %v:\n%s", open, out)
 	}
-	l.says(out, "pool gpu stays closed", "for a slice 0 a GB-hour in USD, and for a whole card 7 a card-hour in cost units")
+	l.says(out, "pool gpu stays closed", "for a slice 0 a GB-hour in USD, and for a whole card 7 a card-hour in cost units", "Neither currency alone charges all of that", "gpu=USD or bash restore-pools.sh gpu=none")
 	for name, one := range map[string][]v1alpha1.AppliedPriceWeight{"USD": node, "none": server} {
 		named := l.again(v1alpha1.GPUPoolStatus{AppliedPricing: one})
 		if out, open := named.restore("gpu=" + name); len(open) != 1 || named.pool("gpu").Status.PricingByServerClock != nil {
 			t.Errorf("named %s: open %v:\n%s", name, open, out)
 		}
+		named.runsAgain("gpu=" + name)
+	}
+}
+
+// runsAgain is a second run half an hour later with the same answer: the hours since
+// the restore are at the prices that the administrator chose, so nothing is said of them.
+func (l *lostPools) runsAgain(args ...string) {
+	l.Helper()
+	l.c.Now = l.c.Now.Add(30 * time.Minute)
+	if out, _ := l.restore(args...); strings.Contains(out, "CHECK") {
+		l.Errorf("a second run finds fault with the first:\n%s", out)
 	}
 }
 
@@ -790,7 +801,7 @@ func waitingPrices() []waiting {
 			"1" + eur + ", or 0.5 a GB-hour, none a card-hour where that costs less" + orThree, false},
 		{"only cards pay less", list{seenAt("08:00", cards, "EUR"), seenAt("09:00", dear, "?")}, nil, nil,
 			"1 a GB-hour, 10 a card-hour, in EUR, or 3 a GB-hour, 5 a card-hour where that costs less", false},
-		{"the controller never saw it", list{seenAt("08:00", one, "EUR")}, nil, []v1alpha1.PriceWeight{three}, "1" + eur + orThree, false},
+		{"the controller never saw it", list{seenAt("08:00", one, "EUR")}, nil, []v1alpha1.PriceWeight{three}, "1" + eur + orThree, true},
 		{"by both clocks", list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, list{seenAt("08:20", one, "EUR"), seenAt("09:00", three, "?")}, nil, "1" + eur + orThree, false},
 		{"by both clocks, in two currencies", list{seenAt("08:20", one, "USD"), seenAt("09:00", three, "?")}, list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, nil,
 			"1 a GB-hour, none a card-hour, in USD since 2026-12-20T08:20:00Z, or 3 a GB-hour, none a card-hour since 2026-12-20T09:00:00Z where that costs less", true},
@@ -827,6 +838,7 @@ func TestRestorePoolsWaitingPrice(t *testing.T) {
 			if out, open := full.restore("gpu=EUR:full"); len(open) != 1 {
 				t.Errorf("told that it counts in full it stays closed:\n%s", out)
 			}
+			full.runsAgain("gpu=EUR:full")
 			if tt.server != nil {
 				return
 			}
@@ -954,6 +966,13 @@ func TestRestorePoolsNamesTheWrongHours(t *testing.T) {
 			l.c.Now, l.c.Currency = half, "EUR"
 			l.edit("gpu", two, four)
 		}, false, period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "4", "EUR", "2", "EUR")},
+		{"billed at a rise that was not read", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
+			l.c.Currency = "EUR"
+			l.edit("gpu", gbPrice(summer, "1"))
+			l.c.Now, l.c.Unread = half, true
+			l.edit("gpu", gbPrice(summer, "1"), gbPrice(autumn, "3"))
+		}, false, period("11:00", "11:30", "1", "EUR", "2", "EUR") +
+			strings.Replace(period("11:30", "12:00", "1", "EUR", "2", "EUR"), ";", ", or 3 a GB-hour, none a card-hour where that costs less;", 1)},
 		{"billed in a currency that was not read", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
 			l.c.Unread = true
 			l.edit("gpu", two)
