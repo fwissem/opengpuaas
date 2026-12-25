@@ -192,7 +192,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // widened, fails here and must be reviewed (and the list updated) on
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
-	policies := strs("allocation-pod-write-protection", "claim-label-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
+	policies := strs("allocation-pod-write-protection", "chosen-node-claims", "claim-label-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
 		"controller-restrictions-profiles", "controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpu-stack-node-writes", "gpunodelayout-write-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-static-policy", "gpureservation-team-policy", "gputeam-write-protection",
 		"gpuusagehistory-write-protection", "gpuusagerecord-write-protection", "managed-label-protection", "managed-node-delete-protection", "namespace-label-fence", "openshift-ai-llm-services", "openshift-ai-model-servers", "openshift-ai-workbenches", "pod-access-protection", "policy-params-protection",
 		"unmanaged-node-claims")

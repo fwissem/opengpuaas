@@ -19,6 +19,10 @@ const durationPattern = `r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'`
 // moment late, so the controller's slot decides that (internal/controller,
 // poolslot.go).
 //
+// It also refuses to make a reservation longer whose GPU is on a node that is
+// not among the accepted ones of the pool. A request that holds no GPU may
+// still get one on another node.
+//
 // The policy is evaluated once for every GPUPoolClass, and only the one of
 // the reservation's pool counts; with none everything passes. It refuses the
 // creation of a reservation and a longer spec.duration. A release, a shorter
@@ -50,6 +54,10 @@ func PoolClosing() []*unstructured.Unstructured {
 				},
 				"variables": []any{
 					variable("closing", "has(object.spec.pool) && params.metadata.name == object.spec.pool && has(params.metadata.deletionTimestamp)"),
+					variable("nodeLeft", "has(object.spec.pool) && params.metadata.name == object.spec.pool && "+
+						`request.operation != "CREATE" && has(oldObject.status) && has(oldObject.status.device) && oldObject.status.device != "" && `+
+						"has(params.status) && has(params.status.accepted) && !(has(params.status.accepted.allNodes) && params.status.accepted.allNodes) && "+
+						"!(has(oldObject.status.node) && has(params.status.accepted.nodes) && oldObject.status.node in params.status.accepted.nodes)"),
 					variable("isCreate", `request.operation == "CREATE"`),
 					// Both durations are checked before duration() reads them,
 					// as in gpureservation-pool-policy.
@@ -69,6 +77,11 @@ func PoolClosing() []*unstructured.Unstructured {
 						"message":           "the pool is being removed: the reservation runs to its end and cannot be made longer",
 						"messageExpression": `"pool " + object.spec.pool + " is being removed: the reservation runs to its end and cannot be made longer"`,
 						"reason":            "Forbidden",
+					},
+					map[string]any{
+						"expression": "!variables.longer || !variables.nodeLeft",
+						"message":    "its GPU is on a node that is not in the pool any more: the reservation runs to its end and cannot be made longer",
+						"reason":     "Forbidden",
 					},
 				},
 			},

@@ -68,6 +68,7 @@ var policyNames = []string{
 	"namespace-label-fence",
 	// Takes the Nodes labelled opengpuaas.io/managed=false as parameters.
 	"unmanaged-node-claims",
+	"chosen-node-claims",
 	// Decision 90: the controller's node writes, and who may write
 	// opengpuaas.io/managed.
 	"gpu-stack-node-writes",

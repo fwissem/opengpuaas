@@ -59,6 +59,7 @@ var policySettings = map[string][]string{
 	// Decision 24: the three label keys a portal token may change.
 	"namespace-label-fence": fenceKeys,
 	"unmanaged-node-claims": nil,
+	"chosen-node-claims":    nil,
 	// Decision 90: the GPU stack switch's node writes, and who may write
 	// opengpuaas.io/managed.
 	"gpu-stack-node-writes":          {"controllerServiceAccount"},
