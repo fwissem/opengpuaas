@@ -8,6 +8,10 @@ Known gaps and improvements recorded for after release 0.1.0, and, in the last s
 
 Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) and the release checks of the same day. The unit tests of `internal/auth`, `internal/portal`, `internal/inventory`, `internal/placement` and `internal/metricsauth` now run in parallel; tests that share a server or a package counter stay serial, each with a `// serial:` comment, and the envtest suites stay serial on their one API server.
 
+## A refused request, 25 Dec 2026
+
+- **A refused request kept the pool rules of its wait** [Medium, fixed, owner decision: no] A request that waited and was then refused kept `PoolAccess` and `WithinQuota` as an earlier reconcile wrote them, for good: the portal could say that a pool is closed to the team, or that access cannot be checked, on a request refused for another reason. Found by TestWholeCardTooManyCards, which failed when its request met a controller that had just started. The write of a refusal now removes both (TestRefusedCarriesNoPoolRules, TestRunningWhileBehind). Recommendation: none.
+
 ## Queue metric check, 21 Dec 2026
 
 - **Queue length after a reservation starts waiting** [Medium, fixed, owner decision: no] The gate and publisher independently wrote the queue metric, so an older snapshot could overwrite a newer count. The publisher now derives the gauge from cached reservation status and refreshes on queue membership, pool and deletion changes. A failed list preserves the previous gauge and is retried. Recommendation: Keep both existing queue-count checks bounded by the test timeout.
@@ -439,3 +443,8 @@ Findings of the reviews of merged pull requests, each checked again on dev at 94
 - **A new request could record its namespace's old team for good** [Medium, fixed, owner decision: no] A namespace moved to another team around the change of controller: a request made in it was admitted from the new controller's old copy, with the old team, and never got a GPU. Seen in a test, not on a cluster. Fixed with decision 112: the team is read from the API server while the copy is behind (`TestTeamOfANewRequestWhileBehind`). Recommendation: none, fixed.
 - **A Lifetime whose activation got no answer was not counted for the lifetime limit** [Low, fixed, owner decision: no] The activation can be stored while its answer is lost. The controller forgot it at once, so a second Lifetime of the team could pass the limit until the copy showed the first. Seen in a test, not on a cluster. Fixed with decision 112 (`TestLifetimeNoAnswer`). Recommendation: none, fixed.
 - **A new request can read "changed team" for a moment around a change of controller** [Low, open, owner decision: no] Review of PR 306. The team is recorded from the API server, but the next look, while the copy of the new controller is still behind, reads the old namespace and sets TeamAccess to TeamChanged. It corrects itself when the copy is complete (normally seconds), and the request gets its GPU. Recommendation: read the namespace live as well when its team in the copy differs from the recorded one, at the next change there.
+
+## Metrics that start at 0 for a moment
+
+- **The portal could show the namespace fence as missing for a moment at its start** [Low, fixed, owner decision: no] `opengpuaas_namespace_label_fence_present` was made at 0 and set to 1 in a second step, so a scrape exactly in between read 0. The alert waits 5 minutes and never fired. Seen as a red `TestFenceGaugeServedOnlyAfterARead` on GitHub, 25 Dec 2026; the series now appears with its value. Recommendation: none, fixed.
+- **`opengpuaas_policy_params_present` and `opengpuaas_activity_source_up` have the same gap at their first value** [Low, open, owner decision: no] Same cause, in the controller: a scrape exactly in between reads 0 once. Recommendation: the same small gauge type, with the next change of the controller's metrics.
