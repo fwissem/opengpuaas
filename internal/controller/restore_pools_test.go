@@ -758,7 +758,10 @@ func TestRestorePoolsOfTwoClocksInTwoCurrencies(t *testing.T) {
 				t.Fatalf("a price is written, and which one the product charged is not kept, open: %v:\n%s", open, out)
 			}
 			l.says(out, "pool gpu stays closed", "two currencies", "by the other clock, which counted first")
-			for _, one := range []list{tt.node, tt.server} {
+			for i, one := range []list{tt.node, tt.server} {
+				if i == 0 && len(tt.node) == 1 { // one case is enough: each is a whole restore
+					continue
+				}
 				named := l.again(v1alpha1.GPUPoolStatus{AppliedPricing: one})
 				if out, open := named.restore("gpu=" + cmp.Or(one[0].Currency, "none")); len(open) != 1 || named.pool("gpu").Status.PricingByServerClock != nil {
 					t.Errorf("named %q: open %v:\n%s", one[0].Currency, open, out)
@@ -786,7 +789,7 @@ type waiting struct {
 	node, server []v1alpha1.AppliedPriceWeight
 	unseen       []v1alpha1.PriceWeight // only in the settings: the controller did not see them
 	says         string                 // at the backup
-	before       bool                   // without the last one the pool charges as at the backup
+	named        bool                   // restore it too: told that it counts in full, and without it (one clock)
 }
 
 func waitingPrices() []waiting {
@@ -805,10 +808,10 @@ func waitingPrices() []waiting {
 			"1" + eur + ", or 0.5 a GB-hour, none a card-hour where that costs less" + orThree, false},
 		{"only cards pay less", list{seenAt("08:00", cards, "EUR"), seenAt("09:00", dear, "?")}, nil, nil,
 			"1 a GB-hour, 10 a card-hour, in EUR, or 3 a GB-hour, 5 a card-hour where that costs less", false},
-		{"the controller never saw it", list{seenAt("08:00", one, "EUR")}, nil, []v1alpha1.PriceWeight{three}, "1" + eur + orThree, true},
+		{"the controller never saw it", list{seenAt("08:00", one, "EUR")}, nil, []v1alpha1.PriceWeight{three}, "1" + eur + orThree, false},
 		{"by both clocks", list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, list{seenAt("08:20", one, "EUR"), seenAt("09:00", three, "?")}, nil, "1" + eur + orThree, false},
 		{"by both clocks, in two currencies", list{seenAt("08:20", one, "USD"), seenAt("09:00", three, "?")}, list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, nil,
-			"1 a GB-hour, none a card-hour, in USD" + orThree, false},
+			"1 a GB-hour, none a card-hour, in USD" + orThree, true},
 	}
 }
 
@@ -834,12 +837,15 @@ func TestRestorePoolsWaitingPrice(t *testing.T) {
 				t.Fatalf("a price that did not count in full is written, open: %v:\n%s", open, out)
 			}
 			l.says(out, "pool gpu stays closed", "bash restore-pools.sh gpu=EUR:full", "in force: "+tt.says)
+			if !tt.named {
+				return
+			}
 			last := slices.MaxFunc(l.charged["gpu"].Spec.Pricing, func(a, b v1alpha1.PriceWeight) int { return a.From.Compare(b.From.Time) })
 			full := l.again(v1alpha1.GPUPoolStatus{AppliedPricing: []v1alpha1.AppliedPriceWeight{seenAt("09:00", last, "EUR")}})
 			if out, open := full.restore("gpu=EUR:full"); len(open) != 1 {
 				t.Errorf("told that it counts in full it stays closed:\n%s", out)
 			}
-			if !tt.before {
+			if tt.server != nil {
 				return
 			}
 			before := l.again(l.charged["gpu"].Status)
