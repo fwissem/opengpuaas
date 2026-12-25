@@ -120,6 +120,8 @@ type Reconciler struct {
 	Client client.Client
 	// Kube applies and reads the application's objects.
 	Kube Kube
+	// Discovery tells whether OpenShift AI is there (findOpenShiftAI).
+	Discovery Discovery
 	// Images are the default images.
 	Images Images
 	// OperatorNamespace is the operator's own namespace; with
@@ -139,6 +141,9 @@ type Reconciler struct {
 	Now func() time.Time
 	// obsoletePruned is set once pruneObsoletePolicies has run in this process.
 	obsoletePruned bool // one reconcile at a time, so no lock
+	// openShiftAIRemoved is set once the objects of the OpenShift AI option,
+	// off, were looked for and removed in this process.
+	openShiftAIRemoved bool
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -533,8 +538,19 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	return res, err
 }
 
-// apply applies valid settings, in the order of InstallOrder.
+// apply applies valid settings: the application, then the OpenShift AI
+// option, which reports on its own condition and never fails the rest.
 func (r *Reconciler) apply(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings) (ctrl.Result, error) {
+	application, err := r.applicationSettings(ctx, s)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	res, err := r.applyApplication(ctx, cr, application)
+	return r.openShiftAI(ctx, cr, s, res), err
+}
+
+// applyApplication applies the application, in the order of InstallOrder.
+func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	st := &cr.Status
 

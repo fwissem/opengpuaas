@@ -124,6 +124,17 @@ type GPUReservationSpec struct {
 	// cluster administrators set it. It cannot change once set.
 	// +optional
 	Approval *Approval `json:"approval,omitempty"`
+
+	// OpenShiftAI marks the reservation for OpenShift AI: a workbench or a
+	// model server of this namespace whose hardware profile has the name of
+	// the reservation's claim (status.claimName) gets its GPU. It has an
+	// effect only while an administrator has switched the OpenShift AI option
+	// on. It can be set only in a pool that is open to OpenShift AI (GPUPool
+	// spec.openshiftAI), and cleared at any time; clearing it stops new use
+	// only, and is no access control: work that has the claim keeps it until
+	// it names another hardware profile or the reservation ends.
+	// +optional
+	OpenShiftAI bool `json:"openshiftAI,omitempty"`
 }
 
 // WholeCards reports whether the reservation asks for whole cards (no
@@ -269,6 +280,43 @@ const (
 	// reasons of the events on the transitions.
 	EventCardUnhealthy = "CardUnhealthy"
 	EventCardRecovered = "CardRecovered"
+)
+
+// ConditionOpenShiftAIReady tells whether OpenShift AI offers the
+// reservation's hardware profile. True (ProfileReady): a user finds it in
+// OpenShift AI. False: why not, and what is done about it. Absent on a
+// reservation that is not marked (spec.openshiftAI).
+const ConditionOpenShiftAIReady = "OpenShiftAIReady"
+
+// Reasons of condition OpenShiftAIReady.
+const (
+	ReasonProfileReady = "ProfileReady"
+	// ReasonProfilePending: the profile is made in a moment.
+	ReasonProfilePending = "ProfilePending"
+	// ReasonProfileNotReserved: the reservation has no GPU yet.
+	ReasonProfileNotReserved = "NotReserved"
+	// ReasonProfileEnded: the reservation expired or is being released.
+	ReasonProfileEnded = "ReservationEnded"
+	// ReasonOptionOff: the OpenShift AI option is off, or not installed yet.
+	ReasonOptionOff = "OptionOff"
+	// ReasonProfilePoolNotOpen: the reservation's pool is not open to OpenShift
+	// AI (GPUPool spec.openshiftAI), or has no GPUPool. Of this condition; the
+	// same word on condition Reserved is about the team (ReasonPoolNotOpen).
+	ReasonProfilePoolNotOpen = "PoolNotOpen"
+	// ReasonKueueProject: Kueue manages the project, and OpenShift AI then
+	// lists the hardware profiles of queues only.
+	ReasonKueueProject = "KueueProject"
+	// ReasonNotMarked: the mark is gone, but the profile could not be disabled
+	// yet. Once it is, the condition goes.
+	ReasonNotMarked = "NotMarked"
+	// ReasonProfileNameTaken: a profile of that name exists which the
+	// controller did not make for this reservation.
+	ReasonProfileNameTaken = "NameTaken"
+	// ReasonProfileWriteFailed: the profile is not offered yet and could not be
+	// read or written; it is tried again. One that is offered stays so (True)
+	// while it cannot be read or repaired, and one that is to be disabled gives
+	// the reason for that.
+	ReasonProfileWriteFailed = "WriteFailed"
 )
 
 // ConditionMaintenance is True on a reservation that holds a device of a
@@ -579,6 +627,15 @@ type GPUReservationStatus struct {
 	// ClaimName is the name of the ResourceClaim created for the assignment.
 	// +optional
 	ClaimName string `json:"claimName,omitempty"`
+
+	// OpenShiftAIProfile names the OpenShift AI hardware profile, in this
+	// namespace, that the controller keeps enabled for the reservation. It
+	// is set before the profile is made or enabled and cleared after it is
+	// disabled: a reservation without it has no enabled profile. Whether
+	// OpenShift AI offers the profile is condition OpenShiftAIReady.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	OpenShiftAIProfile string `json:"openshiftAIProfile,omitempty"`
 
 	// Device is the name of the allocated device. It is informational.
 	// +optional
@@ -895,6 +952,7 @@ type GPUReservationUsage struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=gpur
+// +kubebuilder:selectablefield:JSONPath=`.status.claimName`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Team",type=string,JSONPath=`.status.team`
 // +kubebuilder:printcolumn:name="Kind",type=string,JSONPath=`.spec.kind`

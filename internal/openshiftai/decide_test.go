@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -116,9 +117,11 @@ func set(value any, path ...string) func(map[string]any) {
 }
 
 var (
-	reservedX = Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true}
-	reservedY = Reservation{ClaimName: "gpur-y", Marked: true, Reserved: true}
-	unmarkedX = Reservation{ClaimName: "gpur-x", Reserved: true}
+	reservedX = Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true, Offered: true}
+	reservedY = Reservation{ClaimName: "gpur-y", Marked: true, Reserved: true, Offered: true}
+	// The mark went a moment ago: the profile is still named as offered.
+	unmarkedX = Reservation{ClaimName: "gpur-x", Reserved: true, Offered: true}
+	hiddenX   = Reservation{ClaimName: "gpur-x", Marked: true, Reserved: true}
 )
 
 type decideCase struct {
@@ -394,6 +397,21 @@ var decideCases = []decideCase{
 		reservations: []Reservation{{ClaimName: "gpur-x", Marked: true}}, refusal: NotReserved,
 	},
 	{
+		name: "not offered: the option off, or the pool not open", new: workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
+		reservations: []Reservation{hiddenX}, refusal: NotOffered,
+	},
+	{
+		name:         "not offered, moved there from another profile",
+		new:          workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
+		old:          &workloadSpec{profile: "small-cpu", containers: []string{"wb:"}},
+		reservations: []Reservation{hiddenX}, refusal: NotOffered,
+	},
+	{
+		name: "not offered, the claim written by hand: the offer is no lock", new: workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
+		reservations: []Reservation{hiddenX},
+		wantClaims:   []string{"gpu=gpur-x"}, wantContainers: []string{"wb: gpu"},
+	},
+	{
 		name: "expired: ended, never 'still waiting'", new: workloadSpec{profile: "gpur-x", containers: []string{"wb:"}},
 		reservations: []Reservation{{ClaimName: "gpur-x", Marked: true, Deleted: true}}, refusal: Ended,
 	},
@@ -473,6 +491,26 @@ var decideCases = []decideCase{
 		new:          workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb:"}},
 		old:          &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
 		reservations: []Reservation{unmarkedX}, refusal: NotMarked,
+	},
+	{
+		name:         "no longer offered, then stopped, started or edited with its claim",
+		new:          workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}, edit: set("changed", "metadata", "annotations", "example.com/kept")},
+		old:          &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		reservations: []Reservation{hiddenX},
+		wantClaims:   []string{"opengpuaas=gpur-x"}, wantContainers: []string{"wb: opengpuaas"},
+	},
+	{
+		name:         "no longer offered, then edited in the dashboard, which drops the container part",
+		new:          workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb:"}},
+		old:          &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		reservations: []Reservation{hiddenX}, refusal: NotOffered,
+	},
+	{
+		name:           "no longer offered, then another profile: the GPU is free",
+		new:            workloadSpec{profile: "small-cpu", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		old:            &workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}},
+		reservations:   []Reservation{hiddenX},
+		wantContainers: []string{"wb:"},
 	},
 	{
 		name:         "ended, then stopped",
@@ -803,47 +841,89 @@ func policyRefuses(create bool, o, old view) bool {
 				return true
 			}
 		}
+		// Our entry is gone from the pod, a container still uses it: no pod
+		// could start.
+		if old.hasOurEntry() && !o.hasEntry(EntryName) {
+			for _, uses := range o.uses {
+				if slices.Contains(uses, EntryName) {
+					return true
+				}
+			}
+		}
 	}
 	return false
+}
+
+// policyCase is a write judged by the policy alone, as with the helper down.
+type policyCase struct {
+	name string
+	new  workloadSpec
+	old  *workloadSpec
+	want bool
+}
+
+var (
+	completeWorkload = workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}}
+	bareWorkload     = workloadSpec{profile: "gpur-x", containers: []string{"wb:"}}
+)
+
+var policyCases = []policyCase{
+	{name: "another profile", new: workloadSpec{profile: "small-cpu", containers: []string{"wb:"}}},
+	{name: "no profile", new: workloadSpec{containers: []string{"wb:"}}},
+	{name: "create with ours", new: bareWorkload, want: true},
+	{name: "unused claim, ours", new: workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb:"}}, want: true},
+	{name: "stop a running workbench", new: completeWorkload, old: &completeWorkload},
+	{name: "dashboard edit", new: workloadSpec{profile: "gpur-x", claims: completeWorkload.claims, containers: []string{"wb:"}}, old: &completeWorkload, want: true},
+	{name: "leave with our entry", new: workloadSpec{profile: "small-cpu", claims: completeWorkload.claims, containers: completeWorkload.containers}, old: &completeWorkload, want: true},
+	{name: "annotation removed with our entry", new: workloadSpec{claims: completeWorkload.claims, containers: completeWorkload.containers}, old: &completeWorkload, want: true},
+	{
+		name: "leave with a hand-made entry", new: workloadSpec{profile: "small-cpu", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
+		old: &workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
+	},
+	{name: "incomplete before", new: bareWorkload, old: &bareWorkload},
+	{name: "being deleted", new: workloadSpec{profile: "gpur-x", edit: set("2026-12-22T00:00:00Z", "metadata", "deletionTimestamp")}, old: &completeWorkload},
+	{name: "create an LLMInferenceService", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}}, want: true},
+	{
+		name: "LLMInferenceService without a change", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
+		old: &workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
+	},
+	{
+		name: "from x to y, as Decide leaves it", new: workloadSpec{profile: "gpur-y", claims: []string{"opengpuaas=gpur-y"}, containers: []string{"wb: opengpuaas"}},
+		old: &completeWorkload,
+	},
+	{name: "leave, the use left in the workbench", new: workloadSpec{profile: "small-cpu", containers: []string{"wb: opengpuaas"}}, old: &completeWorkload, want: true},
+	{name: "leave, the use left in a sidecar", new: workloadSpec{containers: []string{"wb:", "proxy: opengpuaas"}}, old: &completeWorkload, want: true},
+	{name: "leave, the use left in an init container", new: workloadSpec{profile: "small-cpu", containers: []string{"init: opengpuaas", "wb:"}}, old: &completeWorkload, want: true},
+	{
+		name: "from x to y with an own entry, the use of ours left", old: &completeWorkload, want: true,
+		new: workloadSpec{profile: "gpur-y", claims: []string{"gpu=gpur-y"}, containers: []string{"wb: gpu opengpuaas"}},
+	},
+	{
+		name: "model server leaves, the use left in the model", want: true,
+		new: workloadSpec{kind: "InferenceService", profile: "small-cpu", containers: []string{"model: opengpuaas"}},
+		old: &workloadSpec{kind: "InferenceService", profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"model: opengpuaas"}},
+	},
+	{
+		name: "model server leaves, the use left in a sidecar", want: true,
+		new: workloadSpec{kind: "InferenceService", profile: "small-cpu", containers: []string{"proxy: opengpuaas", "model:"}},
+		old: &workloadSpec{kind: "InferenceService", profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"proxy:", "model: opengpuaas"}},
+	},
+	{name: "leave, nothing of ours left", new: workloadSpec{profile: "small-cpu", containers: []string{"wb:"}}, old: &completeWorkload},
+	{
+		name: "leave, our entry replaced by the user's of that name", old: &completeWorkload,
+		new: workloadSpec{profile: "small-cpu", claims: []string{"opengpuaas=net-1"}, containers: []string{"wb: opengpuaas"}},
+	},
+	{
+		name: "the use left, the profile unchanged and incomplete before", new: workloadSpec{profile: "gpur-x", containers: []string{"wb: opengpuaas"}},
+		old: &workloadSpec{profile: "gpur-x", containers: []string{"wb: opengpuaas"}},
+	},
 }
 
 // TestPolicyModel holds the policy's model to the cases with the helper down,
 // so that checkProperties compares Decide with the right thing.
 func TestPolicyModel(t *testing.T) {
 	t.Parallel()
-	complete := workloadSpec{profile: "gpur-x", claims: []string{"opengpuaas=gpur-x"}, containers: []string{"wb: opengpuaas"}}
-	bare := workloadSpec{profile: "gpur-x", containers: []string{"wb:"}}
-	tests := []struct {
-		name string
-		new  workloadSpec
-		old  *workloadSpec
-		want bool
-	}{
-		{name: "another profile", new: workloadSpec{profile: "small-cpu", containers: []string{"wb:"}}},
-		{name: "no profile", new: workloadSpec{containers: []string{"wb:"}}},
-		{name: "create with ours", new: bare, want: true},
-		{name: "unused claim, ours", new: workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb:"}}, want: true},
-		{name: "stop a running workbench", new: complete, old: &complete},
-		{name: "dashboard edit", new: workloadSpec{profile: "gpur-x", claims: complete.claims, containers: []string{"wb:"}}, old: &complete, want: true},
-		{name: "leave with our entry", new: workloadSpec{profile: "small-cpu", claims: complete.claims, containers: complete.containers}, old: &complete, want: true},
-		{name: "annotation removed with our entry", new: workloadSpec{claims: complete.claims, containers: complete.containers}, old: &complete, want: true},
-		{
-			name: "leave with a hand-made entry", new: workloadSpec{profile: "small-cpu", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
-			old: &workloadSpec{profile: "gpur-x", claims: []string{"gpu=gpur-x"}, containers: []string{"wb: gpu"}},
-		},
-		{name: "incomplete before", new: bare, old: &bare},
-		{name: "being deleted", new: workloadSpec{profile: "gpur-x", edit: set("2026-12-22T00:00:00Z", "metadata", "deletionTimestamp")}, old: &complete},
-		{name: "create an LLMInferenceService", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}}, want: true},
-		{
-			name: "LLMInferenceService without a change", new: workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
-			old: &workloadSpec{kind: "LLMInferenceService", profile: "gpur-x", containers: []string{"main:"}},
-		},
-		{
-			name: "from x to y, as Decide leaves it", new: workloadSpec{profile: "gpur-y", claims: []string{"opengpuaas=gpur-y"}, containers: []string{"wb: opengpuaas"}},
-			old: &complete,
-		},
-	}
-	for _, tt := range tests {
+	for _, tt := range policyCases {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			o, _ := read(tt.new.object())
@@ -1083,7 +1163,7 @@ func generated(data []byte) (Request, []Reservation) {
 	var reservations []Reservation
 	for _, claim := range []string{"gpur-x", "gpur-y"} {
 		if state := pick(12); state > 0 {
-			reservations = append(reservations, Reservation{ClaimName: claim, Marked: state != 1, Reserved: state != 2, Deleted: state == 3})
+			reservations = append(reservations, Reservation{ClaimName: claim, Marked: state != 1, Reserved: state != 2, Deleted: state == 3, Offered: state != 4})
 		}
 	}
 	return req, reservations
@@ -1112,7 +1192,7 @@ func TestDecideGenerated(t *testing.T) {
 			patched++
 		}
 	}
-	for _, refusal := range []Refusal{"", NoReservation, NotMarked, NotReserved, Ended, OtherNamespace, NoTargetContainer, EntryNameTaken, UnsupportedShape} {
+	for _, refusal := range []Refusal{"", NoReservation, NotMarked, NotReserved, NotOffered, Ended, OtherNamespace, NoTargetContainer, EntryNameTaken, UnsupportedShape} {
 		if seen[refusal] == 0 {
 			t.Errorf("no generated request answers %q", refusal)
 		}

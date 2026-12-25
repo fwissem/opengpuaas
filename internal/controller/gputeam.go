@@ -28,6 +28,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
@@ -79,14 +80,15 @@ type TeamPublisher struct {
 	// NewPoolsDefault, the sizes publisher both call; it guards badKeys,
 	// badDefault, badLevelKey, badLevels, badIdle, badRelease,
 	// badReleaseDelay, badRetention, badMIG, badCreations, badStock,
-	// badRefusedTTL, badStopGrace, badWaiting, badPause, badDurationFrom and
-	// badSwitch (the last invalid values logged, so each is logged once) and
-	// the keys-changed notification.
+	// badRefusedTTL, badStopGrace, badWaiting, badPause, badDurationFrom,
+	// badSwitch and badProfiles (the last invalid values logged, so each is
+	// logged once) and the keys-changed notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
 	badRelease, badReleaseDelay, badRetention, badMIG    string
 	badCreations, badStock, badRefusedTTL, badStopGrace  string
 	badWaiting, badPause, badDurationFrom, badSwitch     string
+	badProfiles                                          string
 	// currency is billingCurrency as last read, valid or not: prices can wait
 	// for its next value (liveCurrency).
 	currency string
@@ -167,6 +169,10 @@ type Settings struct {
 	// nodes outside OpenGPUaaS (the key switchGPUStack, decision 90); off by
 	// default.
 	SwitchGPUStack bool
+	// OpenShiftAIProfiles lets the controller keep an OpenShift AI hardware
+	// profile per marked reservation (the key openShiftAIProfiles, decision
+	// 102); switched off, every profile is disabled. Off by default.
+	OpenShiftAIProfiles bool
 }
 
 // levelOf is the service level of a namespace with these labels under the
@@ -424,6 +430,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.Settings().DurationFromReserved, &p.badDurationFrom, "start of the durations (true: from Reserved)")
 	switchStack := parseKept(ctx, cm.Data[pools.ParamSwitchGPUStack], pools.ParseSwitchGPUStack,
 		p.Settings().SwitchGPUStack, &p.badSwitch, "GPU stack switch of the nodes outside OpenGPUaaS")
+	profiles := parseKept(ctx, cm.Data[hwprofile.ParamProfiles], hwprofile.ParseProfiles,
+		p.Settings().OpenShiftAIProfiles, &p.badProfiles, "switch of the OpenShift AI hardware profiles")
 	team, org := cm.Data[teams.ParamTeamLabel], cm.Data[teams.ParamOrgLabel]
 	k, err := teams.ParseKeys(team, org, "")
 	if err != nil {
@@ -454,7 +462,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle,
 		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig,
 		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace, WaitingPerTeam: waiting,
-		PauseWhileCardUnhealthy: pause, DurationFromReserved: fromReserved, SwitchGPUStack: switchStack})
+		PauseWhileCardUnhealthy: pause, DurationFromReserved: fromReserved, SwitchGPUStack: switchStack,
+		OpenShiftAIProfiles: profiles})
 	if (old == nil || old.MIGMode != mig || old.SwitchGPUStack != switchStack || currencyChanged) && p.settingChanged != nil {
 		// The GPUPools' MIGModeMismatch condition and the GPU stack switch
 		// follow the settings (the sizes publisher may have run before this
@@ -468,7 +477,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	idleChanged := old != nil && old.Idle != idle
 	// A changed MIG setting holds or releases new placements (migGate).
 	migChanged := old != nil && old.MIGMode != mig
-	if keysChanged || idleChanged || migChanged {
+	// The OpenShift AI option enables or disables every marked reservation's
+	// hardware profile.
+	profilesChanged := old != nil && old.OpenShiftAIProfiles != profiles
+	if keysChanged || idleChanged || migChanged || profilesChanged {
 		// Every GPUReservation is judged again under the new keys and levels:
 		// the level opens the pools and its maximum bounds every extension.
 		select {
@@ -483,6 +495,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	}
 	if migChanged || old == nil {
 		logf.FromContext(ctx).Info("MIG mode setting", "migMode", mig, "previousMIGMode", prev.MIGMode)
+	}
+	if profilesChanged {
+		logf.FromContext(ctx).Info("OpenShift AI hardware profiles switched", "on", profiles)
 	}
 	if idleChanged {
 		logf.FromContext(ctx).Info("idle settings changed", "idleThreshold", idle.Threshold.String(),

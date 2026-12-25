@@ -318,7 +318,9 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"levelLabel": "example.com/tier", "levels": "bronze,silver", "billingRetentionMonths": "24", "reservationCreationsPerHour": "5",
 		"minimumDuration": "2m", "billingCurrency": "EUR", "billingPauseWhileCardUnhealthy": "true", "reservationDurationFrom": "Reserved",
 		"timedDefault.bronze": "1h", "timedMaximum.bronze": "8h", "timedDefault.silver": "72h", "timedMaximum.silver": "720h",
-		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false", "protectedDeviceClasses": "", "switchGPUStack": "true"}
+		"migMode": "Static", "migTechnologyPreviewAcknowledged": "false", "protectedDeviceClasses": "", "switchGPUStack": "true",
+		// No setting of the spec: the option's stage moves it (TestProfilesSwitchIsKept).
+		"openShiftAIProfiles": "false"}
 	if !reflect.DeepEqual(cm.Data, wantCM) {
 		t.Errorf("parameters %v, want %v", cm.Data, wantCM)
 	}
@@ -425,7 +427,7 @@ func TestConfigMapsCarryOnlyOperatorKeys(t *testing.T) {
 		}
 		slices.Sort(keys)
 		want := []string{"billingCurrency", "billingPauseWhileCardUnhealthy", "billingRetentionMonths", "controllerServiceAccount", "idleRelease", "idleReleaseDelay", "idleThreshold",
-			"levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged", "minimumDuration", "newPoolsDefault", "organisationLabel", "pools",
+			"levelLabel", "levels", "migMode", "migTechnologyPreviewAcknowledged", "minimumDuration", "newPoolsDefault", "openShiftAIProfiles", "organisationLabel", "pools",
 			"portalServiceAccount", "protectedDeviceClasses", "reservationCreationsPerHour", "reservationDurationFrom", "switchGPUStack", "teamLabel",
 			"timedDefault.bronze", "timedDefault.silver", "timedMaximum.bronze", "timedMaximum.silver"}
 		if !slices.Equal(keys, want) {

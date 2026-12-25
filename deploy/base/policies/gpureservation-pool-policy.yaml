@@ -24,6 +24,11 @@
 # spec.cards (absent: one card) and no spec.memory, at most as many cards as
 # one node holds (status.cardsPerNode; 0 or absent: not published, the
 # controller decides). A mode changed later stops nothing.
+# The mark for OpenShift AI (spec.openshiftAI, decision 102) is judged only
+# when it is being set, on a CREATE or an UPDATE of a reservation that did not
+# have it: the pool must be open to OpenShift AI (GPUPool spec.openshiftAI). A
+# pool taken out later refuses nothing of its marked reservations, no renewal
+# either. It decides what OpenShift AI offers and is no lock on the GPU.
 # A metadata-only UPDATE, such as the controller removing its release
 # finalizer, and a DELETE always pass, so a release never hangs on a pool
 # switched off or on sizes that changed.
@@ -67,6 +72,10 @@ spec:
       expression: >-
         !variables.isCreate && variables.durationValid && variables.oldDurationValid &&
         duration(object.spec.duration) > duration(oldObject.spec.duration)
+    - name: marks
+      expression: >-
+        has(object.spec.openshiftAI) && object.spec.openshiftAI &&
+        (variables.isCreate || !has(oldObject.spec.openshiftAI) || !oldObject.spec.openshiftAI)
     # spec.memory is an int-or-string: string() gives the string as written,
     # or the integer's digits, which quantity() reads the same.
     - name: memory
@@ -112,6 +121,13 @@ spec:
       message: "the pool is switched off by an administrator"
       messageExpression: >-
         "pool " + object.spec.pool + " is switched off by an administrator"
+      reason: Forbidden
+    # Absent is not open, unlike spec.enabled: here off is the safe side.
+    - expression: >-
+        !variables.thisPool || !variables.marks || (has(params.spec.openshiftAI) && params.spec.openshiftAI)
+      message: "the pool is not open to OpenShift AI: ask your administrator, or leave spec.openshiftAI out"
+      messageExpression: >-
+        "pool " + object.spec.pool + " is not open to OpenShift AI: ask your administrator, or leave spec.openshiftAI out"
       reason: Forbidden
     # Only a size the pool offers, compared as quantities (40960Mi is 40Gi),
     # when the size is set or changes. The CRD makes spec.memory and

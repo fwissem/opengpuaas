@@ -1,0 +1,19 @@
+# The OpenShift AI option in another namespace and with another team label key,
+# without the replacements the example overlay comments: the webhook, the
+# metrics and the namespace selectors still name the base's, which the
+# preflight refuses (decision 101; TestPreflightOpenShiftAI).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gpu-x
+resources:
+  - ../../../../../deploy/overlays/example
+components:
+  - ../../../../../deploy/components/openshift-ai
+patches:
+  - target:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+    patch: |-
+      - op: replace
+        path: /data/teamLabel
+        value: example.com/squad

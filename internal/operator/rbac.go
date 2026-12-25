@@ -7,6 +7,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 )
 
 // OperatorClusterRoleName is the ClusterRole the bundle's
@@ -101,6 +102,12 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// (controller-restrictions-quotas does), and the rest by that name.
 		rule("", strs("resourcequotas"), strs("create")),
 		rule("", strs("resourcequotas"), strs("get", "list", "watch", "update", "delete"), ReservationQuotaName),
+		// The controller's right on the hardware profiles of the OpenShift AI
+		// option, bound only while the option is on (decision 102) and
+		// narrowed by controller-restrictions-profiles. The operator holds it
+		// at all times, to grant it, and uses it only while it removes the
+		// option: a dry run, and a look at the reservations' own profiles.
+		rule(hwprofile.GroupVersionKind.Group, strs("hardwareprofiles"), strs("get", "create", "update")),
 		// The portal's token scope (opengpuaas-namespace-labeler, decision
 		// 35): the install object by its only name. The write protection
 		// admits the operator's own patches only for what it writes itself.
@@ -123,8 +130,13 @@ func GrantedRules() []rbacv1.PolicyRule {
 // OwnRules are the rights the operator needs for its own work, which no
 // rendered role grants. Create cannot be narrowed by name in RBAC; get,
 // patch and delete are, where the names are fixed.
+//
+// The names are those of a render with the OpenShift AI option on: OLM grants
+// the rights once, whatever the setting says later.
 func OwnRules() ([]rbacv1.PolicyRule, error) {
-	r, err := Render(FromSpec(baseSpec(), Images{}))
+	spec := baseSpec()
+	spec.OpenShiftAI.Enabled = true
+	r, err := Render(FromSpec(spec, Images{}))
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +145,11 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		slices.Sort(n)
 		return slices.Compact(n)
 	}
+	var copies []string
+	for _, u := range typeCheckCopies(r[PartOpenShiftAI]) {
+		copies = append(copies, u.GetName())
+	}
+	slices.Sort(copies)
 	return []rbacv1.PolicyRule{
 		// Its configuration: list and watch for the cache, get for direct
 		// reads, update to add and remove its finalizer, and its status.
@@ -248,6 +265,24 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), slices.Clone(obsoletePolicies)...),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), names("OAuthClient")...),
+		// The OpenShift AI option (decision 101). RBAC cannot narrow create by
+		// name: operator-restrictions-webhook, applied and type-checked before
+		// the first use of it, admits this one configuration with its exact
+		// content from the operator (WebhookRestriction).
+		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("create")),
+		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("get", "patch", "delete"), names("MutatingWebhookConfiguration")...),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WebhookRestrictionPolicy),
+		// The copies of the option's policies that are type-checked before a
+		// bound policy is written, then deleted.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), copies...),
+		// Whether OpenShift AI is installed, and its version.
+		rule("datasciencecluster.opendatahub.io", strs("datascienceclusters"), strs("list")),
+		// The option's namespaced objects, deleted when it goes off (the
+		// others above are only ever deleted with the namespace).
+		rule("", strs("serviceaccounts", "services"), strs("delete"), OpenShiftAIName),
+		rule("apps", strs("deployments"), strs("delete"), OpenShiftAIName),
+		rule("networking.k8s.io", strs("networkpolicies"), strs("get", "delete"), OpenShiftAIName, OpenShiftAIName+"-metrics"),
+		rule("monitoring.coreos.com", strs("servicemonitors"), strs("get", "delete"), OpenShiftAIName),
 	}, nil
 }
 
