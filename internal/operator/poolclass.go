@@ -21,6 +21,10 @@ const chosenNodesServed = false
 // pool is accepted: its name could not be kept from a later one.
 const maxUsedPoolNames = 256
 
+// usedPoolNamesConfirmed is the annotation with which a cluster administrator
+// lets the operator start a new list of used names after both were lost.
+const usedPoolNamesConfirmed = "opengpuaas.io/used-pool-names-confirmed"
+
 // Reasons of the verdict on a GPUPoolClass.
 const (
 	ReasonPoolAccepted          = "Accepted"
@@ -30,6 +34,7 @@ const (
 	ReasonPoolNameTaken         = "NameTaken"
 	ReasonPoolNameUsedBefore    = "NameUsedBefore"
 	ReasonPoolNamesExhausted    = "PoolNamesExhausted"
+	ReasonPoolNamesLost         = "UsedNamesLost"
 	ReasonPoolTooMany           = "TooManyPools"
 	ReasonPoolNodesNotSaid      = "NodesNotSaid"
 	ReasonPoolNodesNotServed    = "ChosenNodesNotSupported"
@@ -73,6 +78,9 @@ type PoolClassInput struct {
 	ForeignClasses []string
 	// Used are the names noted so far.
 	Used []UsedPoolName
+	// NoUsedList: Used exists nowhere, neither on the protection policy nor on
+	// its binding, and no administrator confirmed that a new one is started.
+	NoUsedList bool
 	// Published are the cards the GPU driver publishes.
 	Published []PublishedCards
 	// Untrusted gives, for a GPUPoolClass that existed while its write
@@ -170,6 +178,8 @@ func (p *judgedPool) inForce() bool {
 
 type poolJudge struct {
 	in PoolClassInput
+	// namesLost: there was a list of used names, and there is none now.
+	namesLost bool
 	// pools are all of them, the oldest first.
 	pools []*judgedPool
 	notes []UsedPoolName
@@ -193,6 +203,16 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	slices.SortFunc(j.pools, func(a, b *judgedPool) int {
 		return cmp.Or(a.class.CreationTimestamp.Compare(b.class.CreationTimestamp.Time), cmp.Compare(a.class.Name, b.class.Name))
 	})
+	// A first install has no list and no verdict yet. Else the write protection
+	// that held the list was gone, and a status may be forged: it must not
+	// start the new list.
+	j.namesLost = in.NoUsedList && slices.ContainsFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool {
+		s := &c.Status
+		return s.ObservedGeneration != 0 || len(s.Conditions) > 0 || s.Accepted != nil
+	})
+	if j.namesLost {
+		return j
+	}
 	// The pools in use come first: with the names lost, one whose name is on
 	// the hand-made list by mistake must not lose it for good. Nodes in the
 	// status do not give a pool a name that was used before.
@@ -269,6 +289,10 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	c := p.class
 	untrusted, wasUnprotected := j.in.Untrusted[c.UID]
 	switch {
+	case j.namesLost:
+		return ReasonPoolNamesLost, "The list of the pool names used before is lost. Check the pools, then add the annotation " + usedPoolNamesConfirmed + " (a date or a name) " +
+			"to the ValidatingAdmissionPolicy " + PoolClassProtectionPolicy + ". Names of pools already removed will not be on the new list: do not use them again. " +
+			"Until then new requests wait in every pool, and no reservation is made longer. What runs goes on."
 	case !c.DeletionTimestamp.IsZero():
 		return ReasonPoolBeingRemoved, "This pool is being removed. It takes no new requests."
 	case wasUnprotected && c.Generation <= untrusted:

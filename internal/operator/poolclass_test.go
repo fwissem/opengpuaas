@@ -556,6 +556,90 @@ func TestJudgePoolClassesReview(t *testing.T) {
 	}
 }
 
+// TestJudgePoolClassesNamesLost: with both lists of the used names lost the
+// write protection was missing too, so a status may be forged. No pool is
+// accepted until an administrator confirms a new list.
+func TestJudgePoolClassesNamesLost(t *testing.T) {
+	const lost = ReasonPoolNamesLost + " "
+	w := newPoolWorld()
+	w.create("a", cardA, "n1")
+	w.create("b", cardA, "n2")
+	w.judge()
+	w.in.HandMade = []string{"hand"}
+	w.create("new", cardA, "n4")
+	w.create("late", cardB, every)
+	w.create("leaving", cardB, "n1")
+	w.remove("leaving")
+	w.in.Untrusted = map[types.UID]int64{w.class("late").UID: 1}
+	forged := w.class("a")
+	forged.Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n1", "n3"}}
+	forged.Status.Conditions = []metav1.Condition{{Type: "Accepted", Status: metav1.ConditionTrue}}
+	w.in.Used, w.in.NoUsedList = nil, true
+
+	for _, look := range []string{"first", "second"} {
+		j := w.judge()
+		checkOutcome(t, look+" look", outcome(j), map[string]string{
+			"a": lost + "n1,n3", "b": lost + "n2", "new": lost + "nothing", "late": lost + "nothing", "leaving": lost + "nothing",
+		})
+		if len(j.Note) != 0 {
+			t.Errorf("%s look: notes %v; a forged status must not start the list", look, j.Note)
+		}
+		for _, v := range j.Verdicts {
+			if v.Message != namesLostMessage {
+				t.Errorf("%s: message %q", v.Name, v.Message)
+			}
+		}
+	}
+
+	w.in.NoUsedList = false
+	j := w.judge()
+	checkOutcome(t, "confirmed", outcome(j), map[string]string{
+		"a": ReasonPoolAccepted + " n1", "b": ReasonPoolAccepted + " n2", "new": ReasonPoolAccepted + " n4",
+		"late": ReasonPoolUnprotectedWrite + " nothing", "leaving": ReasonPoolBeingRemoved + " nothing",
+	})
+	var noted []string
+	for _, u := range j.Note {
+		noted = append(noted, u.Name)
+	}
+	if slices.Sort(noted); !slices.Equal(noted, []string{"a", "b", "hand", "new"}) {
+		t.Errorf("the new list has %v", noted)
+	}
+}
+
+// TestJudgePoolClassesFirstList: without a list, any sign of an earlier
+// verdict means that it was lost, and none means a first install.
+func TestJudgePoolClassesFirstList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		status v1alpha1.GPUPoolClassStatus
+		want   string
+	}{
+		"no status":  {v1alpha1.GPUPoolClassStatus{}, ReasonPoolAccepted + " n1"},
+		"generation": {v1alpha1.GPUPoolClassStatus{ObservedGeneration: 1}, ReasonPoolNamesLost + " nothing"},
+		"condition":  {v1alpha1.GPUPoolClassStatus{Conditions: []metav1.Condition{{Type: "Ready"}}}, ReasonPoolNamesLost + " nothing"},
+		"nodes":      {v1alpha1.GPUPoolClassStatus{Accepted: &v1alpha1.PoolClassNodes{AllNodes: true}}, ReasonPoolNamesLost + " nothing"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newPoolWorld()
+			w.in.NoUsedList = true
+			w.create("a", cardA, "n1")
+			w.create("other", cardB, every)
+			w.class("other").Status = tc.status
+			if got := outcome(w.judge())["a"]; got != tc.want {
+				t.Errorf("got %s, want %s", got, tc.want)
+			}
+		})
+	}
+	w := newPoolWorld()
+	w.in.NoUsedList, w.in.HandMade = true, []string{"hand"}
+	if j := w.judge(); !slices.Equal(j.Note, []UsedPoolName{{Name: "hand"}}) {
+		t.Errorf("without any class: notes %v", j.Note)
+	}
+}
+
+const namesLostMessage = "The list of the pool names used before is lost. Check the pools, then add the annotation opengpuaas.io/used-pool-names-confirmed (a date or a name) " +
+	"to the ValidatingAdmissionPolicy gpupoolclass-write-protection. Names of pools already removed will not be on the new list: do not use them again. " +
+	"Until then new requests wait in every pool, and no reservation is made longer. What runs goes on."
+
 const unprotectedMessage = "This pool may have been written while its write protection was missing. Check it, then change spec.reviewed (a date or a name). " +
 	"Until then new requests in this pool wait, and no reservation is made longer. What runs goes on."
 
