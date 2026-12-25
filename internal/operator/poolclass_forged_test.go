@@ -2,6 +2,8 @@ package operator
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -363,6 +366,74 @@ func TestPoolClassGapNotSettledOverAForgedVerdict(t *testing.T) {
 	g.review("a")
 	g.look()
 	g.want("reviewed", "a", true, ReasonPoolAccepted)
+}
+
+// TestPoolClassForgedListAfterReview: the review of a class vouches for its
+// spec, not for the nodes a stranger put in its status. While the spec cannot
+// replace them the class stays "written while unprotected", so that the
+// controller makes nothing longer on them.
+func TestPoolClassForgedListAfterReview(t *testing.T) {
+	forge := map[string]func(*v1alpha1.GPUPoolClass){
+		"an accepted verdict": func(*v1alpha1.GPUPoolClass) {},
+		"an ordinary refusal": func(c *v1alpha1.GPUPoolClass) {
+			c.Status.Conditions[0].Status, c.Status.Conditions[0].Reason = metav1.ConditionFalse, ReasonPoolNodeTaken
+		},
+		"no verdict": func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil },
+	}
+	for name, change := range forge {
+		for _, unreadable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, cards unreadable %t", name, unreadable), func(t *testing.T) {
+				g := newPoolRig(t)
+				g.add("a", cardA)
+				g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Spec.AllNodes, c.Spec.Nodes = false, []string{"n1"} })
+				g.look()
+				g.want("before", "a", true, ReasonPoolAccepted)
+				delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+				g.forgeAccepted("a", 9)
+				g.change("a", change)
+				if unreadable {
+					g.halfPublished()
+					g.fails("half published")
+					g.later(time.Minute)
+					g.fails("half published")
+					delete(g.objs, "ResourceSlice/nic")
+				} else {
+					g.look()
+					g.later(time.Minute)
+					g.look()
+				}
+				g.want("the gap", "a", false, ReasonPoolUnprotectedWrite)
+				cards := map[string]*unstructured.Unstructured{}
+				for k, o := range g.objs { // the driver restarts
+					if strings.HasPrefix(k, "ResourceSlice/") {
+						cards[k] = o
+						delete(g.objs, k)
+					}
+				}
+				g.look() // settles the record
+				g.review("a")
+				for _, when := range []string{"reviewed", "looked at again"} {
+					g.look()
+					g.want(when, "a", false, ReasonPoolUnprotectedWrite)
+					if c := g.class("a"); !strings.Contains(c.Status.Conditions[0].Message, "No node publishes cards") || !c.Status.Accepted.AllNodes {
+						t.Errorf("%s: %+v", when, c.Status)
+					}
+				}
+				g.writes = nil
+				g.look()
+				g.wantNoWrite("nothing changed")
+				maps.Copy(g.objs, cards)
+				g.look()
+				g.want("the cards are back", "a", true, ReasonPoolAccepted)
+				if a := g.class("a").Status.Accepted; a.AllNodes || !slices.Equal(a.Nodes, []string{"n1"}) {
+					t.Errorf("accepted %+v, want the nodes of the spec", a)
+				}
+				g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Spec.Model = cardB })
+				g.look()
+				g.want("refused later, for its own reason", "a", false, ReasonPoolModelChanged)
+			})
+		}
+	}
 }
 
 // TestPoolClassesGapWithinLook: the protection goes after the operator checked

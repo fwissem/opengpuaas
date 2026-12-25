@@ -168,14 +168,16 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 
 // refusePoolClasses takes Accepted off the classes that must not keep it, when
 // a look cannot judge: a stranger may have written it, and what cannot be read
-// may stay unreadable for days. The nodes stay. A class without that verdict
-// is left alone; a first one, written before there is a list of names, would
-// look like a list that was lost. No refusal waits for another.
+// may stay unreadable for days. The nodes stay. Another refusal there may be
+// a stranger's too, and is replaced (nodesNotVouched reads the last one). A
+// class with an empty status is left alone: a first verdict, written before
+// there is a list of names, would look like a list that was lost. No refusal
+// waits for another.
 func (r *Reconciler) refusePoolClasses(ctx context.Context, in PoolClassInput) error {
 	var errs []error
 	for _, v := range RefusePoolClasses(in) {
 		c := classNamed(in.Classes, v.Name)
-		if !meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted) {
+		if c.Status.ObservedGeneration == 0 && len(c.Status.Conditions) == 0 && c.Status.Accepted == nil {
 			continue
 		}
 		if err := r.writePoolClassVerdict(ctx, c, v); client.IgnoreNotFound(err) != nil {

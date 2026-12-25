@@ -111,6 +111,11 @@ func (w *poolWorld) write(j PoolClassJudgement, n int) {
 	for _, v := range j.Verdicts[:n-1] {
 		c := w.class(v.Name)
 		c.Status.Accepted, c.Status.ObservedGeneration = v.Nodes, c.Generation
+		verdict := metav1.Condition{Type: ConditionPoolAccepted, Status: metav1.ConditionFalse, Reason: v.Reason, Message: v.Message}
+		if v.Accepted {
+			verdict.Status = metav1.ConditionTrue
+		}
+		c.Status.Conditions = []metav1.Condition{verdict}
 	}
 }
 
@@ -357,11 +362,12 @@ func TestJudgePoolClassesNames(t *testing.T) {
 		w.in.Used = []UsedPoolName{{Name: "a", UID: "older"}}
 		w.class("a").Status.Accepted = &v1alpha1.PoolClassNodes{AllNodes: true}
 		j := w.judge()
-		checkOutcome(t, "", outcome(j), map[string]string{"a": ReasonPoolNameUsedBefore + " " + every})
+		checkOutcome(t, "", outcome(j), map[string]string{"a": ReasonPoolUnprotectedWrite + " " + every}) // nodes and no verdict: not the operator's
 		if len(j.Note) != 0 {
 			t.Errorf("noted: %v", j.Note)
 		}
-		if m := j.Verdicts[0].Message; !strings.HasSuffix(m, "New requests in this pool wait until this is corrected. What runs goes on.") {
+		if m := j.Verdicts[0].Message; !strings.HasSuffix(m, "New requests in this pool wait until this is corrected. What runs goes on. Until then no reservation is made longer.") ||
+			!strings.Contains(m, "This name was used before.") {
 			t.Errorf("message %q", m)
 		}
 	})

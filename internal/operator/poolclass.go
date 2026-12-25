@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -158,9 +159,27 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	}
 	out := PoolClassJudgement{Note: j.notes, NamesLost: j.namesLost}
 	for _, p := range written {
-		out.Verdicts = append(out.Verdicts, j.verdict(p))
+		v := j.verdict(p)
+		if !v.Accepted && p.nodes != nil && nodesNotVouched(p.class) {
+			switch v.Reason {
+			case ReasonPoolNamesLost, ReasonPoolBeingRemoved, ReasonPoolUnprotectedWrite:
+			default:
+				v.Reason, v.Message = ReasonPoolUnprotectedWrite, "The nodes this pool has now may have been written while its write protection was missing, and its spec cannot replace them yet. "+
+					v.Message+" Until then no reservation is made longer."
+			}
+		}
+		out.Verdicts = append(out.Verdicts, v)
 	}
 	return out
+}
+
+// nodesNotVouched tells whether the nodes in the status may be a stranger's.
+// The review of a class vouches for its spec only, so this lasts until a spec
+// is accepted: the last verdict says so, or somebody took it away, since the
+// operator writes the nodes and a verdict together.
+func nodesNotVouched(c *v1alpha1.GPUPoolClass) bool {
+	last := meta.FindStatusCondition(c.Status.Conditions, ConditionPoolAccepted)
+	return last == nil || last.Reason == ReasonPoolUnprotectedWrite || last.Reason == ReasonPoolNamesLost
 }
 
 // judgedPool is one GPUPoolClass during the judgement.
