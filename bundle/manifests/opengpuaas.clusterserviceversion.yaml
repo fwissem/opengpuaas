@@ -45,6 +45,12 @@ spec:
       kind: GPUPool
       name: gpupools.opengpuaas.io
       version: v1alpha1
+    - description: 'The cards of one managed pool: a card model, on every node or
+        on chosen ones. Written by cluster administrators only.'
+      displayName: GPU Pool Class
+      kind: GPUPoolClass
+      name: gpupoolclasses.opengpuaas.io
+      version: v1alpha1
     - description: A node layout request and its read-only planning status.
       displayName: GPU Node Layout
       kind: GPUNodeLayout
@@ -762,6 +768,7 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - operator-restrictions-secrets
+          - gpupoolclass-write-protection
           resources:
           - validatingadmissionpolicies
           - validatingadmissionpolicybindings

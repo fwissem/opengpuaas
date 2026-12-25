@@ -142,6 +142,8 @@ func TestRunningWhileBehind(t *testing.T) {
 	refused := createAssignment(t, ns, "refused", time.Hour, func(g *v1alpha1.GPUReservation) {
 		g.Spec.Pool, g.Finalizers = "not-offered.example.com", []string{Finalizer}
 	})
+	// Refused for good after it waited, which wrote what its pool's rules say.
+	odd := createAssignment(t, ns, "odd-size", time.Hour, onPool(testDeviceClass, "30Gi"))
 
 	f := testReconciler.fresh
 	eventually(t, waitTimeout, "the first look", func(context.Context) (bool, string) {
@@ -213,11 +215,19 @@ func TestRunningWhileBehind(t *testing.T) {
 		t.Errorf("judged on a copy that is behind: %s", describe(got))
 	}
 
+	waitForAssignment(t, odd, "waiting, its pool open", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase != v1alpha1.PhaseFailed && hasCondition(g, v1alpha1.ConditionPoolAccess, metav1.ConditionTrue, v1alpha1.ReasonPoolOpen)
+	})
+
 	copies.open()
 	waitForAssignmentWithin(t, 40*time.Second, refused, "refused", func(g *v1alpha1.GPUReservation) bool {
 		c := reservedCondition(g)
 		return g.Status.Phase == v1alpha1.PhaseFailed && c != nil && c.Reason == v1alpha1.ReasonUnknownPool
 	})
+	waitForAssignmentWithin(t, 40*time.Second, odd, "refused after its wait", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseFailed
+	})
+	waitRefused(t, odd, v1alpha1.ReasonUnknownSize)
 	for _, ga := range []*v1alpha1.GPUReservation{runs, unallocated, renewed} {
 		waitForAssignmentWithin(t, 40*time.Second, ga, "as before, once the copy is complete", func(g *v1alpha1.GPUReservation) bool {
 			return holds(g) && g.Status.Phase == v1alpha1.PhaseReserved
