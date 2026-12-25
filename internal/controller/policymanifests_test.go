@@ -685,8 +685,9 @@ func TestPolicyGPUPoolCreateNamesEverySpecField(t *testing.T) {
 	for _, o := range objs {
 		if p, ok := o.(*admissionregistrationv1.ValidatingAdmissionPolicy); ok {
 			for _, v := range p.Spec.Validations {
-				if strings.Contains(v.Expression, `request.operation != "CREATE"`) {
-					rule += v.Expression
+				// The rule of every pool, not the one of managed pools.
+				if strings.Contains(v.Expression, "object.metadata.name in variables.pools") {
+					rule = v.Expression
 				}
 			}
 		}

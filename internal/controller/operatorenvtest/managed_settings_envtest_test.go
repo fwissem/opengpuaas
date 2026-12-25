@@ -153,13 +153,19 @@ spec:
     costPerGBHour: "0.5"
 `
 
+// applySettings applies Git's file and takes over the fields someone else set.
 func applySettings(t *testing.T, name string) error {
+	t.Helper()
+	return serverSideApply(t, name, client.ForceOwnership)
+}
+
+func serverSideApply(t *testing.T, name string, opts ...client.PatchOption) error {
 	t.Helper()
 	u := unstr("opengpuaas.io/v1alpha1", "GPUPool")
 	if err := yaml.Unmarshal(fmt.Appendf(nil, settingsFile, name), &u.Object); err != nil {
 		t.Fatal(err)
 	}
-	return admin.Patch(ctx, u, client.Apply, client.FieldOwner("git"), client.ForceOwnership) //nolint:staticcheck // the typed Apply needs generated types
+	return admin.Patch(ctx, u, client.Apply, append(opts, client.FieldOwner("git"))...) //nolint:staticcheck // the typed Apply needs generated types
 }
 
 func dropSettings(name string) { _ = admin.Delete(context.Background(), settingsOf(name)) }
@@ -278,6 +284,14 @@ func TestManagedPoolSettingsByGit(t *testing.T) {
 			}
 			if usable(controllerFirst) {
 				t.Error("open with the settings the controller made")
+			}
+			// The controller set enabled and default: a server-side apply
+			// that does not take them over is refused, and opens nothing.
+			if err := serverSideApply(t, controllerFirst); !apierrors.IsConflict(err) {
+				return fmt.Errorf("server-side apply without force: %w, want a conflict", err)
+			}
+			if usable(controllerFirst) {
+				t.Error("open after a refused apply")
 			}
 			return applySettings(t, controllerFirst)
 		},

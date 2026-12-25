@@ -2763,7 +2763,8 @@ func expiryText(ga *v1alpha1.GPUReservation) string {
 // poolEnabled reads spec.enabled, spec.mode and spec.strictOrder of the
 // pool's GPUPool from the cache, in one read; strict is true only on a
 // WholeCard pool (decision 83). A missing GPUPool counts as switched on and
-// Sliced: it is never a reason to refuse. So does a GPUPool kind the API
+// Sliced: it is never a reason to refuse, except in a managed pool, where it
+// counts as switched off (decision 116). So does a GPUPool kind the API
 // server does not serve, as for admission, which fails open without GPUPool
 // objects.
 func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (on bool, mode v1alpha1.PoolMode, strict bool, err error) {
