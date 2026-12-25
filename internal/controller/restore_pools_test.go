@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -431,12 +430,17 @@ func (l *lostPools) sameCharge(name, out string) {
 func charge(p *v1alpha1.GPUPool, at time.Time) string {
 	var held []string
 	for i, hold := range []billing.Record{aSlice, aCard} {
-		r, _ := billing.Next(hold, billing.Observation{Now: at, Holding: true, HeldSince: at, AttrsKnown: true,
-			Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Tariff: billing.PoolTariff(p)})
-		w := r.Intervals[len(r.Intervals)-1].Weights
+		w := billedAt(p, hold, at)
 		held = append(held, fmt.Sprintf("%s: %v a GB-hour, %v a card-hour in %q", []string{"a slice", "a card"}[i], w.PerGBHour, w.PerCardHour, w.Currency))
 	}
 	return strings.Join(held, "; ")
+}
+
+// billedAt is the price in the billing record of hold on p at the time at.
+func billedAt(p *v1alpha1.GPUPool, hold billing.Record, at time.Time) billing.Weights {
+	r, _ := billing.Next(hold, billing.Observation{Now: at, Holding: true, HeldSince: at, AttrsKnown: true,
+		Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Tariff: billing.PoolTariff(p)})
+	return r.Intervals[len(r.Intervals)-1].Weights
 }
 
 // seenAt is a price as the controller stores it: seen at the time at, in currency
@@ -453,7 +457,12 @@ func seenAt(at string, p v1alpha1.PriceWeight, currency string) v1alpha1.Applied
 // when there are any, with settings that say the same.
 func (l *lostPools) lists(node, server []v1alpha1.AppliedPriceWeight) {
 	l.Helper()
-	p := l.pool("gpu")
+	l.listsOf("gpu", node, server)
+}
+
+func (l *lostPools) listsOf(name string, node, server []v1alpha1.AppliedPriceWeight) {
+	l.Helper()
+	p := l.pool(name)
 	p.Spec.Pricing, p.Status.AppliedPricing, p.Status.PricingByServerClock = nil, node, nil
 	if server != nil {
 		p.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: server}
@@ -463,7 +472,7 @@ func (l *lostPools) lists(node, server []v1alpha1.AppliedPriceWeight) {
 			p.Spec.Pricing = append(p.Spec.Pricing, a.PriceWeight)
 		}
 	}
-	l.c.Pools["gpu"]["spec"], l.c.Pools["gpu"]["status"] = asJSON(p.Spec), asJSON(p.Status)
+	l.c.Pools[name]["spec"], l.c.Pools[name]["status"] = asJSON(p.Spec), asJSON(p.Status)
 }
 
 func asJSON(v any) (m map[string]any) {
@@ -691,8 +700,6 @@ func TestRestorePoolsOfTwoClocks(t *testing.T) {
 	t.Parallel()
 	for name, other := range map[string][]v1alpha1.AppliedPriceWeight{
 		"the same from now on": {{PriceWeight: gbPrice(autumn, "2"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "EUR"}},
-		"another price":        {{PriceWeight: gbPrice(autumn, "1"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "EUR"}},
-		"another currency":     {{PriceWeight: gbPrice(autumn, "2"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "USD"}},
 		"no price by one":      {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -717,57 +724,32 @@ func TestRestorePoolsOfTwoClocks(t *testing.T) {
 	}
 }
 
-// TestRestorePoolsOfTwoClocksInTwoCurrencies: the currency was changed between the
-// two clocks. Two currencies are not compared: the older price is charged. The
-// restore gives both the same start, so it does not write them when that would
-// change which one counts; the administrator names it.
+// TestRestorePoolsOfTwoClocksInTwoCurrencies: a slice paid by the price of one clock,
+// a whole card by that of the other, in another currency. The restore gives both the
+// same start, which would change what the card pays, so nothing is written until the
+// administrator names one of the two; then its list alone is charged.
+// TestRestorePoolsSettlesAsTheProduct has every other case.
 func TestRestorePoolsOfTwoClocksInTwoCurrencies(t *testing.T) {
 	t.Parallel()
-	type list = []v1alpha1.AppliedPriceWeight
-	two, three := gbPrice(autumn, "2"), gbPrice(autumn, "3")
-	card := three
-	card.CostPerCardHour = "7"
-	next := func(currency string) v1alpha1.AppliedPriceWeight {
-		a := seenAt("08:00", gbPrice(january, "9"), currency)
-		a.EffectiveFrom = a.From
-		return a
+	free, card, next := gbPrice(autumn, "0"), gbPrice(autumn, "3"), gbPrice(january, "9")
+	free.CostPerCardHour, card.CostPerCardHour = "8", "7"
+	node := []v1alpha1.AppliedPriceWeight{seenAt("08:20", free, "USD"), seenAt("08:00", next, "USD")}
+	server := []v1alpha1.AppliedPriceWeight{seenAt("08:00", card, ""), seenAt("08:00", next, "")}
+	node[1].EffectiveFrom, server[1].EffectiveFrom = next.From, next.From
+	l := newLostPools(t, "EUR", onePool())
+	l.lists(node, server)
+	l.backup()
+	l.c.Currency = "GBP"
+	out, open := l.restore("gpu=GBP")
+	if p := l.pool("gpu"); len(open) != 0 || len(p.Status.AppliedPricing) != 0 || len(p.Spec.Pricing) != 0 {
+		t.Fatalf("a price is written, and what the product charged is not kept, open: %v:\n%s", open, out)
 	}
-	for _, tt := range []struct {
-		name         string
-		node, server list
-		asks         bool
-	}{
-		{"the node's price is newer", list{seenAt("08:20", card, "USD"), next("USD")}, list{seenAt("08:00", two, "EUR"), next("EUR")}, true},
-		{"the node's price is newer, against cost units", list{seenAt("08:20", two, "USD")}, list{seenAt("08:00", three, "")}, true},
-		{"of one second", list{seenAt("08:00", two, "USD")}, list{seenAt("08:00", two, "EUR")}, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			l := newLostPools(t, "EUR", onePool(two))
-			l.lists(tt.node, tt.server)
-			l.backup()
-			l.c.Currency = "GBP"
-			if !tt.asks {
-				if out, open := l.restore(); len(open) != 1 {
-					t.Errorf("it stays closed:\n%s", out)
-				}
-				return
-			}
-			out, open := l.restore("gpu=GBP")
-			if p := l.pool("gpu"); len(open) != 0 || len(p.Status.AppliedPricing) != 0 || len(p.Spec.Pricing) != 0 {
-				t.Fatalf("a price is written, and which one the product charged is not kept, open: %v:\n%s", open, out)
-			}
-			l.says(out, "pool gpu stays closed", "two currencies", "by the other clock, which counted first")
-			for i, one := range []list{tt.node, tt.server} {
-				if i == 0 && len(tt.node) == 1 { // one case is enough: each is a whole restore
-					continue
-				}
-				named := l.again(v1alpha1.GPUPoolStatus{AppliedPricing: one})
-				if out, open := named.restore("gpu=" + cmp.Or(one[0].Currency, "none")); len(open) != 1 || named.pool("gpu").Status.PricingByServerClock != nil {
-					t.Errorf("named %q: open %v:\n%s", one[0].Currency, open, out)
-				}
-			}
-		})
+	l.says(out, "pool gpu stays closed", "for a slice 0 a GB-hour in USD, and for a whole card 7 a card-hour in cost units")
+	for name, one := range map[string][]v1alpha1.AppliedPriceWeight{"USD": node, "none": server} {
+		named := l.again(v1alpha1.GPUPoolStatus{AppliedPricing: one})
+		if out, open := named.restore("gpu=" + name); len(open) != 1 || named.pool("gpu").Status.PricingByServerClock != nil {
+			t.Errorf("named %s: open %v:\n%s", name, open, out)
+		}
 	}
 }
 
@@ -811,7 +793,7 @@ func waitingPrices() []waiting {
 		{"the controller never saw it", list{seenAt("08:00", one, "EUR")}, nil, []v1alpha1.PriceWeight{three}, "1" + eur + orThree, false},
 		{"by both clocks", list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, list{seenAt("08:20", one, "EUR"), seenAt("09:00", three, "?")}, nil, "1" + eur + orThree, false},
 		{"by both clocks, in two currencies", list{seenAt("08:20", one, "USD"), seenAt("09:00", three, "?")}, list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, nil,
-			"1 a GB-hour, none a card-hour, in USD" + orThree, true},
+			"1 a GB-hour, none a card-hour, in USD since 2026-12-20T08:20:00Z, or 3 a GB-hour, none a card-hour since 2026-12-20T09:00:00Z where that costs less", true},
 	}
 }
 
@@ -988,7 +970,7 @@ func TestRestorePoolsNamesTheWrongHours(t *testing.T) {
 				return regexp.MustCompile(`"appliedPricing":\[[^]]*\]`).ReplaceAllString(s, `$0,"pricingByServerClock":{"applied":[{"costPerGBHour":"5","currency":"GBP","effectiveFrom":"2026-12-20T07:00:00Z","from":"`+two.From.UTC().Format(time.RFC3339)+`"}]}`)
 			})
 			l.edit("gpu", two)
-		}, true, strings.Replace(period("11:00", "12:00", "2", "USD", "2", "EUR"), "EUR\n", "EUR, or 5 a GB-hour, none a card-hour, in GBP by the other clock, which counted first\n", 1)},
+		}, true, strings.Replace(period("11:00", "12:00", "2", "USD", "2", "EUR"), "EUR\n", "EUR since 2026-12-20T08:00:00Z, or 5 a GB-hour, none a card-hour, in GBP since 2026-12-20T07:00:00Z by the other clock\n", 1)},
 		{"the clock of the controller was ahead", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
 			l.c.Now = poolTime("12:05")
 			l.edit("gpu", two)

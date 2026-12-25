@@ -337,7 +337,7 @@ func TestUnpricedCurrency(t *testing.T) {
 			"BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T09:30:00Z, 1.0000 hours, memory 20Gi, saved price 0.5 a GB-hour, in EUR\n" +
 				"BY HAND  ns/r, team red: 2026-12-20T09:30:00Z to 2026-12-20T10:00:00Z, 0.5000 hours, memory 20Gi, saved price 0.7 a GB-hour, in USD\n"},
 		{"two clocks", spec, applied(january, january, "0.5", eur), applied(january, june, "0.5", eur),
-			whole("0.5 a GB-hour, in EUR") + "NOTE     pool lost had two lists of prices, because two clocks differed: where status.pricingByServerClock in pools.txt gives a lower price for an hour, bill that one; of two prices in different currencies, bill the one that counts since longer (effectiveFrom)\n"},
+			whole("0.5 a GB-hour, in EUR") + "NOTE     pool lost had two lists of prices, because two clocks differed: compare each of its lines above with status.pricingByServerClock in pools.txt, for the same hours and size. With no price there, bill nothing. Otherwise bill the lower price: 0 is lower than any other amount, in any currency. Only of two amounts above 0 in two currencies bill the one that counts since longer (effectiveFrom), and the one of the line when both count since the same time\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
