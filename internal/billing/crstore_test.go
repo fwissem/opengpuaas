@@ -37,6 +37,13 @@ var apiServer struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("OC_STUB") != "" { // called as oc by a script of the restore page
+		if err := ocStub(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	code := m.Run()
 	if apiServer.stop != nil {
 		if err := apiServer.stop(); err != nil {

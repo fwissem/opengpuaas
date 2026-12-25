@@ -66,7 +66,8 @@ data:
   # (decision 85): "true" (the default) closes its billing interval when the card turns
   # unhealthy (close reason CardUnhealthy) and opens a new one when it
   # recovers; "false" bills unhealthy time for holds that have not paused.
-  # The reservation keeps its card and its end date
+  # Of several whole cards only the unhealthy ones are not billed (decision
+  # 113). The reservation keeps its card and its end date
   # either way. Read live by the controller; enabling during a fault can
   # pause at the fault time or a later billing split. No policy reads it.
   billingPauseWhileCardUnhealthy: "true"

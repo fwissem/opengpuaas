@@ -30,12 +30,7 @@ import (
 // CardRecovered event, and the GPUPool counts none. The driver changes the
 // taint in place, without a new generation, as drivers do.
 func TestCardHealthFlagsAndClears(t *testing.T) {
-	if initialParams[billing.ParamPauseWhileCardUnhealthy] != "true" {
-		t.Fatal("expected billing pause enabled in the installed 0.3 parameters")
-	}
-	eventually(t, waitTimeout, "the installed billing pause", func(context.Context) (bool, string) {
-		return testReconciler.teamPublisher.Settings().PauseWhileCardUnhealthy, "pause not enabled"
-	})
+	installedPause(t)
 	held := staticDevice("gpu-0-mig-h0", testCardA, "20Gi")
 	sibling := staticDevice("gpu-0-mig-h1", testCardA, "20Gi")
 	other := staticDevice("gpu-1-mig-h0", "GPU-A-1", "20Gi")
@@ -124,6 +119,18 @@ func TestCardHealthFlagsAndClears(t *testing.T) {
 	})
 }
 
+// installedPause checks that the installed parameters switch the billing pause
+// on, and waits until the controller has read them.
+func installedPause(t *testing.T) {
+	t.Helper()
+	if initialParams[billing.ParamPauseWhileCardUnhealthy] != "true" {
+		t.Fatal("expected billing pause enabled in the installed 0.3 parameters")
+	}
+	eventually(t, waitTimeout, "the installed billing pause", func(context.Context) (bool, string) {
+		return testReconciler.teamPublisher.Settings().PauseWhileCardUnhealthy, "pause not enabled"
+	})
+}
+
 // setReadSetting sets a key of the parameter ConfigMap until the test ends,
 // and waits until the controller reads it as want, then, at the end, reads
 // the installed value back. The restored predicate may be true or false.
@@ -177,12 +184,7 @@ func taintSibling(t *testing.T, held, sibling resourcev1.Device) {
 // status.billingPausedAt, and the next opens at its stored turn to True: the
 // sick stretch is not billed. The reservation keeps its card and its expiry.
 func TestBillingPausedWhileCardUnhealthy(t *testing.T) {
-	if initialParams[billing.ParamPauseWhileCardUnhealthy] != "true" {
-		t.Fatal("expected billing pause enabled in the installed 0.3 parameters")
-	}
-	eventually(t, waitTimeout, "the installed billing pause", func(context.Context) (bool, string) {
-		return testReconciler.teamPublisher.Settings().PauseWhileCardUnhealthy, "pause not enabled"
-	})
+	installedPause(t)
 	store := crStore(t)
 	ga, start, held, sibling := unhealthyCardHold(t, "paused")
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))

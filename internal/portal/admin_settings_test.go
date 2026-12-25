@@ -741,6 +741,7 @@ func TestSettingsShowsDecision85(t *testing.T) {
 					"A missing pause key uses Off.",
 					"A fault already present and dated at or before the start of the hold does not pause billing.",
 					"The reservation keeps its card and end date.",
+					"Of several whole cards only the unhealthy ones are not billed.",
 					"A newly detected fault during the hold can pause billing even in its first recorded second.",
 					"Turning On during a fault can pause billing from the fault or a later billing split.",
 					"Billing continues during unhealthy periods for holds that have not already paused.",

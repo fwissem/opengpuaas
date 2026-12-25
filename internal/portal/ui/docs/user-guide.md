@@ -211,11 +211,13 @@ Each namespace on [My reservations](/namespaces) whose reservations you may see 
 
 ## What your team is billed
 
-Open [Billing](/billing). Choose the month: the page shows what your team reserved, by namespace, pool, card model or kind, in GB-hours (also card-hours for reservations in a whole-card pool; a slice the size of a card counts in GB-hours only) and in cost units, which are not money. Time holding a GPU is billed whether it is used or idle. Billing normally pauses when a held card becomes unhealthy (the 0.3 default) and resumes on recovery without changing your end date. An administrator can switch the pause setting off; a hold that has already paused still pauses at later faults until that hold ends. A fault already present and dated at or before the start of the hold does not pause billing. A newly detected fault during the hold can pause billing even in its first recorded second. GPU activity is shown beside the billed figures and is never billed. Hours without a price weight are shown as unpriced, not as zero. The exports (CSV or JSON) list every billable interval of the month; they hold only the namespaces whose reservations you may list. A month still running grows until it closes. The figures have 6 decimals, rounded half to even; the exports give times in UTC (RFC 3339) and the price weight of each row; a file holds at most 50 000 rows.
+Open [Billing](/billing). Choose the month: the page shows what your team reserved, by namespace, pool, card model or kind, in GB-hours (also card-hours for reservations in a whole-card pool; a slice the size of a card counts in GB-hours only) and in cost units, which are not money. Time holding a GPU is billed whether it is used or idle. GPU activity is shown beside the billed figures and is never billed. Hours without a price weight are shown as unpriced, not as zero. The exports (CSV or JSON) list every billable interval of the month; they hold only the namespaces whose reservations you may list. A month still running grows until it closes. The figures have 6 decimals, rounded half to even; the exports give times in UTC (RFC 3339) and the price weight of each row; a file holds at most 50 000 rows.
+
+A card that becomes unhealthy during your reservation is normally not billed until it is healthy again (the 0.3 default). The message on your reservation then says so, and your end date does not change. Of a reservation of several whole cards only the unhealthy ones are not billed, and the export shows the number of cards that were billed. A card that was already unhealthy when you got it is billed until it has recovered once. An administrator can switch this pause off; a reservation whose billing has paused once still pauses at later faults. If the message says that Kubernetes evicts your pods, release the reservation and reserve again: its healthy cards are still billed.
 
 ## Card chips on your reservations
 
-- **Card unhealthy**: the driver reports the card of your reservation faulty, or no longer publishes it. The reservation keeps its GPU and end date; it cannot be extended or renewed while the card is unhealthy. Billing normally pauses during the fault when billing pause is on (the 0.3 default). Reserve again for a healthy card and release the old reservation.
+- **Card unhealthy**: the driver reports the card of your reservation faulty, or no longer publishes it. The reservation keeps its GPU and end date; it cannot be extended or renewed while the card is unhealthy. An unhealthy card is normally not billed until it is healthy again (the 0.3 default); the message on your reservation then says so. Reserve again for a healthy card and release the old reservation.
 - **Maintenance <date>**: an administrator put the card of your reservation in maintenance from that date. The reservation keeps running, but its end date cannot go past the date. Release it before then or reserve again on another card. **In maintenance** means the date has passed and the reservation still runs.
 
 ## Idle release
@@ -286,6 +288,8 @@ oc -n my-namespace get gpur
 oc -n my-namespace get gpur my-gpu -o yaml
 oc -n my-namespace delete gpur my-gpu
 ```
+
+To request Lifetime, add `kind: Lifetime` and `requester: <your user name>` (what `oc whoami` prints) under `spec` when you create the reservation. No administrator can decide on a reservation that names no requester, and the name cannot be added later.
 
 The reservation's status conditions and the namespace's events carry the same messages as the portal. Look at the reason first: `oc -n my-namespace get gpur my-gpu -o jsonpath='{.status.conditions}'`. Besides the messages above, you may see:
 
