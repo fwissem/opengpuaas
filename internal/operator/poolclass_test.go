@@ -361,6 +361,20 @@ func TestJudgePoolClassesNames(t *testing.T) {
 			t.Errorf("message %q", m)
 		}
 	})
+	t.Run("a name is noted once", func(t *testing.T) {
+		w := newPoolWorld()
+		w.create("a", cardA, "n1")
+		w.create("b", cardA, "n2")
+		w.in.HandMade = []string{"hand"}
+		if j := w.judge(); len(j.Note) != 3 {
+			t.Fatalf("first look: notes %v, want three", j.Note)
+		}
+		for _, look := range []string{"second", "third"} {
+			if j := w.judge(); len(j.Note) != 0 {
+				t.Errorf("%s look: notes %v, want none", look, j.Note)
+			}
+		}
+	})
 	t.Run("a pool in use whose name was lost is noted again", func(t *testing.T) {
 		w := newPoolWorld()
 		w.create("a", cardA, every)
@@ -774,6 +788,13 @@ func TestJudgePoolClassesRandomEdits(t *testing.T) {
 			s.checkNobodyShares(t, when+", edited between two writes, then judged again")
 
 			w.write(j, len(j.Verdicts)+1)
+			names := map[string]bool{}
+			for _, u := range w.in.Used {
+				if names[u.Name] {
+					t.Fatalf("%s: the name %s is noted twice", when, u.Name)
+				}
+				names[u.Name] = true
+			}
 			for _, v := range j.Verdicts {
 				old, now := before.class(v.Name), w.class(v.Name)
 				own := &v1alpha1.PoolClassNodes{AllNodes: now.Spec.AllNodes, Nodes: slices.Sorted(slices.Values(now.Spec.Nodes))}

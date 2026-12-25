@@ -197,7 +197,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// the hand-made list by mistake must not lose it for good. Nodes in the
 	// status do not give a pool a name that was used before.
 	for _, p := range j.pools {
-		if p.nodes != nil && !j.usedBefore(p) {
+		if p.nodes != nil && !p.noted && !j.usedBefore(p) {
 			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model})
 			p.noted = true
 		}
