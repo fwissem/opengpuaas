@@ -732,6 +732,7 @@ func TestRestorePoolsAtEveryPoint(t *testing.T) {
 				l.backup()
 				l.c.Down = strings.Contains(name, "starts")
 				point, wrote := 0, false
+				var since metav1.Time // the prices count, in the pool as first written
 				l.before = func(call string) {
 					l.c.Now = l.c.Now.Add(time.Second)
 					write := strings.HasPrefix(call, "patch")
@@ -747,9 +748,15 @@ func TestRestorePoolsAtEveryPoint(t *testing.T) {
 					if got, want := charge(l.pool("gpu"), l.c.Now), charge(l.charged["gpu"], l.c.Now); got != want && got != charge(&v1alpha1.GPUPool{}, l.c.Now) {
 						t.Errorf("before %.60q it bills %s, want %s", call, got, want)
 					}
+					if applied := l.pool("gpu").Status.AppliedPricing; since.IsZero() && len(applied) > 0 {
+						since = applied[0].EffectiveFrom
+					}
 				}
 				if out, open := l.restore(); len(open) != 1 || strings.Contains(out, "CHECK") {
 					t.Errorf("open: %v:\n%s", open, out)
+				}
+				if got := l.pool("gpu").Status.AppliedPricing[0].EffectiveFrom; !got.Equal(&since) {
+					t.Errorf("the prices count from %s, then from %s: that splits every running record once more", since, got)
 				}
 				if point != points && point != points-2 {
 					t.Errorf("%d points, want %d, or 2 less when the prices are written once", point, points)

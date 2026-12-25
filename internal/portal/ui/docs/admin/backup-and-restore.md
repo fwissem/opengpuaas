@@ -115,7 +115,6 @@ Only a cluster administrator can. These steps only add records that are missing.
    # and applied (APPLIED), and what these charge with the saved settings (IS).
    look() {
      local unit='?' now
-     clock
      if [[ "$GIVEN" =~ " $1="([A-Za-z]+)" " ]]; then unit=${BASH_REMATCH[1]}; if [ "$unit" = none ]; then unit=units; fi; fi
      BACK=$(saved "$1" "$2" "$3" "$PRICES")
      WANT=$(prices "$BACK" "$unit")
@@ -157,6 +156,7 @@ Only a cluster administrator can. These steps only add records that are missing.
      fi
    done < pools.txt
    while IFS=$'\t' read -r name saved status; do
+     clock # once: a price that is written again counts from the same time
      look "$name" "$saved" "$status"
      other=$(awk '$1 == "P" && $2 !~ /^20[0-9-]+T[0-9:]+Z$/ { printf " %s", $2 }' <<< "$BACK")
      if [ -n "$other" ]; then stay "$name" "write these dates of pools.txt in UTC, as 2026-12-31T00:00:00Z, and run it again:$other"; continue; fi
@@ -194,6 +194,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    done < reservations.txt
    while IFS=$'\t' read -r name saved status; do
      on=true; [[ "$saved" == *'"enabled":true'* ]] || on=false
+     clock
      look "$name" "$saved" "$status"
      if [ "$SPEC" != "$CLOSED" ] || [ "$IS" != "$WANT" ] || ! change "$name" "$VERSION" null "{\"enabled\":$on}"; then stay "$name" "it was changed while this script ran. Run it again"; continue; fi
      echo "enabled=$on  pool $name"
