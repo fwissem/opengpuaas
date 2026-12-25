@@ -186,6 +186,7 @@
     {{if .HasInForce}}<dt>effectiveFrom</dt><dd>{{withLocalTimes .EffectiveFrom}}</dd>{{end}}
     <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
   </dl>
+  {{if .TwoLists}}<div class="alert alert-warning" role="status">A second list of prices counts too, because two clocks differed when the prices were changed: an hour can cost less than shown here, or be billed in another currency. The condition <code>PricingApplied</code> of the pool says how; the list is in <code>status.pricingByServerClock</code>.</div>{{end}}
   {{if not .Rows}}<div class="alert alert-warning" role="status">No price set. Reserved hours appear as unpriced until a price takes effect. Unpriced hours are never reported as zero.</div>{{end}}
   <details class="advanced"{{if .Rows}} open{{end}}>
   <summary>Advanced settings: price entries of {{$p.Title}}</summary>
@@ -194,7 +195,7 @@
     <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
     <tbody>
     {{range .Rows}}<tr><th scope="row" id="price-{{$p.Name}}-{{.Value}}">{{withLocalTimes .Value}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{with .Unit}} {{.}}{{end}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}}{{with .Unit}} {{.}}{{end}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{with .Unit}} {{.}}{{end}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
-      <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}{{if .Waits}}<br><span class="muted">currency not known yet: costs an hour only where it is lower than the price before</span>{{else if not .Unit}}<br><span class="muted">it gets its currency when the controller applies it</span>{{end}}</td>
+      <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}{{if .Waits}}<br><span class="muted">currency not known yet: {{if $p.Pricing.HasInForce}}costs an hour only where it is lower than the price before{{else}}hours have no price until it is known{{end}}</span>{{else if not .Unit}}<br><span class="muted">it gets its currency when the controller applies it</span>{{end}}</td>
       <td>{{if .Removable}}<form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
         <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}"><input type="hidden" name="generation" value="{{$p.Generation}}">

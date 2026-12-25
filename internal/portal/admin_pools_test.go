@@ -1531,13 +1531,17 @@ func TestAdminPoolPricesNameTheirCurrency(t *testing.T) {
 		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerGBHour: gb}, EffectiveFrom: at, Currency: currency, CurrencyUnread: unread}
 	}
 	const never, unread = "never money", "currency not known yet: costs an hour only where it is lower than the price before"
+	const second = "A second list of prices counts too"
 	for _, tt := range []struct {
 		name, setting string // "-": the parameters cannot be read
 		prices        []v1alpha1.AppliedPriceWeight
 		want, not     []string
 	}{
 		{"a site in euros", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "0.12", "EUR", false)},
-			[]string{"0.12 EUR per GB-hour", `<td class="num">0.12 EUR`, "Cost per GB-hour (EUR)", "New entries are in EUR"}, []string{never, "cost units"}},
+			[]string{"0.12 EUR per GB-hour", `<td class="num">0.12 EUR`, "Cost per GB-hour (EUR)", "New entries are in EUR"}, []string{never, "cost units", second}},
+		{"two clocks", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "0.12", "EUR", false)}, []string{second}, nil},
+		{"the first price waits for its currency", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "3", "", true)},
+			[]string{"currency not known yet: hours have no price until it is known"}, []string{unread, never}},
 		{"cost units", "", []v1alpha1.AppliedPriceWeight{applied(1, "0.12", "", false)},
 			[]string{"0.12 cost units per GB-hour", "Cost per GB-hour (cost units)", "New entries are in cost units, which are not money"}, []string{never, "EUR"}},
 		{"the currency changed since", "USD", []v1alpha1.AppliedPriceWeight{applied(1, "7", "", false), applied(2, "0.12", "EUR", false)},
@@ -1554,7 +1558,10 @@ func TestAdminPoolPricesNameTheirCurrency(t *testing.T) {
 			s := newWriteServer(t)
 			s.kube.params.Data[billing.ParamCurrency] = tt.setting
 			pool := &s.kube.gpuPools[0]
-			pool.Spec.Pricing, pool.Status.AppliedPricing = nil, tt.prices
+			pool.Spec.Pricing, pool.Status.AppliedPricing, pool.Status.PricingByServerClock = nil, tt.prices, nil
+			if tt.name == "two clocks" {
+				pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: tt.prices}
+			}
 			for _, a := range tt.prices {
 				if !slices.ContainsFunc(pool.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&a.From) }) {
 					pool.Spec.Pricing = append(pool.Spec.Pricing, a.PriceWeight)
