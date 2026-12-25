@@ -105,6 +105,41 @@ func TestNextLevelOfAnotherPrice(t *testing.T) {
 	}
 }
 
+// TestNextUnreadPriceForAnotherLevel: a price whose currency was not read is lower for
+// level gold only. The others keep the price before it, and since when it counts, so of
+// two clocks in two currencies the older price stays the older one. Gold has a newer
+// price, so it pays by the other clock, as it would after any new price in USD.
+func TestNextUnreadPriceForAnotherLevel(t *testing.T) {
+	type list = []v1alpha1.AppliedPriceWeight
+	entry := func(minutes int, card, currency string) v1alpha1.AppliedPriceWeight {
+		at := metav1.NewTime(t0.Add(time.Duration(minutes) * time.Minute))
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerCardHour: card}, EffectiveFrom: at, Currency: currency}
+	}
+	for gold, wantGold := range map[string]string{"0.25": "43.000000 EUR", "2": "1.000000 USD", "": "1.000000 USD"} {
+		unread := entry(15, "2", "")
+		unread.CurrencyUnread = true
+		if gold != "" {
+			unread = withFactor(unread, "gold", gold)
+		}
+		tariff := PoolTariff(&v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: list{entry(0, "43", "EUR")},
+			PricingByServerClock: &v1alpha1.PricingByClock{Applied: list{entry(-15, "1", "USD"), unread}}}})
+		for level, want := range map[string]string{"": "1.000000 USD", "gold": wantGold} {
+			for how, start := range map[string]int{"open before": 5, "new": 20} {
+				r := newRecord()
+				r.Memory, r.Cards = 20<<30, 1
+				for _, minute := range []int{start, 25, 40} {
+					r, _ = Next(r, Observation{Now: t0.Add(time.Duration(minute) * time.Minute), Holding: true, HeldSince: t0.Add(time.Duration(start) * time.Minute),
+						Attrs: levelAttrs(level), AttrsKnown: true, Tariff: tariff})
+				}
+				last := r.Intervals[len(r.Intervals)-1]
+				if got := cost(r, last, 3600).FloatString(6) + " " + last.Weights.Currency; got != want {
+					t.Errorf("factor %q for gold, level %q, %s: an hour costs %s, want %s", gold, level, how, got, want)
+				}
+			}
+		}
+	}
+}
+
 // TestNextLevelWhenThePriceIsGone: the price that an interval has is in no list
 // any more, as after a wrong clock, when the level changes. It is not taken
 // back, but the new level pays no more than by the price in force at its date.

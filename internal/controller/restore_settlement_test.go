@@ -3,7 +3,6 @@ package controller
 import (
 	"cmp"
 	"fmt"
-	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/test/pagescript"
 )
 
 // settlement is one branch of the rule by which the product settles two lists of
@@ -88,6 +88,11 @@ func settlements() []settlement {
 	add("a free level, the node's older", list{at("08:00", "2", "", "USD")}, list{with(at("08:20", "3", "", "EUR"), "free.tier=0")})
 	add("a free level, one currency", list{at("08:20", "2", "7", "EUR")}, list{with(at("08:00", "3", "8", "EUR"), "free.tier=0")})
 	add("not read: a fall for a level only", list{at("08:20", "2", "", "USD"), with(later("09:00", "2.5", ""), "gold=0.1")}, list{with(at("08:00", "3", "", "EUR"), "gold=2"), with(later("09:00", "2.5", ""), "gold=0.1")})
+	// Two in a row, the first of them lower for a level only: its factor must be shown too.
+	last := later("09:10", "1.5", "")
+	last.From = metav1.NewTime(autumn.AddDate(0, 0, 14))
+	middle := with(later("09:00", "2.5", ""), "gold=0.1")
+	add("not read: two in a row", list{at("08:20", "2", "", "USD"), middle, last}, list{at("08:00", "3", "", "EUR"), middle, last})
 	return all
 }
 
@@ -191,7 +196,7 @@ func TestRestorePoolsSettlesAsTheProduct(t *testing.T) {
 				shown := shownPrices(out, name)
 				for _, level := range settledLevels {
 					for i, hold := range []billing.Record{aSlice, aCard} {
-						if got, want := readPrices(shown, level, i == 1), asRead(billedAt(l.charged[name], hold, level, l.c.Now), i == 1); got != want {
+						if got, want := pagescript.ReadPrices(shown, level, i == 1), asRead(billedAt(l.charged[name], hold, level, l.c.Now), i == 1); got != want {
 							t.Errorf("%s: %s: for %s of level %q the page's rule makes %q of %q, the product charged %q", name, row.name, []string{"a slice", "a card"}[i], level, got, shown, want)
 						}
 					}
@@ -225,71 +230,6 @@ func shownPrices(out, name string) string {
 	return of
 }
 
-var shownPrice = regexp.MustCompile(`^(\S+) a GB-hour, (\S+) a card-hour(?:, in (.+?))?(?: since (\S+?))?((?:, x \S+ for level \S+?)*)( where that costs less)?(?: by the other clock)?$`)
-
-// readPrices reads shown by the rule of the page, for a whole card or a slice of level.
-func readPrices(shown, level string, whole bool) string {
-	type price struct {
-		cost                  float64 // of one hour; -1: none
-		text, currency, since string
-	}
-	var lists []price
-	for _, part := range strings.Split(shown, ", or ") {
-		m := shownPrice.FindStringSubmatch(part)
-		if m == nil {
-			return "cannot read " + part
-		}
-		p := price{-1, "no price", m[3], m[4]}
-		if m[3] == "a currency that is not known" {
-			m[1], m[2] = "none", "none"
-		}
-		amount, unit, size := m[1], " a GB-hour", 1.0
-		if whole {
-			size = 20
-			if m[2] != "none" {
-				amount, unit, size = m[2], " a card-hour", 1
-			}
-		}
-		if amount != "none" {
-			f, err := strconv.ParseFloat(amount, 64)
-			if err != nil {
-				return err.Error()
-			}
-			p.cost, p.text = f*size, amount+unit
-			if x := regexp.MustCompile(", x (\\S+) for level " + regexp.QuoteMeta(level) + "(?:,|$)").FindStringSubmatch(m[5]); x != nil {
-				if f, err = strconv.ParseFloat(x[1], 64); err != nil {
-					return err.Error()
-				}
-				if p.cost *= f; f != 1 {
-					p.text += " x " + x[1]
-				}
-			}
-		}
-		if m[6] == "" {
-			lists = append(lists, p)
-			continue
-		}
-		if before := &lists[len(lists)-1]; p.cost < before.cost {
-			p.currency = before.currency
-			*before = p
-		}
-	}
-	paid := lists[0]
-	for _, other := range lists[1:] {
-		if math.Min(paid.cost, other.cost) > 0 && paid.currency != other.currency {
-			if other.since < paid.since {
-				paid = other
-			}
-		} else if other.cost < paid.cost {
-			paid = other
-		}
-	}
-	if paid.cost < 0 {
-		return paid.text
-	}
-	return paid.text + " in " + paid.currency
-}
-
 // free is prices without the currency where they are 0: that is 0 in any.
 func free(prices string) string {
 	return freePrice.ReplaceAllString(prices, "0")
@@ -297,7 +237,7 @@ func free(prices string) string {
 
 var freePrice = regexp.MustCompile(`\b0 a [A-Za-z]+-hour(?: x \S+)? in (?:cost units|[A-Z]{3})|\S+ a [A-Za-z]+-hour x 0 in (?:cost units|[A-Z]{3})`)
 
-// asRead is the price w of a billing record as readPrices writes it.
+// asRead is the price w of a billing record as ReadPrices writes it.
 func asRead(w billing.Weights, whole bool) string {
 	in := " in cost units"
 	if w.Currency != "" {
