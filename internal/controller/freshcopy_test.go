@@ -133,6 +133,10 @@ func (m *memCluster) Get(_ context.Context, key client.ObjectKey, obj client.Obj
 		o.(*corev1.Namespace).DeepCopyInto(into)
 	case *v1alpha1.GPUPoolClass:
 		o.(*v1alpha1.GPUPoolClass).DeepCopyInto(into)
+	case *v1alpha1.GPUPool:
+		o.(*v1alpha1.GPUPool).DeepCopyInto(into)
+	case *resourcev1.DeviceClass:
+		o.(*resourcev1.DeviceClass).DeepCopyInto(into)
 	case *v1alpha1.GPUReservation:
 		o.(*v1alpha1.GPUReservation).DeepCopyInto(into)
 	default:

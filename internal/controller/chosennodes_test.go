@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -536,6 +537,7 @@ func TestNodesChanged(t *testing.T) {
 		claim []string
 		do    func(*testing.T, *nodesWorld)
 		again bool
+		later bool // stays on another list than the accepted one
 	}{
 		{name: "the same list", class: class(1, "a", "b"), claim: []string{"a", "b"}},
 		{name: "in another order", class: class(1, "b", "a"), claim: []string{"a", "b"}},
@@ -557,23 +559,23 @@ func TestNodesChanged(t *testing.T) {
 		}},
 		{name: "an edit refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a", "b"}},
 		{name: "an edit not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a", "b"}},
-		{name: "another list, refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a"}},
-		{name: "another list, not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a"}},
+		{name: "another list, refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a"}, later: true},
+		{name: "another list, not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a"}, later: true},
 		{name: "a node removed, then an edit refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a", "c"}, again: true},
 		{name: "a node removed, then an edit not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a", "c"}, again: true},
 		{name: "all nodes to chosen ones, then an edit refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), again: true},
 		{name: "chosen nodes to all, then an edit refused", class: edited(func(c *v1alpha1.GPUPoolClass) {
 			c.Status.Accepted = &v1alpha1.PoolClassNodes{AllNodes: true}
 			refuse(c, "Refused")
-		}), claim: []string{"a"}},
-		{name: "a list that may be a stranger's", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonWrittenUnprotected) }), claim: []string{"a", "c"}},
-		{name: "a list without a verdict", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil }), claim: []string{"a", "c"}},
-		{name: "a node removed, then an edit refused, and the record trusts nothing", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a", "c"}, do: func(_ *testing.T, n *nodesWorld) {
+		}), claim: []string{"a"}, later: true},
+		{name: "a list that may be a stranger's", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonWrittenUnprotected) }), claim: []string{"a", "c"}, later: true},
+		{name: "a list without a verdict", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil }), claim: []string{"a", "c"}, later: true},
+		{name: "a node removed, then an edit refused, and the record trusts nothing", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a", "c"}, later: true, do: func(_ *testing.T, n *nodesWorld) {
 			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 3}})...)
 		}},
-		{name: "nothing accepted", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }), claim: []string{"a"}},
+		{name: "nothing accepted", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }), claim: []string{"a"}, later: true},
 		{name: "the pool is being removed", class: edited(func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = &metav1.Time{Time: time.Now()} }), claim: []string{"a"}},
-		{name: "a verdict not to be relied on", class: class(2, "forged"), claim: []string{"a"}, do: func(_ *testing.T, n *nodesWorld) {
+		{name: "a verdict not to be relied on", class: class(2, "forged"), claim: []string{"a"}, later: true, do: func(_ *testing.T, n *nodesWorld) {
 			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 2}})...)
 		}},
 		{name: "the copy is behind", class: class(1, "a"), claim: []string{"b"}, do: func(_ *testing.T, n *nodesWorld) {
@@ -591,9 +593,13 @@ func TestNodesChanged(t *testing.T) {
 				tt.do(t, n)
 			}
 			before := n.stored(t)
-			_, again, err := n.nodesChanged(t.Context(), n.ga, n.claim)
-			if err != nil || again != tt.again {
-				t.Fatalf("again %t, %v, want %t", again, err, tt.again)
+			want := map[bool]time.Duration{tt.again: shortRequeue, tt.later: noCapacityRequeue}[true]
+			nodes, again, wait, err := n.nodesChanged(t.Context(), n.ga, n.claim)
+			if err != nil || again != tt.again || wait != want {
+				t.Fatalf("again %t in %s, %v, want %t in %s", again, wait, err, tt.again, want)
+			}
+			if !again && n.claim.Status.Allocation == nil && !maps.Equal(nodes, nodeSet(tt.claim)) {
+				t.Errorf("the claim is judged by the nodes %v, want its own, %v", nodes, tt.claim)
 			}
 			after, allocated := n.stored(t), before.Status.Allocation != nil
 			if gone := after == nil; gone != (tt.again && !allocated) {
@@ -607,6 +613,75 @@ func TestNodesChanged(t *testing.T) {
 		})
 	}
 }
+
+// cardsOnAB is what the driver publishes for card GPU-A of node a and card
+// GPU-B of node b, each in two slices of 20Gi.
+func cardsOnAB() (out []resourcev1.ResourceSlice) {
+	for _, c := range [][2]string{{"a", "GPU-A"}, {"b", "GPU-B"}} {
+		s := testSlice(slotModelPool, c[0], healthSlices("", cardWhole)[0].Spec.Devices...)
+		s.Spec.AllNodes, s.Spec.NodeName = nil, new(c[0])
+		for i := range s.Spec.Devices {
+			s.Spec.Devices[i].Attributes["parentUUID"] = resourcev1.DeviceAttribute{StringValue: new(c[1])}
+			s.Spec.Devices[i].Capacity["memory"] = resourcev1.DeviceCapacity{Value: resource.MustParse("20Gi")}
+		}
+		out = append(out, *s)
+	}
+	return out
+}
+
+// TestDeviceNumberedOnChosenNodes: a card has the number the portal gives it,
+// which counts the cards of the chosen nodes. One on a node that left keeps its
+// name.
+func TestDeviceNumberedOnChosenNodes(t *testing.T) {
+	for _, tt := range []struct {
+		name, prev, want string
+		nodes            []string
+	}{
+		{name: "every node", want: "m #2"},
+		{name: "its node only", nodes: []string{"b"}, want: "m #1"},
+		{name: "a node that left", nodes: []string{"a"}, prev: "old #2, 20Gi slice", want: "old #2"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNodesWorld(t, acceptedClass(slotModelPool, 1, tt.nodes...))
+			n.cfg.CardAttribute = "parentUUID"
+			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, DisplayName: "m"}})
+			n.cached(t)
+			res := resourcev1.DeviceRequestAllocationResult{Driver: slotModelPool, Pool: "b", Device: "gpu-0-p0"}
+			if got := n.readableDevice(t.Context(), cardsOnAB(), slotModelPool, "", res, nil, tt.prev); !strings.HasPrefix(got, tt.want) {
+				t.Errorf("named %q, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestClaimJudgedByItsOwnNodes: a claim that stays on another list than the
+// accepted one is made again for a card it could be placed on, and not for one
+// on a node added since. A claim that is right comes back to be looked at.
+func TestClaimJudgedByItsOwnNodes(t *testing.T) {
+	for down, again := range map[string]bool{"GPU-A": true, "GPU-B": false} {
+		t.Run(down+" in maintenance", func(t *testing.T) {
+			class := acceptedClass(slotModelPool, 2, "a", "b")
+			class.Generation = 3
+			refuse(class, "Refused")
+			n := newNodesWorld(t, class, "a")
+			n.cfg.Pools, n.cfg.CardAttribute = []string{slotModelPool}, "parentUUID"
+			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, Maintenance: []v1alpha1.CardMaintenance{{Card: down, From: metav1.Now()}}}})
+			for _, s := range cardsOnAB() {
+				n.put(&s)
+			}
+			n.cached(t)
+			ok, look, err := n.verifyClaim(t.Context(), n.ga, n.claim)
+			want := map[bool]time.Duration{true: shortRequeue, false: noCapacityRequeue}[again]
+			if err != nil || ok == again || look != want || (n.stored(t) == nil) != again {
+				t.Errorf("right %t, looked at again in %s, %v; the claim is gone: %t; want made again %t", ok, look, err, n.stored(t) == nil, again)
+			}
+		})
+	}
+}
+
+const guardUnread = "the policy cannot be read"
 
 // guardCases are the states of the protection in which no verdict counts.
 var guardCases = map[string]func(*nodesWorld){
@@ -641,7 +716,7 @@ var guardCases = map[string]func(*nodesWorld){
 	"this version may be a stranger's": func(n *nodesWorld) {
 		n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 5}})...)
 	},
-	"the policy cannot be read": func(n *nodesWorld) {
+	guardUnread: func(n *nodesWorld) {
 		n.live.fail = func(obj client.Object) error {
 			if _, ok := obj.(*metav1.PartialObjectMetadata); ok {
 				return errNoAnswer
@@ -665,11 +740,11 @@ func TestNoClaimWithoutAVerdict(t *testing.T) {
 		}
 		return err
 	}
-	waits := func(t *testing.T, err error) {
+	waits := func(t *testing.T, err error, told string) {
 		t.Helper()
 		wantWait(t, "the request", err)
-		if err.Error() != poolChangingText {
-			t.Errorf("the request is told %q, want %q", err, poolChangingText)
+		if err.Error() != told {
+			t.Errorf("the request is told %q, want %q", err, told)
 		}
 	}
 	world := func(t *testing.T, change func(*v1alpha1.GPUPoolClass)) *nodesWorld {
@@ -698,13 +773,27 @@ func TestNoClaimWithoutAVerdict(t *testing.T) {
 		// The verdict was written for a version that did not exist yet.
 		"judged ahead of time": func(c *v1alpha1.GPUPoolClass) { c.Status.ObservedGeneration = 6 },
 	} {
-		t.Run(name, func(t *testing.T) { waits(t, enter(t, world(t, change))) })
+		t.Run(name, func(t *testing.T) {
+			n, told := world(t, change), poolReviewText
+			var c v1alpha1.GPUPoolClass
+			if err := n.Get(t.Context(), client.ObjectKey{Name: slotModelPool}, &c); err != nil {
+				t.Fatal(err)
+			}
+			if c.Status.ObservedGeneration != c.Generation {
+				told = poolChangingText
+			}
+			waits(t, enter(t, n), told)
+		})
 	}
 	for name, change := range guardCases {
 		t.Run(name, func(t *testing.T) {
 			n := world(t, func(*v1alpha1.GPUPoolClass) {})
 			change(n)
-			waits(t, enter(t, n))
+			told := poolReviewText
+			if name == guardUnread {
+				told = poolUncheckedText
+			}
+			waits(t, enter(t, n), told)
 			t.Cleanup(func() { poolRequestsHeld.DeleteLabelValues(slotModelPool) })
 			if err := n.tendSlot(t.Context(), slotModelPool); err != nil {
 				t.Fatal(err)
@@ -725,9 +814,9 @@ func TestNoClaimWithoutAVerdict(t *testing.T) {
 			c.Status.Accepted, c.Status.ObservedGeneration, c.Generation = &v1alpha1.PoolClassNodes{Nodes: []string{"forged"}}, 6, 6
 		})
 		guardCases["the policy was loosened"](n)
-		waits(t, enter(t, n)) // the operator is down
+		waits(t, enter(t, n), poolReviewText) // the operator is down
 		n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 6}})...)
-		waits(t, enter(t, n)) // it has seen the gap
+		waits(t, enter(t, n), poolReviewText) // it has seen the gap
 	})
 }
 
@@ -751,16 +840,16 @@ func TestLongerHold(t *testing.T) {
 	}{
 		{name: "on a node of the list", class: class(asIs, "a", "b"), ga: running("b")},
 		{name: "on a node that left", class: class(asIs, "a"), ga: running("b"), want: nodeLeftHold},
-		{name: "on a node not known", class: class(asIs, "a"), ga: running(""), want: nodeLeftHold},
+		{name: "on a node not known", class: class(asIs, "a"), ga: running(""), want: nodeUnknownHold},
 		{name: "waiting", class: class(asIs, "a"), ga: waiting},
 		{name: "every node, node not known", class: class(asIs), ga: running("")},
 		{name: "an edit refused", class: class(func(c *v1alpha1.GPUPoolClass) { c.Spec.Nodes = []string{"z"}; refuse(c, "Refused") }, "a"), ga: running("a")},
 		{name: "an edit refused, node left before", class: class(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }, "a"), ga: running("b"), want: nodeLeftHold},
 		{name: "an edit not judged", class: class(func(c *v1alpha1.GPUPoolClass) { c.Generation = 6 }, "a"), ga: running("a")},
-		{name: "written while unprotected", class: class(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonWrittenUnprotected) }, "a"), ga: running("a"), want: poolChangingHold},
-		{name: "the used names are lost", class: class(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonUsedNamesLost) }, "a"), ga: running("a"), want: poolChangingHold},
-		{name: "a list without a verdict", class: class(func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil }, "a"), ga: running("a"), want: poolChangingHold},
-		{name: "nothing accepted", class: class(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }, "a"), ga: running("a"), want: poolChangingHold},
+		{name: "written while unprotected", class: class(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonWrittenUnprotected) }, "a"), ga: running("a"), want: poolReviewHold},
+		{name: "the used names are lost", class: class(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonUsedNamesLost) }, "a"), ga: running("a"), want: poolReviewHold},
+		{name: "a list without a verdict", class: class(func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil }, "a"), ga: running("a"), want: poolReviewHold},
+		{name: "nothing accepted", class: class(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }, "a"), ga: running("a"), want: poolReviewHold},
 		{name: "being removed", class: class(func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = &metav1.Time{Time: time.Now()} }, "a"), ga: running("a"),
 			want: "pool " + slotModelPool + " is being removed"},
 	}
@@ -778,8 +867,12 @@ func TestLongerHold(t *testing.T) {
 			n := newNodesWorld(t, class(asIs, "a"), "a")
 			change(n)
 			running("a")(n.ga)
-			if got := n.longerHold(t.Context(), n.ga); got != poolChangingHold {
-				t.Errorf("held by %q, want %q", got, poolChangingHold)
+			want := poolReviewHold
+			if name == guardUnread {
+				want = poolUncheckedHold
+			}
+			if got := n.longerHold(t.Context(), n.ga); got != want {
+				t.Errorf("held by %q, want %q", got, want)
 			}
 		})
 	}
@@ -787,8 +880,8 @@ func TestLongerHold(t *testing.T) {
 		n := newNodesWorld(t, class(asIs, "a"), "a")
 		n.live.fail = func(client.Object) error { return errNoAnswer }
 		running("a")(n.ga)
-		if got := n.longerHold(t.Context(), n.ga); got != poolChangingHold {
-			t.Errorf("held by %q, want %q", got, poolChangingHold)
+		if got := n.longerHold(t.Context(), n.ga); got != poolUncheckedHold {
+			t.Errorf("held by %q, want %q", got, poolUncheckedHold)
 		}
 	})
 	t.Run("a pool without a GPUPoolClass", func(t *testing.T) {

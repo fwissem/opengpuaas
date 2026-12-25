@@ -269,11 +269,14 @@ func run(m *testing.M) int {
 var stopManager func() error
 
 // restartManager stops the manager under test and starts a new one, as a
-// restart or a leader change of the controller does.
-func restartManager(t *testing.T) {
+// restart or a leader change of the controller does. between runs while there is none.
+func restartManager(t *testing.T, between ...func()) {
 	t.Helper()
 	if err := stopManager(); err != nil {
 		t.Fatalf("stop the manager: %v", err)
+	}
+	for _, do := range between {
+		do()
 	}
 	stop, err := startManager(impersonating(testCfg, controllerIdentity), testScheme)
 	if err != nil {

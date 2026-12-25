@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -82,8 +84,24 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 		t.Errorf("the waiting claim: %v, UID %s, want %s kept while the edit is not judged", err, now.UID, first.UID)
 	}
 
+	// looksAgain: with no event the reservation is looked at in 30 seconds.
+	looksAgain := func(what string) {
+		t.Helper()
+		eventually(t, waitTimeout, what+": looked at again in 30 s", func(ctx context.Context) (bool, string) {
+			res, err := testReconciler.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ga)})
+			return err == nil && res.RequeueAfter == noCapacityRequeue, fmt.Sprintf("%v, %v", res, err)
+		})
+	}
+	restartManager(t, func() {
+		judgeClass(t, testPoolB)
+		chooseClassNodes(t, testPoolB, second) // not judged: no claim is made now
+	})
+	looksAgain("a claim that stays on another list")
+	if now, err := getClaim(testCtx(t), ga); err != nil || now.UID != first.UID {
+		t.Errorf("the waiting claim: %v, UID %s, want %s kept while no claim can be made", err, now.UID, first.UID)
+	}
+	chooseClassNodes(t, testPoolB, testNode, second)
 	judgeClass(t, testPoolB)
-	restartManager(t)
 	claim, pod := made(ga, testNode, second)
 	if claim.UID == first.UID {
 		t.Error("the claim has another list and the same UID")
@@ -108,7 +126,7 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
 	waitForAssignment(t, late, "told that the chosen nodes offer no GPU", func(g *v1alpha1.GPUReservation) bool {
-		return reasonOf(g) == v1alpha1.ReasonNoDevicePublished
+		return reasonOf(g) == v1alpha1.ReasonNoDevicePublished && strings.Contains(reservedMessage(g), "none of the nodes chosen for the pool")
 	})
 	assertNoClaim(t, late)
 	setDuration := func(d time.Duration) *v1alpha1.GPUReservation {
@@ -121,6 +139,15 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 	if got := setDuration(2 * time.Hour); got.Status.Phase != v1alpha1.PhaseReserved || !got.Status.ExpiresAt.Equal(running.Status.ExpiresAt) {
 		t.Errorf("on a node that left: %s, ends %s; want it running and not made longer than %s", got.Status.Phase, got.Status.ExpiresAt, running.Status.ExpiresAt)
 	}
+	looksAgain("held on a node that left")
+	eventually(t, waitTimeout, "the held renewal told", func(ctx context.Context) (bool, string) {
+		var list corev1.EventList
+		err := k8sClient.List(ctx, &list, client.InNamespace(ns))
+		told := slices.ContainsFunc(list.Items, func(e corev1.Event) bool {
+			return e.InvolvedObject.UID == ga.UID && e.Reason == eventRenewalHeld && strings.Contains(e.Message, nodeLeftHold)
+		})
+		return told, fmt.Sprintf("%d events, %v", len(list.Items), err)
+	})
 	if got := setDuration(30 * time.Minute); !got.Status.ExpiresAt.Before(running.Status.ExpiresAt) {
 		t.Errorf("not made shorter: ends at %s, was %s", got.Status.ExpiresAt, running.Status.ExpiresAt)
 	}

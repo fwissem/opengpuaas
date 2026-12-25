@@ -27,12 +27,18 @@ import (
 // those of the spec.
 
 const (
-	// poolChangingText is what a request is told while the pool's nodes are not
-	// settled. It names no node and no other pool.
-	poolChangingText = "This pool is being changed by an administrator. Your request waits."
-	// poolChangingHold and nodeLeftHold are why a reservation is not made longer.
-	poolChangingHold = "its pool is being changed by an administrator"
-	nodeLeftHold     = "its GPU is on a node that is not in the pool any more"
+	// What a request is told while its pool gives no claim: an edit is not
+	// judged yet; only an administrator can end the wait (an edit was refused, or
+	// the verdict may be a stranger's); the API server gives no answer. They name
+	// no node and no other pool.
+	poolChangingText  = "This pool is being changed by an administrator. Your request waits."
+	poolReviewText    = "An administrator must check this pool first. Your request waits."
+	poolUncheckedText = "This pool cannot be checked right now. Your request waits."
+	// Why a reservation is not made longer.
+	poolReviewHold    = "an administrator must check its pool first"
+	poolUncheckedHold = "its pool cannot be checked right now"
+	nodeLeftHold      = "its GPU is on a node that is not in the pool any more"
+	nodeUnknownHold   = "the node of its GPU is not known"
 )
 
 // acceptedNodes is the node choice in force of the class: names is nil for
@@ -103,12 +109,18 @@ func (s *poolSlots) readLive(ctx context.Context, pool string) (*v1alpha1.GPUPoo
 // pool's lock it is the last word before a claim: the slot is then taken on
 // the version of the class that was judged here.
 func (s *poolSlots) checkInForce(ctx context.Context, class *v1alpha1.GPUPoolClass) error {
-	wait := &slotWaitError{after: noCapacityRequeue, why: poolChangingText}
-	if _, ok := acceptedNodes(class); !ok || !poolAccepted(class) {
-		return wait
+	wait := func(why string) error { return &slotWaitError{after: noCapacityRequeue, why: why} }
+	if class.Status.ObservedGeneration != class.Generation {
+		return wait(poolChangingText)
 	}
-	if err := s.trusted(ctx, class); err != nil {
-		return wait
+	if _, ok := acceptedNodes(class); !ok || !poolAccepted(class) {
+		return wait(poolReviewText)
+	}
+	switch err := s.trusted(ctx, class); {
+	case errors.Is(err, poolguard.ErrNotTrusted):
+		return wait(poolReviewText)
+	case err != nil:
+		return wait(poolUncheckedText)
 	}
 	return nil
 }
@@ -137,52 +149,49 @@ func (s *poolSlots) trusted(ctx context.Context, class *v1alpha1.GPUPoolClass) e
 // While a later edit is refused or not judged no claim can be made, so the
 // claim stays, but for one that names a node taken out of the pool: that one
 // goes, and its request waits. An allocated claim stays, and so does any when
-// the accepted list may be a stranger's (acceptedVouched). again is true when the reconcile must come back; nodes is
-// the list of the copy, as inventory.Options takes it.
-func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (nodes map[string]bool, again bool, err error) {
+// the accepted list may be a stranger's (notVouched).
+//
+// again is true when the reconcile must stop and come back after the time.
+// Else nodes is the list to judge the claim by, as inventory.Options takes it:
+// a claim that stays on another list than the accepted one can still only be
+// placed on its own. The time is then when to look at that again: what vouches
+// for the class can come back without an event.
+func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (nodes map[string]bool, again bool, after time.Duration, err error) {
 	pool := claimClass(claim)
 	if !r.slots.manages(pool) || claim.Status.Allocation != nil {
-		return nil, false, nil
+		return nil, false, 0, nil
 	}
 	var copied v1alpha1.GPUPoolClass
-	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &copied); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, false, nil // being removed: the claim waits as before
-		}
-		return nil, false, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &copied); client.IgnoreNotFound(err) != nil {
+		return nil, false, 0, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
 	}
-	names, ok := acceptedNodes(&copied)
-	if !ok {
-		return nil, false, nil
-	}
-	nodes = nodeSet(names)
-	if nodesHash(names) == claimNodesHash(claim) {
-		return nodes, false, nil
+	if names, ok := acceptedNodes(&copied); ok && nodesHash(names) == claimNodesHash(claim) {
+		return nodeSet(names), false, 0, nil
 	}
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	class, err := r.slots.readLive(ctx, pool)
+	removed := errors.Is(err, errPoolRemoved)
+	if err != nil && !removed {
+		return nil, false, 0, err
+	}
+	now, err := r.claimNow(ctx, ga, claim)
+	if now == nil || err != nil {
+		return nil, true, shortRequeue, err
+	}
+	own := storedNodes(now)
+	if removed {
+		return nodeSet(own), false, 0, nil // the claim waits as before
+	}
+	names, ok := acceptedNodes(class)
 	switch {
-	case errors.Is(err, errPoolRemoved):
-		return nodes, false, nil
-	case err != nil:
-		return nil, false, err
+	case ok && nodesHash(names) == nodesHash(own):
+		return nodeSet(own), false, 0, nil // the copy is behind
+	case !ok || r.slots.notVouched(ctx, class) != "" || !poolAccepted(class) && !namesRemoved(own, names):
+		return nodeSet(own), false, noCapacityRequeue, nil
 	}
-	names, ok = acceptedNodes(class)
-	if !ok || nodesHash(names) == claimNodesHash(claim) || !r.slots.acceptedVouched(ctx, class) {
-		return nodes, false, nil // nothing accepted, the copy is behind, or not to be relied on
-	}
-	if !poolAccepted(class) {
-		now, err := r.claimNow(ctx, ga, claim)
-		if err != nil {
-			return nil, false, err
-		}
-		if now == nil || !namesRemoved(storedNodes(now), names) {
-			return nodes, false, nil
-		}
-	}
-	return nil, true, r.recreateClaim(ctx, ga, claim, "the nodes of the pool changed")
+	return nil, true, shortRequeue, r.recreateClaim(ctx, ga, claim, "the nodes of the pool changed")
 }
 
 // namesRemoved tells whether a claim for the nodes was, nil for every node,
@@ -194,20 +203,26 @@ func namesRemoved(was, now []string) bool {
 	return was == nil || slices.ContainsFunc(was, func(n string) bool { return !slices.Contains(now, n) })
 }
 
-// acceptedVouched tells whether the accepted nodes of the class are the
-// operator's, also while a later edit is refused: what vouches for the class
-// is there, and the last verdict is none of the two with which the nodes may
-// be a stranger's. Without a verdict nobody accepted them.
-func (s *poolSlots) acceptedVouched(ctx context.Context, class *v1alpha1.GPUPoolClass) bool {
+// notVouched says why the accepted nodes of the class may be a stranger's, ""
+// when they are the operator's, also while a later edit is refused: then what
+// vouches for the class is there, and the last verdict is none of the two that
+// leave the nodes in doubt. Without a verdict nobody accepted them.
+func (s *poolSlots) notVouched(ctx context.Context, class *v1alpha1.GPUPoolClass) string {
 	c := meta.FindStatusCondition(class.Status.Conditions, poolguard.ConditionAccepted)
-	return s.trusted(ctx, class) == nil && c != nil && (c.Status == metav1.ConditionTrue ||
-		c.Reason != poolguard.ReasonWrittenUnprotected && c.Reason != poolguard.ReasonUsedNamesLost)
+	switch err := s.trusted(ctx, class); {
+	case err != nil && !errors.Is(err, poolguard.ErrNotTrusted):
+		return poolUncheckedHold
+	case err != nil, c == nil, c.Status != metav1.ConditionTrue &&
+		(c.Reason == poolguard.ReasonWrittenUnprotected || c.Reason == poolguard.ReasonUsedNamesLost):
+		return poolReviewHold
+	}
+	return ""
 }
 
 // longerHold says why a reservation in a managed pool may not be made longer
 // now, "" when it may. It is asked only when something would make it longer.
 // Under the pool's lock it reads the class and what vouches for it
-// (acceptedVouched). The list is the accepted one also while an edit is
+// (notVouched). The list is the accepted one also while an edit is
 // refused.
 func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation) string {
 	pool := ga.Spec.Pool
@@ -223,17 +238,19 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 		return "pool " + pool + " is being removed"
 	case err != nil:
 		logf.FromContext(ctx).Error(err, "the reservation is not made longer; trying again")
-		return poolChangingHold
+		return poolUncheckedHold
 	}
-	if !r.slots.acceptedVouched(ctx, class) {
-		return poolChangingHold
+	if why := r.slots.notVouched(ctx, class); why != "" {
+		return why
 	}
 	if ga.Status.Device == "" {
 		return "" // it holds no card yet: any node may still be its own
 	}
 	switch names, ok := acceptedNodes(class); {
 	case !ok:
-		return poolChangingHold
+		return poolReviewHold
+	case names != nil && ga.Status.Node == "":
+		return nodeUnknownHold
 	case names != nil && !slices.Contains(names, ga.Status.Node):
 		return nodeLeftHold
 	}

@@ -1293,9 +1293,9 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		// A claim found by name is reserved or allocated only if it is the
 		// claim the assignment asks for.
 		ok, retry, err := r.verifyClaim(ctx, ga, claim)
+		timer.at(retry)
 		if !ok || err != nil {
 			r.applyExpiry(ga, expired)
-			timer.at(retry)
 			return timer.result(), err
 		}
 	}
@@ -2106,13 +2106,13 @@ func cardsText(n int) string {
 // verifyClaim checks that an existing claim, not yet reserved by the
 // assignment, has the spec the controller would give it. On a mismatch the
 // assignment fails with NameConflict and the claim is neither allocated nor
-// reserved.
+// reserved. The time is when to look again, also for a claim that is right.
 func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
 	// The nodes first: a claim of another list is no mismatch, which would end
 	// the reservation.
-	nodes, again, err := r.nodesChanged(ctx, ga, claim)
+	nodes, again, look, err := r.nodesChanged(ctx, ga, claim)
 	if again || err != nil {
-		return false, shortRequeue, err
+		return false, look, err
 	}
 	want, class, retry, err := r.desiredClaim(ctx, ga, claim)
 	if want == nil || err != nil {
@@ -2125,7 +2125,7 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	if claim.Status.Allocation != nil {
 		// Allocated: whatever the marking, health or maintenance says now,
 		// the device is taken.
-		return true, 0, nil
+		return true, look, nil
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
 	// was made so that it could now land on a reserved card, or a card it may
@@ -2154,14 +2154,14 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		// Without a marking or maintenance only health could rule a card
 		// out, and nothing is known while the driver republishes: keep the
 		// claim, as before.
-		return true, 0, nil
+		return true, look, nil
 	case err != nil:
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
 	excl := exclusionFor(pool, size, r.cfg.CardAttribute)
 	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), size), DriverName(class), r.cfg.CardAttribute)
 	if why == "" {
-		return true, 0, nil
+		return true, look, nil
 	}
 	return false, shortRequeue, r.recreateClaim(ctx, ga, claim, why)
 }
@@ -2181,7 +2181,7 @@ func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alph
 	}
 	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
 	if err == nil {
-		logf.FromContext(ctx).Info("claim deleted to be made again under the whole-card marking and card health", "claim", claim.Name,
+		logf.FromContext(ctx).Info("claim deleted to be made again", "claim", claim.Name,
 			"namespace", claim.Namespace, "reason", why)
 		// Sent at once, only by the reconcile that deleted the claim: the
 		// retry after a failed status write or pod removal makes the claim
@@ -2535,7 +2535,7 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 // unhealthy card holds back.
 const eventRenewalHeld = "RenewalHeld"
 
-// tellHeldRenewal gives one Warning event per edit of the spec for a renewal
+// tellHeldRenewal gives one Warning event per edit of the spec and cause for a renewal
 // (pending, as applyDuration returns it) that the team and the pool allow
 // (allowed) and only a gone slice, an unhealthy card or the nodes of a managed
 // pool (hold, longerHold) hold back: it would otherwise stay silent, the
@@ -2554,7 +2554,7 @@ func (r *GPUReservationReconciler) tellHeldRenewal(ga *v1alpha1.GPUReservation, 
 	default:
 		return
 	}
-	if _, seen := r.warned.LoadOrStore(fmt.Sprintf("renewal-held/%s/%d", ga.UID, ga.Generation), struct{}{}); seen {
+	if _, seen := r.warned.LoadOrStore(fmt.Sprintf("renewal-held/%s/%d/%s", ga.UID, ga.Generation, why), struct{}{}); seen {
 		return
 	}
 	r.recorder.Eventf(ga, corev1.EventTypeWarning, eventRenewalHeld,
