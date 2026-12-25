@@ -66,6 +66,15 @@ const (
 	// its selector names, as the inventory read it at creation: the claim is
 	// later checked against it, not against the pool's cards of the moment.
 	AnnotationCardMemory = "opengpuaas.io/card-memory"
+	// AnnotationNodes on a claim of a managed pool of chosen nodes: the names
+	// of the nodes the claim may get its card on, sorted, with a comma between
+	// them. No annotation: every node. The policy chosen-node-claims holds the
+	// allocation to it.
+	AnnotationNodes = "opengpuaas.io/nodes"
+	// annotationNodesHash takes the place of AnnotationNodes in the
+	// controller's copy of a claim (trimClaim), where up to 256 long names per
+	// claim would cost too much. No stored claim has it.
+	annotationNodesHash = "opengpuaas.io/nodes-hash"
 
 	// ReservationAPIGroup and ReservationResource identify a GPUReservation in
 	// a claim's status.reservedFor.
@@ -599,7 +608,13 @@ func trimClaim(poolNames []string) toolscache.TransformFunc {
 			return obj, nil
 		}
 		c.ManagedFields = nil
+		// Before the names go, and again the same on a claim already cut down:
+		// the cache may give one twice.
+		nodes := claimNodesHash(c)
 		c.Annotations = kept(c.Annotations, AnnotationPreferredCard, AnnotationPreferredPosition, AnnotationCardMemory)
+		if nodes != "" && slices.Contains(poolNames, claimClass(c)) {
+			metav1.SetMetaDataAnnotation(&c.ObjectMeta, annotationNodesHash, nodes)
+		}
 		if slices.Contains(poolNames, claimClass(c)) {
 			return c, nil
 		}
