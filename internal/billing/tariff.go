@@ -218,8 +218,9 @@ func PoolTariff(pool *v1alpha1.GPUPool) *Tariff {
 // r at each of levels: a price whose currency was not known counts only where r
 // pays less by it than by the price before, both in the currency of that one. So
 // nobody pays more than if it had been known, nor than before; without a price
-// before the hours stay unpriced.
-func (t *Tariff) settled(r Record, levels map[string]bool) *Tariff {
+// before the hours stay unpriced. A level that keeps the price before keeps its date too
+// when keep is set: of two lists in two currencies the older price counts (forHolding).
+func (t *Tariff) settled(r Record, levels map[string]bool, keep bool) *Tariff {
 	one := &Tariff{prices: make([]tariffPrice, 0, len(t.prices)), discounts: t.discounts}
 	var before tariffPrice
 	for _, p := range t.prices {
@@ -230,16 +231,16 @@ func (t *Tariff) settled(r Record, levels map[string]bool) *Tariff {
 				w.Currency = before.Currency
 				if r.paysLess(w, was) {
 					less = true
-				} else {
-					w = was
+				} else if w = was; !keep {
+					w.From = p.From
 				}
-				w.From = p.From
 				both.levels[level] = w
 			}
 			if !less {
 				continue
 			}
 			both.Weights = both.levels[""]
+			both.Weights.From = p.From // from when on it is this one
 			p = both
 		}
 		one.prices = append(one.prices, p)
@@ -268,10 +269,10 @@ func (t *Tariff) forHolding(r Record) *Tariff {
 	levels := map[string]bool{"": true} // one without a factor
 	t.nameLevels(levels)
 	if byServer == nil {
-		return t.settled(r, levels)
+		return t.settled(r, levels, false)
 	}
 	byServer.nameLevels(levels)
-	t, byServer = t.settled(r, levels), byServer.settled(r, levels)
+	t, byServer = t.settled(r, levels, true), byServer.settled(r, levels, true)
 	one := &Tariff{discounts: t.discounts}
 	var dates []time.Time
 	for _, p := range slices.Concat(t.prices, byServer.prices) {
