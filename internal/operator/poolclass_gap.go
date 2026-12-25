@@ -153,12 +153,14 @@ func (r *Reconciler) recordPoolClassGap(ctx context.Context, want []*unstructure
 	}
 	seen := next
 	seen.Untrusted = next.UntrustedClasses(classes.Items)
-	// A verdict that an untrusted class still carries may be a stranger's, for a
-	// generation to come. The record would vouch for it from the next review on,
-	// so it is settled only after this look, or the next, has taken it off.
+	// Any verdict but the operator's own on an untrusted class may be a
+	// stranger's, for a generation to come; a refusal too, which would make the
+	// nodes beside it look like the operator's. The record would vouch for it
+	// from the next review on, so it is settled only after this look, or the
+	// next, has replaced it.
 	seen.Settled = FenceRecord{RepairedAt: next.RepairedAt}.Due(now, r.fenceSettle()) &&
 		!slices.ContainsFunc(classes.Items, func(c v1alpha1.GPUPoolClass) bool {
-			return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted)
+			return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted) || c.DeletionTimestamp.IsZero() && !nodesNotVouched(&c)
 		})
 	if !seen.Settled && maps.Equal(seen.Untrusted, next.Untrusted) {
 		return nil

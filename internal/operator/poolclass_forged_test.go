@@ -333,6 +333,12 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 // settled. Settled over it, the record would vouch for it from the review on;
 // the controller reads the two and not the operator, which may stop right then.
 func TestPoolClassGapNotSettledOverAForgedVerdict(t *testing.T) {
+	for _, reason := range []string{ReasonPoolAccepted, ReasonPoolModelNotPublished, ReasonPoolBeingRemoved} {
+		t.Run(reason, func(t *testing.T) { gapNotSettledOver(t, reason) })
+	}
+}
+
+func gapNotSettledOver(t *testing.T, reason string) {
 	g := newPoolRig(t)
 	g.add("a", cardA)
 	g.look()
@@ -340,6 +346,11 @@ func TestPoolClassGapNotSettledOverAForgedVerdict(t *testing.T) {
 	g.look()
 	g.want("after the gap", "a", false, ReasonPoolUnprotectedWrite)
 	g.forgeAccepted("a", 2)
+	if reason != ReasonPoolAccepted {
+		g.change("a", func(c *v1alpha1.GPUPoolClass) {
+			c.Status.Conditions[0].Status, c.Status.Conditions[0].Reason = metav1.ConditionFalse, reason
+		})
+	}
 	g.later(time.Minute)
 	g.before = func(r string) error {
 		if r == "status GPUPoolClass/a" {
@@ -352,8 +363,8 @@ func TestPoolClassGapNotSettledOverAForgedVerdict(t *testing.T) {
 		text, _ := g.annotation(vap, AnnotationPoolClassRecord)
 		return strings.Contains(text, `"settled":true`)
 	}
-	if !g.accepted("a") || settled() {
-		t.Fatalf("forged verdict there %t, record settled %t, want true and false", g.accepted("a"), settled())
+	if got := g.class("a").Status.Conditions[0].Reason; got != reason || settled() {
+		t.Fatalf("verdict %s, record settled %t, want the forged %s and false", got, settled(), reason)
 	}
 
 	g.before = nil
