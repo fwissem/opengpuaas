@@ -105,7 +105,8 @@ func (w *poolWorld) write(j PoolClassJudgement, n int) {
 		return
 	}
 	if !j.NamesLost {
-		w.in.Used, w.in.NoUsedList = slices.Concat(w.in.Used, j.Note), false
+		w.in.Used = slices.Concat(w.in.Used, j.Note)
+		w.in.NoUsedList, w.in.UsedListGarbled = false, false
 	}
 	for _, v := range j.Verdicts[:n-1] {
 		c := w.class(v.Name)
@@ -609,6 +610,37 @@ func TestJudgePoolClassesNamesLost(t *testing.T) {
 	}
 	if slices.Sort(noted); !slices.Equal(noted, []string{"a", "b", "hand", "new"}) {
 		t.Errorf("the new list has %v", noted)
+	}
+}
+
+// TestJudgePoolClassesGarbledList: a list that cannot be understood proves
+// that there was one, so it is lost even when no class carries a status.
+func TestJudgePoolClassesGarbledList(t *testing.T) {
+	w := newPoolWorld()
+	w.create("old", cardA, "n1")
+	w.judge()
+	w.gone("old")
+	w.in.Used, w.in.UsedListGarbled = nil, true
+	if j := w.judge(); !j.NamesLost || len(j.Note) != 0 || len(j.Verdicts) != 0 {
+		t.Errorf("no class: %+v, want the names lost and nothing else", j)
+	}
+	w.create("old", cardA, "n1")
+	for _, look := range []string{"first", "second"} {
+		j := w.judge()
+		checkOutcome(t, look+" look", outcome(j), map[string]string{"old": ReasonPoolNamesLost + " nothing"})
+		if !j.NamesLost || len(j.Note) != 0 {
+			t.Errorf("%s look: names lost %v, notes %v", look, j.NamesLost, j.Note)
+		}
+		if m := verdictOf(t, j, "old").Message; m != namesLostMessage {
+			t.Errorf("%s look: message %q", look, m)
+		}
+	}
+
+	w.in.UsedListGarbled = false
+	j := w.judge()
+	checkOutcome(t, "confirmed", outcome(j), map[string]string{"old": ReasonPoolAccepted + " n1"})
+	if j.NamesLost || len(j.Note) != 1 || j.Note[0].UID != w.class("old").UID {
+		t.Errorf("confirmed: names lost %v, notes %v", j.NamesLost, j.Note)
 	}
 }
 

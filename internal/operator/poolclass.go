@@ -79,9 +79,12 @@ type PoolClassInput struct {
 	// Used are the names noted so far.
 	Used []UsedPoolName
 	// NoUsedList: Used exists nowhere, neither on the protection policy nor on
-	// its binding, and no administrator confirmed that a new one is started. A
-	// list that was read but cannot be understood does not exist either.
+	// its binding, and no administrator confirmed that a new one is started.
 	NoUsedList bool
+	// UsedListGarbled: a list was read on the policy or its binding, none
+	// could be understood, and no administrator confirmed that a new one is
+	// started. It proves that there was a list, also without any class.
+	UsedListGarbled bool
 	// Published are the cards the GPU driver publishes.
 	Published []PublishedCards
 	// Untrusted gives, for a GPUPoolClass that existed while its write
@@ -209,10 +212,10 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	slices.SortFunc(j.pools, func(a, b *judgedPool) int {
 		return cmp.Or(a.class.CreationTimestamp.Compare(b.class.CreationTimestamp.Time), cmp.Compare(a.class.Name, b.class.Name))
 	})
-	// A first install has no list and no verdict yet. Else the write protection
+	// A first install has no list at all and no verdict yet. Else the write protection
 	// that held the list was gone, and a status may be forged: it must not
 	// start the new list.
-	j.namesLost = in.NoUsedList && slices.ContainsFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool {
+	j.namesLost = in.UsedListGarbled || in.NoUsedList && slices.ContainsFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool {
 		s := &c.Status
 		return s.ObservedGeneration != 0 || len(s.Conditions) > 0 || s.Accepted != nil
 	})
