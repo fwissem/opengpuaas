@@ -273,7 +273,7 @@ func TestClaimNodesHash(t *testing.T) {
 func TestChooseNodes(t *testing.T) {
 	const driver, attribute = "gpu.example.com", "uuid"
 	size := resource.MustParse("20Gi")
-	card := func(i int, node, id string) inventory.Card {
+	card := func(node, id string) inventory.Card {
 		return inventory.Card{ID: id, Node: node, Attribute: id, FullSize: resource.MustParse("80Gi"), Health: inventory.HealthOK,
 			Sizes: []inventory.Size{{Memory: size, Total: 4, Free: 4}}}
 	}
@@ -281,7 +281,7 @@ func TestChooseNodes(t *testing.T) {
 	ga.Spec.Memory = sliceOf("20Gi")
 	unlisted := func(n int) (cards []inventory.Card) {
 		for i := range n {
-			cards = append(cards, card(i, "b", fmt.Sprintf("GPU-%04d", i)))
+			cards = append(cards, card("b", fmt.Sprintf("GPU-%04d", i)))
 		}
 		return cards
 	}
@@ -295,7 +295,7 @@ func TestChooseNodes(t *testing.T) {
 		}
 	})
 	t.Run("a list", func(t *testing.T) {
-		pool := &inventory.Pool{Cards: []inventory.Card{card(0, "a", "GPU-A"), card(0, "a", "GPU-0001")}, Unlisted: append(unlisted(3), inventory.Card{ID: "no attribute", Sizes: unlisted(1)[0].Sizes},
+		pool := &inventory.Pool{Cards: []inventory.Card{card("a", "GPU-A"), card("a", "GPU-0001")}, Unlisted: append(unlisted(3), inventory.Card{ID: "no attribute", Sizes: unlisted(1)[0].Sizes},
 			inventory.Card{ID: "other size", Attribute: "GPU-other-size"})}
 		got := plain.DeepCopy()
 		chooseNodes(got, []string{"b", "a", "b"}, pool, size, driver, attribute)
@@ -344,9 +344,9 @@ func TestChooseNodes(t *testing.T) {
 		}
 	})
 	t.Run("beside the cards that must be ruled out", func(t *testing.T) {
-		bad := card(0, "a", "GPU-BAD")
+		bad := card("a", "GPU-BAD")
 		bad.Health = inventory.HealthOther
-		pool := &inventory.Pool{Cards: []inventory.Card{card(0, "a", "GPU-A"), bad}, Unlisted: unlisted(1)}
+		pool := &inventory.Pool{Cards: []inventory.Card{card("a", "GPU-A"), bad}, Unlisted: unlisted(1)}
 		excl := exclusionFor(pool, size, attribute)
 		got := buildClaimExcluding(&ga, "p", driver, nil, excl)
 		chooseNodes(got, []string{"a"}, pool, size, driver, attribute)
@@ -461,6 +461,11 @@ func TestAllocateOnChosenNodes(t *testing.T) {
 				c.UID = "another"
 				n.put(c)
 			},
+			"given another list": func(n *nodesWorld) {
+				c := n.stored(t)
+				c.Annotations[AnnotationNodes] = "b"
+				n.put(c)
+			},
 		} {
 			n := newNodesWorld(t, acceptedClass(slotModelPool, 1, "a"), "a")
 			change(n)
@@ -483,11 +488,11 @@ func TestAllocateOnChosenNodes(t *testing.T) {
 		}
 	})
 	t.Run("set aside", func(t *testing.T) {
-		n := made(t, aside(setAsideRetry-time.Second, ""))
+		n := made(t, aside(29*time.Second, ""))
 		if after := allocate(t, n); after != time.Second || n.pod(t) == nil {
 			t.Errorf("after 29 seconds: pod there %t, looks again after %s, want one second", n.pod(t) != nil, after)
 		}
-		n = made(t, aside(setAsideRetry, ""))
+		n = made(t, aside(30*time.Second, ""))
 		if after := allocate(t, n); after <= 0 || n.pod(t) != nil {
 			t.Errorf("after 30 seconds: pod there %t, looks again after %s", n.pod(t) != nil, after)
 		}
@@ -556,10 +561,10 @@ func TestNodesChanged(t *testing.T) {
 		{name: "another list, not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a"}},
 		{name: "nothing accepted", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }), claim: []string{"a"}},
 		{name: "the pool is being removed", class: edited(func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = &metav1.Time{Time: time.Now()} }), claim: []string{"a"}},
-		{name: "a verdict not to be relied on", class: class(2, "forged"), claim: []string{"a"}, do: func(t *testing.T, n *nodesWorld) {
+		{name: "a verdict not to be relied on", class: class(2, "forged"), claim: []string{"a"}, do: func(_ *testing.T, n *nodesWorld) {
 			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 2}})...)
 		}},
-		{name: "the copy is behind", class: class(1, "a"), claim: []string{"b"}, do: func(t *testing.T, n *nodesWorld) {
+		{name: "the copy is behind", class: class(1, "a"), claim: []string{"b"}, do: func(_ *testing.T, n *nodesWorld) {
 			n.put(class(2, "b"))
 		}},
 	}

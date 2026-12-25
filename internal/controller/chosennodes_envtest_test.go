@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -102,6 +103,10 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 		_, err := getClaim(ctx, late)
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
+	waitForAssignment(t, late, "told that the chosen nodes offer no GPU", func(g *v1alpha1.GPUReservation) bool {
+		return reasonOf(g) == v1alpha1.ReasonNoDevicePublished
+	})
+	assertNoClaim(t, late)
 	setDuration := func(d time.Duration) *v1alpha1.GPUReservation {
 		t.Helper()
 		if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: d} }); err != nil {
@@ -117,5 +122,85 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 	}
 	if now, err := getClaim(testCtx(t), ga); err != nil || now.UID != claim.UID || now.Status.Allocation == nil {
 		t.Errorf("the claim of the running reservation: %v, UID %s, want %s kept", err, now.UID, claim.UID)
+	}
+}
+
+// editingClient edits the pool's nodes once, judged at once, right after the
+// controller has read the pool's cards for a decision. From then on it notes
+// every claim asked for with a list that is not the one in force.
+type editingClient struct {
+	client.Client
+	edit func(context.Context) error
+	want string // the list of the edit, as a claim carries it
+
+	mu     sync.Mutex
+	edited bool
+	claims int
+	wrong  []string
+}
+
+func (c *editingClient) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := c.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := list.(*resourcev1.ResourceSliceList); !ok || c.edited {
+		return nil
+	}
+	c.edited = true
+	return c.edit(ctx)
+}
+
+func (c *editingClient) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	if claim, ok := obj.(*resourcev1.ResourceClaim); ok {
+		c.mu.Lock()
+		c.claims++
+		if got := claim.Annotations[AnnotationNodes]; got != c.want {
+			c.wrong = append(c.wrong, got)
+		}
+		c.mu.Unlock()
+	}
+	return c.Client.Create(ctx, obj, opts...)
+}
+
+// TestNodesEditedDuringADecision: the nodes are edited, and the edit judged,
+// between the count of the pool's cards and the pool's lock. No claim is asked
+// for with the list of before.
+func TestNodesEditedDuringADecision(t *testing.T) {
+	requirePoolBFree(t)
+	nodes := []string{testNode, "chosen-node-b"}
+	c := &editingClient{want: nodesText(nodes), edited: true, edit: func(ctx context.Context) error {
+		var class v1alpha1.GPUPoolClass
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: testPoolB}, &class); err != nil {
+			return err
+		}
+		class.Spec.Nodes = nodes
+		if err := adminClient.Update(ctx, &class); err != nil {
+			return err
+		}
+		accept(&class)
+		return adminClient.Status().Update(ctx, &class)
+	}}
+	testClient = func(next client.Client) client.Client { c.Client = next; return c }
+	useManagedPool(t, testPoolB)
+	t.Cleanup(func() { testClient = nil }) // before the usual controller is started again
+	chooseClassNodes(t, testPoolB, testNode)
+	judgeClass(t, testPoolB)
+	ns := newNamespace(t, true)
+	c.mu.Lock()
+	c.edited = false
+	c.mu.Unlock()
+
+	ga := createAssignment(t, ns, "during", time.Hour, onPool(testPoolB, "40Gi"))
+	t.Cleanup(func() { releaseAssignment(t, ga) })
+	eventually(t, waitTimeout, "a claim", func(ctx context.Context) (bool, string) {
+		_, err := getClaim(ctx, ga)
+		return err == nil, fmt.Sprint(err)
+	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.edited || c.claims != 1 || len(c.wrong) > 0 {
+		t.Errorf("edited %t, %d claims asked for, with the lists %q instead of %q", c.edited, c.claims, c.wrong, c.want)
 	}
 }
