@@ -1,0 +1,368 @@
+package operator
+
+import (
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+)
+
+// forgeAccepted writes the status that somebody with the right on it can write
+// while the protection is missing.
+func (g *poolRig) forgeAccepted(name string, observed int64) {
+	g.change(name, func(c *v1alpha1.GPUPoolClass) {
+		c.Status.Accepted = &v1alpha1.PoolClassNodes{AllNodes: true}
+		c.Status.ObservedGeneration = observed
+		meta.SetStatusCondition(&c.Status.Conditions, metav1.Condition{Type: ConditionPoolAccepted, Status: metav1.ConditionTrue,
+			Reason: ReasonPoolAccepted, Message: "The pool is accepted.", ObservedGeneration: observed})
+	})
+}
+
+func (g *poolRig) accepted(name string) bool {
+	return meta.IsStatusConditionTrue(g.class(name).Status.Conditions, ConditionPoolAccepted)
+}
+
+// halfPublished is another driver whose resource pool stays incomplete, so
+// that no look can read the cards.
+func (g *poolRig) halfPublished() {
+	s := publishing("n9", 2, "a network card")
+	s.Name, s.Spec.Driver = "nic", "nic.example.org"
+	g.put(s)
+}
+
+// TestPoolClassesQueue: slices that change without end leave the install its
+// turn, and many changes make one look. The queue is the real one.
+func TestPoolClassesQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		q := priorityqueue.New[ctrl.Request]("pool-classes-test")
+		defer q.ShutDown()
+		install := ctrl.Request{NamespacedName: types.NamespacedName{Name: v1alpha1.OpenGPUaaSName}}
+		// As the controller has it from its first list on, at every resync too.
+		low := priorityqueue.AddOpts{Priority: new(handler.LowPriority)}
+		q.AddWithOpts(low, install)
+
+		const lasts = time.Hour
+		end := time.Now().Add(lasts)
+		var changes sync.WaitGroup
+		changes.Go(func() {
+			slice := func(version int) client.Object {
+				return &metav1.PartialObjectMetadata{ObjectMeta: metav1.ObjectMeta{Name: "gpu-n1", ResourceVersion: fmt.Sprint(version)}}
+			}
+			for i := 0; time.Now().Before(end); i++ {
+				poolClassesHandler.Update(t.Context(), event.UpdateEvent{ObjectOld: slice(i), ObjectNew: slice(i + 1)}, q)
+				time.Sleep(200 * time.Millisecond)
+			}
+		})
+		installs, looks := 0, 0
+		for time.Now().Before(end.Add(-time.Minute)) {
+			req, priority, _ := q.GetWithPriority()
+			time.Sleep(time.Second) // the work, during which slices change
+			after := 10 * time.Minute
+			if req == install {
+				installs++
+			} else {
+				looks++
+			}
+			q.AddWithOpts(priorityqueue.AddOpts{Priority: &priority, After: after}, req)
+			q.Done(req)
+		}
+		changes.Wait()
+		if installs < 5 {
+			t.Errorf("the install ran %d times in %s, want every 10 minutes", installs, lasts)
+		}
+		if most := int(lasts / (5 * time.Second)); looks == 0 || looks > most {
+			t.Errorf("%d looks in %s, want some, and %d at most", looks, lasts, most)
+		}
+	})
+}
+
+// TestPoolClassesHandlerEvents: every kind of event asks for one look, a few
+// seconds late, also in a queue without priorities.
+func TestPoolClassesHandlerEvents(t *testing.T) {
+	send := map[string]func(poolClassesQueue){
+		"create":  func(q poolClassesQueue) { poolClassesHandler.Create(t.Context(), event.CreateEvent{}, q) },
+		"update":  func(q poolClassesQueue) { poolClassesHandler.Update(t.Context(), event.UpdateEvent{}, q) },
+		"delete":  func(q poolClassesQueue) { poolClassesHandler.Delete(t.Context(), event.DeleteEvent{}, q) },
+		"generic": func(q poolClassesQueue) { poolClassesHandler.Generic(t.Context(), event.GenericEvent{}, q) },
+	}
+	queues := map[string]func() poolClassesQueue{
+		"priorities": func() poolClassesQueue { return priorityqueue.New[ctrl.Request]("pool-classes-test") },
+		"plain": func() poolClassesQueue {
+			return workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+		},
+	}
+	for kind, make := range queues {
+		for name, event := range send {
+			t.Run(kind+" "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					q := make()
+					defer q.ShutDown()
+					event(q)
+					event(q)
+					start := time.Now()
+					req, _ := q.Get()
+					if late := time.Since(start); req != poolClassesRequest || late < time.Second || late > 10*time.Second {
+						t.Errorf("%v after %s, want %v a few seconds late", req, late, poolClassesRequest)
+					}
+					q.Done(req)
+					time.Sleep(time.Minute)
+					if n := q.Len(); n != 0 {
+						t.Errorf("%d more requests, want one for both events", n)
+					}
+				})
+			})
+		}
+	}
+}
+
+// TestPoolClassesNoSliceListWithoutClass: a site without managed pools does
+// not pay for a list of all slices at each change of one.
+func TestPoolClassesNoSliceListWithoutClass(t *testing.T) {
+	g := newPoolRig(t)
+	lists := 0
+	g.before = func(r string) error {
+		if r == "list ResourceSlice" {
+			lists++
+		}
+		return nil
+	}
+	g.look()
+	if lists != 0 {
+		t.Errorf("%d lists of the slices without any class", lists)
+	}
+	g.add("a", cardA)
+	g.look()
+	if lists != 1 {
+		t.Errorf("%d lists of the slices with a class, want 1", lists)
+	}
+}
+
+// TestPoolNamesOfForgedClasses: a gap in which classes with nodes were made
+// uses up no name.
+func TestPoolNamesOfForgedClasses(t *testing.T) {
+	g := newPoolRig(t)
+	g.add("in-use", cardB)
+	g.look()
+	g.wantNames("before", "in-use")
+	delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+	for i := range maxUsedPoolNames {
+		name := fmt.Sprintf("x%03d", i)
+		g.add(name, cardA)
+		g.forgeAccepted(name, 1)
+	}
+	g.settle()
+	g.want("a forged pool", "x000", false, ReasonPoolUnprotectedWrite)
+	g.wantNames("forged pools", "in-use")
+	for i := range maxUsedPoolNames - 1 {
+		delete(g.objs, fmt.Sprintf("GPUPoolClass/x%03d", i))
+	}
+	g.look()
+	g.add("honest", cardA)
+	g.look()
+	g.want("one forged pool left", "honest", false, ReasonPoolNodeTaken)
+	// Checked and kept: now its name counts.
+	last := fmt.Sprintf("x%03d", maxUsedPoolNames-1)
+	g.review(last)
+	g.look()
+	g.want("checked", last, true, ReasonPoolAccepted)
+	g.wantNames("checked", "in-use", last)
+	delete(g.objs, "GPUPoolClass/"+last)
+	g.look()
+	g.want("after the forged ones", "honest", true, ReasonPoolAccepted)
+}
+
+// TestPoolClassesForgedUnreadable: also when no look can read everything, a
+// class that may have been written unprotected does not stay accepted, and a
+// review of its spec does not put a forged verdict in force.
+func TestPoolClassesForgedUnreadable(t *testing.T) {
+	t.Run("a gap", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		g.add("b", cardB)
+		g.look()
+		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+		g.forgeAccepted("a", 2) // the generation after the review to come
+		g.halfPublished()
+		g.fails("half published")
+		for _, name := range []string{"a", "b"} {
+			g.want("unreadable", name, false, ReasonPoolUnprotectedWrite)
+			if a := g.class(name).Status.Accepted; a == nil || !a.AllNodes {
+				t.Errorf("%s lost its nodes: %+v", name, a)
+			}
+		}
+		g.later(time.Minute)
+		g.fails("half published")
+		g.writes = nil
+		g.fails("half published")
+		g.wantNoWrite("refused already")
+		g.review("a")
+		g.fails("half published")
+		if g.accepted("a") {
+			t.Error("the review of the spec put the forged verdict in force")
+		}
+		delete(g.objs, "ResourceSlice/nic")
+		g.look()
+		g.want("readable again", "a", true, ReasonPoolAccepted)
+		g.want("not reviewed", "b", false, ReasonPoolUnprotectedWrite)
+	})
+	t.Run("the names lost", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		for _, kind := range []string{vap, vapBinding} {
+			g.annotate(kind, AnnotationUsedPoolNames, nil)
+		}
+		g.halfPublished()
+		g.fails("half published")
+		g.want("unreadable", "a", false, ReasonPoolNamesLost)
+	})
+	t.Run("the record cannot hold all classes", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+		g.forgeAccepted("a", 1)
+		patches := 0
+		g.before = func(r string) error {
+			// What narrows the policy; the gap; the classes.
+			if r == "patch "+vap+"/"+PoolClassProtectionPolicy {
+				if patches++; patches%3 == 0 {
+					return apierrors.NewInvalid(vapGVK.GroupKind(), PoolClassProtectionPolicy, nil)
+				}
+			}
+			return nil
+		}
+		g.fails("too many classes")
+		g.want("too many classes", "a", false, ReasonPoolUnprotectedWrite)
+	})
+	t.Run("the gap itself cannot be recorded", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		g.add("fresh", cardB) // no verdict yet, and none is due
+		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+		patches := 0
+		g.before = func(r string) error {
+			if r == "patch "+vap+"/"+PoolClassProtectionPolicy {
+				if patches++; patches > 1 {
+					return apierrors.NewServiceUnavailable("injected")
+				}
+			}
+			return nil
+		}
+		g.fails("no record")
+		g.want("no record", "a", false, ReasonPoolUnprotectedWrite)
+		if s := g.class("fresh").Status; len(s.Conditions) > 0 {
+			t.Errorf("a class without a verdict got %+v: without a list that would look like lost names", s)
+		}
+	})
+	t.Run("one refusal that cannot be written does not stop the others", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		g.add("b", cardB)
+		g.look()
+		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+		g.halfPublished()
+		g.before = func(r string) error {
+			if r == "status GPUPoolClass/a" {
+				return apierrors.NewServiceUnavailable("injected")
+			}
+			return nil
+		}
+		g.fails("half published")
+		g.want("unreadable", "b", false, ReasonPoolUnprotectedWrite)
+	})
+}
+
+// TestPoolClassesGapWithinLook: the protection goes after the operator checked
+// it and before it reads the classes. What is written then is not accepted.
+func TestPoolClassesGapWithinLook(t *testing.T) {
+	for _, kind := range []string{vap, vapBinding} {
+		t.Run(kind, func(t *testing.T) {
+			g := newPoolRig(t)
+			g.add("a", cardA)
+			g.look()
+			done := false
+			g.before = func(r string) error {
+				if r == "list GPUPoolClass" && !done {
+					done = true
+					delete(g.objs, kind+"/"+PoolClassProtectionPolicy)
+					g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Spec.Reviewed = "a stranger" })
+				}
+				return nil
+			}
+			g.fails("the protection is gone")
+			g.want("same look", "a", false, ReasonPoolUnprotectedWrite)
+			g.look()
+			g.want("next look", "a", false, ReasonPoolUnprotectedWrite)
+		})
+	}
+}
+
+// TestPoolClassesInstallForged: with the install object written without its own
+// protection, a pool made by hand may be missing in it. No pool gets a node
+// then; one that has its nodes keeps them.
+func TestPoolClassesInstallForged(t *testing.T) {
+	g := newPoolRig(t)
+	g.install("hand")
+	g.put(labelledClass("hand", `device.attributes["gpu.example.com"].model == "`+cardA+`"`, nil))
+	g.add("in-use", cardB)
+	g.add("a", cardA)
+	g.look()
+	g.want("before", "a", false, ReasonPoolCardsInHandMade)
+	g.want("before", "in-use", true, ReasonPoolAccepted)
+	cr := &v1alpha1.OpenGPUaaS{}
+	read := func() {
+		t.Helper()
+		if err := g.Get(t.Context(), client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, cr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	for _, kind := range []string{vap, vapBinding} {
+		delete(g.objs, kind+"/"+WriteProtectionPolicy)
+	}
+	cr.Spec.Pools, cr.Status.AppliedSpec = []string{"zz"}, nil
+	g.put(cr)
+	g.look()
+	g.want("forged", "a", false, ReasonPoolInstallUntrusted)
+	g.want("forged", "in-use", true, ReasonPoolAccepted)
+	for range 2 {
+		if _, err := g.r.Protect(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		g.look()
+		g.want("protected again, not reviewed", "a", false, ReasonPoolInstallUntrusted)
+		g.later(time.Minute)
+	}
+	if m := g.class("a").Status.Conditions[0].Message; !strings.Contains(m, "spec.reviewed") || !strings.Contains(m, "OpenGPUaaS") {
+		t.Errorf("message %q does not say what to do", m)
+	}
+	read()
+	cr.Spec.Pools, cr.Spec.Reviewed = []string{"hand"}, "yes"
+	g.put(cr)
+	g.look()
+	g.want("reviewed", "a", false, ReasonPoolCardsInHandMade)
+	read()
+	cr.Spec.Pools = nil
+	g.put(cr)
+	g.look()
+	g.want("no pool made by hand", "a", true, ReasonPoolAccepted)
+}

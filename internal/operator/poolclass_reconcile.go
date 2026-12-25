@@ -14,9 +14,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -41,43 +45,72 @@ const ConditionPoolAccepted = "Accepted"
 // stranger's. No OpenGPUaaS can have this name.
 var poolClassesRequest = ctrl.Request{NamespacedName: types.NamespacedName{Name: "gpupoolclasses"}}
 
-// poolClassesHandler maps any event to that request.
-var poolClassesHandler = handler.EnqueueRequestsFromMapFunc(func(context.Context, client.Object) []reconcile.Request {
-	return []reconcile.Request{poolClassesRequest}
-})
+// poolClassesDelay is how long after a change the operator looks: many
+// ResourceSlices change together, and make one look.
+const poolClassesDelay = 5 * time.Second
+
+// poolClassesHandler maps any event to that request. Its priority is the one
+// of an install that nothing changed, which only the resync asks for. With a
+// higher one, ResourceSlices that change without end would keep the install,
+// and the repair of its policies, waiting for ever.
+var poolClassesHandler = handler.Funcs{
+	CreateFunc:  func(_ context.Context, _ event.CreateEvent, q poolClassesQueue) { lookAtPoolClasses(q) },
+	UpdateFunc:  func(_ context.Context, _ event.UpdateEvent, q poolClassesQueue) { lookAtPoolClasses(q) },
+	DeleteFunc:  func(_ context.Context, _ event.DeleteEvent, q poolClassesQueue) { lookAtPoolClasses(q) },
+	GenericFunc: func(_ context.Context, _ event.GenericEvent, q poolClassesQueue) { lookAtPoolClasses(q) },
+}
+
+type poolClassesQueue = workqueue.TypedRateLimitingInterface[reconcile.Request]
+
+func lookAtPoolClasses(q poolClassesQueue) {
+	if pq, ok := q.(priorityqueue.PriorityQueue[reconcile.Request]); ok {
+		pq.AddWithOpts(priorityqueue.AddOpts{After: poolClassesDelay, Priority: new(handler.LowPriority)}, poolClassesRequest)
+		return
+	}
+	q.AddAfter(poolClassesRequest, poolClassesDelay) // no priorities at all
+}
 
 // ReconcilePoolClasses judges every GPUPoolClass (JudgePoolClasses) and writes
 // its status. It makes nothing else and gives nobody a GPU.
 //
 // Everything is read from the API server. What cannot be read is never taken
-// for absent: then nothing is judged. Each write is made on the version read,
-// in this order: the names now used, on the policy and then on its binding;
-// the verdicts, in the order of the judgement. What stands behind a failed
-// write is not written.
+// for absent: then nothing is judged, and only what needs no more than the
+// classes and the policy is refused (refusePoolClasses). Each write is made on
+// the version read, in this order: the names now used, on the policy and then
+// on its binding; the verdicts, in the order of the judgement. What stands
+// behind a failed write is not written.
 func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, error) {
-	if err := r.ProtectPoolClasses(ctx); err != nil {
-		return ctrl.Result{}, err
-	}
+	protectErr := r.ProtectPoolClasses(ctx)
+	// The policy is read after the classes: gone or changed meanwhile, it tells
+	// that what was read may have been written without it.
+	in, inputErr := r.poolClassInput(ctx)
 	guard, err := r.readPoolClassGuard(ctx)
 	if err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(protectErr, inputErr, err)
 	}
 	record := guard.record()
-	if record == nil || !record.left(guard) {
-		return ctrl.Result{}, fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
+	vouched := record != nil && record.left(guard)
+	if vouched {
+		// A class made since the record was written is not in it: while it is
+		// not settled that class is untrusted all the same, and recorded at the
+		// next look, before the record is settled.
+		in.Untrusted = record.untrusted(in.Classes)
+	} else {
+		in.Untrusted = map[types.UID]int64{}
+		for _, c := range in.Classes {
+			in.Untrusted[c.UID] = c.Generation
+		}
 	}
-	in, trusted, err := r.poolClassInput(ctx)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	// A class made since the record was written is not in it: while it is not
-	// settled that class is untrusted all the same, and recorded at the next
-	// look, before the record is settled.
-	in.Untrusted = record.untrusted(in.Classes)
 	names := guard.usedPoolNames()
-	in.Used = names.used
+	in.Used, in.UsedListFound = names.used, names.found
 	in.NoUsedList = !names.found && !names.garbled && !names.confirmed
 	in.UsedListGarbled = !names.found && names.garbled && !names.confirmed
+	if err := errors.Join(protectErr, inputErr); err != nil || !vouched {
+		if err == nil {
+			err = fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
+		}
+		return ctrl.Result{}, errors.Join(err, r.refusePoolClasses(ctx, in))
+	}
 
 	judgement := JudgePoolClasses(in)
 	if judgement.NamesLost {
@@ -88,7 +121,7 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 		}
 	} else {
 		note := judgement.Note
-		if !trusted {
+		if in.InstallUntrusted {
 			// They refuse a pool as long as they are on the list of the install
 			// object, but a stranger may have put them there, and a name noted
 			// is noted for ever.
@@ -101,8 +134,7 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 	r.poolNamesLost = judgement.NamesLost
 
 	for _, v := range judgement.Verdicts {
-		i := slices.IndexFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool { return c.Name == v.Name })
-		err := r.writePoolClassVerdict(ctx, &in.Classes[i], v)
+		err := r.writePoolClassVerdict(ctx, classNamed(in.Classes, v.Name), v)
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			// Changed or gone since it was read: look again.
 			return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -123,27 +155,47 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 	return ctrl.Result{RequeueAfter: next}, nil
 }
 
-// poolClassInput reads what the verdicts depend on, but for the names and the
-// record on the policy. trusted tells whether the install object was written
-// under its own protection.
-func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, trusted bool, err error) {
-	handMade, product, trusted, err := r.handMadePools(ctx)
-	if err != nil {
-		return in, false, err
+// refusePoolClasses takes Accepted off the classes that must not keep it, when
+// a look cannot judge: a stranger may have written it, and what cannot be read
+// may stay unreadable for days. The nodes stay. A class without that verdict
+// is left alone; a first one, written before there is a list of names, would
+// look like a list that was lost. No refusal waits for another.
+func (r *Reconciler) refusePoolClasses(ctx context.Context, in PoolClassInput) error {
+	var errs []error
+	for _, v := range RefusePoolClasses(in) {
+		c := classNamed(in.Classes, v.Name)
+		if !meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted) {
+			continue
+		}
+		if err := r.writePoolClassVerdict(ctx, c, v); client.IgnoreNotFound(err) != nil {
+			errs = append(errs, fmt.Errorf("take Accepted off GPUPoolClass %s: %w", v.Name, err))
+		}
 	}
+	return errors.Join(errs...)
+}
+
+func classNamed(classes []v1alpha1.GPUPoolClass, name string) *v1alpha1.GPUPoolClass {
+	return &classes[slices.IndexFunc(classes, func(c v1alpha1.GPUPoolClass) bool { return c.Name == name })]
+}
+
+// poolClassInput reads what the verdicts depend on, but for what is on the
+// policy and its binding. With an error it has what was read before: the
+// classes, unless they could not be read.
+func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err error) {
 	var classes v1alpha1.GPUPoolClassList
 	if err := r.Kube.List(ctx, &classes); err != nil {
-		return in, false, fmt.Errorf("list the GPUPoolClasses: %w", err)
+		return in, fmt.Errorf("list the GPUPoolClasses: %w", err)
 	}
+	in.Classes = classes.Items
+	handMade, product, trusted, err := r.handMadePools(ctx)
+	if err != nil {
+		return in, err
+	}
+	in.HandMade, in.InstallUntrusted = handMade, !trusted
 	var deviceClasses resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &deviceClasses); err != nil {
-		return in, false, fmt.Errorf("list DeviceClasses: %w", err)
+		return in, fmt.Errorf("list DeviceClasses: %w", err)
 	}
-	var published resourcev1.ResourceSliceList
-	if err := r.Kube.List(ctx, &published); err != nil {
-		return in, false, fmt.Errorf("list ResourceSlices: %w", err)
-	}
-	in.Classes, in.HandMade = classes.Items, handMade
 	var byHand []resourcev1.DeviceClass
 	for _, c := range deviceClasses.Items {
 		switch {
@@ -154,17 +206,22 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, tru
 		}
 	}
 	if len(in.Classes) == 0 {
-		// Only the names are noted; the cards decide nothing.
-		return in, trusted, nil
+		// Only the names are noted. The cards decide nothing, and a list of all
+		// slices is large.
+		return in, nil
+	}
+	var published resourcev1.ResourceSliceList
+	if err := r.Kube.List(ctx, &published); err != nil {
+		return in, fmt.Errorf("list ResourceSlices: %w", err)
 	}
 	models, err := inventory.NodeModels(ctx, byHand, published.Items, product)
 	if err != nil {
-		return in, false, err
+		return in, err
 	}
 	for _, m := range models {
 		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, HandMadePools: m.Classes})
 	}
-	return in, trusted, nil
+	return in, nil
 }
 
 // handMadePools are the pools of the install object, those of the spec and
@@ -205,8 +262,14 @@ type usedPoolNames struct {
 }
 
 func (g poolClassGuard) usedPoolNames() usedPoolNames {
-	n := usedPoolNames{confirmed: g.policy.GetAnnotations()[usedPoolNamesConfirmed] != ""}
-	for _, u := range []interface{ GetAnnotations() map[string]string }{g.policy, g.binding} {
+	var n usedPoolNames
+	for _, u := range []*unstructured.Unstructured{g.policy, g.binding} {
+		if u == nil {
+			continue
+		}
+		if u == g.policy {
+			n.confirmed = u.GetAnnotations()[usedPoolNamesConfirmed] != ""
+		}
 		text, ok := u.GetAnnotations()[AnnotationUsedPoolNames]
 		if !ok {
 			continue
@@ -295,7 +358,8 @@ func (r *Reconciler) writeUsedPoolNames(ctx context.Context, g poolClassGuard, n
 
 // writePoolClassVerdict writes the operator's part of the status of c, the
 // class as it was judged, in one patch on that version; nothing when it is
-// there already. The allocation is the controller's.
+// there already. The allocation is the controller's. The conditions are the
+// operator's alone, so one that it does not know was forged, and goes.
 func (r *Reconciler) writePoolClassVerdict(ctx context.Context, c *v1alpha1.GPUPoolClass, v PoolClassVerdict) error {
 	judged := c.DeepCopy()
 	status := metav1.ConditionFalse
@@ -303,6 +367,7 @@ func (r *Reconciler) writePoolClassVerdict(ctx context.Context, c *v1alpha1.GPUP
 		status = metav1.ConditionTrue
 	}
 	c.Status.ObservedGeneration, c.Status.Accepted = c.Generation, v.Nodes
+	c.Status.Conditions = slices.DeleteFunc(c.Status.Conditions, func(o metav1.Condition) bool { return o.Type != ConditionPoolAccepted })
 	meta.SetStatusCondition(&c.Status.Conditions, metav1.Condition{
 		Type: ConditionPoolAccepted, Status: status, Reason: v.Reason, Message: v.Message, ObservedGeneration: c.Generation,
 	})

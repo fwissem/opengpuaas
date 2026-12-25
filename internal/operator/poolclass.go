@@ -40,6 +40,7 @@ const (
 	ReasonPoolNodesNotServed    = "ChosenNodesNotSupported"
 	ReasonPoolNodeTaken         = "NodeInAnotherPool"
 	ReasonPoolCardsInHandMade   = "CardsInHandMadePool"
+	ReasonPoolInstallUntrusted  = "InstallNotReviewed"
 	ReasonPoolModelNotPublished = "ModelNotPublished"
 )
 
@@ -85,12 +86,20 @@ type PoolClassInput struct {
 	// could be understood, and no administrator confirmed that a new one is
 	// started. It proves that there was a list, also without any class.
 	UsedListGarbled bool
+	// UsedListFound: Used was read, and is not a new list. A pool in use is on
+	// it then, so an untrusted class that has nodes and is not on it got them
+	// from a stranger, and its name is not noted: a name is noted for ever.
+	UsedListFound bool
 	// Published are the cards the GPU driver publishes.
 	Published []PublishedCards
 	// Untrusted gives, for a GPUPoolClass that existed while its write
 	// protection was missing, the highest generation that may have been
 	// written then.
 	Untrusted map[types.UID]int64
+	// InstallUntrusted: HandMade is read from an OpenGPUaaS that may have been
+	// written while its own protection was missing, so a pool may be missing
+	// in it.
+	InstallUntrusted bool
 
 	// chosenNodes is chosenNodesServed, but for tests.
 	chosenNodes bool
@@ -185,6 +194,21 @@ func (p *judgedPool) inForce() bool {
 	return p.nodes != nil && p.nodes.AllNodes == p.wants.AllNodes && slices.Equal(p.nodes.Nodes, p.wants.Nodes)
 }
 
+// RefusePoolClasses are the refusals that need only the classes, the names
+// and Untrusted, for a caller that could not read the rest. It accepts
+// nothing, and leaves out every class that this says nothing about.
+func RefusePoolClasses(in PoolClassInput) []PoolClassVerdict {
+	j := newPoolJudge(in)
+	var out []PoolClassVerdict
+	for _, p := range j.pools {
+		switch v := j.verdict(p); v.Reason {
+		case ReasonPoolNamesLost, ReasonPoolBeingRemoved, ReasonPoolUnprotectedWrite:
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 type poolJudge struct {
 	in PoolClassInput
 	// namesLost: there was a list of used names, and there is none now.
@@ -226,7 +250,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// the hand-made list by mistake must not lose it for good. Nodes in the
 	// status do not give a pool a name that was used before.
 	for _, p := range j.pools {
-		if p.nodes != nil && !p.noted && !j.usedBefore(p) {
+		if p.nodes != nil && !p.noted && !j.usedBefore(p) && !(in.UsedListFound && j.untrusted(p.class)) {
 			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model})
 			p.noted = true
 		}
@@ -239,6 +263,12 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		}
 	}
 	return j
+}
+
+// untrusted: the present spec may have been written without the protection.
+func (j *poolJudge) untrusted(c *v1alpha1.GPUPoolClass) bool {
+	generation, was := j.in.Untrusted[c.UID]
+	return was && c.Generation <= generation
 }
 
 // usedBefore: the name was given, and not to this pool.
@@ -296,7 +326,6 @@ func (j *poolJudge) verdict(p *judgedPool) PoolClassVerdict {
 // corrected, comes first, and a wait that needs nobody comes last.
 func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	c := p.class
-	untrusted, wasUnprotected := j.in.Untrusted[c.UID]
 	switch {
 	case j.namesLost:
 		return ReasonPoolNamesLost, "The list of the pool names used before is lost. Check the pools, then add the annotation " + usedPoolNamesConfirmed + " (a date or a name) " +
@@ -304,7 +333,7 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 			"Until then new requests wait in every pool, and no reservation is made longer. What runs goes on."
 	case !c.DeletionTimestamp.IsZero():
 		return ReasonPoolBeingRemoved, "This pool is being removed. It takes no new requests."
-	case wasUnprotected && c.Generation <= untrusted:
+	case j.untrusted(c):
 		// Never advise to delete the pool or to change its nodes: its name
 		// could not be used again, and another pool could get the nodes.
 		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then change spec.reviewed (a date or a name). " +
@@ -338,6 +367,10 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	}
 	if what, taken := j.takenByHand(p); taken {
 		return ReasonPoolCardsInHandMade, what + p.consequence()
+	}
+	if j.in.InstallUntrusted && !p.inForce() {
+		return ReasonPoolInstallUntrusted, "The OpenGPUaaS may have been written while its write protection was missing, so a pool made by hand may be missing in it. " +
+			"Check it, then change its spec.reviewed. Until then no pool gets a node."
 	}
 	if slices.ContainsFunc(j.in.Published, func(c PublishedCards) bool { return c.Model == p.model }) {
 		return "", ""

@@ -23,7 +23,7 @@ import (
 // AnnotationPoolClassRecord, on the policy that guards the GPUPoolClasses,
 // holds the poolClassRecord. Only cluster administrators and the operator may
 // write a ValidatingAdmissionPolicy; the status of a class, by contrast, could
-// have been written by whoever wrote the class while the policy was missing.
+// have been written by anybody with a right on it while the policy was missing.
 const AnnotationPoolClassRecord = "opengpuaas.io/pool-class-record"
 
 // poolClassRecord is for the GPUPoolClasses what FenceRecord is for the

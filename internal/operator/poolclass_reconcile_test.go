@@ -456,8 +456,8 @@ func TestPoolClassesAccepted(t *testing.T) {
 	}
 }
 
-// TestPoolClassesKeepOtherStatus: the allocation is the controller's, and
-// another condition is not the operator's to drop.
+// TestPoolClassesKeepOtherStatus: the allocation is the controller's. The
+// conditions are the operator's alone, so one it does not know was forged.
 func TestPoolClassesKeepOtherStatus(t *testing.T) {
 	g := newPoolRig(t)
 	g.add("a", cardA)
@@ -485,8 +485,8 @@ func TestPoolClassesKeepOtherStatus(t *testing.T) {
 	g.look()
 	g.want("second look", "a", true, ReasonPoolAccepted)
 	c := g.class("a")
-	if c.Status.Allocation == nil || c.Status.Allocation.Controller != "two" || meta.FindStatusCondition(c.Status.Conditions, "Ready") == nil {
-		t.Errorf("status %+v: lost what others wrote", c.Status)
+	if c.Status.Allocation == nil || c.Status.Allocation.Controller != "two" || len(c.Status.Conditions) != 1 {
+		t.Errorf("status %+v: want the controller's allocation and the operator's condition only", c.Status)
 	}
 }
 

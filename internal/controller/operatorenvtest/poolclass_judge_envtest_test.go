@@ -28,9 +28,10 @@ import (
 // operator start a new list of used names, as the condition says it.
 const confirmNames = "opengpuaas.io/used-pool-names-confirmed"
 
-// forgedStatus is what whoever may write pool classes writes while their
-// protection is missing.
+// forgedStatus is what whoever may write the status of pool classes writes
+// while their protection is missing.
 const forgedStatus = `{"status":{"observedGeneration":1,"accepted":{"allNodes":true},"conditions":[` +
+	`{"type":"Ready","status":"True","reason":"Forged","message":"forged","lastTransitionTime":"2026-12-25T00:00:00Z"},` +
 	`{"type":"Accepted","status":"True","reason":"Accepted","message":"forged","lastTransitionTime":"2026-12-25T00:00:00Z"}]}}`
 
 const allocationController = "system:serviceaccount:" + appNS + ":" + operator.ControllerSA
@@ -40,7 +41,8 @@ const allocationController = "system:serviceaccount:" + appNS + ":" + operator.C
 // realModel. The operator puts the protection in place and settles it. Its
 // rights are OperatorRules and no more: only the editor and the application's
 // controller get every verb on the pool classes, so that the policy, not RBAC,
-// refuses them.
+// refuses them. The roles that OLM makes for the kind give an editor no right
+// on the status; this test role does, as another role of a site could.
 func judgeRig(t *testing.T) {
 	t.Helper()
 	loseProtection(t)
@@ -312,6 +314,49 @@ func TestPoolClassWrittenUnprotected(t *testing.T) {
 	judge(t)
 	wantVerdict(t, "confirmed", inUse, metav1.ConditionTrue, operator.ReasonPoolAccepted)
 	wantVerdict(t, "not confirmed", forged, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
+}
+
+// TestPoolClassForgedUnreadable: also while the cards cannot be read, a forged
+// verdict does not stay, nor a condition the operator does not know.
+func TestPoolClassForgedUnreadable(t *testing.T) {
+	judgeRig(t)
+	const name = "unreadable.example.com"
+	createdPoolClass(t, name)
+	judge(t)
+	wantVerdict(t, "before", name, metav1.ConditionTrue, operator.ReasonPoolAccepted)
+
+	_, binding := judgeObjects()
+	if err := admin.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the verdict is forged while the binding is missing", func() error {
+		return editor.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(forgedStatus)))
+	})
+	node, model := "unreadable-node", "a network card"
+	half := &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "judge-half-published"}}
+	half.Spec = resourcev1.ResourceSliceSpec{Driver: "nic.example.org", NodeName: &node,
+		Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 2},
+		Devices: []resourcev1.Device{{Name: "eth0", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			operator.DefaultProductAttribute: {StringValue: &model},
+		}}}}
+	if err := admin.Create(ctx, half); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), half) })
+	if _, err := rec.ReconcilePoolClasses(ctx); err == nil {
+		t.Error("judged with a resource pool half published")
+	}
+	wantVerdict(t, "unreadable", name, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
+	if s := judged(t, name).Status; len(s.Conditions) != 1 || s.Accepted == nil || !s.Accepted.AllNodes {
+		t.Errorf("status %+v, want the one condition, and the nodes kept", s)
+	}
+	if err := admin.Delete(ctx, half); err != nil {
+		t.Fatal(err)
+	}
+	settleJudge(t)
+	reviewPool(t, name, "2026-12-25")
+	judge(t)
+	wantVerdict(t, "readable and checked", name, metav1.ConditionTrue, operator.ReasonPoolAccepted)
 }
 
 // TestPoolNamesLostForged: with both copies of the list gone, a forged
