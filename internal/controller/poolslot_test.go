@@ -599,7 +599,9 @@ func TestPoolSlotUnknownAnswer(t *testing.T) {
 }
 
 // useManagedPool replaces the suite's controller by one that manages the
-// pool, and puts the usual one back at the end.
+// pool, and puts the usual one back at the end. The settings of the pool are
+// open, as a pool made by hand has them: when this test is the first to use the
+// pool, the controller makes them closed.
 func useManagedPool(t *testing.T, pool string) {
 	t.Helper()
 	newManagedClass(t, pool)
@@ -607,6 +609,8 @@ func useManagedPool(t *testing.T, pool string) {
 	restartManager(t)
 	testReconciler.setSerializePerPool(false)
 	managedPoolsWired(t, testManagedPools)
+	waitGPUPool(t, pool, "the settings of the pool", func(*v1alpha1.GPUPool) bool { return true })
+	patchPoolSpec(t, pool, map[string]any{"enabled": true, "default": true})
 	t.Cleanup(func() {
 		testManagedPools = nil
 		restartManager(t)

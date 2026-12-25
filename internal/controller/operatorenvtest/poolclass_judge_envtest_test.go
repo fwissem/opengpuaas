@@ -91,7 +91,10 @@ func loseProtection(t *testing.T) {
 		}
 	}
 	eventually(t, "the policy is enforced no more", func() error {
-		return editor.Create(ctx, newPoolClass("not-enforced-any-more"), client.DryRunAll)
+		// The policy refuses this finalizer to everybody but the operator.
+		class := newPoolClass("not-enforced-any-more")
+		class.Finalizers = []string{operator.PoolClassFinalizer}
+		return admin.Create(ctx, class, client.DryRunAll)
 	})
 }
 
