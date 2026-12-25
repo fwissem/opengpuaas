@@ -69,6 +69,12 @@ type Options struct {
 	// the pool: they are in neither Pool.Cards nor Pool.Sizes, so neither
 	// capacity nor placement counts them; their cards are in Pool.Unmanaged.
 	UnmanagedNodes map[string]bool
+	// Nodes are the only nodes of the pool, for a pool of chosen nodes: the
+	// devices of every other node, and those the driver publishes for several
+	// nodes, are in neither Pool.Cards nor Pool.Sizes; their cards are in
+	// Pool.Unlisted. Nil: every node; empty: none. A node in UnmanagedNodes
+	// is outside OpenGPUaaS, listed or not.
+	Nodes map[string]bool
 }
 
 // Device is one device of the pool on its card, with what the choice of a
@@ -413,6 +419,10 @@ type Pool struct {
 	// (Options.UnmanagedNodes), sorted by ID: in no size and no count, kept
 	// only so that a claim can rule them out (placement.Excluded).
 	Unmanaged []Card
+	// Unlisted are the cards the class selects that are on no node of
+	// Options.Nodes, sorted by ID: in no size and no count, and not outside
+	// OpenGPUaaS either. Always empty for a pool of every node.
+	Unlisted []Card
 	// ClassHasConfig tells that the DeviceClass carries a device
 	// configuration (time-slicing or MPS, for instance): the sharing policy
 	// (decision 15) allows none on a pool class.
@@ -527,9 +537,53 @@ type counterKey struct{ pool, set string }
 // sliceDevice is a device with the resource pool of its slice.
 type sliceDevice struct {
 	pool string
-	// node is the slice's spec.nodeName, "" when it has none.
+	// node is the slice's spec.nodeName, "" when it has none; for a pool of
+	// chosen nodes the device's own node name counts too (Options.home).
 	node string
 	dev  *resourcev1.Device
+}
+
+// home is the node a device of the slice is on, "" when it is on none or on
+// several. The node a driver names on the device itself is read for a pool of
+// chosen nodes only: the figures of the other pools stay as they are.
+func (o *Options) home(s *resourcev1.ResourceSlice, d *resourcev1.Device) string {
+	node := ptr.Deref(s.Spec.NodeName, "")
+	if node == "" && o.Nodes != nil {
+		node = ptr.Deref(d.NodeName, "")
+	}
+	return node
+}
+
+// unlisted reports whether a device whose home is node belongs to no chosen
+// node of the pool. A device without one node is on no chosen node.
+func (o *Options) unlisted(node string) bool {
+	return o.Nodes != nil && !o.UnmanagedNodes[node] && !o.Nodes[node]
+}
+
+// deciding returns the slices that decide the pool's mode: those of the nodes
+// in OpenGPUaaS and, for a pool of chosen nodes, only what is on them. Another
+// node may publish another layout while its GPU stack is switched (decision
+// 88). The slices given are not changed.
+func (o *Options) deciding(current []*resourcev1.ResourceSlice) []*resourcev1.ResourceSlice {
+	out := make([]*resourcev1.ResourceSlice, 0, len(current))
+	for _, s := range current {
+		node := ptr.Deref(s.Spec.NodeName, "")
+		switch {
+		case o.UnmanagedNodes[node]:
+		case o.Nodes == nil || o.Nodes[node]:
+			out = append(out, s)
+		case node == "":
+			c := *s
+			c.Spec.SharedCounters, c.Spec.Devices = nil, nil
+			for i := range s.Spec.Devices {
+				if d := &s.Spec.Devices[i]; o.Nodes[ptr.Deref(d.NodeName, "")] && !o.UnmanagedNodes[*d.NodeName] {
+					c.Spec.Devices = append(c.Spec.Devices, *d)
+				}
+			}
+			out = append(out, &c)
+		}
+	}
+	return out
 }
 
 // Build computes the pool of class. driver is the DRA driver the class
@@ -586,7 +640,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 				continue
 			}
 			index[k] = d
-			devices = append(devices, sliceDevice{pool: pool, node: ptr.Deref(s.Spec.NodeName, ""), dev: d})
+			devices = append(devices, sliceDevice{pool: pool, node: opts.home(s, d), dev: d})
 		}
 	}
 
@@ -621,25 +675,27 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 	}
 
-	// The slices of nodes outside OpenGPUaaS decide neither the mode nor the
-	// sharing facts: such a node may publish another layout while its GPU
-	// stack is switched (decision 88).
-	managed := slices.DeleteFunc(slices.Clone(current), func(s *resourcev1.ResourceSlice) bool {
-		return opts.UnmanagedNodes[ptr.Deref(s.Spec.NodeName, "")]
-	})
-	mode := detect(managed, driver, opts)
+	// The nodes outside OpenGPUaaS, and those not chosen for the pool, decide
+	// neither the mode nor the sharing facts.
+	mode := detect(opts.deciding(current), driver, opts)
 	var lay layout = dynamicLayout{driver: driver, opts: opts, counters: counters, totals: totals}
 	if mode == ModeStatic {
 		lay = staticLayout{driver: driver, opts: opts}
 	}
 	p := &Pool{Name: class.Name, Driver: driver, ClassHasConfig: len(class.Spec.Config) > 0, Mode: mode, layout: lay}
 	for _, sd := range devices {
-		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) && !opts.UnmanagedNodes[sd.node] {
+		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) && !opts.UnmanagedNodes[sd.node] && !opts.unlisted(sd.node) {
 			p.SharedDevices++
 		}
 	}
 	sizes := map[string]*Size{}
-	cards := map[string]*Card{}
+	// A card is listed or not as a whole: the devices of one identity on a
+	// chosen and on another node stay two cards.
+	type cardKey struct {
+		id       string
+		unlisted bool
+	}
+	cards := map[cardKey]*Card{}
 	models := map[string]bool{}
 	missingModel := false
 	driverVersions, cudaVersions := versionSet{}, versionSet{}
@@ -649,9 +705,9 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 		// A device of a node outside OpenGPUaaS goes to its card only, and
 		// the card to Pool.Unmanaged: the pool's sizes, model and versions
-		// never see it.
-		poolSizes, unmanaged := sizes, opts.UnmanagedNodes[sd.node]
-		if unmanaged {
+		// never see it. One of a node not chosen goes to Pool.Unlisted alike.
+		poolSizes, unmanaged, unlisted := sizes, opts.UnmanagedNodes[sd.node], opts.unlisted(sd.node)
+		if unmanaged || unlisted {
 			poolSizes = map[string]*Size{}
 		} else {
 			if m, ok := attribute(sd.dev.Attributes, driver, opts.ProductAttribute); ok && m != "" {
@@ -664,11 +720,12 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 
 		card := lay.card(sd)
-		c, ok := cards[card.ID]
+		key := cardKey{card.ID, unlisted}
+		c, ok := cards[key]
 		if !ok {
 			c = &card
 			c.Unmanaged = unmanaged
-			cards[card.ID] = c
+			cards[key] = c
 		}
 		c.Devices = append(c.Devices, sd.dev.Name)
 		c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
@@ -685,11 +742,11 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		// name is the canonical quantity (Quantity.String()) of the first
 		// device that has it, which keeps that device's format: 40960Mi
 		// shows as 40Gi, 42949672960 stays in bytes.
-		key := sizeKey(mem)
-		s, ok := poolSizes[key]
+		sizeName := sizeKey(mem)
+		s, ok := poolSizes[sizeName]
 		if !ok {
 			s = &Size{Memory: mem.DeepCopy()}
-			poolSizes[key] = s
+			poolSizes[sizeName] = s
 		}
 		if lay.wholeDevice(sd) && (!c.WholeDevice || mem.Cmp(c.wholeSize) > 0) {
 			c.wholeSize, c.WholeDevice = mem.DeepCopy(), true
@@ -714,7 +771,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 	}
 	p.DriverVersion, p.CUDAVersion = driverVersions.String(), cudaVersions.String()
-	for _, c := range cards {
+	for key, c := range cards {
 		slices.Sort(c.Devices)
 		c.Devices = slices.Compact(c.Devices)
 		slices.SortFunc(c.Members, func(a, b Device) int { return cmp.Compare(a.Name, b.Name) })
@@ -722,6 +779,10 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		lay.finish(c)
 		if c.Unmanaged {
 			p.Unmanaged = append(p.Unmanaged, *c)
+			continue
+		}
+		if key.unlisted {
+			p.Unlisted = append(p.Unlisted, *c)
 			continue
 		}
 		if c.Health != HealthOK {
@@ -746,6 +807,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	slices.SortFunc(p.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 	slices.SortFunc(p.Cards, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
 	slices.SortFunc(p.Unmanaged, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.Unlisted, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
 	return p, nil
 }
 
