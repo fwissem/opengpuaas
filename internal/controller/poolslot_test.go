@@ -600,17 +600,20 @@ func TestPoolSlotUnknownAnswer(t *testing.T) {
 
 // useManagedPool replaces the suite's controller by one that manages the
 // pool, and puts the usual one back at the end. The settings of the pool are
-// open, as a pool made by hand has them: when this test is the first to use the
-// pool, the controller makes them closed.
+// open, as a pool made by hand has them. The administrator makes them when this
+// test is the first to use the pool: the controller would make them closed, and
+// the policy does not know the managed pools here.
 func useManagedPool(t *testing.T, pool string) {
 	t.Helper()
 	newManagedClass(t, pool)
+	settings := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Default: true}}
+	if err := adminClient.Create(testCtx(t), settings); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
 	testManagedPools = []string{pool}
 	restartManager(t)
 	testReconciler.setSerializePerPool(false)
 	managedPoolsWired(t, testManagedPools)
-	waitGPUPool(t, pool, "the settings of the pool", func(*v1alpha1.GPUPool) bool { return true })
-	patchPoolSpec(t, pool, map[string]any{"enabled": true, "default": true})
 	t.Cleanup(func() {
 		testManagedPools = nil
 		restartManager(t)
