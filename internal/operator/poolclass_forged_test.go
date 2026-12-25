@@ -71,7 +71,9 @@ func TestPoolClassesQueue(t *testing.T) {
 		installs, looks := 0, 0
 		for time.Now().Before(end.Add(-time.Minute)) {
 			req, priority, _ := q.GetWithPriority()
-			time.Sleep(time.Second) // the work, during which slices change
+			// The work, during which slices change. A look at a large cluster
+			// can last longer than the delay, so the next one is due at once.
+			time.Sleep(8 * time.Second)
 			after := 10 * time.Minute
 			if req == install {
 				installs++
@@ -220,6 +222,17 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 		g.look()
 		g.want("readable again", "a", true, ReasonPoolAccepted)
 		g.want("not reviewed", "b", false, ReasonPoolUnprotectedWrite)
+	})
+	t.Run("a pool being removed", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		g.change("a", func(c *v1alpha1.GPUPoolClass) {
+			c.Finalizers, c.DeletionTimestamp = []string{PoolClassFinalizer}, new(metav1.NewTime(g.now))
+		})
+		g.halfPublished()
+		g.fails("half published")
+		g.want("unreadable", "a", false, ReasonPoolBeingRemoved)
 	})
 	t.Run("the names lost", func(t *testing.T) {
 		g := newPoolRig(t)
