@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -257,5 +259,61 @@ func TestInventoryKeepsTheLastNodesOutside(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), "cannot be read"); n != 1 {
 		t.Errorf("%d log lines for two failed lists, want one: %q", n, logs.String())
+	}
+}
+
+// TestInventoryOfChosenNodes: a managed pool shows the cards of the nodes the
+// operator accepted for it, not those its GPUPoolClass asks for, and none
+// before anything is accepted. A class that cannot be read is a problem of
+// that pool alone, never every node. A pool that is not managed never has its
+// class read.
+func TestInventoryOfChosenNodes(t *testing.T) {
+	t.Parallel()
+	accepted := func(a *v1alpha1.PoolClassNodes, spec ...string) *v1alpha1.GPUPoolClass {
+		return &v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Spec: v1alpha1.GPUPoolClassSpec{Nodes: spec},
+			Status: v1alpha1.GPUPoolClassStatus{Accepted: a}}
+	}
+	for _, tt := range []struct {
+		name       string
+		notManaged bool
+		class      *v1alpha1.GPUPoolClass
+		err        error
+		want       []string
+		problem    string
+	}{
+		{name: "one node, two asked for", class: accepted(&v1alpha1.PoolClassNodes{Nodes: []string{"node-1"}}, "node-1", "node-2"), want: []string{"node-1"}},
+		{name: "every node", class: accepted(&v1alpha1.PoolClassNodes{AllNodes: true}), want: []string{"node-1", "node-2"}},
+		{name: "nothing accepted yet", class: accepted(nil, "node-1")},
+		{name: "accepted empty", class: accepted(&v1alpha1.PoolClassNodes{}, "node-1")},
+		{name: "no class"},
+		{name: "class unreadable", err: errors.New("forbidden"), problem: problemPoolClassUnreadable},
+		{name: "not managed", notManaged: true, err: errors.New("forbidden"), want: []string{"node-1", "node-2"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testConfig()
+			cfg.Pools = []string{"pool-a"}
+			if !tt.notManaged {
+				cfg.ManagedPools = cfg.Pools
+			}
+			r := twoNodes("node-1")
+			r.poolClassErr = tt.err
+			if tt.class != nil {
+				r.poolClasses = map[string]*v1alpha1.GPUPoolClass{"pool-a": tt.class}
+			}
+			v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := poolNamed(t, v, "pool-a")
+			var got []string
+			for _, c := range p.Cards {
+				got = append(got, c.NodeName())
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) || p.Problem != tt.problem {
+				t.Errorf("cards of %v with problem %q, want %v with %q", got, p.Problem, tt.want, tt.problem)
+			}
+		})
 	}
 }

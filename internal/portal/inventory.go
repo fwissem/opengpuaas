@@ -236,12 +236,13 @@ type cardMember struct {
 // holds its device): the assignments are exactly the claims the controller
 // owns.
 type Inventory struct {
-	reader client.Reader
-	pools  []string
-	opts   inventory.Options
-	params types.NamespacedName
-	log    *slog.Logger
-	now    func() time.Time
+	reader  client.Reader
+	pools   []string
+	managed []string // those of pools with a GPUPoolClass
+	opts    inventory.Options
+	params  types.NamespacedName
+	log     *slog.Logger
+	now     func() time.Time
 	// timeout bounds one build, which is shared by the requests that wait
 	// for it and so does not depend on any one request's context.
 	timeout time.Duration
@@ -289,8 +290,9 @@ func NewInventory(reader client.Reader, cfg Config, log *slog.Logger, now func()
 		now = time.Now
 	}
 	return &Inventory{
-		reader: reader,
-		pools:  slices.Clone(cfg.Pools),
+		reader:  reader,
+		pools:   slices.Clone(cfg.Pools),
+		managed: slices.Clone(cfg.ManagedPools),
 		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
 			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
 			DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute},
@@ -448,6 +450,15 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		// A card whose maintenance has started leaves the free counts.
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], now
 		opts.UnmanagedNodes = unmanaged
+		if slices.Contains(i.managed, name) {
+			nodes, err := controller.PoolNodes(ctx, i.reader, name)
+			if err != nil {
+				i.log.Warn("the nodes of a pool cannot be read; the pool is not shown", "pool", name, "error", err)
+				problems[name] = problemPoolClassUnreadable
+				continue
+			}
+			opts.Nodes = nodes
+		}
 		claims := i.claimsOf(name, driver, slicesList.Items, assignments.Items)
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {
@@ -609,6 +620,8 @@ func poolView(cp pools.Pool) PoolView {
 const (
 	problemNoClass         = "The device class does not exist."
 	problemClassUnreadable = "The pool's device class cannot be evaluated."
+	// problemPoolClassUnreadable: of a managed pool.
+	problemPoolClassUnreadable = "The nodes of the pool (its GPUPoolClass) cannot be read."
 )
 
 // UserProblem is Problem in a user's words (F9 wording, F11 and F12): no
@@ -617,7 +630,7 @@ func (v PoolView) UserProblem() string {
 	switch v.Problem {
 	case problemNoClass:
 		return "This pool is not set up yet."
-	case problemClassUnreadable:
+	case problemClassUnreadable, problemPoolClassUnreadable:
 		return "This pool cannot be read now."
 	}
 	return v.Problem

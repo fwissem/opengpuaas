@@ -49,6 +49,22 @@ func acceptedNodes(class *v1alpha1.GPUPoolClass) (names []string, ok bool) {
 	return a.Nodes, len(a.Nodes) > 0
 }
 
+// PoolNodes are the nodes whose cards a managed pool shows and counts, as
+// inventory.Options takes them: nil for every node, an empty set while nothing
+// was accepted or the pool has no GPUPoolClass. reader may be a cache: a claim
+// never follows from it (inForce).
+func PoolNodes(ctx context.Context, reader client.Reader, pool string) (map[string]bool, error) {
+	var class v1alpha1.GPUPoolClass
+	if err := reader.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
+	}
+	names, ok := acceptedNodes(&class)
+	if !ok {
+		return map[string]bool{}, nil
+	}
+	return nodeSet(names), nil
+}
+
 // poolAccepted tells whether the present version of the class was judged and
 // accepted.
 func poolAccepted(class *v1alpha1.GPUPoolClass) bool {
