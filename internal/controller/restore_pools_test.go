@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -39,6 +40,7 @@ type restoreCluster struct {
 	Clash    bool                      // somebody else writes a pool before the next write of the script
 	Pools    map[string]map[string]any // as the API server has them
 	Teams    map[string]map[string]any
+	Records  []v1alpha1.GPUUsageRecord
 }
 
 // stored is c as an API server gives it back: only what JSON says.
@@ -189,6 +191,14 @@ func (c *restoreCluster) oc(args []string, in []byte, out io.Writer) error {
 			items = append(items, c.Teams[name])
 		}
 		o = map[string]any{"items": items}
+	case call == "get gpuusagerecords.opengpuaas.io":
+		b, err := json.Marshal(map[string]any{"items": c.Records})
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, &o); err != nil {
+			return err
+		}
 	case call == "get gpureservations.opengpuaas.io -A":
 		o = map[string]any{"items": []any{}}
 	case strings.HasPrefix(call, "get gputeams.opengpuaas.io "):
@@ -1260,6 +1270,36 @@ func TestRestorePoolsFactorAndDiscount(t *testing.T) {
 		"All it had off since the backup:\n             2026-12-20T10:00:00Z to 2026-12-20T12:00:00Z: nothing off; at the backup 12.5 % off\n             from now on: 12.5 % off; at the backup the same\n")
 }
 
+// TestRestorePoolsUnpricedDiscount: a pool and its team are lost together. The
+// record has no discount for the hours without a price, so the line of
+// unpriced.sh has none: the right bill takes the one that CHECK has "at the
+// backup", and the guide says so.
+func TestRestorePoolsUnpricedDiscount(t *testing.T) {
+	t.Parallel()
+	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
+	l.team("old-red", off(autumn, "12.5"))
+	l.backup()
+	l.c.Now = poolTime("12:00")
+	end := metav1.NewTime(l.c.Now)
+	l.c.Records = []v1alpha1.GPUUsageRecord{{Spec: v1alpha1.GPUUsageRecordSpec{
+		Reservation: v1alpha1.UsageReservationRef{Namespace: "ns", Name: "r"}, Pool: "gpu", Memory: resource.MustParse("20Gi"),
+		Intervals: []v1alpha1.UsageInterval{{Start: metav1.NewTime(poolTime("11:00")), End: &end, Team: "red"}},
+	}}}
+	out, open := l.restore()
+	if len(open) != 1 {
+		t.Errorf("open: %v, want the pool", open)
+	}
+	l.says(out, "2026-12-20T10:00:00Z to 2026-12-20T12:00:00Z: nothing off; at the backup 12.5 % off")
+	l.file("unpriced.sh", pagescript.Script(t, "unpriced.sh"))
+	out, _ = l.bash("unpriced.sh")
+	if want := "BY HAND  ns/r, team red: 2026-12-20T11:00:00Z to 2026-12-20T12:00:00Z, 1.0000 hours, memory 20Gi, saved price 2 a GB-hour, in EUR\nDONE\n"; out != want {
+		t.Errorf("unpriced.sh says:\n%s\nwant:\n%s", out, want)
+	}
+	if rule := `bill the hours of that period with the discount "at the backup", whatever the line shows`; !strings.Contains(pagescript.Page(t), rule) {
+		t.Errorf("the guide does not say: %s", rule)
+	}
+}
+
 // TestRestorePoolsTeamStopped: a team whose settings alone would give it another
 // discount than it had is not added, and one whose discounts the controller does
 // not take over is not passed over: the pools stay closed until that is settled.
@@ -1274,6 +1314,8 @@ func TestRestorePoolsTeamStopped(t *testing.T) {
 		{"an edit that was ignored", []v1alpha1.TeamDiscount{off(autumn, "10")}, []v1alpha1.TeamDiscount{off(autumn, "20")}, `"percent":"20"`, `"percent":"10"`},
 		{"an older date, added later", []v1alpha1.TeamDiscount{off(autumn, "20")}, []v1alpha1.TeamDiscount{off(summer, "5"), off(autumn, "20")},
 			`,{"from":"` + autumn.Format(time.RFC3339) + `","percent":"20"}`, ""},
+		{"a removal that was ignored", []v1alpha1.TeamDiscount{off(autumn, "10")}, nil, `"team":"red"`,
+			`"team":"red","discounts":[{"from":"` + autumn.Format(time.RFC3339) + `","percent":"10"}]`},
 		{"a date with a time zone", []v1alpha1.TeamDiscount{off(autumn, "10")}, []v1alpha1.TeamDiscount{off(autumn, "10")}, "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
