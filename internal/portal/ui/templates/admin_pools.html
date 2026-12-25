@@ -179,10 +179,10 @@
   </form>
   {{$p := .}}
   <h4 id="pricing-{{.Name}}">Price weights of {{.Title}}</h4>
-  <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. The product computes cost units, never money.</p>
+  <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. An entry keeps the currency it gets when it is added. {{if not .Pricing.NewUnit}}The currency of this installation cannot be read now: look at the currency of a new entry here once it is applied.{{else if eq .Pricing.NewUnit "cost units"}}New entries are in cost units, which are not money: this installation has no currency.{{else}}New entries are in {{.Pricing.NewUnit}}, the currency of this installation: they are amounts of money.{{end}}</p>
   {{with .Pricing}}
   <dl class="facts">
-    <dt>Applied pricing</dt><dd>{{if .HasInForce}}{{if .InForcePerGB}}{{.InForcePerGB}} cost units per GB-hour{{end}}{{if and .InForcePerGB .InForcePerCard}}; {{end}}{{if .InForcePerCard}}{{.InForcePerCard}} cost units per card-hour{{end}}{{if and $p.WholeCard .InForcePerCard .InForcePerGB}} <span class="muted">(the card weight is used on a whole-card pool)</span>{{end}}{{if and (not $p.WholeCard) .InForcePerCard}} <span class="label">card-hour weight: does not apply to sliced hours</span>{{end}}{{else}}<span class="muted">none{{if .Rows}}: hours reserved here are reported as unpriced{{end}}</span>{{end}}</dd>
+    <dt>Applied pricing</dt><dd>{{if .HasInForce}}{{if .InForcePerGB}}{{.InForcePerGB}} {{.InForceUnit}} per GB-hour{{end}}{{if and .InForcePerGB .InForcePerCard}}; {{end}}{{if .InForcePerCard}}{{.InForcePerCard}} {{.InForceUnit}} per card-hour{{end}}{{if and $p.WholeCard .InForcePerCard .InForcePerGB}} <span class="muted">(the card weight is used on a whole-card pool)</span>{{end}}{{if and (not $p.WholeCard) .InForcePerCard}} <span class="label">card-hour weight: does not apply to sliced hours</span>{{end}}{{else}}<span class="muted">none{{if .Rows}}: hours reserved here are reported as unpriced{{end}}</span>{{end}}</dd>
     {{if .HasInForce}}<dt>effectiveFrom</dt><dd>{{withLocalTimes .EffectiveFrom}}</dd>{{end}}
     <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
   </dl>
@@ -193,8 +193,8 @@
   <table class="table table-compact">
     <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
     <tbody>
-    {{range .Rows}}<tr><th scope="row" id="price-{{$p.Name}}-{{.Value}}">{{withLocalTimes .Value}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
-      <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}</td>
+    {{range .Rows}}<tr><th scope="row" id="price-{{$p.Name}}-{{.Value}}">{{withLocalTimes .Value}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{with .Unit}} {{.}}{{end}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}}{{with .Unit}} {{.}}{{end}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{with .Unit}} {{.}}{{end}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
+      <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}{{if .Waits}}<br><span class="muted">currency not known yet: costs an hour only where it is lower than the price before</span>{{else if not .Unit}}<br><span class="muted">it gets its currency when the controller applies it</span>{{end}}</td>
       <td>{{if .Removable}}<form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
         <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
@@ -216,12 +216,12 @@
       <p class="muted">A later day than today ({{.Today}} UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).</p>
     </div>
     <div class="field">
-      <label for="costPerGBHour-{{$p.Name}}">Cost per GB-hour (cost units)</label>
+      <label for="costPerGBHour-{{$p.Name}}">Cost per GB-hour ({{or .NewUnit "currency not known"}})</label>
       <input type="text" inputmode="decimal" id="costPerGBHour-{{$p.Name}}" name="costPerGBHour" size="12" maxlength="16" placeholder="0.55">
-      <p class="muted">{{if $p.WholeCard}}Used on a whole-card pool only when no card weight is set.{{else}}Up to 9 digits and 6 decimals. Cost units are not money.{{end}}</p>
+      <p class="muted">{{if $p.WholeCard}}Used on a whole-card pool only when no card weight is set.{{else}}Up to 9 digits and 6 decimals.{{end}}</p>
     </div>
     {{if $p.WholeCard}}<div class="field">
-      <label for="costPerCardHour-{{$p.Name}}">Cost per card-hour (cost units)</label>
+      <label for="costPerCardHour-{{$p.Name}}">Cost per card-hour ({{or .NewUnit "currency not known"}})</label>
       <input type="text" inputmode="decimal" id="costPerCardHour-{{$p.Name}}" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
       <p class="muted">Whole-card pools use this weight when set. Enter at least one cost.</p>
     </div>{{end}}
