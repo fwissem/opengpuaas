@@ -87,6 +87,8 @@ type SizesPublisher struct {
 	writer client.Client
 	cache  cache.Cache
 	pools  []string
+	// managed are those of pools with a GPUPoolClass: created closed.
+	managed []string
 	// pricing is held for writing while the applied prices of a pool are
 	// dated and written, for reading while a billing record reads them from
 	// the API server (writePricedStatus, livePrices). unsettled, under it, is
@@ -259,6 +261,7 @@ func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPu
 			t := time.AfterFunc(d, f)
 			return func() { t.Stop() }
 		},
+		managed: slices.Clone(cfg.ManagedPools),
 	}
 }
 
