@@ -492,6 +492,11 @@ func TestTendSlotWhenTheSlotCannotBeTaken(t *testing.T) {
 	if held() != 0 {
 		t.Error("the right is back, and nobody asks for a GPU: want 0")
 	}
+	writes := 0
+	w.patch = func(do func() error) error { writes++; return do() }
+	if held() != 0 || writes != 0 {
+		t.Errorf("one more look writes %d times, want 0: the status is written, nothing is left to try", writes)
+	}
 }
 
 // deadlineReader keeps the time a look at the cluster was given.
