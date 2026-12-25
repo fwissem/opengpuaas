@@ -1838,8 +1838,8 @@ func TestTellHeldRenewal(t *testing.T) {
 			if tt.cond != nil {
 				ga.Status.Conditions = []metav1.Condition{*tt.cond}
 			}
-			r.tellHeldRenewal(ga, tt.pending, tt.allowed)
-			r.tellHeldRenewal(ga, tt.pending, tt.allowed) // the next reconcile: no second event
+			r.tellHeldRenewal(ga, tt.pending, tt.allowed, "")
+			r.tellHeldRenewal(ga, tt.pending, tt.allowed, "") // the next reconcile: no second event
 			close(rec.Events)
 			var got []string
 			for e := range rec.Events {

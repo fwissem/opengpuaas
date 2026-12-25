@@ -1,0 +1,241 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+)
+
+// What the operator decided about a managed pool, and when the controller acts
+// on it (docs/architecture.md section 5, "Chosen nodes"). The nodes of a pool
+// are always those the operator accepted (GPUPoolClass.status.accepted), never
+// those of the spec.
+
+const (
+	// poolChangingText is what a request is told while the pool's nodes are not
+	// settled. It names no node and no other pool.
+	poolChangingText = "This pool is being changed by an administrator. Your request waits."
+	// poolChangingHold and nodeLeftHold are why a reservation is not made longer.
+	poolChangingHold = "its pool is being changed by an administrator"
+	nodeLeftHold     = "its GPU is on a node that is not in the pool any more"
+)
+
+// acceptedNodes is the node choice in force of the class: names is nil for
+// every node. ok is false when nothing was ever accepted, which is never every
+// node.
+func acceptedNodes(class *v1alpha1.GPUPoolClass) (names []string, ok bool) {
+	a := class.Status.Accepted
+	switch {
+	case a == nil:
+		return nil, false
+	case a.AllNodes:
+		return nil, true
+	}
+	return a.Nodes, len(a.Nodes) > 0
+}
+
+// poolAccepted tells whether the present version of the class was judged and
+// accepted.
+func poolAccepted(class *v1alpha1.GPUPoolClass) bool {
+	return class.Status.ObservedGeneration == class.Generation &&
+		meta.IsStatusConditionTrue(class.Status.Conditions, poolguard.ConditionAccepted)
+}
+
+// inForce returns the class of a managed pool as the API server has it, for a
+// decision on its nodes: read now, accepted as it is, and with a verdict that
+// can be relied on (poolguard.Check). It returns errPoolRemoved for a pool
+// being removed, and a slotWaitError when no claim may be made now.
+func (s *poolSlots) inForce(ctx context.Context, pool string) (*v1alpha1.GPUPoolClass, error) {
+	class, err := s.readLive(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	return class, s.checkInForce(ctx, class)
+}
+
+func (s *poolSlots) readLive(ctx context.Context, pool string) (*v1alpha1.GPUPoolClass, error) {
+	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
+	defer cancel()
+	class := &v1alpha1.GPUPoolClass{}
+	switch err := s.live.Get(ctx, client.ObjectKey{Name: pool}, class); {
+	case apierrors.IsNotFound(err):
+		return nil, errPoolRemoved
+	case err != nil:
+		return nil, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
+	case !class.DeletionTimestamp.IsZero():
+		return nil, errPoolRemoved
+	}
+	return class, nil
+}
+
+// checkInForce is inForce for a class just read from the API server. Under the
+// pool's lock it is the last word before a claim: the slot is then taken on
+// the version of the class that was judged here.
+func (s *poolSlots) checkInForce(ctx context.Context, class *v1alpha1.GPUPoolClass) error {
+	wait := &slotWaitError{after: noCapacityRequeue, why: poolChangingText}
+	if _, ok := acceptedNodes(class); !ok || !poolAccepted(class) {
+		return wait
+	}
+	if err := s.trusted(ctx, class); err != nil {
+		return wait
+	}
+	return nil
+}
+
+// trusted is poolguard.Check with its log line and the metric's note. What
+// cannot be read counts as not trusted: the caller does the safe thing, and
+// goes on with what runs.
+func (s *poolSlots) trusted(ctx context.Context, class *v1alpha1.GPUPoolClass) error {
+	checkCtx, cancel := context.WithTimeout(ctx, slotTimeout)
+	defer cancel()
+	err := poolguard.Check(checkCtx, s.live, class)
+	if err == nil {
+		s.distrusted.Delete(class.Name)
+		return nil
+	}
+	if last, told := s.distrusted.Load(class.Name); !told || last != err.Error() {
+		logf.FromContext(ctx).Error(err, "the pool gives no new GPU and no reservation in it is made longer; what runs goes on", "pool", class.Name)
+	}
+	s.distrusted.Store(class.Name, err.Error())
+	return err
+}
+
+// nodesChanged makes the claim of a managed pool again, with its allocation
+// pod, when it was made for another list of nodes than the one in force. The
+// copy says whether to look; the API server decides, under the pool's lock. A
+// claim whose pool has no list in force now stays as it is, and so does one
+// that is allocated. again is true when the reconcile must come back; nodes is
+// the list of the copy, as inventory.Options takes it.
+func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (nodes map[string]bool, again bool, err error) {
+	pool := claimClass(claim)
+	if !r.slots.manages(pool) || claim.Status.Allocation != nil {
+		return nil, false, nil
+	}
+	var copied v1alpha1.GPUPoolClass
+	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &copied); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, false, nil // being removed: the claim waits as before
+		}
+		return nil, false, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
+	}
+	names, ok := acceptedNodes(&copied)
+	if !ok {
+		return nil, false, nil
+	}
+	nodes = nodeSet(names)
+	if nodesHash(names) == claimNodesHash(claim) {
+		return nodes, false, nil
+	}
+	q := r.queues.pool(pool)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	class, err := r.slots.inForce(ctx, pool)
+	var wait *slotWaitError
+	switch {
+	case errors.Is(err, errPoolRemoved), errors.As(err, &wait):
+		return nodes, false, nil
+	case err != nil:
+		return nil, false, err
+	}
+	if names, _ := acceptedNodes(class); nodesHash(names) == claimNodesHash(claim) {
+		return nodes, false, nil // the copy is behind
+	}
+	return nil, true, r.recreateClaim(ctx, ga, claim, "the nodes of the pool changed")
+}
+
+// longerHold says why a reservation in a managed pool may not be made longer
+// now, "" when it may. It is asked only when something would make it longer.
+// Under the pool's lock it reads the class and what vouches for it. The list
+// is the accepted one also while an edit is refused, but for the two refusals
+// with which that list itself may be a stranger's.
+func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation) string {
+	pool := ga.Spec.Pool
+	if !r.slots.manages(pool) {
+		return ""
+	}
+	q := r.queues.pool(pool)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	class, err := r.slots.readLive(ctx, pool)
+	switch {
+	case errors.Is(err, errPoolRemoved):
+		return "pool " + pool + " is being removed"
+	case err != nil:
+		logf.FromContext(ctx).Error(err, "the reservation is not made longer; trying again")
+		return poolChangingHold
+	}
+	if err := r.slots.trusted(ctx, class); err != nil {
+		return poolChangingHold
+	}
+	if c := meta.FindStatusCondition(class.Status.Conditions, poolguard.ConditionAccepted); c != nil && c.Status != metav1.ConditionTrue &&
+		(c.Reason == poolguard.ReasonWrittenUnprotected || c.Reason == poolguard.ReasonUsedNamesLost) {
+		return poolChangingHold
+	}
+	if ga.Status.Device == "" {
+		return "" // it holds no card yet: any node may still be its own
+	}
+	switch names, ok := acceptedNodes(class); {
+	case !ok:
+		return poolChangingHold
+	case names != nil && !slices.Contains(names, ga.Status.Node):
+		return nodeLeftHold
+	}
+	return ""
+}
+
+// asksForLonger tells whether this reconcile would make the reservation longer
+// if nothing held it: an edit of the duration not settled yet that moves the
+// expiry, or an approved Lifetime.
+func asksForLonger(ga *v1alpha1.GPUReservation, maximum time.Duration, m *cardMaintenance) bool {
+	if reservation.LifetimeActive(ga) {
+		return false
+	}
+	if ga.Spec.Kind == v1alpha1.KindLifetime && ga.Spec.Approval != nil && ga.Spec.Approval.Decision == v1alpha1.DecisionApproved {
+		return true
+	}
+	if ga.Spec.Duration == nil || ga.Status.ExpiresAt == nil || durationSettledAt(ga) == ga.Generation {
+		return false
+	}
+	anchor, _ := durationAnchor(ga)
+	longest, _ := maintenanceBound(maximum, anchor, m)
+	_, change := reservation.NextExpiry(anchor, &ga.Status.ExpiresAt.Time, ga.Spec.Duration.Duration, longest, true)
+	return change == reservation.Renewed
+}
+
+func poolClassChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		o, ook := e.ObjectOld.(*v1alpha1.GPUPoolClass)
+		n, nok := e.ObjectNew.(*v1alpha1.GPUPoolClass)
+		return !ook || !nok || poolClassChanged(o, n)
+	}}
+}
+
+// poolClassChanged passes the changes of a GPUPoolClass a reservation depends
+// on: its spec or deletion, and the operator's part of the status. The slot,
+// which every claim writes twice, is not among them.
+func poolClassChanged(o, n *v1alpha1.GPUPoolClass) bool {
+	return o.Generation != n.Generation || o.Status.ObservedGeneration != n.Status.ObservedGeneration || poolAccepted(o) != poolAccepted(n) ||
+		!acceptedEqual(o.Status.Accepted, n.Status.Accepted)
+}
+
+func acceptedEqual(a, b *v1alpha1.PoolClassNodes) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.AllNodes == b.AllNodes && slices.Equal(a.Nodes, b.Nodes)
+}

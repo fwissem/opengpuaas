@@ -109,13 +109,26 @@ func (m *memCluster) catchUpBut(from *memCluster, obj client.Object) {
 func (m *memCluster) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	o, ok := m.objs[fmt.Sprintf("%T/%s/%s", obj, key.Namespace, key.Name)]
+	kind := fmt.Sprintf("%T", obj)
+	partial, isPartial := obj.(*metav1.PartialObjectMetadata)
+	if isPartial {
+		kind = "*v1." + partial.Kind
+	}
+	o, ok := m.objs[fmt.Sprintf("%s/%s/%s", kind, key.Namespace, key.Name)]
 	if !ok {
 		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
+	}
+	if isPartial {
+		partial.SetUID(o.GetUID())
+		partial.SetGeneration(o.GetGeneration())
+		partial.SetAnnotations(o.GetAnnotations())
+		return nil
 	}
 	switch into := obj.(type) {
 	case *resourcev1.ResourceClaim:
 		o.(*resourcev1.ResourceClaim).DeepCopyInto(into)
+	case *corev1.Pod:
+		o.(*corev1.Pod).DeepCopyInto(into)
 	case *corev1.Namespace:
 		o.(*corev1.Namespace).DeepCopyInto(into)
 	case *v1alpha1.GPUPoolClass:

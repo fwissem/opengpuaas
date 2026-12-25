@@ -199,6 +199,8 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 		return notOpenRule(pool, rules.team, rules.access.Why)
 	case rules.cardMemoryUnknown:
 		return "the card memory of pool " + pool + " is not known"
+	case rules.longerHeld != "":
+		return rules.longerHeld
 	case !rules.renewable():
 		return fmt.Sprintf("team %s is over its limit in pool %s (%s)", rules.team, pool, rules.over)
 	}

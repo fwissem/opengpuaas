@@ -87,6 +87,10 @@ type poolSlots struct {
 	// unwritten are the pools whose status could not be written at the last
 	// try, for the metric (tendSlot).
 	unwritten sync.Map
+	// distrusted are the pools whose verdict could not be relied on at the
+	// last look, with why, for the metric and one log line per cause
+	// (trusted).
+	distrusted sync.Map
 }
 
 func newPoolSlots(managed []string, c client.Client, live client.Reader) *poolSlots {
@@ -349,8 +353,13 @@ func (r *GPUReservationReconciler) tendSlot(ctx context.Context, pool string) er
 		defer cancel()
 		err = r.slots.write(ctx, class, func(*v1alpha1.PoolAllocation) {})
 	}
+	// A verdict that cannot be relied on places nobody either.
+	if err == nil {
+		_ = r.slots.trusted(ctx, class) // logged there
+	}
+	_, distrusted := r.slots.distrusted.Load(pool)
 	held := 0.0
-	if err != nil && !errors.Is(err, errPoolRemoved) {
+	if err != nil && !errors.Is(err, errPoolRemoved) || err == nil && distrusted {
 		held = 1
 	}
 	poolRequestsHeld.WithLabelValues(pool).Set(held)

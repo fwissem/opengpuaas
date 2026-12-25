@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -60,7 +61,8 @@ type lateRequest struct {
 func newSlotWorld() *slotWorld {
 	w := &slotWorld{memCluster: &memCluster{}, now: time.Unix(1_800_000_000, 0)}
 	w.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: "t"}}},
-		&v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}})
+		acceptedClass(slotModelPool, 1))
+	w.put(guardObjects(poolguard.Record{Settled: true})...)
 	return w
 }
 

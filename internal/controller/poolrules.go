@@ -169,6 +169,9 @@ type poolRulesState struct {
 	strictOrder bool
 	// poolRemoved: the pool is a managed one that is being removed.
 	poolRemoved bool
+	// longerHeld is why a managed pool makes no reservation longer now
+	// (longerHold), "" when it does or was not asked.
+	longerHeld string
 }
 
 // renewable reports whether the rules allow a renewal: the pool is open and

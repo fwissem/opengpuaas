@@ -397,6 +397,9 @@ func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.G
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	class, err := r.slots.enter(ctx, &q.slot, pool)
+	if err == nil && class != nil {
+		err = r.slots.checkInForce(ctx, class)
+	}
 	if err != nil {
 		q.mu.Unlock()
 		return queueTurn{}, queueView{}, err

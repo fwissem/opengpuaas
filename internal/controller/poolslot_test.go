@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
 // holdOfOperator stands for the operator's finalizer on a GPUPoolClass.
@@ -33,6 +36,8 @@ func managedPoolRights(t *testing.T) {
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: []rbacv1.PolicyRule{
 			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupoolclasses"}, Verbs: []string{"get", "list", "watch"}},
 			{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupoolclasses/status"}, Verbs: []string{"patch"}},
+			{APIGroups: []string{admissionregistrationv1.GroupName}, Resources: []string{"validatingadmissionpolicies", "validatingadmissionpolicybindings"},
+				Verbs: []string{"get"}, ResourceNames: []string{poolguard.Policy}},
 		}},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
 			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
@@ -49,10 +54,12 @@ func managedPoolRights(t *testing.T) {
 func newManagedClass(t *testing.T, pool string) {
 	t.Helper()
 	managedPoolRights(t)
+	poolGuardAsLeft(t)
 	class := &v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: pool, Finalizers: []string{holdOfOperator}}, Spec: v1alpha1.GPUPoolClassSpec{Model: testModelA, AllNodes: true}}
 	if err := adminClient.Create(testCtx(t), class); err != nil {
 		t.Fatal(err)
 	}
+	judgeClass(t, pool)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -60,6 +67,47 @@ func newManagedClass(t *testing.T, pool string) {
 		_ = client.IgnoreNotFound(adminClient.Patch(ctx, &v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: pool}},
 			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))
 	})
+}
+
+// poolGuardAsLeft puts the policy that guards the GPUPoolClasses, and its
+// binding, in the cluster as the operator leaves them, but without an effect:
+// here the tests write the classes. The policy itself is tested in
+// operatorenvtest.
+func poolGuardAsLeft(t *testing.T) {
+	t.Helper()
+	objs := guardObjects(poolguard.Record{})
+	for _, obj := range objs {
+		if err := adminClient.Create(testCtx(t), obj); err != nil && !apierrors.IsAlreadyExists(err) {
+			t.Fatal(err)
+		}
+		if err := adminClient.Get(testCtx(t), client.ObjectKeyFromObject(obj), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := poolguard.Record{Policy: poolguard.Applied(objs[0]), Binding: poolguard.Applied(objs[1]), Settled: true}
+	setAnnotation(t, objs[0], poolguard.AnnotationRecord, recordText(rec))
+}
+
+func setAnnotation(t *testing.T, obj client.Object, key, value string) {
+	t.Helper()
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{key: value}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adminClient.Patch(testCtx(t), obj, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// judgeClass accepts the class as it is, as the operator does.
+func judgeClass(t *testing.T, pool string) {
+	t.Helper()
+	class := managedClass(t, pool)
+	before := class.DeepCopy()
+	accept(class)
+	if err := adminClient.Status().Patch(testCtx(t), class, client.MergeFrom(before)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func managedClass(t *testing.T, pool string) *v1alpha1.GPUPoolClass {
