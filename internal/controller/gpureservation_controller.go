@@ -922,7 +922,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	maint, maintKnown, maintErr := r.maintenanceOf(ctx, &ga)
 	maintRead := maintErr == nil && maintKnown
 	allowed := poolErr == nil && poolOn && team.renewable() && rules.renewable() && maximum > 0 && maintRead
-	if allowed && r.slots.manages(ga.Spec.Pool) && asksForLonger(&ga, maximum, maint) {
+	// Asked whatever else holds a renewal: a Lifetime does not ask for all of it
+	// (renewalBlocker), as when the maximum is not known.
+	if poolErr == nil && r.slots.manages(ga.Spec.Pool) && asksForLonger(&ga, maximum, maint) {
 		rules.longerHeld = r.longerHold(ctx, &ga)
 	}
 	renewable := allowed && rules.longerHeld == ""

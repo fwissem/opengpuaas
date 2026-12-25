@@ -132,10 +132,12 @@ func (s *poolSlots) trusted(ctx context.Context, class *v1alpha1.GPUPoolClass) e
 }
 
 // nodesChanged makes the claim of a managed pool again, with its allocation
-// pod, when it was made for another list of nodes than the one in force. The
-// copy says whether to look; the API server decides, under the pool's lock. A
-// claim whose pool has no list in force now stays as it is, and so does one
-// that is allocated. again is true when the reconcile must come back; nodes is
+// pod, when it was made for another list of nodes than the accepted one. The
+// copy says whether to look; the API server decides, under the pool's lock.
+// While a later edit is refused or not judged no claim can be made, so the
+// claim stays, but for one that names a node taken out of the pool: that one
+// goes, and its request waits. An allocated claim stays, and so does any when
+// the accepted list may be a stranger's (acceptedVouched). again is true when the reconcile must come back; nodes is
 // the list of the copy, as inventory.Options takes it.
 func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (nodes map[string]bool, again bool, err error) {
 	pool := claimClass(claim)
@@ -160,25 +162,53 @@ func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	class, err := r.slots.inForce(ctx, pool)
-	var wait *slotWaitError
+	class, err := r.slots.readLive(ctx, pool)
 	switch {
-	case errors.Is(err, errPoolRemoved), errors.As(err, &wait):
+	case errors.Is(err, errPoolRemoved):
 		return nodes, false, nil
 	case err != nil:
 		return nil, false, err
 	}
-	if names, _ := acceptedNodes(class); nodesHash(names) == claimNodesHash(claim) {
-		return nodes, false, nil // the copy is behind
+	names, ok = acceptedNodes(class)
+	if !ok || nodesHash(names) == claimNodesHash(claim) || !r.slots.acceptedVouched(ctx, class) {
+		return nodes, false, nil // nothing accepted, the copy is behind, or not to be relied on
+	}
+	if !poolAccepted(class) {
+		now, err := r.claimNow(ctx, ga, claim)
+		if err != nil {
+			return nil, false, err
+		}
+		if now == nil || !namesRemoved(storedNodes(now), names) {
+			return nodes, false, nil
+		}
 	}
 	return nil, true, r.recreateClaim(ctx, ga, claim, "the nodes of the pool changed")
 }
 
+// namesRemoved tells whether a claim for the nodes was, nil for every node,
+// may be placed on a node that is not among those accepted now.
+func namesRemoved(was, now []string) bool {
+	if now == nil {
+		return false
+	}
+	return was == nil || slices.ContainsFunc(was, func(n string) bool { return !slices.Contains(now, n) })
+}
+
+// acceptedVouched tells whether the accepted nodes of the class are the
+// operator's, also while a later edit is refused: what vouches for the class
+// is there, and the last verdict is none of the two with which the nodes may
+// be a stranger's. Without a verdict nobody accepted them.
+func (s *poolSlots) acceptedVouched(ctx context.Context, class *v1alpha1.GPUPoolClass) bool {
+	c := meta.FindStatusCondition(class.Status.Conditions, poolguard.ConditionAccepted)
+	return s.trusted(ctx, class) == nil && c != nil && (c.Status == metav1.ConditionTrue ||
+		c.Reason != poolguard.ReasonWrittenUnprotected && c.Reason != poolguard.ReasonUsedNamesLost)
+}
+
 // longerHold says why a reservation in a managed pool may not be made longer
 // now, "" when it may. It is asked only when something would make it longer.
-// Under the pool's lock it reads the class and what vouches for it. The list
-// is the accepted one also while an edit is refused, but for the two refusals
-// with which that list itself may be a stranger's.
+// Under the pool's lock it reads the class and what vouches for it
+// (acceptedVouched). The list is the accepted one also while an edit is
+// refused.
 func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation) string {
 	pool := ga.Spec.Pool
 	if !r.slots.manages(pool) {
@@ -195,11 +225,7 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 		logf.FromContext(ctx).Error(err, "the reservation is not made longer; trying again")
 		return poolChangingHold
 	}
-	if err := r.slots.trusted(ctx, class); err != nil {
-		return poolChangingHold
-	}
-	if c := meta.FindStatusCondition(class.Status.Conditions, poolguard.ConditionAccepted); c != nil && c.Status != metav1.ConditionTrue &&
-		(c.Reason == poolguard.ReasonWrittenUnprotected || c.Reason == poolguard.ReasonUsedNamesLost) {
+	if !r.slots.acceptedVouched(ctx, class) {
 		return poolChangingHold
 	}
 	if ga.Status.Device == "" {

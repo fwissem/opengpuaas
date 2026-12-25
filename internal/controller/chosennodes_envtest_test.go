@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,11 +12,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 // chooseClassNodes is the administrator's edit of the pool's nodes. The
@@ -119,6 +123,21 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 	}
 	if got := setDuration(30 * time.Minute); !got.Status.ExpiresAt.Before(running.Status.ExpiresAt) {
 		t.Errorf("not made shorter: ends at %s, was %s", got.Status.ExpiresAt, running.Status.ExpiresAt)
+	}
+	// An approved Lifetime is held there too when the level's longest duration
+	// is not known: no other rule holds it then.
+	open, limit := teamPool(testPoolB, ""), resource.MustParse("80Gi")
+	open.LifetimeLimit = &limit
+	setTeamPools(t, ns, open)
+	setParamKey(t, "timedMaximum."+testLevel, nil)
+	waitForDurationAllowed(t, ga, metav1.ConditionUnknown, v1alpha1.ReasonSettingsUnreadable)
+	if err := updateAssignment(testCtx(t), ga, lifetimeKind); err != nil {
+		t.Fatal(err)
+	}
+	decide(t, ga, approvalOf(v1alpha1.DecisionApproved, ""))
+	got := waitForAssignment(t, ga, "the approval seen", func(g *v1alpha1.GPUReservation) bool { return g.Status.ObservedGeneration == g.Generation })
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionLifetime); reservation.LifetimeActive(got) || c == nil || !strings.Contains(c.Message, nodeLeftHold) {
+		t.Errorf("a Lifetime on a node that left: active %t, %+v, want it held because of the node", reservation.LifetimeActive(got), c)
 	}
 	if now, err := getClaim(testCtx(t), ga); err != nil || now.UID != claim.UID || now.Status.Allocation == nil {
 		t.Errorf("the claim of the running reservation: %v, UID %s, want %s kept", err, now.UID, claim.UID)

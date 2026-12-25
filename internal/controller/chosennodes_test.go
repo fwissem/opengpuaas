@@ -559,6 +559,18 @@ func TestNodesChanged(t *testing.T) {
 		{name: "an edit not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a", "b"}},
 		{name: "another list, refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a"}},
 		{name: "another list, not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a"}},
+		{name: "a node removed, then an edit refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a", "c"}, again: true},
+		{name: "a node removed, then an edit not judged", class: edited(func(*v1alpha1.GPUPoolClass) {}), claim: []string{"a", "c"}, again: true},
+		{name: "all nodes to chosen ones, then an edit refused", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), again: true},
+		{name: "chosen nodes to all, then an edit refused", class: edited(func(c *v1alpha1.GPUPoolClass) {
+			c.Status.Accepted = &v1alpha1.PoolClassNodes{AllNodes: true}
+			refuse(c, "Refused")
+		}), claim: []string{"a"}},
+		{name: "a list that may be a stranger's", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonWrittenUnprotected) }), claim: []string{"a", "c"}},
+		{name: "a list without a verdict", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil }), claim: []string{"a", "c"}},
+		{name: "a node removed, then an edit refused, and the record trusts nothing", class: edited(func(c *v1alpha1.GPUPoolClass) { refuse(c, "Refused") }), claim: []string{"a", "c"}, do: func(_ *testing.T, n *nodesWorld) {
+			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 3}})...)
+		}},
 		{name: "nothing accepted", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }), claim: []string{"a"}},
 		{name: "the pool is being removed", class: edited(func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = &metav1.Time{Time: time.Now()} }), claim: []string{"a"}},
 		{name: "a verdict not to be relied on", class: class(2, "forged"), claim: []string{"a"}, do: func(_ *testing.T, n *nodesWorld) {
@@ -747,6 +759,7 @@ func TestLongerHold(t *testing.T) {
 		{name: "an edit not judged", class: class(func(c *v1alpha1.GPUPoolClass) { c.Generation = 6 }, "a"), ga: running("a")},
 		{name: "written while unprotected", class: class(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonWrittenUnprotected) }, "a"), ga: running("a"), want: poolChangingHold},
 		{name: "the used names are lost", class: class(func(c *v1alpha1.GPUPoolClass) { refuse(c, poolguard.ReasonUsedNamesLost) }, "a"), ga: running("a"), want: poolChangingHold},
+		{name: "a list without a verdict", class: class(func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil }, "a"), ga: running("a"), want: poolChangingHold},
 		{name: "nothing accepted", class: class(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }, "a"), ga: running("a"), want: poolChangingHold},
 		{name: "being removed", class: class(func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = &metav1.Time{Time: time.Now()} }, "a"), ga: running("a"),
 			want: "pool " + slotModelPool + " is being removed"},
