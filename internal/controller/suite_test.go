@@ -157,6 +157,13 @@ func impersonatingClient(id rest.ImpersonationConfig) (client.Client, error) {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv("OC_STUB") != "" { // called as oc by a script of the restore page
+		if err := restoreStub(os.Args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	os.Exit(run(m))
 }
 

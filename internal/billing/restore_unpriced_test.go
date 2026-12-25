@@ -203,6 +203,7 @@ func recordList(t *testing.T, records ...Record) string {
 type unpricedRun struct {
 	backup, now string
 	pools       map[string]string
+	status      string // saved for each of them; "": the backup has none
 	records     []Record
 	fail        bool // the read of the records fails
 }
@@ -211,7 +212,7 @@ func (r unpricedRun) run(t *testing.T) (lines []string, failed bool) {
 	t.Helper()
 	var saved, now strings.Builder
 	for name, spec := range r.pools {
-		saved.WriteString(name + "\told-" + name + "\t" + spec + "\n")
+		saved.WriteString(name + "\told-" + name + "\t" + spec + "\t" + r.status + "\n")
 		now.WriteString(name + "\tnew-" + name + "\n")
 	}
 	saved.WriteString("kept\tuid\t" + `{"pricing":[{"costPerGBHour":"9","from":"2026-01-01T00:00:00Z"}]}` + "\n")
@@ -285,7 +286,7 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	flagged := unpricedRecord("r", "lost", 0, gap)
 	flagged.Overruns = []Overrun{{Start: gap.Start, PossibleEnd: restoreTime("08:31")}}
 	line := func(start, end, hours, amount, price string) string {
-		return "BY HAND  ns/r, team red: 2026-12-20T" + start + ":00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours, " + amount + ", saved price " + price
+		return "BY HAND  ns/r, team red: 2026-12-20T" + start + ":00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours, " + amount + ", saved price " + price + ", in a currency that the backup does not say"
 	}
 	const stopped = "STOPPED: give these pools their price, or wait a minute, and run it again"
 	tests := []struct {
@@ -340,6 +341,48 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	}
 }
 
+// TestUnpricedCurrency: the hours are at the prices that the controller had
+// applied, each with its own currency, whatever the settings said since.
+func TestUnpricedCurrency(t *testing.T) {
+	const spec = `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`
+	applied := func(from, effective, gb, unit string) string {
+		return `{"costPerGBHour":"` + gb + `","from":"` + from + `","effectiveFrom":"` + effective + `"` + unit + `}`
+	}
+	const january, june, today = "2026-01-01T00:00:00Z", "2026-06-01T00:00:00Z", "2026-12-20T09:30:00Z"
+	const eur, usd = `,"currency":"EUR"`, `,"currency":"USD"`
+	whole := func(price string) string {
+		return "BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T10:00:00Z, 1.5000 hours, memory 20Gi, saved price " + price + "\n"
+	}
+	tests := []struct{ name, spec, applied, other, want string }{
+		{"in a currency", spec, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"in cost units", spec, applied(january, january, "0.5", ""), "", whole("0.5 a GB-hour, in cost units")},
+		{"not read", spec, applied(january, january, "0.5", `,"currencyUnread":true`), "", whole("0.5 a GB-hour, in a currency that the backup does not say")},
+		{"an ignored edit", `{"pricing":[{"costPerGBHour":"9","from":"2026-01-01T00:00:00Z"}]}`, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"taken out of the settings", `{}`, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"an older date, seen later", spec, applied(june, june, "9", usd) + "," + applied(january, "2026-07-01T00:00:00Z", "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"the currency changes in the gap", spec, applied(january, january, "0.5", eur) + "," + applied(today, today, "0.7", usd), "",
+			"BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T09:30:00Z, 1.0000 hours, memory 20Gi, saved price 0.5 a GB-hour, in EUR\n" +
+				"BY HAND  ns/r, team red: 2026-12-20T09:30:00Z to 2026-12-20T10:00:00Z, 0.5000 hours, memory 20Gi, saved price 0.7 a GB-hour, in USD\n"},
+		{"two clocks", spec, applied(january, january, "0.5", eur), applied(january, june, "0.5", eur),
+			whole("0.5 a GB-hour, in EUR") + "NOTE     pool lost had two lists of prices, because two clocks differed: where status.pricingByServerClock in pools.txt gives a lower price for an hour, bill that one\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status := `{"appliedPricing":[` + tt.applied + `]`
+			if tt.other != "" {
+				status += `,"pricingByServerClock":{"applied":[` + tt.other + `]}`
+			}
+			got, failed := unpricedRun{
+				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.spec}, status: status + "}",
+				records: []Record{unpricedRecord("r", "lost", 0, unpricedPart("08:30", "10:00"))},
+			}.run(t)
+			if out := strings.Join(got, "\n"); failed || out != tt.want+"DONE" {
+				t.Errorf("failed = %v, unpriced.sh says:\n%s\nwant:\n%sDONE", failed, out, tt.want)
+			}
+		})
+	}
+}
+
 // TestUnpricedNeverDoneOnMissingData: without one of its inputs the script
 // stops, since a missing hour would never be billed.
 func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
@@ -379,7 +422,7 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 		}
 		return unpricedRecord("r", "p", 2, parts...)
 	}
-	const part = ":00Z, team red, price none a GB-hour, 2 a card-hour"
+	const part = ":00Z, team red, price none a GB-hour, 2 a card-hour, in cost units"
 	tests := []struct {
 		name string
 		now  Record
@@ -398,11 +441,11 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 			})
 			want, wantFile := "kept     ns/r\nDONE", ""
 			if !tt.kept {
-				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup\nDONE"
+				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup, or has them with another price or size\nDONE"
 				wantFile = "ns/r: memory 20Gi, 2 whole cards\n" +
 					"  2026-12-20T05:00:00Z to 2026-12-20T06:00" + part + "\n" +
 					"  2026-12-20T06:00:00Z to 2026-12-20T07:00" + part + ", ONLY FOR memory 10Gi, 1 whole cards\n" +
-					"  2026-12-20T07:00:00Z to the backup, team red, price none a GB-hour, 2 a card-hour\n"
+					"  2026-12-20T07:00:00Z to the backup, team red, price none a GB-hour, 2 a card-hour, in cost units\n"
 			}
 			if got := strings.Join(lines, "\n"); failed || got != want {
 				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
@@ -411,5 +454,92 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 				t.Errorf("by-hand.txt (err %v):\n%s\nwant:\n%s", err, got, wantFile)
 			}
 		})
+	}
+}
+
+// TestRestoreOpenComparesTheBill runs restore-open.sh on a record that the
+// controller wrote again: it is kept only when every hour of the backup is in it
+// with all that decides its amount. A record that only went on since is kept.
+func TestRestoreOpenComparesTheBill(t *testing.T) {
+	weight, _ := ParseWeight("2")
+	hold := func(edit func(*Record)) Record {
+		closed, open := unpricedPart("05:00", "06:00"), unpricedPart("06:00", "")
+		for _, iv := range []*Interval{&closed, &open} {
+			iv.Weights = Weights{PerGBHour: &weight, From: restoreTime("04:00"), Currency: "EUR"}
+		}
+		r := unpricedRecord("r", "p", 0, closed, open)
+		if edit != nil {
+			edit(&r)
+		}
+		return r
+	}
+	flag := func(r *Record) {
+		r.Overruns = []Overrun{{Start: restoreTime("05:00"), PossibleEnd: restoreTime("05:30")}}
+	}
+	for _, tt := range []struct {
+		name       string
+		saved, now func(*Record)
+		kept       bool
+	}{
+		{"the same", nil, nil, true},
+		{"it ended since", nil, func(r *Record) {
+			r.Intervals[1].End, r.Intervals[1].CloseReason = restoreTime("09:00"), v1alpha1.UsageCloseReleased
+		}, true},
+		{"it went on since", nil, func(r *Record) {
+			next := r.Intervals[1]
+			next.Start = restoreTime("09:00")
+			r.Intervals[1].End, r.Intervals[1].CloseReason = next.Start, v1alpha1.UsageClosePriceChanged
+			r.Intervals = append(r.Intervals, next)
+		}, true},
+		{"another currency", nil, func(r *Record) { r.Intervals[1].Weights.Currency = "USD" }, false},
+		{"no currency", nil, func(r *Record) { r.Intervals[0].Weights.Currency = "" }, false},
+		{"a currency that the backup has not", func(r *Record) { r.Intervals[0].Weights.Currency = "" }, nil, false},
+		{"set aside at the backup: undated", func(r *Record) { r.Intervals[0].Undated = true }, nil, false},
+		{"set aside at the backup: undated, still open", func(r *Record) { r.Intervals[1].Undated = true }, nil, false},
+		{"set aside at the backup: wrong end", func(r *Record) { r.Intervals[0].WrongEnd = true }, nil, false},
+		{"set aside at the backup: more hours than possible", flag, nil, false},
+		{"set aside in both", flag, flag, true},
+		{"set aside now only", nil, func(r *Record) { r.Intervals[0].Undated = true }, false},
+		{"another end", nil, func(r *Record) { r.Intervals[0].End = restoreTime("05:45") }, false},
+		{"another size", nil, func(r *Record) { r.Memory = 10 << 30 }, false},
+		{"another number of cards", func(r *Record) { r.Cards = 2 }, func(r *Record) { r.Cards = 1 }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
+				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
+				"billing-records.yaml": recordList(t, hold(tt.saved)), "stub-records": recordList(t, hold(tt.now)),
+			})
+			want := "kept     ns/r\nDONE"
+			if !tt.kept {
+				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup, or has them with another price or size\nDONE"
+			}
+			if got := strings.Join(lines, "\n"); failed || got != want {
+				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "by-hand.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			unit := ", in EUR"
+			if hold(tt.saved).Intervals[0].Weights.Currency == "" {
+				unit = ", in cost units"
+			}
+			if line := "06:00:00Z, team red, price 2 a GB-hour, none a card-hour" + unit; !tt.kept && !strings.Contains(string(b), line) {
+				t.Errorf("by-hand.txt does not say %q:\n%s", line, b)
+			}
+		})
+	}
+}
+
+// TestRestoreOpenNoPrice: hours without a price have no currency in by-hand.txt.
+func TestRestoreOpenNoPrice(t *testing.T) {
+	saved, now := unpricedRecord("r", "p", 0, unpricedPart("05:00", "")), unpricedRecord("r", "p", 0, unpricedPart("09:00", ""))
+	dir, _, failed := runPageScript(t, "restore-open.sh", map[string]string{
+		"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
+		"billing-records.yaml": recordList(t, saved), "stub-records": recordList(t, now),
+	})
+	b, err := os.ReadFile(filepath.Join(dir, "by-hand.txt"))
+	if want := "ns/r: memory 20Gi\n  2026-12-20T05:00:00Z to the backup, team red, price none a GB-hour, none a card-hour\n"; err != nil || failed || string(b) != want {
+		t.Errorf("failed = %v, err = %v, by-hand.txt:\n%s\nwant:\n%s", failed, err, b, want)
 	}
 }

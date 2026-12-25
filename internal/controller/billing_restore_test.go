@@ -121,11 +121,20 @@ func (s restoredRecords) restoreOpen(t *testing.T, name string, backup time.Time
 	var now v1alpha1.GPUUsageRecord
 	err := adminClient.Get(ctx, client.ObjectKey{Namespace: "opengpuaas", Name: name}, &now)
 	if err == nil {
+		if now.Spec.Memory.Cmp(was.Spec.Memory) != 0 || now.Spec.Cards != was.Spec.Cards {
+			return restoreByHand
+		}
+		for _, o := range was.Spec.Overruns {
+			if !slices.ContainsFunc(now.Spec.Overruns, func(n v1alpha1.UsageOverrun) bool { return n.Start.Equal(&o.Start) }) {
+				return restoreByHand
+			}
+		}
 		for _, iv := range was.Spec.Intervals {
 			if !slices.ContainsFunc(now.Spec.Intervals, func(n v1alpha1.UsageInterval) bool {
 				return n.Start.Equal(&iv.Start) && n.Team == iv.Team && n.Organisation == iv.Organisation && n.Level == iv.Level &&
 					n.Kind == iv.Kind && n.CostPerGBHour == iv.CostPerGBHour && n.CostPerCardHour == iv.CostPerCardHour &&
-					n.PausedCards == iv.PausedCards
+					n.Currency == iv.Currency && n.PausedCards == iv.PausedCards && (n.Undated || !iv.Undated) &&
+					(iv.End == nil || n.End.Equal(iv.End) && n.ClaimCreated.Equal(iv.ClaimCreated) && n.Undated == iv.Undated && n.WrongEnd == iv.WrongEnd)
 			}) {
 				return restoreByHand
 			}
