@@ -2349,7 +2349,13 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 	st.ReservedAt = &at
 	longest, _ := maintenanceBound(maximum, at.Time, m)
 	next, _ := reservation.NextExpiry(at.Time, nil, ga.Spec.Duration.Duration, longest, true)
+	const until = "runs as Timed until "
+	told := until + expiryText(ga)
 	st.ExpiresAt = &metav1.Time{Time: next}
+	// applyLifetime ran before and named the expiry that moves here.
+	if l := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionLifetime); l != nil {
+		l.Message = strings.ReplaceAll(l.Message, told, until+expiryText(ga))
+	}
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventDurationStarted,
 		"the duration %s is counted from when the GPU was reserved (%s): the reservation now expires at %s",
 		reservation.Format(ga.Spec.Duration.Duration), at.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))

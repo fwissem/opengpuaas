@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -597,6 +598,49 @@ func wantNeverExpires(t *testing.T, g *v1alpha1.GPUReservation) {
 		!hasCondition(g, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonNoExpiry) {
 		t.Errorf("active Lifetime: %s expiresAt=%v deleteAfter=%v, want Reserved, no dates, Expired=False/NoExpiry",
 			describe(g), g.Status.ExpiresAt, g.Status.DeleteAfter)
+	}
+}
+
+// TestLifetimeMessageNamesMovedExpiry: the first hold moves the expiry of a
+// request that waited (reservationDurationFrom Reserved) after the reconcile
+// wrote the Lifetime condition: the status it stores names the moved expiry.
+func TestLifetimeMessageNamesMovedExpiry(t *testing.T) {
+	for name, approval := range map[string]*v1alpha1.Approval{
+		"awaiting": nil,
+		"refused":  approvalOf(v1alpha1.DecisionRefused, "use a Timed one"),
+		"approved": approvalOf(v1alpha1.DecisionApproved, ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := newBilledPath(t, [3]time.Duration{})
+				s := *p.r.teamPublisher.settings.Load()
+				s.DurationFromReserved = true
+				p.r.teamPublisher.settings.Store(&s)
+				ga := p.api.ga.DeepCopy()
+				ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, approval
+				ga.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
+				ga.Status.Phase = v1alpha1.PhasePending
+				waiting := metav1.NewTime(time.Now().Add(2 * time.Hour))
+				ga.Status.ExpiresAt = &waiting
+				orig := ga.DeepCopy()
+				time.Sleep(time.Hour) // it waits for its GPU
+
+				// The order of Reconcile.
+				if _, err := p.r.applyLifetime(t.Context(), ga, "", poolRulesState{}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				ga.Status.Phase = v1alpha1.PhaseReserved
+				p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
+				p.r.startDuration(orig, ga, 24*time.Hour, nil)
+
+				if !ga.Status.ExpiresAt.Time.Equal(waiting.Add(time.Hour)) {
+					t.Fatalf("expires %s, want %s, from the hold", expiryText(ga), waiting.Add(time.Hour))
+				}
+				if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionLifetime); c == nil || !strings.Contains(c.Message, "runs as Timed until "+expiryText(ga)) {
+					t.Errorf("Lifetime = %+v, want the moved expiry %s", c, expiryText(ga))
+				}
+			})
+		})
 	}
 }
 
