@@ -5,45 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"reflect"
-	"strings"
-	"time"
+	"slices"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
 // AnnotationPoolClassRecord, on the policy that guards the GPUPoolClasses,
-// holds the poolClassRecord. Only cluster administrators and the operator may
-// write a ValidatingAdmissionPolicy; the status of a class, by contrast, could
-// have been written by anybody with a right on it while the policy was missing.
-const AnnotationPoolClassRecord = "opengpuaas.io/pool-class-record"
-
-// poolClassRecord is for the GPUPoolClasses what FenceRecord is for the
-// OpenGPUaaS: how the operator left their protection, and which generations of
-// which classes may have been written while it was not like that.
-type poolClassRecord struct {
-	// Policy and Binding are the two objects as the operator last applied
-	// them (AppliedObject). Found otherwise, they let anybody write a class
-	// for a while, even when they are right again now.
-	Policy  string `json:"policy"`
-	Binding string `json:"binding"`
-	// RepairedAt is when the operator found them otherwise and put them
-	// right. The API server enforces a policy a moment later, so until the
-	// record is Settled every generation the operator sees is untrusted too.
-	RepairedAt time.Time `json:"repairedAt"`
-	Settled    bool      `json:"settled"`
-	// Untrusted is the highest untrusted generation of each class that was
-	// there. A class that is not in it was made after the record was settled.
-	Untrusted map[types.UID]int64 `json:"untrusted"`
-}
+// holds the poolguard.Record, which the controller reads too: the status of a
+// class could have been written by anybody with a right on it while the policy
+// was missing.
+const AnnotationPoolClassRecord = poolguard.AnnotationRecord
 
 // poolClassGuard are the policy and the binding that guard the
 // GPUPoolClasses, as the API server has them; nil: missing.
@@ -70,35 +51,17 @@ func (r *Reconciler) readPoolClassGuard(ctx context.Context) (poolClassGuard, er
 
 // record is the one the policy carries; nil when there is none that can be
 // understood: then nothing says that the protection was always there.
-func (g poolClassGuard) record() *poolClassRecord {
+func (g poolClassGuard) record() *poolguard.Record {
 	if g.policy == nil {
 		return nil
 	}
-	var rec poolClassRecord
-	if err := strictJSON(g.policy.GetAnnotations()[AnnotationPoolClassRecord], &rec); err != nil {
-		return nil
-	}
-	return &rec
+	return poolguard.Parse(g.policy)
 }
 
 // left tells whether the two objects are as the record says the operator left
 // them.
-func (rec *poolClassRecord) left(g poolClassGuard) bool {
-	return g.policy != nil && g.binding != nil && rec.Policy == appliedOf(g.policy).String() && rec.Binding == appliedOf(g.binding).String()
-}
-
-// strictJSON reads one JSON value and nothing behind it, with no field that
-// into does not have.
-func strictJSON(text string, into any) error {
-	d := json.NewDecoder(strings.NewReader(text))
-	d.DisallowUnknownFields()
-	if err := d.Decode(into); err != nil {
-		return err
-	}
-	if _, err := d.Token(); !errors.Is(err, io.EOF) {
-		return errors.New("text behind the value")
-	}
-	return nil
+func (g poolClassGuard) left(rec *poolguard.Record) bool {
+	return g.policy != nil && g.binding != nil && rec.Left(g.policy, g.binding)
 }
 
 // annotate changes annotations of one of the two objects, on the version read
@@ -135,7 +98,7 @@ func (r *Reconciler) annotate(ctx context.Context, u *unstructured.Unstructured,
 	}
 }
 
-func (r *Reconciler) writePoolClassRecord(ctx context.Context, g poolClassGuard, rec poolClassRecord) error {
+func (r *Reconciler) writePoolClassRecord(ctx context.Context, g poolClassGuard, rec poolguard.Record) error {
 	text, err := json.Marshal(rec)
 	if err != nil {
 		return err
@@ -161,15 +124,15 @@ func (r *Reconciler) recordPoolClassGap(ctx context.Context, want []*unstructure
 		return fmt.Errorf("%s was deleted while the operator applied it", PoolClassProtectionPolicy)
 	}
 	old := before.record()
-	gap := old == nil || !old.left(before) || !onlyOwnChange(want[0], before.policy, after.policy) || !onlyOwnChange(want[1], before.binding, after.binding)
-	next := poolClassRecord{Untrusted: map[types.UID]int64{}}
+	gap := old == nil || !before.left(old) || !onlyOwnChange(want[0], before.policy, after.policy) || !onlyOwnChange(want[1], before.binding, after.binding)
+	next := poolguard.Record{Untrusted: map[types.UID]int64{}}
 	if old != nil {
 		next = *old
 	}
 	if gap {
 		next.RepairedAt, next.Settled = r.now().UTC(), false
 	}
-	next.Policy, next.Binding = appliedOf(after.policy).String(), appliedOf(after.binding).String()
+	next.Policy, next.Binding = poolguard.Applied(after.policy), poolguard.Applied(after.binding)
 	if gap || !reflect.DeepEqual(*old, next) {
 		if err := r.writePoolClassRecord(ctx, after, next); err != nil {
 			return err
@@ -189,30 +152,18 @@ func (r *Reconciler) recordPoolClassGap(ctx context.Context, want []*unstructure
 		return fmt.Errorf("list the GPUPoolClasses: %w", err)
 	}
 	seen := next
-	seen.Untrusted = next.untrusted(classes.Items)
-	seen.Settled = FenceRecord{RepairedAt: next.RepairedAt}.Due(now, r.fenceSettle())
+	seen.Untrusted = next.UntrustedClasses(classes.Items)
+	// A verdict that an untrusted class still carries may be a stranger's, for a
+	// generation to come. The record would vouch for it from the next review on,
+	// so it is settled only after this look, or the next, has taken it off.
+	seen.Settled = FenceRecord{RepairedAt: next.RepairedAt}.Due(now, r.fenceSettle()) &&
+		!slices.ContainsFunc(classes.Items, func(c v1alpha1.GPUPoolClass) bool {
+			return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted)
+		})
 	if !seen.Settled && maps.Equal(seen.Untrusted, next.Untrusted) {
 		return nil
 	}
 	return r.writePoolClassRecord(ctx, after, seen)
-}
-
-// untrusted are the untrusted generations of these classes. Until the record
-// is settled, the present one of each is among them. A class that is gone is
-// left out: its UID never comes back.
-func (rec *poolClassRecord) untrusted(classes []v1alpha1.GPUPoolClass) map[types.UID]int64 {
-	out := map[types.UID]int64{}
-	for i := range classes {
-		c := &classes[i]
-		generation, was := rec.Untrusted[c.UID]
-		if !rec.Settled {
-			generation, was = max(generation, c.Generation), true
-		}
-		if was {
-			out[c.UID] = generation
-		}
-	}
-	return out
 }
 
 // onlyOwnChange: between the two reads the object had at most the one change

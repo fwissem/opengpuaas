@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
 // PoolClassFinalizer holds a GPUPoolClass being deleted until the operator
@@ -24,7 +25,7 @@ const PoolClassFinalizer = "opengpuaas.io/pool"
 // write it. Its limits are those of WriteProtectionPolicy: defence in depth,
 // not a boundary against such a holder, nor against the operator, which may
 // change this policy.
-const PoolClassProtectionPolicy = "gpupoolclass-write-protection"
+const PoolClassProtectionPolicy = poolguard.Policy
 
 // poolClassWriters says who may write a GPUPoolClass:
 //   - a request with the portal's role scope, whoever its user is, meets only

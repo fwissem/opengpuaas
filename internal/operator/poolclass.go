@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
 // chosenNodesServed is the one switch of pools with chosen nodes. While it is
@@ -29,12 +30,12 @@ const usedPoolNamesConfirmed = "opengpuaas.io/used-pool-names-confirmed"
 const (
 	ReasonPoolAccepted          = "Accepted"
 	ReasonPoolBeingRemoved      = "BeingRemoved"
-	ReasonPoolUnprotectedWrite  = "WrittenUnprotected"
+	ReasonPoolUnprotectedWrite  = poolguard.ReasonWrittenUnprotected
 	ReasonPoolModelChanged      = "ModelChanged"
 	ReasonPoolNameTaken         = "NameTaken"
 	ReasonPoolNameUsedBefore    = "NameUsedBefore"
 	ReasonPoolNamesExhausted    = "PoolNamesExhausted"
-	ReasonPoolNamesLost         = "UsedNamesLost"
+	ReasonPoolNamesLost         = poolguard.ReasonUsedNamesLost
 	ReasonPoolTooMany           = "TooManyPools"
 	ReasonPoolNodesNotSaid      = "NodesNotSaid"
 	ReasonPoolNodesNotServed    = "ChosenNodesNotSupported"

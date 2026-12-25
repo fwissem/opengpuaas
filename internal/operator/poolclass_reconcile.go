@@ -27,6 +27,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
 // AnnotationUsedPoolNames, on the policy that guards the GPUPoolClasses and
@@ -38,7 +39,7 @@ const AnnotationUsedPoolNames = "opengpuaas.io/used-pool-names"
 // ConditionPoolAccepted is the condition of a GPUPoolClass that says whether
 // its present spec is in force. It is not Ready: a pool in use whose cards are
 // gone for a moment stays accepted.
-const ConditionPoolAccepted = "Accepted"
+const ConditionPoolAccepted = poolguard.ConditionAccepted
 
 // poolClassesRequest asks for one look at all GPUPoolClasses. It goes through
 // the queue of the install, which runs one request at a time: both apply the
@@ -99,12 +100,12 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 		return ctrl.Result{}, errors.Join(protectErr, inputErr, err)
 	}
 	record := guard.record()
-	vouched := record != nil && record.left(guard)
+	vouched := record != nil && guard.left(record)
 	if vouched {
 		// A class made since the record was written is not in it: while it is
 		// not settled that class is untrusted all the same, and recorded at the
 		// next look, before the record is settled.
-		in.Untrusted = record.untrusted(in.Classes)
+		in.Untrusted = record.UntrustedClasses(in.Classes)
 	} else {
 		in.Untrusted = map[types.UID]int64{}
 		for _, c := range in.Classes {
@@ -310,7 +311,7 @@ type usedPoolName struct {
 // would be a name to give again.
 func parseUsedPoolNames(text string) ([]UsedPoolName, error) {
 	var list []usedPoolName
-	if err := strictJSON(text, &list); err != nil {
+	if err := poolguard.StrictJSON(text, &list); err != nil {
 		return nil, err
 	}
 	if list == nil {

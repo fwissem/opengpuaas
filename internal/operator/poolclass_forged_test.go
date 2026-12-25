@@ -324,6 +324,47 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 	})
 }
 
+// TestPoolClassGapNotSettledOverAForgedVerdict: the API server enforces a
+// policy a moment after it is put back, so a verdict can be forged, for the
+// generation after the review to come, just before the record of the gap is
+// settled. Settled over it, the record would vouch for it from the review on;
+// the controller reads the two and not the operator, which may stop right then.
+func TestPoolClassGapNotSettledOverAForgedVerdict(t *testing.T) {
+	g := newPoolRig(t)
+	g.add("a", cardA)
+	g.look()
+	delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+	g.look()
+	g.want("after the gap", "a", false, ReasonPoolUnprotectedWrite)
+	g.forgeAccepted("a", 2)
+	g.later(time.Minute)
+	g.before = func(r string) error {
+		if r == "status GPUPoolClass/a" {
+			return apierrors.NewServiceUnavailable("the operator stopped here")
+		}
+		return nil
+	}
+	g.fails("the operator stopped here")
+	settled := func() bool {
+		text, _ := g.annotation(vap, AnnotationPoolClassRecord)
+		return strings.Contains(text, `"settled":true`)
+	}
+	if !g.accepted("a") || settled() {
+		t.Fatalf("forged verdict there %t, record settled %t, want true and false", g.accepted("a"), settled())
+	}
+
+	g.before = nil
+	g.look()
+	g.want("the operator is back", "a", false, ReasonPoolUnprotectedWrite)
+	g.look()
+	if !settled() {
+		t.Error("the record is not settled once no such verdict is left")
+	}
+	g.review("a")
+	g.look()
+	g.want("reviewed", "a", true, ReasonPoolAccepted)
+}
+
 // TestPoolClassesGapWithinLook: the protection goes after the operator checked
 // it and before it reads the classes. What is written then is not accepted.
 func TestPoolClassesGapWithinLook(t *testing.T) {
