@@ -162,8 +162,8 @@ var poolClassLoose = map[string]string{
 // GPUPoolClasses, and takes out what could narrow them. cmd/operator calls it
 // at start and the reconciler on every pass: a policy deleted or loosened by
 // hand is back at the next one, within 10 minutes (resyncPeriod), or about 16
-// after failed ones (the longest back-off of the queue); while there
-// is no OpenGPUaaS, ReconcilePoolClasses does the same. It records
+// after failed ones (the longest back-off of the queue); ReconcilePoolClasses
+// does the same, also while there is no OpenGPUaaS. It records
 // which classes may have been written meanwhile (recordPoolClassGap).
 func (r *Reconciler) ProtectPoolClasses(ctx context.Context) error {
 	// The controller is the one of the installed application.

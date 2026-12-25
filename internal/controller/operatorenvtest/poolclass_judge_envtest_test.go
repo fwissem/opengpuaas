@@ -497,15 +497,25 @@ func TestPoolNamesOneGoodCopy(t *testing.T) {
 }
 
 // TestPoolClassManager: the manager as cmd/operator builds it, with the
-// operator's rights alone, judges when a class appears and again when the
-// published cards change.
+// operator's rights alone, settles the record of the first gap by itself, and
+// judges when a class appears, and again when a DeviceClass or the published
+// cards change. The list of the pools made by hand has a unit test
+// (TestPoolClassesWatched): here an OpenGPUaaS would start an install.
 func TestPoolClassManager(t *testing.T) {
 	judgeRig(t)
+	loseProtection(t)
+	own := *rec
+	own.FenceSettle = 5 * time.Second                   // not over before the manager runs
+	if err := own.ProtectPoolClasses(ctx); err != nil { // as cmd/operator does before it starts the manager
+		t.Fatal(err)
+	}
+	if record := onPolicy(t, operator.AnnotationPoolClassRecord); strings.Contains(record, `"settled":true`) {
+		t.Fatalf("settled before the manager runs: %s", record)
+	}
 	mgr, err := ctrl.NewManager(opRestCfg, ctrl.Options{Scheme: admin.Scheme(), Cache: operator.CacheOptions(), Metrics: metricsserver.Options{BindAddress: "0"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	own := *rec
 	own.Client, own.Kube = mgr.GetClient(), operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())
 	if err := own.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
@@ -519,17 +529,32 @@ func TestPoolClassManager(t *testing.T) {
 			t.Errorf("manager: %v", err)
 		}
 	})
+	eventuallyWithin(t, time.Minute, "the operator settles the record", func() error {
+		if record := onPolicy(t, operator.AnnotationPoolClassRecord); !strings.Contains(record, `"settled":true`) {
+			return fmt.Errorf("record %q", record)
+		}
+		return nil
+	})
 	const name = "managed.example.com"
+	taken := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if err := admin.Create(ctx, taken); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), taken) })
 	createdPoolClass(t, name)
-	wait := func(what, reason string) {
+	wait := func(what string, status metav1.ConditionStatus, reason string) {
 		t.Helper()
 		eventuallyWithin(t, 30*time.Second, what, func() error {
-			return verdictIs(judged(t, name), metav1.ConditionTrue, reason)
+			return verdictIs(judged(t, name), status, reason)
 		})
 	}
-	wait("the new pool is accepted", operator.ReasonPoolAccepted)
+	wait("the new pool has the name of somebody's DeviceClass", metav1.ConditionFalse, operator.ReasonPoolNameTaken)
+	if err := admin.Delete(ctx, taken); err != nil {
+		t.Fatal(err)
+	}
+	wait("the name is free, the pool is accepted", metav1.ConditionTrue, operator.ReasonPoolAccepted)
 	if err := admin.Delete(ctx, &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "judge-slice"}}); err != nil {
 		t.Fatal(err)
 	}
-	wait("the cards are gone, the pool stays accepted", operator.ReasonPoolModelNotPublished)
+	wait("the cards are gone, the pool stays accepted", metav1.ConditionTrue, operator.ReasonPoolModelNotPublished)
 }
