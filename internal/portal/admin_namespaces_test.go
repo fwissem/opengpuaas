@@ -221,7 +221,7 @@ func TestNamespaceLabelFenceGauge(t *testing.T) {
 	gauge := func() float64 {
 		t.Helper()
 		var m dto.Metric
-		if err := fenceGauge.WithLabelValues().Write(&m); err != nil {
+		if err := fenceGauge.Write(&m); err != nil {
 			t.Fatal(err)
 		}
 		return m.GetGauge().GetValue()
@@ -268,7 +268,7 @@ func fenceSeries(t *testing.T) (float64, bool) {
 func TestFenceGaugeServedOnlyAfterARead(t *testing.T) {
 	// serial: fenceGauge is a package gauge
 	s, _ := newLabelServer(t)
-	fenceGauge.Reset()
+	fenceGauge.read.Store(false)
 	if v, ok := fenceSeries(t); ok {
 		t.Fatalf("a fresh portal serves the fence gauge (%v), want no series before the first read", v)
 	}
@@ -291,6 +291,32 @@ func TestFenceGaugeServedOnlyAfterARead(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+// TestFenceGaugeFirstReadIsNeverZero: a scrape during the first read of a
+// present fence sees no series or 1, never the 0 that says the fence is gone.
+func TestFenceGaugeFirstReadIsNeverZero(t *testing.T) {
+	// serial: fenceGauge is a package gauge
+	s, _ := newLabelServer(t)
+	series := make(chan prometheus.Metric, 1)
+	for range 3000 {
+		fenceGauge.read.Store(false)
+		done := make(chan error, 1)
+		go func() { done <- s.srv.fencePresent(t.Context()) }()
+		for len(series) == 0 { // a tight loop: the gap was a few instructions wide
+			fenceGauge.Collect(series)
+		}
+		var m dto.Metric
+		if err := (<-series).Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		if v := m.GetGauge().GetValue(); v != 1 {
+			t.Fatalf("a scrape during the first read of a present fence serves %v, want no series or 1", v)
+		}
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func TestAdminNamespacesReadOnlyWithoutPatch(t *testing.T) {
