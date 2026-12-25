@@ -442,5 +442,5 @@ Findings of the reviews of merged pull requests, each checked again on dev at 94
 
 ## Metrics that start at 0 for a moment
 
-- **The portal could show the namespace fence as missing for a moment at its start** [Low, fixed, owner decision: no] `opengpuaas_namespace_label_fence_present` was made at 0 and set to 1 in a second step, so a scrape exactly in between read 0. The alert waits 5 minutes and never fired. Seen as a red `TestFenceGaugeServedOnlyAfterARead` on GitHub, 25 Dec 2026; the series now appears with its value.
-- **`opengpuaas_policy_params_present` has the same gap at the leader's first read** [Low, open, owner decision: no] Same cause, in the controller; the alert waits too, so nothing false is reported. Recommendation: the same small gauge type, with the next change of the controller's metrics.
+- **The portal could show the namespace fence as missing for a moment at its start** [Low, fixed, owner decision: no] `opengpuaas_namespace_label_fence_present` was made at 0 and set to 1 in a second step, so a scrape exactly in between read 0. The alert waits 5 minutes and never fired. Seen as a red `TestFenceGaugeServedOnlyAfterARead` on GitHub, 25 Dec 2026; the series now appears with its value. Recommendation: none, fixed.
+- **`opengpuaas_policy_params_present` and `opengpuaas_activity_source_up` have the same gap at their first value** [Low, open, owner decision: no] Same cause, in the controller: a scrape exactly in between reads 0 once. Recommendation: the same small gauge type, with the next change of the controller's metrics.

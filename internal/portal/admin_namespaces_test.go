@@ -301,10 +301,14 @@ func TestFenceGaugeFirstReadIsNeverZero(t *testing.T) {
 	series := make(chan prometheus.Metric, 1)
 	for range 3000 {
 		fenceGauge.read.Store(false)
+		fenceGauge.Gauge.Set(0) // as at a fresh start, so that a flag set before the value shows
 		done := make(chan error, 1)
 		go func() { done <- s.srv.fencePresent(t.Context()) }()
-		for len(series) == 0 { // a tight loop: the gap was a few instructions wide
+		for deadline := time.Now().Add(5 * time.Second); len(series) == 0; { // a tight loop: the gap was a few instructions wide
 			fenceGauge.Collect(series)
+			if len(series) == 0 && time.Now().After(deadline) {
+				t.Fatal("no series 5 s after the read of a present fence began")
+			}
 		}
 		var m dto.Metric
 		if err := (<-series).Write(&m); err != nil {
