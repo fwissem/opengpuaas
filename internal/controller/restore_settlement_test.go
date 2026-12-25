@@ -3,8 +3,6 @@ package controller
 import (
 	"cmp"
 	"fmt"
-	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/test/pagescript"
 )
 
 // settlement is one branch of the rule by which the product settles two lists of
@@ -163,10 +162,10 @@ func TestRestorePoolsSettlesAsTheProduct(t *testing.T) {
 					}
 				}
 				shown := shownPrices(out, name)
-				if got, want := readPrices(shown, false), asRead(slice, false); got != want {
+				if got, want := pagescript.ReadPrices(shown, false), asRead(slice, false); got != want {
 					t.Errorf("%s: %s: for a slice the page's rule makes %q of %q, the product charged %q", name, row.name, got, shown, want)
 				}
-				if got, want := readPrices(shown, true), asRead(card, true); got != want {
+				if got, want := pagescript.ReadPrices(shown, true), asRead(card, true); got != want {
 					t.Errorf("%s: %s: for a card the page's rule makes %q of %q, the product charged %q", name, row.name, got, shown, want)
 				}
 			}
@@ -196,63 +195,6 @@ func shownPrices(out, name string) string {
 	_, of, _ = strings.Cut(of, "; at the backup ")
 	of, _, _ = strings.Cut(of, "\n")
 	return of
-}
-
-var shownPrice = regexp.MustCompile(`^(\S+) a GB-hour, (\S+) a card-hour(?:, in (.+?))?(?: since (\S+))?( where that costs less)?(?: by the other clock)?$`)
-
-// readPrices reads shown by the rule of the page, for a whole card or a slice.
-func readPrices(shown string, whole bool) string {
-	type price struct {
-		cost                  float64 // of one hour; -1: none
-		text, currency, since string
-	}
-	var lists []price
-	for _, part := range strings.Split(shown, ", or ") {
-		m := shownPrice.FindStringSubmatch(part)
-		if m == nil {
-			return "cannot read " + part
-		}
-		p := price{-1, "no price", m[3], m[4]}
-		if m[3] == "a currency that is not known" {
-			m[1], m[2] = "none", "none"
-		}
-		amount, unit, size := m[1], " a GB-hour", 1.0
-		if whole {
-			size = 20
-			if m[2] != "none" {
-				amount, unit, size = m[2], " a card-hour", 1
-			}
-		}
-		if amount != "none" {
-			f, err := strconv.ParseFloat(amount, 64)
-			if err != nil {
-				return err.Error()
-			}
-			p.cost, p.text = f*size, amount+unit
-		}
-		if m[5] == "" {
-			lists = append(lists, p)
-			continue
-		}
-		if before := &lists[len(lists)-1]; p.cost < before.cost {
-			p.currency = before.currency
-			*before = p
-		}
-	}
-	paid := lists[0]
-	for _, other := range lists[1:] {
-		if math.Min(paid.cost, other.cost) > 0 && paid.currency != other.currency {
-			if other.since < paid.since {
-				paid = other
-			}
-		} else if other.cost < paid.cost {
-			paid = other
-		}
-	}
-	if paid.cost < 0 {
-		return paid.text
-	}
-	return paid.text + " in " + paid.currency
 }
 
 // free is price without the currency when it is 0: that is 0 in any.

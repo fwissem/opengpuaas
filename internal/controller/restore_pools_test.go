@@ -965,7 +965,8 @@ func TestRestorePoolsNamesTheWrongHours(t *testing.T) {
 			l.edit("gpu", two)
 			l.c.Now, l.c.Currency = half, "EUR"
 			l.edit("gpu", two, four)
-		}, false, period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "4", "EUR", "2", "EUR")},
+		}, false, strings.ReplaceAll(period("11:00", "11:30", "2", "USD", "2", "EUR")+period("11:30", "12:00", "4", "EUR", "2", "EUR"),
+			"backup 2 a GB-hour, none a card-hour, in EUR", "backup no price")}, // the lost pool charged nothing before its currency was read
 		{"billed at a rise that was not read", []v1alpha1.PriceWeight{two}, func(l *lostPools) {
 			l.c.Currency = "EUR"
 			l.edit("gpu", gbPrice(summer, "1"))

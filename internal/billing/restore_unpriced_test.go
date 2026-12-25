@@ -145,13 +145,18 @@ func runPageScript(t *testing.T, name string, files map[string]string) (dir stri
 	t.Helper()
 	dir = t.TempDir()
 	files[name] = pagescript.Script(t, name)
+	writeAll(t, dir, files)
+	out, failed := pagescript.Run(t, dir, func(args []string, in []byte, out io.Writer) error { return ocStub(dir, args, in, out) }, name)
+	return dir, strings.Split(strings.TrimSpace(out), "\n"), failed
+}
+
+func writeAll(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
 	for file, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	out, failed := pagescript.Run(t, dir, func(args []string, in []byte, out io.Writer) error { return ocStub(dir, args, in, out) }, name)
-	return dir, strings.Split(strings.TrimSpace(out), "\n"), failed
 }
 
 // recordList is a List of records as oc saves it.
@@ -257,7 +262,10 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	flagged := unpricedRecord("r", "lost", 0, gap)
 	flagged.Overruns = []Overrun{{Start: gap.Start, PossibleEnd: restoreTime("08:31")}}
 	line := func(start, end, hours, amount, price string) string {
-		return "BY HAND  ns/r, team red: 2026-12-20T" + start + ":00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours, " + amount + ", saved price " + price + ", in a currency that the backup does not say"
+		return "BY HAND  ns/r, team red: 2026-12-20T" + start + ":00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours, " + amount + ", saved price " + price + ", in EUR"
+	}
+	noPrice := func(end, hours, why string) string {
+		return "NOT CHARGED  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours: the pool had " + why
 	}
 	const stopped = "STOPPED: give these pools their price, or wait a minute, and run it again"
 	tests := []struct {
@@ -274,12 +282,16 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 			[]string{line("08:30", "09:30", "1.0000", "memory 20Gi", "0.25 a GB-hour"), line("09:30", "10:00", "0.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
 		{"a card in maintenance is no price", text(maintained(spec(price(from, "0.5", "")))), unpricedRecord("r", "lost", 0, gap),
 			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
-		{"maintenance alone, still held", text(maintained(spec())), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")), []string{"DONE"}},
+		{"maintenance alone, still held", text(maintained(spec())), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")),
+			[]string{noPrice("13:00", "4.5000", "no price"), "DONE"}},
 		{"whole cards pay the card price alone", text(spec(price(from, "0.5", "3"))), unpricedRecord("r", "lost", 2, gap),
 			[]string{line("08:30", "10:00", "1.5000", "2 whole cards", "3 a card-hour"), "DONE"}},
 		{"whole cards without a card price", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 2, gap),
 			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
-		{"a slice never pays a card price", text(spec(price(from, "", "3"))), unpricedRecord("r", "lost", 0, gap), []string{"DONE"}},
+		{"a slice never pays a card price", text(spec(price(from, "", "3"))), unpricedRecord("r", "lost", 0, gap),
+			[]string{noPrice("10:00", "1.5000", "no price for this size"), "DONE"}},
+		{"still held, and never to be priced", text(spec(price(from, "", "3"))), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")),
+			[]string{noPrice("13:00", "4.5000", "no price for this size"), "DONE"}},
 		{"still held without a price", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")),
 			[]string{"NOT YET  ns/r: still without a price, pool lost", stopped}},
 		{"a pool that was not lost", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "kept", 0, gap), []string{"DONE"}},
@@ -300,8 +312,20 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			var saved v1alpha1.GPUPoolSpec
+			if err := json.Unmarshal([]byte(tt.saved), &saved); err != nil {
+				t.Fatal(err)
+			}
+			var status v1alpha1.GPUPoolStatus // the controller had applied every price
+			for _, p := range saved.Pricing {
+				status.AppliedPricing = append(status.AppliedPricing, v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: p.From, Currency: "EUR"})
+			}
+			applied, err := json.Marshal(status)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got, failed := unpricedRun{
-				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.saved}, records: []Record{tt.record},
+				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.saved}, status: string(applied), records: []Record{tt.record},
 			}.run(t)
 			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
 				t.Errorf("unpriced.sh says:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
@@ -314,7 +338,11 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 }
 
 // TestUnpricedCurrency: the hours are at the prices that the controller had
-// applied, each with its own currency, whatever the settings said since.
+// applied, each with its own currency, whatever the settings said since. The three
+// "NOT CHARGED" cases of a price not read or not applied wanted an amount to bill, or
+// nothing said, until 0.3: 0.5 x 20 GB x 1.5 hours = 15 units. That was written by hand and
+// wrong: the product charges nothing (Tariff.settled, Tariff.forHolding). For the
+// amounts of every such combination see TestUnpricedBillsWhatTheProductCharged.
 func TestUnpricedCurrency(t *testing.T) {
 	t.Parallel()
 	const spec = `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`
@@ -326,10 +354,15 @@ func TestUnpricedCurrency(t *testing.T) {
 	whole := func(price string) string {
 		return "BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T10:00:00Z, 1.5000 hours, memory 20Gi, saved price " + price + "\n"
 	}
+	notCharged := func(why string) string {
+		return "NOT CHARGED  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T10:00:00Z, 1.5000 hours: the pool had " + why + "\n"
+	}
+	const notUsed = "NOT USED  pool lost: the price from 2026-01-01T00:00:00Z, because the controller had not applied it at the backup"
 	tests := []struct{ name, spec, applied, other, want string }{
 		{"in a currency", spec, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
 		{"in cost units", spec, applied(january, january, "0.5", ""), "", whole("0.5 a GB-hour, in cost units")},
-		{"not read", spec, applied(january, january, "0.5", `,"currencyUnread":true`), "", whole("0.5 a GB-hour, in a currency that the backup does not say")},
+		{"not read", spec, applied(january, january, "0.5", `,"currencyUnread":true`), "", notCharged("a price whose currency was not read, and none before it")},
+		{"only in the settings", spec, "", "", notCharged("no price") + notUsed + "\n"},
 		{"an ignored edit", `{"pricing":[{"costPerGBHour":"9","from":"2026-01-01T00:00:00Z"}]}`, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
 		{"taken out of the settings", `{}`, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
 		{"an older date, seen later", spec, applied(june, june, "9", usd) + "," + applied(january, "2026-07-01T00:00:00Z", "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
@@ -339,8 +372,9 @@ func TestUnpricedCurrency(t *testing.T) {
 		{"two clocks", spec, applied(january, january, "0.5", eur), applied(january, june, "0.5", eur),
 			whole("0.5 a GB-hour, in EUR")},
 		{"two clocks, neither with a currency", spec, applied(january, january, "0.5", `,"currencyUnread":true`), applied(january, june, "0.4", `,"currencyUnread":true`),
-			whole("0.4 a GB-hour, in a currency that the backup does not say")},
-		{"two clocks, a price in the settings that one had not seen", spec, applied(january, january, "0.5", eur), "", ""},
+			notCharged("a price whose currency was not read, and none before it, by one of the two clocks at least")},
+		{"two clocks, a price in the settings that one had not seen", spec, applied(january, january, "0.5", eur), "",
+			notCharged("no price, by one of the two clocks at least") + notUsed + " by one of its two clocks\n"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
