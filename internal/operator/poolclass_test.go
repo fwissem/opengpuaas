@@ -98,12 +98,15 @@ func (w *poolWorld) gone(name string) {
 }
 
 // write does the first n writes of a judgement, as an operator that stops
-// after them: the names are one write, then each verdict.
+// after them: the names are one write, then each verdict. The names are also
+// written when there are none, but never while the list is lost.
 func (w *poolWorld) write(j PoolClassJudgement, n int) {
 	if n == 0 {
 		return
 	}
-	w.in.Used = slices.Concat(w.in.Used, j.Note)
+	if !j.NamesLost {
+		w.in.Used, w.in.NoUsedList = slices.Concat(w.in.Used, j.Note), false
+	}
 	for _, v := range j.Verdicts[:n-1] {
 		c := w.class(v.Name)
 		c.Status.Accepted, c.Status.ObservedGeneration = v.Nodes, c.Generation
@@ -581,8 +584,8 @@ func TestJudgePoolClassesNamesLost(t *testing.T) {
 		checkOutcome(t, look+" look", outcome(j), map[string]string{
 			"a": lost + "n1,n3", "b": lost + "n2", "new": lost + "nothing", "late": lost + "nothing", "leaving": lost + "nothing",
 		})
-		if len(j.Note) != 0 {
-			t.Errorf("%s look: notes %v; a forged status must not start the list", look, j.Note)
+		if len(j.Note) != 0 || !j.NamesLost {
+			t.Errorf("%s look: names lost %v, notes %v; a forged status must not start the list", look, j.NamesLost, j.Note)
 		}
 		for _, v := range j.Verdicts {
 			if v.Message != namesLostMessage {
@@ -593,6 +596,9 @@ func TestJudgePoolClassesNamesLost(t *testing.T) {
 
 	w.in.NoUsedList = false
 	j := w.judge()
+	if j.NamesLost {
+		t.Error("confirmed: the names are still lost")
+	}
 	checkOutcome(t, "confirmed", outcome(j), map[string]string{
 		"a": ReasonPoolAccepted + " n1", "b": ReasonPoolAccepted + " n2", "new": ReasonPoolAccepted + " n4",
 		"late": ReasonPoolUnprotectedWrite + " nothing", "leaving": ReasonPoolBeingRemoved + " nothing",
@@ -629,6 +635,18 @@ func TestJudgePoolClassesFirstList(t *testing.T) {
 			}
 		})
 	}
+	t.Run("only refused pools, second look", func(t *testing.T) {
+		w := newPoolWorld()
+		w.in.NoUsedList, w.in.ForeignClasses = true, []string{"a"}
+		w.create("a", cardA, every)
+		for _, look := range []string{"first", "second"} {
+			j := w.judge()
+			checkOutcome(t, look+" look", outcome(j), map[string]string{"a": ReasonPoolNameTaken + " nothing"})
+			if j.NamesLost || len(j.Note) != 0 {
+				t.Errorf("%s look: names lost %v, notes %v", look, j.NamesLost, j.Note)
+			}
+		}
+	})
 	w := newPoolWorld()
 	w.in.NoUsedList, w.in.HandMade = true, []string{"hand"}
 	if j := w.judge(); !slices.Equal(j.Note, []UsedPoolName{{Name: "hand"}}) {

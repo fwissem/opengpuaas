@@ -79,7 +79,8 @@ type PoolClassInput struct {
 	// Used are the names noted so far.
 	Used []UsedPoolName
 	// NoUsedList: Used exists nowhere, neither on the protection policy nor on
-	// its binding, and no administrator confirmed that a new one is started.
+	// its binding, and no administrator confirmed that a new one is started. A
+	// list that was read but cannot be understood does not exist either.
 	NoUsedList bool
 	// Published are the cards the GPU driver publishes.
 	Published []PublishedCards
@@ -112,6 +113,11 @@ type PoolClassJudgement struct {
 	// Note are the names to add to the used ones, before any verdict is
 	// written: a name that was given and not noted could be given again.
 	Note []UsedPoolName
+	// NamesLost: there was a list of used names and it is lost, so no pool is
+	// accepted. The caller then writes no list, not even an empty one: the
+	// next look would not see the loss, though nobody confirmed a new list.
+	// Else it writes the list before the first verdict, also when it is empty.
+	NamesLost bool
 	// Verdicts has one for every GPUPoolClass, in the order in which they are
 	// written: a pool that gives up a node comes before the one that gets it.
 	// So after any number of writes, no two pools have the same node. When a
@@ -152,7 +158,7 @@ func judgePoolClasses(in PoolClassInput) PoolClassJudgement {
 			written = append(written, p)
 		}
 	}
-	out := PoolClassJudgement{Note: j.notes}
+	out := PoolClassJudgement{Note: j.notes, NamesLost: j.namesLost}
 	for _, p := range written {
 		out.Verdicts = append(out.Verdicts, j.verdict(p))
 	}
