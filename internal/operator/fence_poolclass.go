@@ -161,10 +161,9 @@ var poolClassLoose = map[string]string{
 // ProtectPoolClasses applies the policy and binding that guard the
 // GPUPoolClasses, and takes out what could narrow them. cmd/operator calls it
 // at start and the reconciler on every pass: a policy deleted or loosened by
-// hand is back at the next one, within 10 minutes (resyncPeriod), or, while
-// there is no OpenGPUaaS, when the operator starts again. It does not tell a
-// class written meanwhile from another: before the operator acts on a class
-// it must check that too.
+// hand is back at the next one, within 10 minutes (resyncPeriod); while there
+// is no OpenGPUaaS, ReconcilePoolClasses does the same. It records
+// which classes may have been written meanwhile (recordPoolClassGap).
 func (r *Reconciler) ProtectPoolClasses(ctx context.Context) error {
 	// The controller is the one of the installed application.
 	var cr v1alpha1.OpenGPUaaS
@@ -179,9 +178,12 @@ func (r *Reconciler) ProtectPoolClasses(ctx context.Context) error {
 }
 
 // ProtectPoolClassesFor is ProtectPoolClasses with the user name of the
-// controller given.
+// controller given. A failed read holds back no repair: a gap it could not see
+// is found at the next look.
 func (r *Reconciler) ProtectPoolClassesFor(ctx context.Context, controller string) error {
-	for _, u := range PoolClassProtection(r.identity(), controller) {
+	want := PoolClassProtection(r.identity(), controller)
+	before, readErr := r.readPoolClassGuard(ctx)
+	for _, u := range want {
 		loose := client.RawPatch(types.MergePatchType, []byte(poolClassLoose[u.GetKind()]))
 		if err := r.Kube.Patch(ctx, u.DeepCopy(), loose); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("take out what narrows %s %s: %w", u.GetKind(), u.GetName(), err)
@@ -190,5 +192,8 @@ func (r *Reconciler) ProtectPoolClassesFor(ctx context.Context, controller strin
 			return fmt.Errorf("apply %s %s: %w", u.GetKind(), u.GetName(), err)
 		}
 	}
-	return nil
+	if readErr != nil {
+		return readErr
+	}
+	return r.recordPoolClassGap(ctx, want, before)
 }

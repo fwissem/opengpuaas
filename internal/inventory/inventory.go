@@ -548,16 +548,9 @@ type sliceDevice struct {
 // not: Kubernetes does not count such an allocation as in use (a monitoring
 // agent's claim on every device, decision 48), so neither does the pool.
 func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, allSlices []resourcev1.ResourceSlice, claims []resourcev1.ResourceClaim, opts Options) (*Pool, error) {
-	var compiled []dracel.CompilationResult
-	for i, sel := range class.Spec.Selectors {
-		if sel.CEL == nil {
-			continue
-		}
-		c := selectors.GetOrCompile(sel.CEL.Expression)
-		if c.Error != nil {
-			return nil, fmt.Errorf("device class %s, selector %d: %s", class.Name, i, c.Error.Error())
-		}
-		compiled = append(compiled, c)
+	compiled, err := compile(class)
+	if err != nil {
+		return nil, err
 	}
 
 	// Counter sets and devices of the driver, in a stable order. Names are

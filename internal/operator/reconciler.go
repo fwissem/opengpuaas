@@ -144,6 +144,9 @@ type Reconciler struct {
 	// openShiftAIRemoved is set once the objects of the OpenShift AI option,
 	// off, were looked for and removed in this process.
 	openShiftAIRemoved bool
+	// poolNamesLost is set while the list of the used pool names is lost, so
+	// that it is logged once.
+	poolNamesLost bool
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -165,7 +168,9 @@ func (r *Reconciler) fenceSettle() time.Duration {
 // SetupWithManager registers the reconciler. The OpenGPUaaS is watched,
 // and the deletion of the parameter ConfigMap (the manager's cache must be
 // built with CacheOptions); the rest of the application is repaired on
-// every resync.
+// every resync. What the verdicts on the GPUPoolClasses depend on is watched
+// for them: the classes (their spec), the DeviceClasses and ResourceSlices,
+// and the OpenGPUaaS with its status, which holds the pools in force.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("opengpuaas").
@@ -173,11 +178,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// writes do not trigger a reconcile.
 		For(&v1alpha1.OpenGPUaaS{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.ConfigMap{}, paramsHandler, builder.WithPredicates(r.paramsDeleted())).
+		Watches(&v1alpha1.GPUPoolClass{}, poolClassesHandler, builder.OnlyMetadata, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&resourcev1.DeviceClass{}, poolClassesHandler, builder.OnlyMetadata).
+		Watches(&resourcev1.ResourceSlice{}, poolClassesHandler, builder.OnlyMetadata).
+		Watches(&v1alpha1.OpenGPUaaS{}, poolClassesHandler).
 		Complete(r)
 }
 
 // Reconcile implements reconcile.Reconciler.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
+	if req == poolClassesRequest {
+		return r.ReconcilePoolClasses(ctx)
+	}
 	var cr v1alpha1.OpenGPUaaS
 	if err := r.Client.Get(ctx, req.NamespacedName, &cr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
