@@ -49,6 +49,7 @@ func settlements() []settlement {
 			add(fmt.Sprintf("node %q USD, server %q EUR and older", n, s), list{at("08:20", n[0], n[1], "USD")}, list{at("08:00", s[0], s[1], "EUR")})
 		}
 	}
+	add("both 0 for a slice", list{at("08:20", "0", "7", "USD")}, list{at("08:00", "0", "8", "EUR")})
 	add("one currency", list{at("08:20", "2", "", "EUR")}, list{at("08:00", "3", "", "EUR")})
 	add("one currency, no slice price by the server", list{at("08:20", "2", "7", "EUR")}, list{at("08:00", "", "8", "EUR")})
 	add("the node's older, no slice price by it", list{at("08:00", "", "7", "USD")}, list{at("08:20", "2", "", "EUR")})
@@ -149,7 +150,7 @@ func TestRestorePoolsSettlesAsTheProduct(t *testing.T) {
 				if strings.HasPrefix(question, "it had prices in two currencies") { // it names the list that alone charges the same now, when there is one
 					alone := func(list []v1alpha1.AppliedPriceWeight) bool {
 						p := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: list}}
-						return charge(p, l.c.Now) == charge(l.charged[name], l.c.Now)
+						return free(asRead(billedAt(p, aSlice, l.c.Now), false)) == free(asRead(slice, false)) && free(asRead(billedAt(p, aCard, l.c.Now), true)) == free(asRead(card, true))
 					}
 					answer := "Neither currency alone"
 					for _, list := range [][]v1alpha1.AppliedPriceWeight{row.node, row.server} {
@@ -252,6 +253,14 @@ func readPrices(shown string, whole bool) string {
 		return paid.text
 	}
 	return paid.text + " in " + paid.currency
+}
+
+// free is price without the currency when it is 0: that is 0 in any.
+func free(price string) string {
+	if strings.HasPrefix(price, "0 ") {
+		return "0"
+	}
+	return price
 }
 
 // asRead is the price w of a billing record as readPrices writes it.

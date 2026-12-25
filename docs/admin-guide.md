@@ -933,7 +933,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    choice() {
      awk -v pool="$1" '
        function pick(a, b) { return a == "none" || b == "none" ? 0 : a + 0 > 0 && b + 0 > 0 ? (since[2] < since[1] ? 2 : 1) : b + 0 < a + 0 ? 2 : 1 }
-       function charged(a, b, i, k) { k = pick(a, b); for (i = 1; i <= 2; i++) if (k != i && (k || (i == 1 ? a : b) != "none")) other[i] = 1; return k }
+       function charged(a, b, i, k) { k = pick(a, b); for (i = 1; i <= 2; i++) if (k != i && (k ? a + 0 > 0 || b + 0 > 0 : (i == 1 ? a : b) != "none")) other[i] = 1; return k }
        function text(i, amount) { return i ? amount " in " (unit[i] == "units" ? "cost units" : unit[i]) : "no price" }
        function run(i) { return "bash restore-pools.sh " pool "=" (unit[i] == "units" ? "none" : unit[i]) }
        $1 == 1 { n++; g[n] = $3; c[n] = $4; unit[n] = $5; since[n] = $6 }
