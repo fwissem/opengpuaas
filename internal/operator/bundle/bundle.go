@@ -39,6 +39,7 @@ var CRDFiles = []string{
 	"opengpuaas.io_opengpuaas.yaml",
 	"opengpuaas.io_gpureservations.yaml",
 	"opengpuaas.io_gpupools.yaml",
+	"opengpuaas.io_gpupoolclasses.yaml",
 	"opengpuaas.io_gpunodelayouts.yaml",
 	"opengpuaas.io_gputeams.yaml",
 	"opengpuaas.io_gpuusagerecords.yaml",
@@ -277,6 +278,11 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 					"name": "gpupools.opengpuaas.io", "version": "v1alpha1", "kind": "GPUPool",
 					"displayName": "GPU Pool",
 					"description": "One pool of GPUs: its sizes mirror the driver, and an administrator can name it or switch it off.",
+				},
+				map[string]any{
+					"name": "gpupoolclasses.opengpuaas.io", "version": "v1alpha1", "kind": "GPUPoolClass",
+					"displayName": "GPU Pool Class",
+					"description": "The cards of one managed pool: a card model, on every node or on chosen ones. Written by cluster administrators only.",
 				},
 				map[string]any{
 					"name": "gpunodelayouts.opengpuaas.io", "version": "v1alpha1", "kind": "GPUNodeLayout",

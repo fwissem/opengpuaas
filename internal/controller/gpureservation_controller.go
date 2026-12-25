@@ -955,6 +955,12 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 	if !OnWaitingList(ga) {
 		ga.Status.Waiting = nil // only a member of a waiting list has a place
 	}
+	if ga.Status.Phase == v1alpha1.PhaseFailed {
+		// applyPoolRules judges no refused request, so what it wrote while the
+		// request waited would stay for good. Here, the one write of every refusal.
+		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionPoolAccess)
+		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionWithinQuota)
+	}
 	if equality.Semantic.DeepEqual(orig.Status, ga.Status) {
 		r.events.committed = true
 		return res, err
