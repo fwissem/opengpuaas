@@ -161,13 +161,13 @@ Only a cluster administrator can. These steps only add records that are missing.
    # look <pool> <saved settings> <saved status>: the prices that the pool needs (WANT), those it has in its settings (ITS)
    # and applied (APPLIED), and what these charge with the saved settings (IS).
    look() {
-     local now one=''
+     local now keep=''
      currency "$1"
      BACK=$(saved "$1" "$2" "$3" "$PRICES")
      WANT=$(prices "$BACK" "$UNIT$FULL")
      # Both lists would count from the same time, so the older one would not be the older one any more: only that of the named currency.
-     if [[ "$WANT" == *'clock first'* ]]; then one=$(awk -v unit="$UNIT" '$1 == "clock" { other = 1 } $1 == 1 && $5 == unit { print other ? "/^A/d; s/^S/A/" : "/^S/d" }' <<< "$WANT"); fi
-     if [ -n "$one" ]; then WANT=$(prices "$(sed "$one" <<< "$BACK")" "$UNIT$FULL"); fi
+     if [[ "$WANT" == *'clock first'* ]]; then keep=$(awk -v unit="$UNIT" '$1 == "clock" { other = 1 } $1 == 1 && $5 == unit { print other ? "/^A/d; s/^S/A/" : "/^S/d" }' <<< "$WANT"); fi
+     if [ -n "$keep" ]; then WANT=$(prices "$(sed "$keep" <<< "$BACK")" "$UNIT$FULL"); fi
      VERSION=$(oc get $P "$1" -o jsonpath='{.metadata.resourceVersion}' < /dev/null)
      SPEC=$(oc get $P "$1" -o jsonpath='{.spec}' < /dev/null)
      now=$(oc get $P "$1" -o "$PRICES" < /dev/null)
