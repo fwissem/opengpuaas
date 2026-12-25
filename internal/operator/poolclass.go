@@ -11,13 +11,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
-// chosenNodesServed is the one switch of pools with chosen nodes. While it is
-// false a GPUPoolClass with nodes is refused, because nothing keeps a claim
-// on them yet: the allocation pod, the counts and the check at the allocation
-// come with part 3c of the feature, which sets it to true. The rules for two
-// pools that want one node are complete and tested either way.
-const chosenNodesServed = false
-
 // maxUsedPoolNames bounds the list of the used names. When it is full no new
 // pool is accepted: its name could not be kept from a later one.
 const maxUsedPoolNames = 256
@@ -38,7 +31,6 @@ const (
 	ReasonPoolNamesLost         = poolguard.ReasonUsedNamesLost
 	ReasonPoolTooMany           = "TooManyPools"
 	ReasonPoolNodesNotSaid      = "NodesNotSaid"
-	ReasonPoolNodesNotServed    = "ChosenNodesNotSupported"
 	ReasonPoolNodeTaken         = "NodeInAnotherPool"
 	ReasonPoolCardsInHandMade   = "CardsInHandMadePool"
 	ReasonPoolInstallUntrusted  = "InstallNotReviewed"
@@ -101,9 +93,6 @@ type PoolClassInput struct {
 	// written while its own protection was missing, so a pool may be missing
 	// in it.
 	InstallUntrusted bool
-
-	// chosenNodes is chosenNodesServed, but for tests.
-	chosenNodes bool
 }
 
 // PoolClassVerdict is what the operator writes in the status of one
@@ -141,17 +130,13 @@ type PoolClassJudgement struct {
 
 // JudgePoolClasses tells for every GPUPoolClass whether its present spec is
 // accepted, and which nodes it has.
+//
+// It judges the oldest pool first and starts again from it after each accepted
+// spec, until a whole round accepts none: a node that a younger pool gives up
+// goes to the oldest one that asks for it. A spec is accepted only if no other
+// pool has one of its nodes; what a waiting pool asks for counts for nothing.
+// It ends, as a spec is accepted at most once.
 func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
-	in.chosenNodes = chosenNodesServed
-	return judgePoolClasses(in)
-}
-
-// judgePoolClasses judges the oldest pool first and starts again from it after
-// each accepted spec, until a whole round accepts none: a node that a younger
-// pool gives up goes to the oldest one that asks for it. A spec is accepted
-// only if no other pool has one of its nodes; what a waiting pool asks for
-// counts for nothing. It ends, as a spec is accepted at most once.
-func judgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	j := newPoolJudge(in)
 	var written []*judgedPool
 	for {
@@ -356,8 +341,6 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	case c.Spec.AllNodes == (len(c.Spec.Nodes) > 0):
 		// The kind refuses it already.
 		return ReasonPoolNodesNotSaid, "Say which nodes: either allNodes: true, or nodes with at least one name." + p.consequence()
-	case !p.wants.AllNodes && !j.in.chosenNodes:
-		return ReasonPoolNodesNotServed, "Choosing nodes is not supported yet. Set allNodes: true." + p.consequence()
 	case p.nodes == nil && !p.noted && j.namesFull():
 		return ReasonPoolNamesExhausted, fmt.Sprintf("%d pool names were used on this cluster, and no more can be kept. No new pool can be made.", maxUsedPoolNames)
 	case p.nodes == nil && j.places() >= maxPools:

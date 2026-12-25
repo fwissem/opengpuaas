@@ -31,7 +31,7 @@ type poolWorld struct {
 }
 
 func newPoolWorld() *poolWorld {
-	w := &poolWorld{in: PoolClassInput{chosenNodes: true}}
+	w := &poolWorld{}
 	for _, n := range []string{"n1", "n2", "n3", "n4"} {
 		w.in.Published = append(w.in.Published, PublishedCards{Model: cardA, Node: n}, PublishedCards{Model: cardB, Node: n})
 	}
@@ -115,7 +115,7 @@ func (w *poolWorld) write(j PoolClassJudgement, n int) {
 }
 
 func (w *poolWorld) judge() PoolClassJudgement {
-	j := judgePoolClasses(w.in)
+	j := JudgePoolClasses(w.in)
 	w.write(j, len(j.Verdicts)+1)
 	return j
 }
@@ -269,7 +269,7 @@ func TestJudgePoolClassesOneNode(t *testing.T) {
 			tc.edits(w)
 			for stop := range len(w.in.Classes) + 1 {
 				s := w.copy()
-				s.write(judgePoolClasses(s.in), stop)
+				s.write(JudgePoolClasses(s.in), stop)
 				checkOutcome(t, fmt.Sprintf("stopped after %d writes", stop), outcome(s.judge()), tc.want)
 				checkOutcome(t, "judged once more", outcome(s.judge()), tc.want)
 			}
@@ -323,7 +323,7 @@ func TestJudgePoolClassesNames(t *testing.T) {
 	t.Run("the operator stops around the note", func(t *testing.T) {
 		w := newPoolWorld()
 		w.create("a", cardA, every)
-		j := judgePoolClasses(w.in)
+		j := JudgePoolClasses(w.in)
 		if want := []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA}}; !slices.Equal(j.Note, want) {
 			t.Fatalf("notes %v, want %v", j.Note, want)
 		}
@@ -542,7 +542,7 @@ func TestJudgePoolClassesReview(t *testing.T) {
 			w.gap()
 		}, map[string]string{"a": ReasonPoolAccepted + " " + every}},
 		{"the operator stopped between the name and the verdict", func(w *poolWorld) {
-			w.write(judgePoolClasses(w.in), 1)
+			w.write(JudgePoolClasses(w.in), 1)
 			w.gap()
 		}, map[string]string{"a": ReasonPoolAccepted + " " + every}},
 	} {
@@ -724,21 +724,18 @@ func TestJudgePoolClassesHandMadeCards(t *testing.T) {
 	checkOutcome(t, "but in all nodes", outcome(w.judge()), map[string]string{"a": ReasonPoolCardsInHandMade + " n1"})
 }
 
-// TestJudgePoolClassesChosenNodesSwitch: until part 3c, a class with nodes is
-// refused, and one that had all nodes keeps them.
-func TestJudgePoolClassesChosenNodesSwitch(t *testing.T) {
-	if chosenNodesServed {
-		t.Fatal("chosen nodes are served: this test goes, with the refusal")
-	}
+// TestJudgePoolClassesChosenNodes: chosen nodes are accepted as the operator
+// judges, for a new pool and for one that had every node.
+func TestJudgePoolClassesChosenNodes(t *testing.T) {
 	w := newPoolWorld()
 	w.create("a", cardA, every)
 	w.create("b", cardB, "n1")
 	j := JudgePoolClasses(w.in)
-	want := map[string]string{"a": ReasonPoolAccepted + " " + every, "b": ReasonPoolNodesNotServed + " nothing"}
+	want := map[string]string{"a": ReasonPoolAccepted + " " + every, "b": ReasonPoolAccepted + " n1"}
 	checkOutcome(t, "new", outcome(j), want)
 	w.write(j, len(j.Verdicts)+1)
 	w.edit("a", "n1")
-	want["a"] = ReasonPoolNodesNotServed + " " + every
+	want["a"] = ReasonPoolAccepted + " n1"
 	checkOutcome(t, "edited", outcome(JudgePoolClasses(w.in)), want)
 }
 
@@ -876,7 +873,7 @@ func TestJudgePoolClassesRandomEdits(t *testing.T) {
 			}
 			when := fmt.Sprintf("seed %d, look %d", seed, look)
 			before := w.copy()
-			j := judgePoolClasses(w.in)
+			j := JudgePoolClasses(w.in)
 			if !reflect.DeepEqual(before.in, w.copy().in) {
 				t.Fatalf("%s: the judgement changed its input", when)
 			}
@@ -888,7 +885,7 @@ func TestJudgePoolClassesRandomEdits(t *testing.T) {
 			r.Shuffle(len(shuffled.in.Classes), func(i, k int) {
 				shuffled.in.Classes[i], shuffled.in.Classes[k] = shuffled.in.Classes[k], shuffled.in.Classes[i]
 			})
-			if again := judgePoolClasses(shuffled.in); !reflect.DeepEqual(j, again) {
+			if again := JudgePoolClasses(shuffled.in); !reflect.DeepEqual(j, again) {
 				t.Fatalf("%s: another order of the classes gives another result:\n%+v\n%+v", when, j, again)
 			}
 
@@ -973,6 +970,6 @@ func BenchmarkJudgePoolClasses(b *testing.B) {
 	}
 	w.judge()
 	for b.Loop() {
-		judgePoolClasses(w.in)
+		JudgePoolClasses(w.in)
 	}
 }
