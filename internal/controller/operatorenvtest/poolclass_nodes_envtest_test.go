@@ -92,7 +92,7 @@ func TestChosenNodeClaimsEnforced(t *testing.T) {
 	eventually(t, "the policy is enforced", func() error { return refusedWith(allocate(listed, "n3", nil, client.DryRunAll), denial) })
 	for what, err := range map[string]error{
 		"without a node":           allocate(listed, "", nil, client.DryRunAll),
-		"on the list as one name":  allocate(listed, "n1,n2", nil, client.DryRunAll),
+		"on a part of a name":      allocate(listed, "n", nil, client.DryRunAll),
 		"on a node only the write": allocate(listed, "n3", func(c *resourcev1.ResourceClaim) { c.Annotations[controller.AnnotationNodes] = "n3" }, client.DryRunAll),
 		"without the list":         allocate(listed, "n3", func(c *resourcev1.ResourceClaim) { c.Annotations = nil }, client.DryRunAll),
 		"256 names, another":       allocate(long, "n3", nil, client.DryRunAll),
