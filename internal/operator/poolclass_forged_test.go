@@ -268,6 +268,54 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 		g.fails("half published")
 		g.want("unreadable", "a", false, ReasonPoolNamesLost)
 	})
+	for what, other := range map[string]string{
+		"noted for two classes": `[{"name":"a","uid":"uid-other","model":"` + cardA + `"}]`,
+		"noted with two models": "",
+	} {
+		t.Run(what, func(t *testing.T) {
+			g := newPoolRig(t)
+			g.add("a", cardA)
+			g.look()
+			if other == "" {
+				other = `[{"name":"a","uid":"` + string(g.class("a").UID) + `","model":"` + cardB + `"}]`
+			}
+			g.annotate(vapBinding, AnnotationUsedPoolNames, &other)
+			g.halfPublished()
+			g.fails("half published")
+			g.want("unreadable", "a", false, ReasonPoolNameUsedBefore)
+			if a := g.class("a").Status.Accepted; a == nil || !a.AllNodes {
+				t.Errorf("it lost its nodes: %+v", a)
+			}
+			delete(g.objs, "ResourceSlice/nic")
+			g.look()
+			g.want("readable again", "a", false, ReasonPoolNameUsedBefore)
+			onPolicy, _ := g.annotation(vap, AnnotationUsedPoolNames)
+			onBinding, _ := g.annotation(vapBinding, AnnotationUsedPoolNames)
+			if n := strings.Count(onPolicy, `"name":"a"`); n != 2 || onPolicy != onBinding {
+				t.Errorf("the names are %s and %s, want both entries on both", onPolicy, onBinding)
+			}
+		})
+	}
+	t.Run("a forged verdict on a class noted twice", func(t *testing.T) {
+		g := newPoolRig(t)
+		g.add("a", cardA)
+		g.look()
+		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+		g.forgeAccepted("a", 2)
+		g.halfPublished()
+		g.fails("half published")
+		g.want("a gap", "a", false, ReasonPoolUnprotectedWrite)
+		g.later(time.Minute)
+		g.fails("half published") // the gap is over
+		g.review("a")
+		g.annotate(vapBinding, AnnotationUsedPoolNames, ptr(`[{"name":"a","uid":"uid-other"}]`))
+		g.fails("half published")
+		g.want("its nodes are still not vouched for", "a", false, ReasonPoolUnprotectedWrite)
+		last := meta.FindStatusCondition(g.class("a").Status.Conditions, ConditionPoolAccepted)
+		if !strings.Contains(last.Message, "for two different pools") {
+			t.Errorf("message %q", last.Message)
+		}
+	})
 	t.Run("the record cannot hold all classes", func(t *testing.T) {
 		g := newPoolRig(t)
 		g.add("a", cardA)

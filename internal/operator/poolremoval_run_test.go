@@ -669,8 +669,8 @@ func TestRemovePoolsNames(t *testing.T) {
 			g.annotate(vap, AnnotationUsedPoolNames, ptr("{"))
 			g.annotate(vapBinding, AnnotationUsedPoolNames, ptr("{"))
 		}, "The list of used pool names cannot be read"},
-		"never noted": {func(g *removalRig) { g.note("b") }, "does not say that it had this name"},
-		"on one only": {func(g *removalRig) { g.annotate(vapBinding, AnnotationUsedPoolNames, nil) }, "not noted on both"},
+		"never noted": {func(g *removalRig) { g.note("b") }, "does not say that it had this name. Check the pool, then change its spec.reviewed"},
+		"on one only": {func(g *removalRig) { g.annotate(vapBinding, AnnotationUsedPoolNames, nil) }, "that keep the used names. Check the pool, then change its spec.reviewed"},
 	} {
 		g := newRemovalRig(t, "a")
 		tc.change(g)

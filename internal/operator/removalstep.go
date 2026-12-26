@@ -149,7 +149,7 @@ func NextRemovalStep(s RemovalState, m RemovalMemory) (RemovalDecision, RemovalM
 	}
 	switch {
 	case !s.NotedTwice:
-		return removalWait("Its name is not noted on both the policy and the binding that keep the used names."), m
+		return removalWait("Its name is not noted on both the policy and the binding that keep the used names. " + noteAfterReview), m
 	case !s.Confirmed:
 		return RemovalDecision{Step: RemovalConfirm}, m
 	case s.Finalizer:
@@ -157,6 +157,11 @@ func NextRemovalStep(s RemovalState, m RemovalMemory) (RemovalDecision, RemovalM
 	}
 	return RemovalDecision{Step: RemovalDone}, m
 }
+
+// noteAfterReview is the way out when the name of a pool being removed was lost:
+// the operator does not note a name by itself for a class that anybody may have
+// written while the protection was missing.
+const noteAfterReview = "Check the pool, then change its spec.reviewed (a date or a name): the operator then notes the name and the removal goes on."
 
 func removalWait(why string) RemovalDecision {
 	return RemovalDecision{Step: RemovalWait, Text: strings.TrimSpace("This pool is being removed. " + why), Next: removalLook}

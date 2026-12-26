@@ -380,6 +380,21 @@ What happens meanwhile:
 - Never delete the policy `gpupoolclass-write-protection`. It and its binding hold the names of all pools there ever were. If both are deleted and no `GPUPoolClass` is left, the list starts empty without a message, and an old name could be used again.
 - Once a pool with a `GPUPoolClass` has existed, never put back an operator older than 0.3, also after the last `GPUPoolClass` is gone: the retired names stay protected only by an operator that knows them.
 - A name that is wrongly in a list of closed or managed names is taken out by hand, by a cluster administrator, in the variable `closedNames` or `managedNames` of the policy. The operator never takes a name out; it puts one back only when the name belongs there.
+- Before the first install, take `metadata.finalizers` out of every `GPUPoolClass` file that comes from a backup or an export. With the finalizer the operator takes the list of used names for lost, and accepts no pool until you confirm a new list.
+
+**A pool says that the list of used names has its name for two pools, or with two card models** (reason `NameUsedBefore`). The list is the annotation `opengpuaas.io/used-pool-names`, on the policy and on its binding. The operator joins the two each time it looks, so an entry that is corrected on one of them only comes back.
+
+1. Read both: `oc get validatingadmissionpolicy,validatingadmissionpolicybinding gpupoolclass-write-protection -o yaml`.
+2. Find the wrong entry. The right one has the `metadata.uid` of the `GPUPoolClass` and the card model that its reservations really have (`status.model` of a reservation). Do not change `spec.model` to match the list.
+3. Write the whole list without that entry, all other entries unchanged, on both in one command:
+
+   ```bash
+   oc annotate --overwrite validatingadmissionpolicy/gpupoolclass-write-protection \
+     validatingadmissionpolicybinding/gpupoolclass-write-protection \
+     opengpuaas.io/used-pool-names='<the whole corrected list>'
+   ```
+
+4. Read both again. When the entry is back, the operator looked in between: repeat step 3.
 
 **The operator is gone and a pool does not go away (break-glass).** A cluster administrator does this, in this order:
 

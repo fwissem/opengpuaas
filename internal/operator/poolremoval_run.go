@@ -197,7 +197,7 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 	switch d.Step {
 	case RemovalClose:
 		if !slices.Contains(look.rules.closed(), name) {
-			return removalWait("The list of used pool names does not say that it had this name: an administrator must check it."), nil
+			return removalWait("The list of used pool names does not say that it had this name. " + noteAfterReview), nil
 		}
 		if err := r.writePoolNames(ctx); err != nil {
 			return removalWait("Its name cannot be written into the policies that refuse new requests. The operator tries again."), err

@@ -193,17 +193,24 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	out := PoolClassJudgement{Note: j.notes, NamesLost: j.namesLost}
 	for _, p := range written {
 		v := j.verdict(p)
-		if !v.Accepted && p.nodes != nil && nodesNotVouched(p.class) {
-			switch v.Reason {
-			case ReasonPoolNamesLost, ReasonPoolBeingRemoved, ReasonPoolUnprotectedWrite:
-			default:
-				v.Reason, v.Message = ReasonPoolUnprotectedWrite, "The nodes this pool has now may have been written while its write protection was missing, and its spec cannot replace them yet. "+
-					v.Message+" Until then no reservation is made longer."
-			}
-		}
-		out.Verdicts = append(out.Verdicts, v)
+		out.Verdicts = append(out.Verdicts, p.withNodesNotVouched(v))
 	}
 	return out
+}
+
+// withNodesNotVouched is the verdict, or, when the pool keeps nodes that may be
+// a stranger's, the one that says so.
+func (p *judgedPool) withNodesNotVouched(v PoolClassVerdict) PoolClassVerdict {
+	if v.Accepted || p.nodes == nil || !nodesNotVouched(p.class) {
+		return v
+	}
+	switch v.Reason {
+	case ReasonPoolNamesLost, ReasonPoolBeingRemoved, ReasonPoolUnprotectedWrite:
+	default:
+		v.Reason, v.Message = ReasonPoolUnprotectedWrite, "The nodes this pool has now may have been written while its write protection was missing, and its spec cannot replace them yet. "+
+			v.Message+" Until then no reservation is made longer."
+	}
+	return v
 }
 
 // everJudged tells whether the class has an answer of the operator, or its
@@ -235,6 +242,9 @@ type judgedPool struct {
 	model string
 	// noted: the name is among the used ones as this pool's.
 	noted bool
+	// models are the ones noted with it. More than one: the list contradicts
+	// itself, and model is then only a guess.
+	models []string
 }
 
 // inForce: the spec asks for nothing that the pool does not have already.
@@ -249,9 +259,14 @@ func RefusePoolClasses(in PoolClassInput) []PoolClassVerdict {
 	j := newPoolJudge(in)
 	var out []PoolClassVerdict
 	for _, p := range j.pools {
-		switch v := j.verdict(p); v.Reason {
+		v := j.verdict(p)
+		switch v.Reason {
 		case ReasonPoolNamesLost, ReasonPoolBeingRemoved, ReasonPoolUnprotectedWrite:
 			out = append(out, v)
+		case ReasonPoolNameUsedBefore:
+			if j.namesContradict(p) != "" {
+				out = append(out, p.withNodesNotVouched(v))
+			}
 		}
 	}
 	return out
@@ -276,8 +291,14 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		}
 		for _, u := range in.Used {
 			if u.Name == c.Name && u.UID == c.UID {
-				p.noted, p.model = true, cmp.Or(u.Model, p.model)
+				p.noted = true
+				if u.Model != "" && !slices.Contains(p.models, u.Model) {
+					p.models = append(p.models, u.Model)
+				}
 			}
+		}
+		if len(p.models) > 0 && !slices.Contains(p.models, p.model) {
+			p.model = p.models[0]
 		}
 		j.pools = append(j.pools, p)
 	}
@@ -328,20 +349,25 @@ func (j *poolJudge) usedBefore(p *judgedPool) bool {
 	return !p.noted && slices.ContainsFunc(j.in.Used, func(u UsedPoolName) bool { return u.Name == p.class.Name })
 }
 
-// notedForTwo: the list has the name for two different classes. Nobody can tell
-// which one is right, so neither gets anything until the list is corrected.
-func (j *poolJudge) notedForTwo(name string) bool {
+// namesContradict says how the list contradicts itself on the pool: its name is
+// there for two different classes, or for this one with two card models; empty:
+// it does not. Nobody can tell which entry is right, so the pool gets nothing
+// until the list is corrected.
+func (j *poolJudge) namesContradict(p *judgedPool) string {
 	var first types.UID
 	for _, u := range j.in.Used {
-		if u.Name != name || u.UID == "" {
+		if u.Name != p.class.Name || u.UID == "" {
 			continue
 		}
 		if first != "" && u.UID != first {
-			return true
+			return "for two different pools"
 		}
 		first = u.UID
 	}
-	return false
+	if len(p.models) > 1 {
+		return "with two different card models"
+	}
+	return ""
 }
 
 func nodeChoice(all bool, nodes []string) *v1alpha1.PoolClassNodes {
@@ -406,9 +432,10 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		// could not be used again, and another pool could get the nodes.
 		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then change spec.reviewed (a date or a name). " +
 			"Until then new requests in this pool wait, and no reservation is made longer. What runs goes on."
-	case j.notedForTwo(c.Name):
-		return ReasonPoolNameUsedBefore, "The list of used pool names has this name for two different pools. Take the wrong entry out of the annotation " + AnnotationUsedPoolNames +
-			" of the ValidatingAdmissionPolicy " + PoolClassProtectionPolicy + " and of its binding." + p.consequence()
+	case j.namesContradict(p) != "":
+		return ReasonPoolNameUsedBefore, "The list of used pool names has this name " + j.namesContradict(p) + ". Take the wrong entry out of the annotation " + AnnotationUsedPoolNames +
+			" of the ValidatingAdmissionPolicy " + PoolClassProtectionPolicy + " and of its binding, both in one command, then look at both again: " +
+			"the operator writes the entry back when only one is corrected. Change nothing else in this pool until then." + p.consequence()
 	case c.Spec.Model != p.model:
 		return ReasonPoolModelChanged, fmt.Sprintf("The card model of a pool cannot be changed. Set it back to %q, or make a new pool for the other model.", p.model) + p.consequence()
 	case slices.Contains(j.in.HandMade, c.Name) && p.nodes != nil:
@@ -493,7 +520,12 @@ func (j *poolJudge) places() int {
 func (j *poolJudge) takenByPool(p *judgedPool) (what string, taken bool) {
 	node, holder := "", ""
 	for _, o := range j.pools {
-		if o == p || o.nodes == nil || o.model != p.class.Spec.Model {
+		if o == p || o.nodes == nil {
+			continue
+		}
+		// With two models noted, the nodes may be of either: nobody new gets
+		// them, and a pool that has its nodes already keeps them.
+		if o.model != p.class.Spec.Model && (p.inForce() || !slices.Contains(o.models, p.class.Spec.Model)) {
 			continue
 		}
 		if n, ok := commonNode(p.wants, o.nodes); ok && (!taken || n < node) {

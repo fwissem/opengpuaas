@@ -162,6 +162,39 @@ func TestPoolStoppedAfterFinalizer(t *testing.T) {
 	}
 }
 
+// TestPoolRemovalNamesAfterReview: the policy was lost and made again, and the
+// binding has an older list without the name. A pool being deleted waits, and
+// says that a change of spec.reviewed ends the wait; it does.
+func TestPoolRemovalNamesAfterReview(t *testing.T) {
+	t.Parallel()
+	g := newRemovalRig(t)
+	g.settle()
+	s := publishing("n1", 1, cardA)
+	a := s.Spec.Devices[0].Attributes
+	a["productName"] = a["model"] // the attribute of this install
+	g.put(s)
+	g.add("a", cardA)
+	g.look()
+	g.want("in use", "a", true, ReasonPoolAccepted)
+	g.change("a", func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = ptr(metav1.NewTime(g.now)) })
+	delete(g.objs, vap+"/"+PoolClassProtectionPolicy)
+	g.annotate(vapBinding, AnnotationUsedPoolNames, ptr("[]"))
+	looks := func(d time.Duration) {
+		for end := g.now.Add(d); g.there("a") && g.now.Before(end); g.later(20 * time.Second) {
+			g.look()
+		}
+	}
+	looks(20 * time.Minute)
+	if !g.there("a") || !strings.Contains(g.says("a"), "change its spec.reviewed") {
+		t.Fatalf("there %v, it says %q", g.there("a"), g.says("a"))
+	}
+	g.review("a")
+	looks(20 * time.Minute)
+	if g.there("a") {
+		t.Errorf("reviewed, and never removed: %q", g.says("a"))
+	}
+}
+
 // everAnswered tells whether the operator wrote a verdict on the class.
 func everAnswered(c *v1alpha1.GPUPoolClass) bool {
 	return c.Status.ObservedGeneration != 0 || len(c.Status.Conditions) > 0 || c.Status.Accepted != nil
