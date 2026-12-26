@@ -60,6 +60,41 @@ func TestUsedNameInSpecPools(t *testing.T) {
 		}
 	})
 
+	t.Run("a managed name among the protected or acknowledged classes", func(t *testing.T) {
+		for field, set := range map[string]func(*v1alpha1.OpenGPUaaSSpec, ...string){
+			"protected":    func(s *v1alpha1.OpenGPUaaSSpec, names ...string) { s.ProtectedDeviceClasses = names },
+			"acknowledged": func(s *v1alpha1.OpenGPUaaSSpec, names ...string) { s.AcknowledgedDeviceClasses = names },
+		} {
+			g := namesRig(t, "gone")
+			cr := spec([]string{"mine"}, "mine", "new")
+			set(&cr.Spec, "vendor", "gone")
+			_ = install(g, cr)
+			const want = "The name gone belongs or belonged to a managed pool. Take it off the protected and the acknowledged DeviceClasses."
+			if c := valid(cr); c.Status != metav1.ConditionFalse || c.Reason != ReasonInvalidSpec || c.Message != want {
+				t.Errorf("%s: SpecValid is %s, %s: %s", field, c.Status, c.Reason, c.Message)
+			}
+			if !slices.Equal(applied(cr), []string{"mine"}) {
+				t.Errorf("%s: applied %q", field, applied(cr))
+			}
+			// It was there before the pool.
+			g = namesRig(t, "gone")
+			cr = spec([]string{"mine"}, "mine")
+			set(&cr.Spec, "gone")
+			set(cr.Status.AppliedSpec, "gone")
+			_ = install(g, cr)
+			if c := valid(cr); c.Status != metav1.ConditionTrue {
+				t.Errorf("%s before: SpecValid is %s: %s", field, c.Status, c.Message)
+			}
+			g = namesRig(t, "gone")
+			g.failOn("list GPUPoolClass")
+			cr = spec([]string{"mine"}, "mine")
+			set(&cr.Spec, "vendor")
+			if err := install(g, cr); !errors.Is(err, errPoolNames) || valid(cr).Reason != ReasonPoolNamesUnknown {
+				t.Errorf("%s, names unknown: %v, %+v", field, err, valid(cr))
+			}
+		}
+	})
+
 	t.Run("a used name in a first spec: nothing is applied", func(t *testing.T) {
 		g := namesRig(t, "gone")
 		cr := spec(nil, "gone")

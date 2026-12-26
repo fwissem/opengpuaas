@@ -573,6 +573,29 @@ func TestJudgePoolClassesLimits(t *testing.T) {
 		w.in.HandMade = append(w.in.HandMade, "hand-30", "hand-31")
 		checkOutcome(t, "the hand-made list grows: nobody loses a pool", outcome(w.judge()), want)
 	})
+	t.Run("the DeviceClass of a pool that is gone keeps its place", func(t *testing.T) {
+		full := map[string]string{"pool-00": ReasonPoolAccepted + " n0", "pool-01": ReasonPoolTooMany + " nothing"}
+		room := map[string]string{"pool-00": ReasonPoolAccepted + " n0", "pool-01": ReasonPoolAccepted + " n1"}
+		for name, tc := range map[string]struct {
+			classes map[string]types.UID
+			want    map[string]string
+		}{
+			"orphan":                    {map[string]types.UID{"old": "uid-old"}, full},
+			"a stranger's":              {map[string]types.UID{"old": ""}, room},
+			"names another pool class":  {map[string]types.UID{"old": "uid-forged"}, room},
+			"of a pool that is counted": {map[string]types.UID{"pool-00": "uid-0"}, room},
+			"none, the name is used up": {nil, room},
+		} {
+			w := crowd(30, 2)
+			w.in.Used = append(w.in.Used, UsedPoolName{Name: "old", UID: "uid-old", Model: cardA}, UsedPoolName{Name: "old"})
+			w.in.DeviceClasses = tc.classes
+			if name == "of a pool that is counted" {
+				w.in.DeviceClasses = map[string]types.UID{"pool-00": w.class("pool-00").UID}
+				w.in.Used = append(w.in.Used, UsedPoolName{Name: "pool-00", UID: w.class("pool-00").UID, Model: cardA})
+			}
+			checkOutcome(t, name, outcome(w.judge()), tc.want)
+		}
+	})
 	t.Run("a refused pool takes no place", func(t *testing.T) {
 		w := crowd(31, 2)
 		w.in.DeviceClasses = map[string]types.UID{"pool-00": ""}

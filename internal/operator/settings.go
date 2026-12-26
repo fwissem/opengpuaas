@@ -627,8 +627,8 @@ func TransitionalPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1
 }
 
 // WithFallbacks returns carried with the values the live policies did not
-// yield (no valid team label, allocation pod image or pool) taken from
-// desired, so that a malformed or hand-edited policy never makes the
+// yield (no valid team label or allocation pod image, and no list of pools
+// that could be read: nil, not empty) taken from desired, so that a malformed or hand-edited policy never makes the
 // operator write an empty literal. TransitionalPolicySettings and the
 // drift repair while the DeviceClass gate holds both render through it.
 func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGPUaaSSettings {
@@ -636,7 +636,7 @@ func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGP
 	t.Pools = slices.Clone(carried.Pools)
 	t.AllocationPodTolerationKeys = slices.Clone(carried.AllocationPodTolerationKeys)
 	t.ProtectedDeviceClasses = slices.Clone(carried.ProtectedDeviceClasses)
-	if len(t.Pools) == 0 {
+	if t.Pools == nil {
 		t.Pools = slices.Clone(desired.Pools)
 	}
 	if t.TeamLabel == "" {
@@ -652,7 +652,8 @@ func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGP
 // carry, read from their literal variables, or nil when none of the
 // policies exists (a first install). Every pool and every toleration key of
 // every policy counts, so that a policy left loosened by an interrupted
-// change stays covered until the next tightening; the team label and the allocation pod image are
+// change stays covered until the next tightening; Pools is empty and not nil
+// when the lists could be read and are empty. The team label and the allocation pod image are
 // those of the first policy, in render order, that carries a valid one.
 // Values that are not well formed are ignored. The operator derives the
 // transitional settings from these, never from its status, which records
@@ -675,6 +676,9 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUa
 			switch name {
 			case "pools":
 				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
+					if len(values) == 0 && c.Pools == nil {
+						c.Pools = []string{}
+					}
 					for _, p := range values {
 						if len(validation.IsDNS1123Subdomain(p)) == 0 && !slices.Contains(c.Pools, p) {
 							c.Pools = append(c.Pools, p)

@@ -149,7 +149,7 @@ func TestCheckPoolsProtected(t *testing.T) {
 	run := func(t *testing.T, classes []resourcev1.DeviceClass, s Settings, carried *v1alpha1.OpenGPUaaSSettings) (*metav1.Condition, bool) {
 		t.Helper()
 		cr := &v1alpha1.OpenGPUaaS{Status: v1alpha1.OpenGPUaaSStatus{Namespace: DefaultNamespace, PolicySettings: carried}}
-		ok, err := (&Reconciler{Kube: &classKube{classes: classes}}).checkPools(context.Background(), cr, s, carried)
+		ok, err := (&Reconciler{Kube: &classKube{classes: classes}}).checkPools(context.Background(), cr, s, carried, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

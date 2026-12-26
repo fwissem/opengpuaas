@@ -646,7 +646,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// outside the rules. An installed system keeps its fences, roles and
 	// parameters repaired (repairGated), also when the DeviceClasses cannot
 	// be listed; a first install stops here.
-	poolsOK, listErr := r.checkPools(ctx, cr, s, carriedLive)
+	poolsOK, listErr := r.checkPools(ctx, cr, s, carriedLive, live)
 	if !poolsOK && st.Namespace == "" {
 		if listErr != nil {
 			return ctrl.Result{}, listErr
@@ -1484,10 +1484,12 @@ func DeploymentRolledOut(d *appsv1.Deployment) bool {
 // policies, but no longer in the spec) is judged as a class outside the
 // pools, so the removal is held before anything is loosened while its
 // DeviceClass could bypass the remaining pools, and the message asks to
-// delete or disable it first. It runs on every
+// delete or disable it first. The name of a managed pool, of now or ever, is
+// judged elsewhere: the live policies protect it, so its DeviceClass never
+// holds the pools made by hand, whatever its state. It runs on every
 // reconcile, so the install resumes once the classes are fixed. A list
 // error is returned with false, and sets Ready only on a first install.
-func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, carried *v1alpha1.OpenGPUaaSSettings) (bool, error) {
+func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, carried *v1alpha1.OpenGPUaaSSettings, live []*unstructured.Unstructured) (bool, error) {
 	var classes resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &classes); err != nil {
 		msg := "cannot list DeviceClasses: " + string(apierrors.ReasonForError(err))
@@ -1497,6 +1499,10 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		}
 		return false, fmt.Errorf("list DeviceClasses: %w", err)
 	}
+	managed := liveManagedNames(live)
+	classes.Items = slices.DeleteFunc(classes.Items, func(c resourcev1.DeviceClass) bool {
+		return slices.Contains(managed, c.Name) && !slices.Contains(s.Pools, c.Name)
+	})
 	var missing []string
 	for _, p := range s.Pools {
 		if !slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == p }) {

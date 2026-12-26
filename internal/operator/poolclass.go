@@ -608,11 +608,17 @@ func (p *judgedPool) consequence() string {
 }
 
 // places counts the pools of both kinds; one that is refused takes no place,
-// one being deleted keeps its own until it is released.
+// one being deleted keeps its own until it is released, and one whose class is
+// gone keeps it as long as its DeviceClass is there.
 func (j *poolJudge) places() int {
 	n := len(j.in.HandMade)
 	for _, p := range j.pools {
 		if p.nodes != nil {
+			n++
+		}
+	}
+	for name, uid := range j.in.DeviceClasses {
+		if uid != "" && noted(j.in.Used, name, uid) && !slices.ContainsFunc(j.pools, func(p *judgedPool) bool { return p.class.UID == uid }) {
 			n++
 		}
 	}

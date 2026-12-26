@@ -71,6 +71,16 @@ var namePolicies = map[string]string{
 	"gpureservation-static-policy":        closedNamesList,
 }
 
+// liveManagedNames are the managed names that these policies protect now.
+func liveManagedNames(policies []*unstructured.Unstructured) []string {
+	var names []string
+	for _, policy := range policies {
+		held, _ := policyNames(policy, managedNamesList)
+		names = append(names, held...)
+	}
+	return names
+}
+
 // nameTries is how often a write of one of these policies is tried. A
 // conflict is normal: Kubernetes writes the status of a policy just after each
 // change of it.
@@ -132,26 +142,41 @@ func (r *Reconciler) readUsedPoolNames(ctx context.Context) ([]UsedPoolName, []v
 	return names.used, classes.Items, err
 }
 
-// refuseManagedNames refuses a spec with a pool made by hand that has the name
-// of a managed pool, of now or ever; "": it is not refused. A pool of the last
-// applied spec is no new one. The policies refuse such a name for good, so the
-// pool would give nobody a GPU.
+// refuseManagedNames refuses a spec with a pool made by hand, or a protected or
+// acknowledged DeviceClass, that has the name of a managed pool, of now or
+// ever; "": it is not refused. A name of the last applied spec is no new one.
+// The policies refuse such a name for good, so the pool would give nobody a
+// GPU; and a class of the other lists is a driver's, never a pool.
 func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (reason, message string, err error) {
-	added := cr.Spec.Pools
-	if last := cr.Status.AppliedSpec; last != nil {
-		added = slices.DeleteFunc(slices.Clone(added), func(p string) bool { return slices.Contains(last.Pools, p) })
+	last := cr.Status.AppliedSpec
+	if last == nil {
+		last = &v1alpha1.OpenGPUaaSSpec{}
 	}
-	if len(added) == 0 {
+	added := func(now, before []string) []string {
+		return slices.DeleteFunc(slices.Clone(now), func(name string) bool { return slices.Contains(before, name) })
+	}
+	newPools := added(cr.Spec.Pools, last.Pools)
+	listed := slices.Concat(added(cr.Spec.ProtectedDeviceClasses, last.ProtectedDeviceClasses), added(cr.Spec.AcknowledgedDeviceClasses, last.AcknowledgedDeviceClasses))
+	if len(newPools)+len(listed) == 0 {
 		return "", "", nil
 	}
 	used, _, err := r.readUsedPoolNames(ctx)
 	if err != nil {
-		return ReasonPoolNamesUnknown, "The spec has a new pool, and the operator cannot check whether its name belonged to a managed pool. It tries again.", err
+		what := "pool"
+		if len(newPools) == 0 {
+			what = "protected or acknowledged DeviceClass"
+		}
+		return ReasonPoolNamesUnknown, "The spec has a new " + what + ", and the operator cannot check whether its name belonged to a managed pool. It tries again.", err
 	}
 	managed := managedNames(used)
-	for _, p := range added {
+	for _, p := range newPools {
 		if slices.Contains(managed, p) {
 			return ReasonInvalidSpec, "The name " + p + " belonged to a managed pool and cannot be used again. Choose another name.", nil
+		}
+	}
+	for _, c := range listed {
+		if slices.Contains(managed, c) {
+			return ReasonInvalidSpec, "The name " + c + " belongs or belonged to a managed pool. Take it off the protected and the acknowledged DeviceClasses.", nil
 		}
 	}
 	return "", "", nil
