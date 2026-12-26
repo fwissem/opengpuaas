@@ -345,12 +345,10 @@ func (c *Config) offersPool(pool string) bool {
 	return slices.Contains(c.Pools, pool)
 }
 
-// Validate checks the configuration and fills in defaults.
+// Validate checks the configuration and fills in defaults. No pool at all is
+// valid, as in the portal: the last one was removed (pools.WarnWithoutPools).
 func (c *Config) Validate() error {
 	var errs []error
-	if len(c.Pools) == 0 {
-		errs = append(errs, errors.New("at least one pool must be set"))
-	}
 	seen := map[string]bool{}
 	for _, p := range c.Pools {
 		// A DeviceClass name is a DNS subdomain, as spec.pool's pattern requires.

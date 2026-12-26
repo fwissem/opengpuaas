@@ -57,9 +57,10 @@ func TestFlagDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
 	}
-	// The pools have no default: they are the allowlist.
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--pools") {
-		t.Fatalf("defaults without pools accepted: %v", err)
+	// The pools have no default: they are the allowlist. None is valid: the
+	// portal starts, warns and offers nothing.
+	if err := cfg.Validate(); err != nil || len(cfg.Pools) != 0 {
+		t.Fatalf("defaults without pools: %v, %v", cfg.Pools, err)
 	}
 	cfg.Pools = []string{"gpu-pool"}
 	if err := cfg.Validate(); err != nil {
