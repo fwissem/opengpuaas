@@ -5,8 +5,10 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -31,7 +33,8 @@ import (
 //	                            made by hand has (required); on the simulated
 //	                            driver SIM-D1-80GB,SIM-D2-80GB
 //	E2E_MANAGED_MEMORY=<size>   a slice size of the first; not set: a whole card
-//	go test -tags e2e,managedpool -run '^TestManagedPool$' -timeout 90m ./test/e2e/
+//	make e2e-managedpool        green only when every test that
+//	                            hack/e2e-managedpool.sh lists has passed
 //
 // The OpenGPUaaS needs spec.minimumDuration 1s, because the operator puts back
 // what the suite would write, at least one pool made by hand, and in
@@ -67,18 +70,84 @@ func accepted(ctx context.Context, name string) (bool, *metav1.Condition, error)
 	return v != nil && v.Status == metav1.ConditionTrue, v, nil
 }
 
+// wantedClass is the whole DeviceClass the pool must get, from the cards the
+// drivers publish and not from what the operator noted about them.
+func wantedClass(t *testing.T, c *v1alpha1.GPUPoolClass) *resourcev1.DeviceClass {
+	t.Helper()
+	var cr v1alpha1.OpenGPUaaS
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, &cr); err != nil {
+		t.Fatalf("the managed pools need an application installed by the operator: %v", err)
+	}
+	var published resourcev1.ResourceSliceList
+	if err := k8sClient.List(opContext(t), &published); err != nil {
+		t.Fatal(err)
+	}
+	p := pools.ManagedPool{Name: c.Name, UID: c.UID, Attribute: cr.Spec.Attributes.Product, Model: c.Spec.Model}
+	for _, s := range published.Items {
+		for _, d := range s.Spec.Devices {
+			product := strings.TrimPrefix(p.Attribute, s.Spec.Driver+"/")
+			a, ok := d.Attributes[resourcev1.QualifiedName(product)]
+			if !ok {
+				a = d.Attributes[resourcev1.QualifiedName(s.Spec.Driver+"/"+product)]
+			}
+			if a.StringValue == nil || *a.StringValue != p.Model {
+				continue
+			}
+			if p.Driver != "" && p.Driver != s.Spec.Driver {
+				t.Fatalf("%s and %s both publish %s", p.Driver, s.Spec.Driver, p.Model)
+			}
+			p.Driver = s.Spec.Driver
+		}
+	}
+	want, err := p.DeviceClass()
+	if err != nil {
+		t.Fatalf("no driver publishes %s in the attribute %q: %v", p.Model, p.Attribute, err)
+	}
+	return want
+}
+
+// unprotected says which of the policies that must know the name of a pool
+// before it has a DeviceClass does not refuse for it now; empty: all do.
+func unprotected(ctx context.Context, name string) string {
+	for _, policy := range []string{"managed-deviceclass-protection", "gpupool-write-protection", "gpu-claim-write-protection",
+		"gpu-claim-template-write-protection", "gpu-extended-resource-protection"} {
+		var p admissionregistrationv1.ValidatingAdmissionPolicy
+		var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
+		if err := errors.Join(k8sClient.Get(ctx, client.ObjectKey{Name: policy}, &p), k8sClient.Get(ctx, client.ObjectKey{Name: policy}, &b)); err != nil {
+			return err.Error()
+		}
+		named := slices.ContainsFunc(p.Spec.Variables, func(v admissionregistrationv1.Variable) bool {
+			return (v.Name == "managedNames" || v.Name == "managedPools") && (strings.Contains(v.Expression, "'"+name+"'") || strings.Contains(v.Expression, `"`+name+`"`))
+		})
+		if !named || !slices.Contains(b.Spec.ValidationActions, admissionregistrationv1.Deny) {
+			return policy
+		}
+	}
+	return ""
+}
+
 // waitAccepted waits until the pool is accepted, and at each look checks what
-// must hold until then: no True without the DeviceClass, and also.
+// must hold until then: no DeviceClass before its protection was seen for 190
+// seconds, none but the one it must have, no True without it, and also. It is
+// called as soon as the pool is made: the protection may be there at once.
 func waitAccepted(t *testing.T, c *v1alpha1.GPUPoolClass, also func(ctx context.Context) error) {
 	t.Helper()
+	want := wantedClass(t, c)
 	began := time.Now()
-	var class time.Duration
+	var protected time.Time // since when, without a gap; zero: it is not
+	class := false
 	last := ""
 	poll(t, 15*time.Minute, "pool "+c.Name+" accepted", func(ctx context.Context) (bool, string) {
 		if also != nil {
 			if err := also(ctx); err != nil {
 				t.Fatal(err)
 			}
+		}
+		if missing := unprotected(ctx, c.Name); missing != "" {
+			protected = time.Time{}
+		} else if protected.IsZero() {
+			protected = time.Now()
+			t.Logf("%s: protected after %s", c.Name, time.Since(began).Round(time.Second))
 		}
 		ok, v, err := accepted(ctx, c.Name)
 		if err != nil || v == nil {
@@ -92,17 +161,20 @@ func waitAccepted(t *testing.T, c *v1alpha1.GPUPoolClass, also func(ctx context.
 		var dc resourcev1.DeviceClass
 		err = k8sClient.Get(ctx, client.ObjectKey{Name: c.Name}, &dc)
 		switch {
-		case err == nil && class == 0:
-			class = time.Since(began)
-			t.Logf("%s: DeviceClass there after %s", c.Name, class.Round(time.Second))
-			if class < 190*time.Second {
-				t.Errorf("the DeviceClass came after %s, before its protection was 190 seconds old", class)
+		case err == nil && !class:
+			class = true
+			t.Logf("%s: DeviceClass there after %s", c.Name, time.Since(began).Round(time.Second))
+			// The test may see the protection some looks late, never early.
+			if seen := time.Since(protected); protected.IsZero() || seen < 190*time.Second-5*pollInterval {
+				t.Errorf("the DeviceClass came when its protection was seen since %v, want for 190 seconds", protected)
 			}
 		case ok && err != nil:
 			t.Errorf("accepted, and its DeviceClass: %v", err)
 		}
-		if err == nil && (dc.Annotations[pools.AnnotationPoolClassUID] != string(c.UID) || len(dc.Spec.Selectors) != 1) {
-			t.Errorf("the DeviceClass is not that of the pool: %v, %d selectors", dc.Annotations, len(dc.Spec.Selectors))
+		if err == nil {
+			if diff := pools.DeviceClassDifference(&dc, want); diff != "" {
+				t.Errorf("the %s of the DeviceClass is not as it must be: %+v, want %+v", diff, dc, want)
+			}
 		}
 		return ok, last
 	})
@@ -145,18 +217,18 @@ func TestManagedPool(t *testing.T) {
 	joinTeam(t, ns)
 	c := managedPool(t, ns, strings.TrimSpace(first))
 
-	// 1. The settings are made closed.
-	poll(t, 5*time.Minute, "the settings of the pool", func(ctx context.Context) (bool, string) {
+	// 1. The settings are made closed, and stay so.
+	waitAccepted(t, c, func(ctx context.Context) error {
 		var gp v1alpha1.GPUPool
-		if err := k8sClient.Get(ctx, client.ObjectKey{Name: c.Name}, &gp); err != nil {
-			return false, err.Error()
+		err := k8sClient.Get(ctx, client.ObjectKey{Name: c.Name}, &gp)
+		if err == nil && gp.Spec.SwitchedOn(true) {
+			return errors.New("the pool was made switched on")
 		}
-		if gp.Spec.SwitchedOn(true) {
-			t.Fatal("the pool was made switched on")
-		}
-		return true, ""
+		return client.IgnoreNotFound(err)
 	})
-	waitAccepted(t, c, nil)
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: c.Name}, &v1alpha1.GPUPool{}); err != nil {
+		t.Fatalf("accepted, and its settings: %v", err)
+	}
 
 	t.Run("its DeviceClass is nobody else's", func(t *testing.T) {
 		admin := func(name, generate string) *resourcev1.DeviceClass {

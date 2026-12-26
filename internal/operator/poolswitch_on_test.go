@@ -9,8 +9,8 @@ import (
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -746,32 +746,64 @@ func TestSwitchReplaced(t *testing.T) {
 	}
 }
 
-// TestSwitchUnread: what cannot be read changes no verdict and writes nothing
-// about a DeviceClass.
+// edited changes the nodes of the pool to the one that has the cards, and gives
+// what the operator said before.
+func (g *switchRig) edited(name string) v1alpha1.GPUPoolClassStatus {
+	before := g.class(name).Status
+	g.change(name, func(c *v1alpha1.GPUPoolClass) { c.Spec.AllNodes, c.Spec.Nodes = false, []string{"n1"} })
+	return before
+}
+
+// TestSwitchUnread: what cannot be read changes no verdict, moves no node and
+// writes nothing about a DeviceClass. A fault that is known all the same closes
+// the pool.
 func TestSwitchUnread(t *testing.T) {
 	t.Parallel()
 	for _, request := range []string{
 		"list DeviceClass", "list ResourceClaim", "list GPUReservation", "get " + vap + "/" + userPolicy, "get " + vapBinding + "/" + userPolicy,
-		"get " + fenceKey, "get " + fenceBindingKey, "get " + vap + "/" + settingsPolicy,
+		"get " + fenceKey, "get " + fenceBindingKey, "get " + vap + "/" + settingsPolicy, "list ResourceSlice",
 	} {
-		g := openRig(t)
-		delete(g.objs, "DeviceClass/a")
-		g.before = func(r string) error {
-			if r == request {
-				return errors.New("injected")
-			}
-			return nil
-		}
-		g.stays(request, func() bool { return g.open("a") && len(g.classWrites()) == 0 })
-		g.before = nil
-		g.until(request, func() bool { return !g.open("a") })
-		g.until(request, func() bool { return g.open("a") })
+		t.Run(request, func(t *testing.T) {
+			t.Parallel()
+			g := openRig(t)
+			before := g.edited("a")
+			g.failOn(request)
+			g.stays("a change of the nodes", func() bool {
+				return equality.Semantic.DeepEqual(g.class("a").Status, before) && len(g.classWrites()) == 0
+			})
+			g.before = nil
+			g.until("the change is judged", func() bool {
+				st := g.class("a").Status
+				return g.open("a") && st.ObservedGeneration == g.class("a").Generation && slices.Equal(st.Accepted.Nodes, []string{"n1"})
+			})
 
-		n := newSwitchRig(t)
-		n.add("a", cardA)
-		n.until("the wait", func() bool { return strings.HasSuffix(n.says("a"), "3 minutes of waiting.") })
-		n.failOn(request)
-		n.stays(request, func() bool { return !n.open("a") && n.deviceClass("a") == nil })
+			delete(g.objs, "DeviceClass/a")
+			g.failOn(request)
+			if request == "list DeviceClass" {
+				g.stays("no DeviceClass, and nobody can know", func() bool { return g.open("a") && len(g.classWrites()) == 0 })
+			} else {
+				g.until("no DeviceClass", func() bool { _ = g.round(); return !g.open("a") })
+				g.stays("closed", func() bool { return !g.open("a") && len(g.classWrites()) == 0 })
+			}
+			g.before = nil
+			g.until("closed", func() bool { return !g.open("a") })
+			g.until("open again", func() bool { return g.open("a") })
+
+			g.changeSpec(vapBinding+"/"+"gpu-claim-template-write-protection", warnOnly)
+			g.failOn(request, "apply "+vapBinding+"/"+"gpu-claim-template-write-protection")
+			for range 3 {
+				_, _ = g.r.ReconcilePoolClasses(g.ctx)
+			}
+			if g.open("a") {
+				t.Error("open, although a binding that was read only warns")
+			}
+
+			n := newSwitchRig(t)
+			n.add("a", cardA)
+			n.until("the wait", func() bool { return strings.HasSuffix(n.says("a"), "3 minutes of waiting.") })
+			n.failOn(request)
+			n.stays(request, func() bool { return !n.open("a") && n.deviceClass("a") == nil })
+		})
 	}
 
 	// The DeviceClasses are read once more after the verdict: what only that
@@ -796,16 +828,210 @@ func TestSwitchUnread(t *testing.T) {
 		}
 	}
 
-	// Cards that are still being published are not read either.
+	// Only the last look at the protection, just before the create, fails.
+	late := newSwitchRig(t)
+	late.add("a", cardA)
+	late.until("the wait", func() bool { return strings.HasSuffix(late.says("a"), "3 minutes of waiting.") })
+	late.later(classProtected)
+	before := late.edited("a")
+	confirming := false
+	late.before = func(r string) error {
+		confirming = confirming || r == "list GPUReservation"
+		if confirming && r == "get "+vap+"/"+userPolicy {
+			return errors.New("injected")
+		}
+		return nil
+	}
+	_, _ = late.r.ReconcilePoolClasses(late.ctx)
+	if late.deviceClass("a") != nil {
+		t.Error("made without the last look at the protection")
+	}
+	if st := late.class("a").Status; !equality.Semantic.DeepEqual(st, before) {
+		t.Errorf("judged without the last look at the protection: %+v, was %+v", st, before)
+	}
+
+	// Without the used names nobody knows whose the DeviceClass is.
+	names := openRig(t)
+	names.failOn("get "+vap+"/"+PoolClassProtectionPolicy, "get "+vapBinding+"/"+PoolClassProtectionPolicy)
+	c := names.class("a")
+	ready, _, err := names.r.keepDeviceClasses(names.ctx, PoolClassInput{Classes: []v1alpha1.GPUPoolClass{*c}}, []*v1alpha1.GPUPoolClass{c}, "")
+	if err == nil || !ready[c.UID].Unsure {
+		t.Errorf("the used names cannot be read: %+v, %v", ready[c.UID], err)
+	}
+}
+
+// TestSwitchTypesPending: a change of the nodes of an open pool waits for a type
+// check that is not there, and nothing it has is lost.
+func TestSwitchTypesPending(t *testing.T) {
+	t.Parallel()
 	g := openRig(t)
-	delete(g.objs, "DeviceClass/a")
+	before := g.edited("a")
+	g.kube.types = map[string]map[string]any{userPolicy: {}}
+	for range 3 {
+		if _, err := g.r.ReconcilePoolClasses(g.ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st := g.class("a").Status; !equality.Semantic.DeepEqual(st, before) {
+		t.Errorf("status %+v, was %+v", st, before)
+	}
+	g.kube.types = nil
+	g.until("checked", func() bool { return g.class("a").Status.ObservedGeneration == g.class("a").Generation })
+	if !g.open("a") {
+		t.Errorf("not open: %q", g.says("a"))
+	}
+}
+
+// TestSwitchKeepsNodes: while nobody can tell whether a pool may have its new
+// nodes, no other pool gets the ones it has.
+func TestSwitchKeepsNodes(t *testing.T) {
+	t.Parallel()
+	g := openRig(t)
+	n2 := publishing("n2", 1, cardA)
+	n2.Spec.Devices[0].Attributes["productName"] = n2.Spec.Devices[0].Attributes["model"]
+	g.put(n2)
+	g.edited("a")
+	g.add("b", cardA)
+	g.change("b", func(c *v1alpha1.GPUPoolClass) { c.Spec.AllNodes, c.Spec.Nodes = false, []string{"n2"} })
+	// Nor while it cannot be stored that the pool gives them up.
+	for _, request := range []string{"list ResourceClaim", "status GPUPoolClass/a"} {
+		g.failOn(request)
+		_, _ = g.r.ReconcilePoolClasses(g.ctx)
+		if a, b := g.class("a").Status.Accepted, g.class("b").Status.Accepted; !a.AllNodes || b != nil {
+			t.Errorf("%s: a has %+v, b %+v", request, a, b)
+		}
+	}
+	g.before = nil
+	g.until("both", func() bool { return g.open("a") && g.open("b") })
+}
+
+// TestSwitchCardsInDoubt: while cards are being published, or cannot be read, a
+// pool keeps its verdict and its nodes. A fault of its DeviceClass or of its
+// protection closes it; the repair waits until the cards are known.
+func TestSwitchCardsInDoubt(t *testing.T) {
+	t.Parallel()
 	half := publishing("n9", 2, cardA)
 	half.Spec.Devices[0].Attributes["productName"] = half.Spec.Devices[0].Attributes["model"]
-	g.put(half)
-	g.before = func(string) error { return nil } // open without its DeviceClass is right here
-	g.stays("half published", func() bool {
-		return meta.IsStatusConditionTrue(g.class("a").Status.Conditions, ConditionPoolAccepted) && len(g.classWrites()) == 0
-	})
+	for what, fault := range map[string]func(*switchRig){
+		"none":     nil,
+		"no class": func(g *switchRig) { delete(g.objs, "DeviceClass/a") },
+		"a configuration": func(g *switchRig) {
+			g.changeClass("a", func(c *resourcev1.DeviceClass) { c.Spec.Config = []resourcev1.DeviceClassConfiguration{{}} })
+		},
+		"of another": func(g *switchRig) { g.changeClass("a", func(c *resourcev1.DeviceClass) { c.Labels = nil }) },
+		"a binding warns": func(g *switchRig) {
+			g.changeSpec(vapBinding+"/"+userPolicy, warnOnly)
+			g.failOn("apply " + vapBinding + "/" + userPolicy)
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			t.Parallel()
+			g := openRig(t)
+			g.put(half.DeepCopy())
+			if fault == nil {
+				before := g.edited("a")
+				same := func() bool { return equality.Semantic.DeepEqual(g.class("a").Status, before) }
+				g.stays("a change of the nodes", same)
+				g.failOn("list ResourceClaim")
+				g.stays("a change of the nodes, and the claims cannot be read", same)
+				g.before = nil
+			} else {
+				fault(g)
+				if _, err := g.r.ReconcilePoolClasses(g.ctx); err != nil && g.before == nil {
+					t.Fatal(err)
+				}
+				if g.open("a") || !g.class("a").Status.Accepted.AllNodes {
+					t.Fatalf("open %v, nodes %+v", g.open("a"), g.class("a").Status.Accepted)
+				}
+				g.before = nil
+				g.stays("closed", func() bool { return !g.open("a") && len(g.classWrites()) == 0 })
+			}
+			delete(g.objs, "ResourceSlice/"+half.Name)
+			if what != "of another" {
+				g.until("published", func() bool { return g.open("a") && g.class("a").Status.ObservedGeneration == g.class("a").Generation })
+			}
+		})
+	}
+}
+
+// TestSwitchRefusalWaitsForNoWrite: a pool with a fault is closed although the
+// verdict of the pool before it cannot be written, or its own finalizer.
+func TestSwitchRefusalWaitsForNoWrite(t *testing.T) {
+	t.Parallel()
+	g := openRig(t)
+	g.add("b", cardB)
+	g.until("both", func() bool { return g.open("b") })
+	delete(g.objs, "DeviceClass/a")
+	delete(g.objs, "DeviceClass/b")
+	for _, first := range []string{"a", "b"} {
+		g.failOn("status GPUPoolClass/" + first)
+		_, _ = g.r.ReconcilePoolClasses(g.ctx)
+	}
+	if g.open("a") || g.open("b") {
+		t.Errorf("a open %v, b open %v", g.open("a"), g.open("b"))
+	}
+
+	g = openRig(t)
+	g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Finalizers = nil })
+	delete(g.objs, "DeviceClass/a")
+	g.failOn("patch GPUPoolClass/a")
+	_, _ = g.r.ReconcilePoolClasses(g.ctx)
+	if g.open("a") {
+		t.Error("open, as its finalizer cannot be written")
+	}
+}
+
+// TestSwitchSelectorTried: a DeviceClass is neither made nor deleted while the
+// selector it would get does not work on the cards there are.
+func TestSwitchSelectorTried(t *testing.T) {
+	t.Parallel()
+	g := openRig(t)
+	rules, err := g.r.readClassRules(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	class := g.class("a")
+	look := classLookInput{began: g.now, ended: g.now, published: []PublishedCards{{Model: cardA, Node: "n1", Driver: "gpu.example.com", NoSelector: "device x: no such key"}}}
+	s := rules.state(look, class)
+	s.Open, s.Confirmed = false, true
+	s.Live.Spec.Selectors[0].CEL.Expression = "true"
+	d, _ := NextClassStep(s, ClassMemory{Protection: s.Protection, Since: g.now.Add(-time.Hour)})
+	if d.Step != ClassWait || !strings.Contains(d.Text, "device x: no such key") {
+		t.Errorf("%+v", d)
+	}
+	look.published[0].NoSelector = ""
+	s = rules.state(look, class)
+	s.Open, s.Confirmed = false, true
+	if d, _ := NextClassStep(s, ClassMemory{Protection: s.Protection, Since: g.now.Add(-time.Hour)}); d.Step != ClassDelete {
+		t.Errorf("with a selector that works: %+v", d)
+	}
+}
+
+// TestSwitchStoppedBeforeAWrite: a process that was stopped between the last
+// look at the protection and the write does not write on what it saw then.
+func TestSwitchStoppedBeforeAWrite(t *testing.T) {
+	t.Parallel()
+	g := newSwitchRig(t)
+	g.add("a", cardA)
+	g.until("the wait", func() bool { return strings.HasSuffix(g.says("a"), "3 minutes of waiting.") })
+	g.later(classProtected)
+	lists := 0
+	g.before = func(r string) error {
+		if r == "list DeviceClass" {
+			if lists++; lists == 4 { // of the last look: the look at the removals, the verdict, the rules, and this
+				g.later(classWriteLimit)
+			}
+		}
+		return nil
+	}
+	if _, err := g.r.ReconcilePoolClasses(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g.deviceClass("a") != nil || lists < 4 {
+		t.Errorf("made on a look that is %s old, %d lists", classWriteLimit, lists)
+	}
+	g.before = nil
+	g.until("made after a new look", func() bool { return g.open("a") })
 }
 
 // TestSwitchProtection: what is missing in the protection is put back in the

@@ -136,7 +136,7 @@ lint: ## Run golangci-lint (.golangci.yml), including the e2e package in both MI
 # excluded: preflight.sh uses it in three places and is owned elsewhere; drop
 # the exclusion once they are rewritten. A missing ShellCheck fails, it never skips.
 .PHONY: scripts-check
-scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and the envtest-owned and run-timed tests.
+scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and the tests of the scripts themselves.
 	@for f in scripts/*.sh hack/*.sh; do bash -n "$$f" || exit 1; done
 	@sc="$(SHELLCHECK)"; [ -x "$$sc" ] || sc="$$(command -v shellcheck)"; \
 	if [ -z "$$sc" ]; then \
@@ -145,6 +145,7 @@ scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and 
 	"$$sc" -S style -e SC2181 scripts/*.sh hack/*.sh
 	@bash hack/envtest-owned-test.sh
 	@bash hack/run-timed-test.sh
+	@bash hack/e2e-managedpool-test.sh
 
 # Consistency tests that need no cluster, by package: metric names, policy
 # manifests and parameters, cache and client options, event words, guides,
@@ -270,6 +271,12 @@ E2E_DYNAMIC_SMOKE ?= ^(TestAssignmentReservesClaim|TestPackingFillsUsedCardFirst
 .PHONY: e2e
 e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e).
 	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL)
+
+# The managed pools need an application installed by the operator, so they are
+# not in the suite above. Green only when every expected test ran and passed.
+.PHONY: e2e-managedpool
+e2e-managedpool: ## Run the managed-pool scenario against the cluster in KUBECONFIG (needs E2E_MANAGED_MODELS, see test/e2e/managedpool_test.go).
+	bash hack/e2e-managedpool.sh
 
 # sim-mode switches the development cluster's MIG mode: the simulated
 # driver's ConfigMaps and DeviceClasses from hack/sim-driver/deploy/overlays/

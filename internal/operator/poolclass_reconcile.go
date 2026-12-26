@@ -152,7 +152,7 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 		if err == nil {
 			err = fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
 		}
-		return ctrl.Result{}, errors.Join(err, r.refusePoolClasses(ctx, in))
+		return ctrl.Result{}, errors.Join(err, r.refusePoolClasses(ctx, in), r.closeFaulty(ctx, in))
 	}
 
 	judgement := JudgePoolClasses(in)
@@ -180,30 +180,42 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 	var classNext time.Duration
 	var classErr error
 	if !judgement.NamesLost {
-		in.Readiness, classNext, classErr = r.keepDeviceClasses(ctx, in, judgement)
+		// A pool in use that has no verdict: only its cards are in doubt.
+		var classes []*v1alpha1.GPUPoolClass
+		for i := range in.Classes {
+			c := &in.Classes[i]
+			j := slices.IndexFunc(judgement.Verdicts, func(v PoolClassVerdict) bool { return v.Name == c.Name })
+			if j >= 0 && judgement.Verdicts[j].Accepted || j < 0 && poolOpen(c) {
+				classes = append(classes, c)
+			}
+		}
+		in.Readiness, classNext, classErr = r.keepDeviceClasses(ctx, in, classes, in.BeingPublished)
 		judgement = JudgePoolClasses(in)
 	}
 
 	var errs []error
 	for _, v := range judgement.Verdicts {
 		c := classNamed(in.Classes, v.Name)
+		// A refusal that moves no node waits for no other write.
+		refuses := !v.Accepted && equality.Semantic.DeepEqual(v.Nodes, c.Status.Accepted)
+		if len(errs) > 0 && in.BeingPublished == "" && !refuses {
+			continue
+		}
 		var err error
 		if !in.NoInstall && needsPoolFinalizer(c, v, used) {
 			err = r.setPoolFinalizer(ctx, c, true)
 		}
-		if err == nil {
-			err = r.writePoolClassVerdict(ctx, c, v)
+		if err == nil || refuses {
+			err = errors.Join(err, r.writePoolClassVerdict(ctx, c, v))
 		}
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			// Changed or gone since it was read: look again.
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		if err != nil {
+			// While cards are being published no node goes to another pool, so
+			// nothing waits for another write.
 			errs = append(errs, fmt.Errorf("write GPUPoolClass %s: %w", v.Name, err))
-			if in.BeingPublished == "" {
-				break
-			}
-			// No node goes to another pool now, so no refusal waits for another.
 		}
 	}
 	if err := errors.Join(append(errs, classErr)...); err != nil {

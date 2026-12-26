@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -444,6 +445,15 @@ func placingWorld(t *testing.T) *nodesWorld {
 // place asks for the claim of the request, as a reconcile does.
 func (n *nodesWorld) place(t *testing.T, on bool) *resourcev1.ResourceClaim {
 	t.Helper()
+	if err := n.ask(t, on); err != nil {
+		t.Fatal(err)
+	}
+	n.claim = &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: n.ga.Namespace, Name: ClaimName(n.ga.Name)}}
+	return n.stored(t)
+}
+
+func (n *nodesWorld) ask(t *testing.T, on bool) error {
+	t.Helper()
 	for _, f := range []*freshCopy{n.fresh, n.state.fresh} {
 		if f != nil {
 			f.looked = time.Time{}
@@ -460,11 +470,41 @@ func (n *nodesWorld) place(t *testing.T, on bool) *resourcev1.ResourceClaim {
 		t.Fatal(err)
 	}
 	on = on && rules.gate.closed == ""
-	if _, _, _, err := n.ensureClaim(t.Context(), n.ga, false, team, on, v1alpha1.PoolModeSliced, nil, &rules); err != nil {
+	_, _, _, err = n.ensureClaim(t.Context(), n.ga, false, team, on, v1alpha1.PoolModeSliced, nil, &rules)
+	return err
+}
+
+// TestManagedClaimAfterAStop: a controller is stopped just after it wrote the
+// slot. Another one waits the whole time, frees the slot and takes it for a
+// request of its own. The first one goes on then, and sends nothing: its claim
+// would come beside the one the slot stands for.
+func TestManagedClaimAfterAStop(t *testing.T) {
+	n := placingWorld(t)
+	w, b := n.slotWorld, n.slotWorld.start("b")
+	next := w.request(1)
+	n.copy.catchUp(w.memCluster)
+	b.copy.catchUp(w.memCluster)
+	turn, _, err := n.enter(t.Context(), n.ga) // its name in the class, so the next write is the slot
+	if err != nil {
 		t.Fatal(err)
 	}
-	n.claim = &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: n.ga.Namespace, Name: ClaimName(n.ga.Name)}}
-	return n.stored(t)
+	turn.done()
+	w.patch = func(do func() error) error {
+		if err := do(); err != nil {
+			return err
+		}
+		_, _, err := b.enter(t.Context(), next)
+		wantWait(t, "the slot of the stopped controller", err)
+		w.advance(slotSettle, func() {})
+		b.take(t, next)
+		return nil // and the first one goes on
+	}
+	if err := n.ask(t, true); !errors.Is(err, errClaimTooLate) {
+		t.Errorf("the controller that was stopped: %v, want %v", err, errClaimTooLate)
+	}
+	if w.claims() != 0 || w.slot() != next.Name {
+		t.Errorf("%d claims, the slot held by %q; want none, and %s", w.claims(), w.slot(), next.Name)
+	}
 }
 
 // TestManagedClaimMade: the claim a request gets names the cards of its pool,

@@ -83,6 +83,8 @@ type PublishedCards struct {
 type PoolReadiness struct {
 	// Ready: it is right, and so is the protection of its name.
 	Ready bool
+	// Unsure: that cannot be told now. Ready is false.
+	Unsure bool
 	// Reason and Message are for the administrator: why it is not ready, or a
 	// warning about a pool that is.
 	Reason, Message string
@@ -198,7 +200,7 @@ type PoolClassJudgement struct {
 	// Else it writes the list before the first verdict, also when it is empty.
 	NamesLost bool
 	// Verdicts has one for every GPUPoolClass, but for a pool in use that
-	// cannot be judged now (BeingPublished), in the order in which they are
+	// cannot be judged now (BeingPublished, PoolReadiness.Unsure), in the order in which they are
 	// written: a pool that gives up a node comes before the one that gets it.
 	// So after any number of writes, no two pools have the same node. When a
 	// write fails, those behind it are not made; the classes are read and
@@ -239,7 +241,16 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	for _, p := range written {
 		v := j.verdict(p)
 		if v.Reason == ReasonPoolCardsBeingPublished && p.nodes != nil {
-			continue // a pool in use keeps the verdict it has
+			// A pool in use keeps the verdict it has. But a fault of its
+			// DeviceClass or its protection is known without the cards.
+			ready, seen := in.Readiness[p.class.UID]
+			if !seen || ready.Ready || ready.Unsure {
+				continue
+			}
+			v.Unknown, v.Reason, v.Message = false, ready.Reason, ready.Message
+		}
+		if v.Reason == poolKeeps {
+			continue
 		}
 		out.Verdicts = append(out.Verdicts, v)
 	}
@@ -296,7 +307,13 @@ type judgedPool struct {
 	// driver is the one noted with it, or else the one that is to be; empty:
 	// not known, and then the cards of every driver count.
 	driver string
+	// unsure: nobody can tell now whether it is ready (PoolReadiness.Unsure),
+	// so it keeps the nodes it has, and no other pool gets them.
+	unsure bool
 }
+
+// poolKeeps is no reason that is ever written: the verdict stays as it is.
+const poolKeeps = "Keep"
 
 // inForce: the spec asks for nothing that the pool does not have already.
 func (p *judgedPool) inForce() bool {
@@ -339,6 +356,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		p := &judgedPool{class: c, model: c.Spec.Model, wants: nodeChoice(c.Spec.AllNodes, c.Spec.Nodes)}
 		if a := c.Status.Accepted; a != nil && (a.AllNodes || len(a.Nodes) > 0) {
 			p.nodes = nodeChoice(a.AllNodes, a.Nodes)
+			p.unsure = in.Readiness[c.UID].Unsure
 		}
 		var drivers []string
 		for _, u := range in.Used {
@@ -603,6 +621,9 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 			return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. This change is applied when it is installed. What runs goes on."
 		}
 		return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. The pool starts by itself when it is installed."
+	}
+	if p.unsure {
+		return poolKeeps, ""
 	}
 	if published {
 		return "", ""

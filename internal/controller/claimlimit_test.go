@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,8 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // TestClaimLimitIsSent: the request for the claim of a managed pool carries its
@@ -34,9 +37,15 @@ func TestClaimLimitIsSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	const path = "/apis/resource.k8s.io/v1/namespaces/team/resourceclaims"
+	now := time.Now()
+	slots := &poolSlots{now: func() time.Time { return now }}
 	for _, managed := range []bool{false, true} {
 		asked = nil
-		ctx, cancel := limitClaim(t.Context(), managed)
+		var class *v1alpha1.GPUPoolClass
+		if managed {
+			class = &v1alpha1.GPUPoolClass{}
+		}
+		ctx, cancel := slots.limitClaim(t.Context(), class)
 		claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "team"}}
 		if err := c.Create(ctx, claim); err != nil {
 			t.Fatal(err)
@@ -57,7 +66,18 @@ func TestClaimLimitIsSent(t *testing.T) {
 		}
 	}
 	// The last try, and the server's work on it, end before the slot is freed.
-	if slotTimeout+2*claimTimeout >= slotSettle {
-		t.Errorf("the slot is freed after %s, a claim can come until %s", slotSettle, slotTimeout+2*claimTimeout)
+	if 2*claimTimeout >= slotSettle {
+		t.Errorf("the slot is freed after %s, a claim can come until %s", slotSettle, 2*claimTimeout)
+	}
+
+	// Stopped between the slot and the request. The timer of the context has
+	// not run out here: it alone would let the request go.
+	asked = nil
+	ctx, cancel := slots.limitClaim(t.Context(), &v1alpha1.GPUPoolClass{})
+	defer cancel()
+	now = now.Add(claimTimeout)
+	claim := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "team"}}
+	if err := c.Create(ctx, claim); !errors.Is(err, errClaimTooLate) || refused(err) || len(asked) > 0 {
+		t.Errorf("stopped for %s: %v, asked %q", claimTimeout, err, asked)
 	}
 }

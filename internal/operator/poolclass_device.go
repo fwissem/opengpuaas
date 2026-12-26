@@ -49,16 +49,12 @@ func deviceClassPolicies() map[string]string {
 //
 // It never says that a pool is ready in the look that made its DeviceClass:
 // the next one reads the class back first. An error is about everything that
-// could not be read; then nothing is made or deleted, and an open pool stays
-// open. A write that fails is that of one pool, and is tried again.
-func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, judged PoolClassJudgement) (ready map[types.UID]PoolReadiness, next time.Duration, err error) {
+// could not be read; then nothing is made or deleted. A fault that is proven
+// all the same closes an open pool, and doubt about anything else does not
+// hide it. The same holds while the cards are in doubt (doubt says why). A
+// write that fails is that of one pool, and is tried again.
+func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, classes []*v1alpha1.GPUPoolClass, doubt string) (ready map[types.UID]PoolReadiness, next time.Duration, err error) {
 	ready = map[types.UID]PoolReadiness{}
-	var classes []*v1alpha1.GPUPoolClass
-	for _, v := range judged.Verdicts {
-		if v.Accepted {
-			classes = append(classes, classNamed(in.Classes, v.Name))
-		}
-	}
 	maps.DeleteFunc(r.classMemory, func(uid types.UID, _ ClassMemory) bool {
 		return !slices.ContainsFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool { return c.UID == uid })
 	})
@@ -70,7 +66,7 @@ func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, j
 	}
 	began := r.now()
 	rules, err := r.readClassRules(ctx)
-	if err == nil && slices.ContainsFunc(classes, func(c *v1alpha1.GPUPoolClass) bool { return poolOpen(c) && rules.missing(c) != "" }) {
+	if slices.ContainsFunc(classes, func(c *v1alpha1.GPUPoolClass) bool { return poolOpen(c) && rules.missing(c) != "" }) {
 		// Put back at once, so that a pool in use is judged on what is there
 		// after it. For a pool that waits, the end of the look does it.
 		if err := r.putClassRulesBack(ctx, rules); err != nil {
@@ -81,39 +77,48 @@ func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, j
 	// The claims come after the protection: so they were counted under it.
 	var claims resourcev1.ResourceClaimList
 	var reservations v1alpha1.GPUReservationList
-	if err == nil {
-		err = errors.Join(r.Kube.List(ctx, &claims), r.listServed(ctx, &reservations, "GPUReservation"))
+	look := classLookInput{began: began, published: in.Published, doubt: doubt}
+	if listErr := errors.Join(r.Kube.List(ctx, &claims), r.listServed(ctx, &reservations, "GPUReservation")); listErr != nil {
+		look.unread, err = "the claims and the reservations", errors.Join(err, listErr)
 	}
+	look.ended, look.claims, look.reservations = r.now(), claims.Items, reservations.Items
 	if err != nil {
-		for _, c := range classes {
-			ready[c.UID] = notRead(c)
-		}
-		return ready, 0, fmt.Errorf("look at the DeviceClasses of the managed pools: %w", err)
+		err = fmt.Errorf("look at the DeviceClasses of the managed pools: %w", err)
 	}
-	look := classLookInput{began: began, ended: r.now(), claims: claims.Items, reservations: reservations.Items, published: in.Published}
 	for _, c := range classes {
 		d := r.keepDeviceClass(ctx, rules, look, c)
-		ready[c.UID] = PoolReadiness{Ready: d.Step == ClassReady, Reason: d.Reason, Message: d.Text}
+		ready[c.UID] = PoolReadiness{Ready: d.Step == ClassReady, Unsure: d.Step == ClassKeep, Reason: d.Reason, Message: d.Text}
 		if d.Next > 0 && (next == 0 || d.Next < next) {
 			next = d.Next
 		}
 	}
-	return ready, next, nil
+	return ready, next, err
 }
 
-// notRead is what a pool says while its DeviceClass or its protection cannot
-// be read: one in use stays so, and no other becomes it.
-func notRead(c *v1alpha1.GPUPoolClass) PoolReadiness {
-	if !poolOpen(c) {
-		return PoolReadiness{Reason: ReasonPoolPreparing, Message: "The operator cannot read what the DeviceClass of this pool depends on, and tries again."}
+// closeFaulty takes Accepted off the open pools whose DeviceClass or its
+// protection is proven wrong, in a look that could not judge the pools for
+// another reason. It makes and deletes no DeviceClass, and accepts nothing.
+func (r *Reconciler) closeFaulty(ctx context.Context, in PoolClassInput) error {
+	refused := RefusePoolClasses(in)
+	var classes []*v1alpha1.GPUPoolClass
+	for i := range in.Classes {
+		c := &in.Classes[i]
+		if poolOpen(c) && !slices.ContainsFunc(refused, func(v PoolClassVerdict) bool { return v.Name == c.Name }) {
+			classes = append(classes, c)
+		}
 	}
-	out := PoolReadiness{Ready: true}
-	if last := meta.FindStatusCondition(c.Status.Conditions, ConditionPoolAccepted); last.Reason == ReasonUnprotectedDeviceClasses {
-		out.Reason, out.Message = last.Reason, last.Message
+	ready, _, err := r.keepDeviceClasses(ctx, in, classes, "The operator cannot read which cards there are, and tries again.")
+	errs := []error{err}
+	for _, c := range classes {
+		if is := ready[c.UID]; !is.Ready && !is.Unsure {
+			v := PoolClassVerdict{Name: c.Name, Reason: is.Reason, Message: is.Message, Nodes: c.Status.Accepted}
+			errs = append(errs, client.IgnoreNotFound(r.writePoolClassVerdict(ctx, c, v)))
+		}
 	}
-	return out
+	return errors.Join(errs...)
 }
 
+// poolOpen: the last verdict is Accepted, whatever spec it was about (ClassState.Edited).
 func poolOpen(c *v1alpha1.GPUPoolClass) bool {
 	return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted)
 }
@@ -123,11 +128,13 @@ func (r *Reconciler) keepDeviceClass(ctx context.Context, rules *classRules, loo
 	log := ctrl.LoggerFrom(ctx).WithValues("pool", c.Name)
 	s := rules.state(look, c)
 	d, memory := NextClassStep(s, r.classMemory[c.UID])
+	var began time.Time
 	if d.Step == ClassConfirm {
+		began = r.now()
 		again, err := r.readClassRules(ctx)
 		if err != nil {
 			log.Error(err, "the protection of a managed pool cannot be read again; its DeviceClass waits")
-			d.Step, d.Next = ClassWait, classLook
+			d.Step, d.Next = ClassKeep, classLook
 			return d
 		}
 		if i := slices.IndexFunc(again.classes, func(o v1alpha1.GPUPoolClass) bool { return o.UID == c.UID }); i < 0 || again.classes[i].ResourceVersion != c.ResourceVersion {
@@ -142,8 +149,18 @@ func (r *Reconciler) keepDeviceClass(ctx context.Context, rules *classRules, loo
 		d, memory = NextClassStep(s, memory)
 	}
 	r.classMemory[c.UID] = memory
+	if d.Step == ClassCreate || d.Step == ClassDelete {
+		// What was confirmed is old when this process was stopped meanwhile.
+		left := classWriteLimit - r.now().Sub(began)
+		if left <= 0 {
+			return ClassDecision{Step: ClassWait, Reason: d.Reason, Text: d.Text, Next: time.Second}
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, left)
+		defer cancel()
+	}
 
-	if s.Ours && !s.MadeBefore && s.Wanted != nil && pools.DeviceClassDifference(s.Live, s.Wanted) == "" {
+	if s.Unread == "" && s.Ours && !s.MadeBefore && s.Wanted != nil && pools.DeviceClassDifference(s.Live, s.Wanted) == "" {
 		// Read back as wanted: noted before the pool opens, also when the
 		// operator stopped just after the create.
 		if err := r.noteMade(ctx, rules, c); err != nil {
@@ -197,12 +214,18 @@ func (r *Reconciler) noteMade(ctx context.Context, rules *classRules, c *v1alpha
 	return nil
 }
 
+// classWriteLimit is the longest time from the last look at the protection to
+// the end of the write that relies on it.
+const classWriteLimit = 15 * time.Second
+
 // classLookInput is what is read once in a look, for all pools.
 type classLookInput struct {
 	began, ended time.Time
-	claims       []resourcev1.ResourceClaim
-	reservations []v1alpha1.GPUReservation
-	published    []PublishedCards
+	// unread says what of it could not be read, doubt why the cards are not known.
+	unread, doubt string
+	claims        []resourcev1.ResourceClaim
+	reservations  []v1alpha1.GPUReservation
+	published     []PublishedCards
 }
 
 // classRules is what is read again before each write of a DeviceClass: the
@@ -210,17 +233,26 @@ type classLookInput struct {
 // deviceClassPolicies (in denial) and the DeviceClasses.
 type classRules struct {
 	removalRules
-	operator      Identity
 	deviceClasses []resourcev1.DeviceClass
+	// unread names the first thing that could not be read. baseUnread: the
+	// used names, the pool classes or the OpenGPUaaS; unreadRules: which of the
+	// policies and bindings; classesUnread: the DeviceClasses.
+	unread                    string
+	baseUnread, classesUnread bool
+	unreadRules               map[[2]string]bool
 	// want are the policies as they were applied last; nil: OpenGPUaaS is not
 	// installed.
 	want Rendered
 }
 
+// readClassRules always returns the rules, with what could be read.
 func (r *Reconciler) readClassRules(ctx context.Context) (*classRules, error) {
 	base, err := r.readRemovalRules(ctx)
-	rules := &classRules{removalRules: base, operator: r.identity()}
+	rules := &classRules{removalRules: base, baseUnread: err != nil, unreadRules: map[[2]string]bool{}}
 	errs := []error{err}
+	if err != nil {
+		rules.unread = "the names of the pools"
+	}
 	rules.denial = map[[2]string]*unstructured.Unstructured{}
 	for _, name := range slices.Sorted(maps.Keys(deviceClassPolicies())) {
 		for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
@@ -230,18 +262,24 @@ func (r *Reconciler) readClassRules(ctx context.Context) (*classRules, error) {
 			case err == nil:
 				rules.denial[[2]string{kind, name}] = u
 			case !apierrors.IsNotFound(err):
+				rules.unreadRules[[2]string{kind, name}] = true
+				rules.unread = cmp.Or(rules.unread, "the "+kind+" "+name)
 				errs = append(errs, fmt.Errorf("get %s %s: %w", kind, name, err))
 			}
 		}
 	}
 	var deviceClasses resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &deviceClasses); err != nil {
+		rules.classesUnread, rules.unread = true, cmp.Or(rules.unread, "the DeviceClasses")
 		errs = append(errs, fmt.Errorf("list the DeviceClasses: %w", err))
 	}
 	rules.deviceClasses = deviceClasses.Items
 	if cr := rules.install; cr != nil && cr.Status.AppliedSpec != nil && cr.Status.PolicySettings != nil {
 		rules.want, err = Render(FromSpec(*cr.Status.AppliedSpec, r.Images).WithPolicySettings(*cr.Status.PolicySettings))
-		errs = append(errs, err)
+		if err != nil {
+			rules.baseUnread, rules.unread = true, cmp.Or(rules.unread, "the OpenGPUaaS")
+			errs = append(errs, err)
+		}
 	}
 	return rules, errors.Join(errs...)
 }
@@ -256,12 +294,12 @@ func (r *Reconciler) putClassRulesBack(ctx context.Context, rules *classRules) e
 		if namePolicies[name] != managedNamesList || rules.want == nil {
 			continue
 		}
-		if !rules.refuses(policy) {
+		if !rules.unreadRules[policy] && !rules.refuses(policy) {
 			if err := r.applyNamed(ctx, rules.want.Find(policy[0], name)); err != nil {
 				errs = append(errs, fmt.Errorf("apply %s %s: %w", policy[0], name, err))
 			}
 		}
-		if !rules.refuses(binding) {
+		if !rules.unreadRules[binding] && !rules.refuses(binding) {
 			if err := r.Kube.Apply(ctx, rules.want.Find(binding[0], name)); err != nil {
 				errs = append(errs, fmt.Errorf("apply %s %s: %w", binding[0], name, err))
 			}
@@ -290,9 +328,10 @@ func withoutSettings(policy *unstructured.Unstructured) *unstructured.Unstructur
 }
 
 // missing says what does not keep others off the claims and the DeviceClass
-// of this pool; empty: nothing. Another pool never makes a difference.
+// of this pool; empty: nothing, or nothing that is known (unread). Another
+// pool never makes a difference.
 func (c *classRules) missing(class *v1alpha1.GPUPoolClass) string {
-	if c.want == nil {
+	if c.want == nil && !c.baseUnread {
 		return "OpenGPUaaS is not installed"
 	}
 	for _, name := range slices.Sorted(maps.Keys(namePolicies)) {
@@ -301,13 +340,14 @@ func (c *classRules) missing(class *v1alpha1.GPUPoolClass) string {
 		}
 		for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
 			switch key := [2]string{kind, name}; {
+			case c.unreadRules[key]:
 			case c.denial[key] == nil:
 				return "the " + kind + " " + name + " is missing"
-			case !c.refuses(key):
+			case !c.baseUnread && !c.refuses(key):
 				return "the " + kind + " " + name + " is not as the operator applies it"
 			}
 		}
-		if !c.lists(name, managedNamesList, class.Name) {
+		if !c.unreadRules[[2]string{vapGVK.Kind, name}] && !c.lists(name, managedNamesList, class.Name) {
 			return "the policy " + name + " does not have its name"
 		}
 	}
@@ -331,32 +371,66 @@ var (
 	fenceEntries = regexp.MustCompile(`^\{(?:` + fenceEntry.String() + `(?:, ` + fenceEntry.String() + `)*)?\}$`)
 )
 
-// missingInFence compares the protection of the DeviceClasses with the one
-// this pool needs: all of it but for the entries of the other pools.
+// missingInFence is fenceFault for a pool that has its DeviceClass or gets it.
 func (c *classRules) missingInFence(class *v1alpha1.GPUPoolClass) string {
-	const what = "the protection of the DeviceClasses "
-	policy, binding := c.denial[[2]string{vapGVK.Kind, DeviceClassProtectionPolicy}], c.denial[[2]string{vapGVK.Kind + "Binding", DeviceClassProtectionPolicy}]
-	if policy == nil || binding == nil {
-		return what + "is missing"
+	policy, binding := [2]string{vapGVK.Kind, DeviceClassProtectionPolicy}, [2]string{vapGVK.Kind + "Binding", DeviceClassProtectionPolicy}
+	fault := ""
+	if !c.unreadRules[binding] {
+		fault = fenceBindingFault(c.operator, c.denial[binding])
+	}
+	if c.unreadRules[policy] {
+		return fault
+	}
+	var entry string
+	if !c.baseUnread {
+		want, err := c.pool(class).DeviceClass()
+		if err != nil {
+			return fenceText + "cannot have it: " + err.Error()
+		}
+		entry = fmt.Sprintf(`%s: {"uid": %s, "selector": %s}`, celString(class.Name), celString(string(class.UID)), celString(want.Spec.Selectors[0].CEL.Expression))
+	}
+	return cmp.Or(fenceFault(c.operator, c.denial[policy], class.Name, func(e string) bool { return entry == "" || e == entry }), fault)
+}
+
+const fenceText = "the protection of the DeviceClasses "
+
+// fenceFault compares the live policy that protects the DeviceClasses with what
+// the operator writes, but for the entries of other pools; empty: it protects
+// the name, and has one entry that is right. right nil: none is asked for.
+func fenceFault(operator Identity, policy *unstructured.Unstructured, name string, right func(entry string) bool) string {
+	if policy == nil {
+		return fenceText + "is missing"
 	}
 	names, _ := policyNames(policy, managedNamesList)
-	want, err := DeviceClassProtection(c.operator, DeviceClassFence{Names: names, Pools: []pools.ManagedPool{c.pool(class)}})
-	if err != nil {
-		return what + "cannot have it: " + err.Error()
+	if !slices.Contains(names, name) {
+		return fenceText + "does not have its name"
 	}
-	own, live := policyVariable(want[0], poolClassesVariable), policyVariable(policy, poolClassesVariable)
+	want, err := DeviceClassProtection(operator, DeviceClassFence{Names: names})
+	if err != nil {
+		return fenceText + "cannot be written: " + err.Error()
+	}
+	live := policyVariable(policy, poolClassesVariable)
 	if live == nil {
-		return what + "is not as the operator writes it"
+		return fenceText + "is not as the operator writes it"
 	}
 	text, _ := live["expression"].(string)
-	mine, _ := own["expression"].(string)
-	entries := fenceEntry.FindAllString(text, -1)
-	if !fenceEntries.MatchString(text) || !slices.Contains(entries, strings.TrimSuffix(strings.TrimPrefix(mine, "{"), "}")) {
-		return what + "does not have its selector"
+	if !fenceEntries.MatchString(text) || right != nil && !slices.ContainsFunc(fenceEntry.FindAllString(text, -1), right) {
+		return fenceText + "does not have its selector"
 	}
-	own["expression"] = text // two entries of one name: CEL refuses them all
-	if !sameGuard(want[0], policy) || !sameGuard(want[1], binding) {
-		return what + "is not as the operator writes it"
+	policyVariable(want[0], poolClassesVariable)["expression"] = text // two entries of one name: CEL refuses them all
+	if !sameGuard(want[0], policy) {
+		return fenceText + "is not as the operator writes it"
+	}
+	return ""
+}
+
+func fenceBindingFault(operator Identity, binding *unstructured.Unstructured) string {
+	if binding == nil {
+		return fenceText + "is missing"
+	}
+	want, err := DeviceClassProtection(operator, DeviceClassFence{})
+	if err != nil || !sameGuard(want[1], binding) {
+		return fenceText + "is not as the operator writes it"
 	}
 	return ""
 }
@@ -403,7 +477,8 @@ func (c *classRules) rolledOut(name string) bool {
 func (c *classRules) state(look classLookInput, class *v1alpha1.GPUPoolClass) ClassState {
 	cr, pool := c.install, c.pool(class)
 	s := ClassState{
-		Began: look.began, Ended: look.ended, Open: poolOpen(class),
+		Began: look.began, Ended: look.ended, Unread: cmp.Or(c.unread, look.unread), CardsInDoubt: look.doubt,
+		Open: poolOpen(class), Edited: class.Status.ObservedGeneration != class.Generation,
 		Prepared:       class.Status.Accepted != nil && controllerutil.ContainsFinalizer(class, PoolClassFinalizer),
 		NoInstall:      cr == nil || !cr.DeletionTimestamp.IsZero() || cr.Status.AppliedSpec == nil,
 		InSpec:         slices.Contains(c.handMade, class.Name) || slices.Contains(listedClasses(cr), class.Name),
@@ -414,15 +489,17 @@ func (c *classRules) state(look classLookInput, class *v1alpha1.GPUPoolClass) Cl
 		Published: slices.ContainsFunc(look.published, func(p PublishedCards) bool {
 			return p.Driver == pool.Driver && p.Model == pool.Model
 		}),
+		NoSelector: noSelector(look.published, pool),
 		MadeBefore: slices.ContainsFunc(c.names.used, func(u UsedPoolName) bool { return u.Name == class.Name && u.UID == class.UID && u.Made }),
 	}
 	if want, err := pool.DeviceClass(); err == nil {
 		s.Wanted = want
 	}
 	if i := slices.IndexFunc(c.deviceClasses, func(dc resourcev1.DeviceClass) bool { return dc.Name == class.Name }); i >= 0 {
-		s.Live = &c.deviceClasses[i]
+		s.Live, s.LiveUnread = &c.deviceClasses[i], c.baseUnread // whose it is needs the used names
 		s.Ours = c.ours(*s.Live) && madeFor(s.Live) == class.UID
 	}
+	s.LiveUnread = s.LiveUnread || c.classesUnread
 	var ids []string
 	for _, key := range slices.SortedFunc(maps.Keys(c.denial), func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[1], b[1]), cmp.Compare(a[0], b[0])) }) {
 		live := c.denial[key]
@@ -442,6 +519,18 @@ func (c *classRules) state(look classLookInput, class *v1alpha1.GPUPoolClass) Cl
 	s.Claims, s.ProvenClaims = all.OutsideClaims, all.OutsideClaims-unproven.OutsideClaims
 	s.Bypass = c.bypass(look, pool.Driver)
 	return s
+}
+
+// noSelector says why the selector of the pool does not work on the cards that
+// its driver publishes now; empty: it does, or there are none.
+func noSelector(published []PublishedCards, pool pools.ManagedPool) string {
+	i := slices.IndexFunc(published, func(p PublishedCards) bool {
+		return p.Driver == pool.Driver && p.Model == pool.Model && p.NoSelector != ""
+	})
+	if i < 0 {
+		return ""
+	}
+	return published[i].NoSelector
 }
 
 // bypass asks PoolBypass. A class counts as protected only when the policies

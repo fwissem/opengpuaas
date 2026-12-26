@@ -64,6 +64,7 @@ make e2e       # end-to-end tests against the cluster in KUBECONFIG, on static M
                # E2E_PARALLEL=4 (default) runs that many t.Parallel() scenarios at once, after the serial ones
                # E2E_NOTIFICATIONS=1 adds the webhook scenario (needs deploy/components/maintenance-webhook; image: E2E_RECEIVER_IMAGE)
 make e2e-dynamic # the whole suite on dynamic MIG (switches the cluster with make sim-mode, then back to static)
+make e2e-managedpool # the pools the operator manages, on a cluster it installed (needs E2E_MANAGED_MODELS); fails unless every expected test passed
 make release-check # gate before a tag (see below); SKIP_CI=1 offline
 ```
 
