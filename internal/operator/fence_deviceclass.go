@@ -1,15 +1,23 @@
 package operator
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
@@ -36,8 +44,9 @@ type DeviceClassFence struct {
 	Names []string
 	// Pools are the pools whose DeviceClass the operator may make and delete.
 	Pools []pools.ManagedPool
-	// Removing are the pools being removed: their DeviceClass, with this UID of
-	// the GPUPoolClass, may only be deleted.
+	// Removing are the pools whose DeviceClass, with this UID of the
+	// GPUPoolClass, may only be deleted: those being removed, and those whose
+	// selector cannot be written.
 	Removing map[string]types.UID
 }
 
@@ -48,7 +57,13 @@ type DeviceClassFence struct {
 // One condition decides which writes are judged, by the name alone, so that a
 // rule that fails cannot refuse the write of another product. A condition
 // cannot use variables: the names and the operator are written out in it. The
-// operator is there because its right covers every DeviceClass.
+// operator is there because its right covers every DeviceClass. The rules ask
+// the same again (judged): without its condition, taken out by hand, the policy
+// would else refuse every DeviceClass of the cluster.
+//
+// The rules name each field of a DeviceClass (TestFenceKnowsTheWholeSpec). One
+// that a later Kubernetes adds passes here; pools.DeviceClassDifference finds it
+// after the write, and the pool is then not used.
 func DeviceClassProtection(id Identity, f DeviceClassFence) ([]*unstructured.Unstructured, error) {
 	if id.User == "" || id.UID == "" {
 		return nil, errors.New("the protection of the DeviceClasses needs the operator's name and UID")
@@ -102,6 +117,8 @@ func DeviceClassProtection(id Identity, f DeviceClassFence) ([]*unstructured.Uns
 		variable("operatorServiceAccountUID", celString(id.UID)),
 		variable("isOperator", isOperatorExpression),
 		variable("name", name),
+		variable(managedNamesList, celList(names)),
+		variable("judged", "variables.name in variables."+managedNamesList+" || variables.isOperator"),
 		variable("poolClasses", "{"+strings.Join(poolClasses, ", ")+"}"),
 	}
 	for _, m := range []struct{ name, field, empty string }{
@@ -158,8 +175,8 @@ func DeviceClassProtection(id Identity, f DeviceClassFence) ([]*unstructured.Uns
 				}},
 				"variables": variables,
 				"validations": []any{
-					validation(`request.operation == "UPDATE" ? variables.nothingWritten : `+
-						`(variables.isOperator || (request.operation == "DELETE" && !variables.oldIsOurs))`, deviceClassManaged),
+					validation(`!variables.judged || (request.operation == "UPDATE" ? variables.nothingWritten : `+
+						`(variables.isOperator || (request.operation == "DELETE" && !variables.oldIsOurs)))`, deviceClassManaged),
 					validation(`!variables.isOperator || request.operation == "UPDATE" || `+
 						`(request.operation == "DELETE" ? variables.oldIsOurs : (`+asThePoolSays+`))`, deviceClassOfPool),
 				},
@@ -172,4 +189,152 @@ func DeviceClassProtection(id Identity, f DeviceClassFence) ([]*unstructured.Uns
 			"spec":       map[string]any{"policyName": DeviceClassProtectionPolicy, "validationActions": []any{"Deny"}},
 		}},
 	}, nil
+}
+
+// deviceClassFence says which DeviceClasses the operator may make and delete:
+// those of the pools in use, whose class has the operator's finalizer and one
+// entry on the list of the used names, and, to delete only, those of a pool
+// that is being removed or whose selector cannot be written, and one that such
+// a pool, now gone, has left behind.
+func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, deviceClasses []resourcev1.DeviceClass, attribute string) DeviceClassFence {
+	f := DeviceClassFence{Names: managedNames(used), Removing: map[string]types.UID{}}
+	for i := range classes {
+		c := &classes[i]
+		if c.UID == "" || !controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || !noted(used, c.Name, c.UID) {
+			continue
+		}
+		p := pools.ManagedPool{Name: c.Name, UID: c.UID, Attribute: attribute}
+		entries := 0
+		for _, u := range used {
+			if u.Name == c.Name && u.UID == c.UID {
+				entries++
+				p.Driver, p.Model = u.Driver, u.Model
+			}
+		}
+		if _, err := p.DeviceClass(); err != nil || entries != 1 || c.DeletionTimestamp != nil {
+			f.Removing[c.Name] = c.UID
+			continue
+		}
+		f.Pools = append(f.Pools, p)
+	}
+	for i := range deviceClasses {
+		dc := &deviceClasses[i]
+		uid := madeFor(dc)
+		if uid == "" || !noted(used, dc.Name, uid) || slices.ContainsFunc(f.Pools, func(p pools.ManagedPool) bool { return p.Name == dc.Name }) {
+			continue
+		}
+		f.Removing[dc.Name] = uid
+	}
+	return f
+}
+
+// keepDeviceClassFence makes the protection of the DeviceClasses, or puts back
+// what somebody changed, and writes nothing when it is in place. It is called
+// at each look while there is a managed pool and the application is installed.
+//
+// The rules come from what the API server says now, read after the policy, and
+// the write holds only for the version read. If anything cannot be read,
+// nothing is written. No name is taken out: one of a pool long gone may be only
+// here. The policy is written in one step, never first without its condition,
+// and before its binding.
+func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
+	return retryNamed(func() error {
+		live := map[string]*unstructured.Unstructured{}
+		for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(kind))
+			err := r.Kube.Get(ctx, client.ObjectKey{Name: DeviceClassProtectionPolicy}, u)
+			switch {
+			case err == nil:
+				live[kind] = u
+			case !apierrors.IsNotFound(err):
+				return fmt.Errorf("get %s %s: %w", kind, DeviceClassProtectionPolicy, err)
+			}
+		}
+		used, classes, err := r.readUsedPoolNames(ctx)
+		if err != nil {
+			return err
+		}
+		cr, err := r.installObject(ctx)
+		if err != nil {
+			return fmt.Errorf("get the OpenGPUaaS: %w", err)
+		}
+		var deviceClasses resourcev1.DeviceClassList
+		if err := r.Kube.List(ctx, &deviceClasses); err != nil {
+			return fmt.Errorf("list DeviceClasses: %w", err)
+		}
+		if cr != nil && cr.Status.AppliedSpec != nil {
+			// The class of a pool made by hand stays its administrators'.
+			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(cr.Status.AppliedSpec.Pools, u.Name) })
+		}
+		fence := deviceClassFence(used, classes, deviceClasses.Items, productAttribute(cr))
+		if policy := live[vapGVK.Kind]; policy != nil {
+			names, _ := policyNames(policy, managedNamesList)
+			fence.Names = slices.DeleteFunc(sortedNames(fence.Names, names), func(name string) bool { return name == "" })
+		}
+		if len(fence.Names) == 0 {
+			return nil
+		}
+		wanted, err := DeviceClassProtection(r.identity(), fence)
+		if err != nil {
+			return err
+		}
+		for _, want := range wanted {
+			if err := r.putFence(ctx, want, live[want.GetKind()]); err != nil {
+				return fmt.Errorf("write %s %s: %w", want.GetKind(), want.GetName(), err)
+			}
+		}
+		return nil
+	})
+}
+
+// fenceNulls are the fields that could narrow the policy or the binding and
+// that the operator never sets. The one condition is not among them: it is
+// written with the rest.
+var fenceNulls = map[string][][]string{
+	vapGVK.Kind: {{"paramKind"}, {"matchConstraints", "excludeResourceRules"},
+		{"matchConstraints", "namespaceSelector"}, {"matchConstraints", "objectSelector"}},
+	vapGVK.Kind + "Binding": {{"paramRef"}, {"matchResources"}},
+}
+
+// putFence creates the object, or, when the live one is not the same rule,
+// replaces its spec in one patch on the version read.
+func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unstructured) error {
+	log := ctrl.LoggerFrom(ctx).WithValues("kind", want.GetKind(), "name", want.GetName())
+	if live == nil {
+		if err := r.Kube.Create(ctx, want); err != nil {
+			return err
+		}
+		log.Info("made the protection of the DeviceClasses of the managed pools")
+		return nil
+	}
+	labels := live.GetLabels()
+	labelled := true
+	for k, v := range want.GetLabels() {
+		labelled = labelled && labels[k] == v
+	}
+	if labelled && sameRule(want, live) {
+		return nil
+	}
+	spec, _, err := unstructured.NestedMap(want.Object, "spec")
+	if err != nil {
+		return err
+	}
+	for _, path := range fenceNulls[want.GetKind()] {
+		if err := unstructured.SetNestedField(spec, nil, path...); err != nil {
+			return err
+		}
+	}
+	body, err := json.Marshal(map[string]any{
+		"metadata": map[string]any{"resourceVersion": live.GetResourceVersion(), "labels": want.GetLabels()},
+		"spec":     spec,
+	})
+	if err != nil {
+		return err
+	}
+	if err := r.Kube.Patch(ctx, live, client.RawPatch(types.MergePatchType, body)); err != nil {
+		return err
+	}
+	log.Info("wrote the protection of the DeviceClasses of the managed pools again: it was not as the operator writes it, or the pools changed")
+	return nil
 }

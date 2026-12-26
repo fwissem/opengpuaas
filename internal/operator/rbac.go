@@ -275,6 +275,13 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// write its own finalizer only. The verdict goes on the status
 		// (GrantedRules).
 		rule(opengpuaasGroup, strs("gpupoolclasses"), strs("patch")),
+		// The DeviceClass of a managed pool, made and deleted, never changed.
+		// The administrators choose the names, so RBAC cannot narrow it;
+		// managed-deviceclass-protection holds the operator to the DeviceClasses
+		// of its own pools. That policy and its binding are applied at each look
+		// while there is a managed pool; never deleted by the operator.
+		rule("resource.k8s.io", strs("deviceclasses"), strs("create", "delete")),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), DeviceClassProtectionPolicy),
 		// 0.1's portal-namespace-protection and portal-quota-protection,
 		// deleted on upgrade (pruneObsoletePolicies) when they carry the
 		// operator's label.

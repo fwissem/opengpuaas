@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"reflect"
@@ -185,7 +186,18 @@ func fencedClass(t *testing.T, name, uid string, change ...func(*resourcev1.Devi
 // TestDeviceClassFence: who may write which DeviceClass (rows 12a and 12b of
 // the design).
 func TestDeviceClassFence(t *testing.T) {
-	judge := newFenceJudge(t, fencePolicy(t, testFence()))
+	t.Run("as written", func(t *testing.T) { testDeviceClassFence(t, false) })
+	// The condition taken out: the same answers, and other products' writes
+	// pass all the same.
+	t.Run("without its condition", func(t *testing.T) { testDeviceClassFence(t, true) })
+}
+
+func testDeviceClassFence(t *testing.T, noCondition bool) {
+	policy := fencePolicy(t, testFence())
+	if noCondition {
+		unstructured.RemoveNestedField(policy.Object, "spec", "matchConditions")
+	}
+	judge := newFenceJudge(t, policy)
 	operator := fenceWriter(fenceOperator.User, fenceUID)
 	admin := fenceWriter("cluster-admin", "")
 	class := func(change ...func(*resourcev1.DeviceClass)) *resourcev1.DeviceClass {
@@ -210,6 +222,7 @@ func TestDeviceClassFence(t *testing.T) {
 		return func(c *resourcev1.DeviceClass) { c.Finalizers = f }
 	}
 	label := func(c *resourcev1.DeviceClass) { c.Labels["team"] = "x" }
+	label0 := func(c *resourcev1.DeviceClass) { c.Labels = map[string]string{"release": "2"} }
 	annotation := func(c *resourcev1.DeviceClass) { c.Annotations["note"] = "x" }
 	owner := func(c *resourcev1.DeviceClass) {
 		c.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "x", UID: "x"}}
@@ -285,11 +298,15 @@ func TestDeviceClassFence(t *testing.T) {
 		{"a finalizer is taken off and a label added", admin, class(deleted("a/b")), class(deleted(), label), false},
 		{"a finalizer is taken off and an annotation added", admin, class(deleted("a/b")), class(deleted(), annotation), false},
 		{"a finalizer is taken off and an owner added", admin, class(deleted("a/b")), class(deleted(), owner), false},
+		{"an administrator makes the class of another product", admin, nil, vendor(), true},
+		{"an administrator changes the class of another product", admin, vendor(), vendor(label0), true},
+		{"an administrator deletes the class of another product", admin, vendor(), nil, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			judged, refusals, _ := judge.judge(fenceWrite(t, tt.writer, tt.before, tt.after))
-			if !judged {
-				t.Fatal("not judged")
+			others := cmp.Or(tt.after, tt.before).Name == vendor().Name && tt.writer["username"] != fenceOperator.User
+			if judged == (others && !noCondition) {
+				t.Fatalf("judged %t", judged)
 			}
 			if (len(refusals) == 0) != tt.want {
 				t.Errorf("refusals %q, want allowed %t", refusals, tt.want)
@@ -378,7 +395,7 @@ func TestFenceLeavesOthersAlone(t *testing.T) {
 		list, _, _ := unstructured.NestedSlice(policy.Object, "spec", field)
 		size += len(fmt.Sprint(list))
 	}
-	if size > 120_000 {
+	if size > 200_000 {
 		t.Errorf("the policy has %d bytes", size)
 	}
 	t.Logf("%d bytes, the operator's create costs %d", size, cost)

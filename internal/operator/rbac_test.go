@@ -114,6 +114,11 @@ func TestGrantedRulesAreGranted(t *testing.T) {
 		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "update"}, false},
 		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses/status", verb: "update"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: PoolClassProtectionPolicy, verb: "delete"}, false},
+		{all, atom{group: "resource.k8s.io", resource: "deviceclasses", verb: "delete"}, true},
+		{all, atom{group: "resource.k8s.io", resource: "deviceclasses", verb: "patch"}, false},
+		{all, atom{group: "resource.k8s.io", resource: "deviceclasses", verb: "update"}, false},
+		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: DeviceClassProtectionPolicy, verb: "delete"}, false},
+		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicybindings", name: DeviceClassProtectionPolicy, verb: "delete"}, false},
 	} {
 		held := slices.ContainsFunc(a.rules, func(r rbacv1.PolicyRule) bool { return covers(r, a.atom) })
 		if held != a.held {
@@ -164,8 +169,10 @@ func TestOperatorRulesAreNarrow(t *testing.T) {
 			// host, which is not documented to carry the Route's name.
 			// gpupoolclasses: the administrators choose the
 			// names; gpupoolclass-write-protection narrows the write.
+			// deviceclasses: likewise; managed-deviceclass-protection.
 			if (v == "delete" || v == "patch" || v == "update") && len(r.ResourceNames) == 0 && !grantedVerb(r) &&
-				!slices.Equal(r.Resources, []string{"routes/custom-host"}) && !(v == "patch" && slices.Equal(r.Resources, []string{"gpupoolclasses"})) {
+				!slices.Equal(r.Resources, []string{"routes/custom-host"}) && !(v == "patch" && slices.Equal(r.Resources, []string{"gpupoolclasses"})) &&
+				!(v == "delete" && slices.Equal(r.Resources, []string{"deviceclasses"})) {
 				t.Errorf("%s without names on %v, not needed to grant a role", v, r.Resources)
 			}
 		}
@@ -250,6 +257,10 @@ func TestOwnRulesGolden(t *testing.T) {
 		// Decision 115: the guard of the GPUPoolClasses, and the finalizer.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "gpupoolclass-write-protection"),
 		rule("opengpuaas.io", strs("gpupoolclasses"), strs("patch")),
+		// Part 4c: the DeviceClass of a managed pool, and the policy that holds
+		// the operator to those.
+		rule("resource.k8s.io", strs("deviceclasses"), strs("create", "delete")),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "managed-deviceclass-protection"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),

@@ -832,6 +832,23 @@ spec:
           verbs:
           - patch
         - apiGroups:
+          - resource.k8s.io
+          resources:
+          - deviceclasses
+          verbs:
+          - create
+          - delete
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - managed-deviceclass-protection
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - get
+          - patch
+        - apiGroups:
           - admissionregistration.k8s.io
           resourceNames:
           - portal-namespace-protection

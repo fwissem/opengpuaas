@@ -281,9 +281,12 @@ func (r *Reconciler) sawNames(ctx context.Context, policy string, now, before []
 // writePoolNames writes the names into the policies that are there, each time
 // the operator looks at the classes: also while the install is held or its
 // spec refused. It changes the one value and nothing else, and makes no
-// policy: the install pass does.
+// policy: the install pass does. While there is a managed pool, or was one, the
+// protection of the DeviceClasses is looked at with it.
 func (r *Reconciler) writePoolNames(ctx context.Context) error {
-	return retryNamed(func() error {
+	managed := false
+	err := retryNamed(func() error {
+		managed = false
 		var policies []*unstructured.Unstructured
 		var errs []error
 		for _, name := range slices.Sorted(maps.Keys(namePolicies)) {
@@ -305,6 +308,7 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 		if err != nil {
 			return errors.Join(append(errs, err)...)
 		}
+		managed = len(names[managedNamesList]) > 0
 		for _, live := range policies {
 			list := namePolicies[live.GetName()]
 			old, understood := policyNames(live, list)
@@ -335,6 +339,10 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 		}
 		return errors.Join(errs...)
 	})
+	if managed {
+		err = errors.Join(err, r.keepDeviceClassFence(ctx))
+	}
+	return err
 }
 
 // errNamesAgain asks for another round without an error.

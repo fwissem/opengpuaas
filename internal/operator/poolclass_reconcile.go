@@ -356,11 +356,20 @@ func (r *Reconciler) handMadePools(ctx context.Context, cr *v1alpha1.OpenGPUaaS)
 		_, untrusted := r.checkTrust(cr.DeepCopy(), record)
 		trusted = !untrusted
 	}
-	applied := cr.Spec
-	if cr.Status.AppliedSpec != nil {
-		applied = *cr.Status.AppliedSpec
+	return handMadeNames(cr), productAttribute(cr), trusted, nil
+}
+
+// productAttribute is the device attribute that holds the card model, as the
+// application runs with it.
+func productAttribute(cr *v1alpha1.OpenGPUaaS) string {
+	if cr == nil {
+		return DefaultProductAttribute
 	}
-	return handMadeNames(cr), cmp.Or(applied.Attributes.Product, DefaultProductAttribute), trusted, nil
+	applied := &cr.Spec
+	if cr.Status.AppliedSpec != nil {
+		applied = cr.Status.AppliedSpec
+	}
+	return cmp.Or(applied.Attributes.Product, DefaultProductAttribute)
 }
 
 // installObject reads the OpenGPUaaS from the API server; nil: there is none.

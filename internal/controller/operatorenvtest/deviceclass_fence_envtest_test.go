@@ -43,11 +43,11 @@ func fencedClass(t *testing.T, name string, change ...func(*resourcev1.DeviceCla
 	return c
 }
 
-// fenceDeviceClasses puts the fence in place, as nothing does yet but this
-// test, with a rule more that always fails when broken, and waits until it is
-// enforced; at the end it waits until it no longer is. The operator has no
-// right on DeviceClasses yet: it gets one here, for the test only, so that
-// nothing but the policy stands between it and the write.
+// fenceDeviceClasses puts the fence in place itself, with a rule more that
+// always fails when broken, and waits until it is enforced; at the end it waits
+// until it no longer is. The operator has no right to change a DeviceClass: it
+// gets every right here, for the test only, so that nothing but the policy
+// stands between it and the write.
 func fenceDeviceClasses(t *testing.T, broken bool) {
 	t.Helper()
 	objs, err := operator.DeviceClassProtection(operator.OperatorIdentity(rec.OperatorNamespace, rec.OperatorUID), operator.DeviceClassFence{

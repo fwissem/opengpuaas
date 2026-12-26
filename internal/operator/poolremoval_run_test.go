@@ -232,7 +232,8 @@ func TestRemovePoolsEmpty(t *testing.T) {
 		}
 	}
 	if want := []string{"patch " + vap + "/" + claimPolicy, "patch " + vap + "/gpu-claim-template-write-protection", "patch " + vap + "/" + userPolicy,
-		"patch " + vap + "/gpu-extended-resource-protection", "patch " + closingKey, "patch GPUPoolClass/a"}; !slices.Equal(g.own(), want) {
+		"patch " + vap + "/gpu-extended-resource-protection", "patch " + closingKey,
+		"create " + fenceKey, "create " + fenceBindingKey, "patch GPUPoolClass/a"}; !slices.Equal(g.own(), want) {
 		t.Errorf("written %q, want %q", g.own(), want)
 	}
 }

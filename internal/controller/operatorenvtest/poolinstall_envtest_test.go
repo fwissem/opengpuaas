@@ -1,7 +1,9 @@
 package operatorenvtest
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/operator"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // installedKube shows the operator an OpenGPUaaS without any pool made by hand
@@ -117,17 +120,30 @@ func testPoolsHoldUninstall(t *testing.T) {
 	wantVerdict(t, "being uninstalled", late, metav1.ConditionFalse, operator.ReasonPoolWaitingForInstall)
 	wantVerdict(t, "being uninstalled", inUse, metav1.ConditionTrue, operator.ReasonPoolAccepted)
 
-	orphan := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: inUse,
-		Labels:      map[string]string{operator.ManagedByLabel: operator.ManagedByValue},
-		Annotations: map[string]string{operator.AnnotationPoolClassUID: string(judged(t, inUse).UID)}}}
-	installObjects(t, orphan)
+	// Only the operator can make it: the protection of the DeviceClasses is there.
+	judgedPool := pools.ManagedPool{Name: inUse, UID: judged(t, inUse).UID, Driver: "cards.example.com", Attribute: attributeOf(getCR(t)), Model: realModel}
+	orphan, err := judgedPool.DeviceClass()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = opClient.Delete(context.Background(), orphan) })
+	eventually(t, "the operator makes the DeviceClass", func() error { return opClient.Create(ctx, orphan) })
 	if err := admin.Delete(ctx, newPoolClass(inUse)); err != nil {
 		t.Fatal(err)
 	}
 	held("being deleted, held by the operator's finalizer", "1 managed pool is still being removed")
 	letGo(t, inUse)
 	held("its class is gone, its DeviceClass is not", "1 managed pool is still being removed")
-	if err := admin.Delete(ctx, orphan); err != nil {
-		t.Fatal(err)
-	}
+	eventually(t, "the operator deletes the DeviceClass that is left", func() error {
+		judge(t)
+		if exists(t, &resourcev1.DeviceClass{}, client.ObjectKey{Name: inUse}) {
+			return errors.New("still there")
+		}
+		return nil
+	})
+}
+
+// attributeOf is the attribute with the card model that the application uses.
+func attributeOf(cr *v1alpha1.OpenGPUaaS) string {
+	return cmp.Or(cr.Status.AppliedSpec.Attributes.Product, operator.DefaultProductAttribute)
 }
