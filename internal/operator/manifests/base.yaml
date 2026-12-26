@@ -4938,6 +4938,14 @@ spec:
       one of the pools " + variables.pools.join(", ") + (variables.isAlternatives
       ? ", the same one in every alternative" : "")'
     reason: Forbidden
+  - expression: |-
+      !variables.checkCreate || !variables.requests.exists(r,
+
+        (has(r.exactly) && r.exactly.deviceClassName in variables.closedNames) ||
+        (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.closedNames)))
+    message: the GPU portal controller makes no claim for a pool that is being removed
+      or was removed
+    reason: Forbidden
   - expression: '!variables.checkCreate || (size(variables.ownerReferences) == 1 &&
       size(variables.assignmentControllerRefs) == 1)'
     message: a claim created by the GPU portal controller must have exactly one owner
@@ -5002,6 +5010,8 @@ spec:
     name: teamLabel
   - expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     name: pools
+  - expression: '[]'
+    name: closedNames
   - expression: request.userInfo.username == variables.controllerServiceAccount
     name: isController
   - expression: "8"
@@ -5480,6 +5490,10 @@ spec:
     name: pools
   - expression: '[]'
     name: protectedDeviceClasses
+  - expression: '[]'
+    name: managedNames
+  - expression: variables.pools + variables.managedNames
+    name: gpuClasses
   - expression: 'request.operation == "CREATE" ? [object] : request.operation == "DELETE"
       ? [oldObject] : [object, oldObject]'
     name: targets
@@ -5489,8 +5503,8 @@ spec:
         has(t.spec.spec.devices) && has(t.spec.spec.devices.requests) &&
         type(t.spec.spec.devices.requests) == list &&
         (t.spec.spec.devices.requests.exists(r,
-          (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
-          (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))) ||
+          (has(r.exactly) && r.exactly.deviceClassName in variables.gpuClasses) ||
+          (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.gpuClasses))) ||
          (t.spec.spec.devices.requests.exists(r,
            (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&
@@ -5566,6 +5580,10 @@ spec:
     name: pools
   - expression: '[]'
     name: protectedDeviceClasses
+  - expression: '[]'
+    name: managedNames
+  - expression: variables.pools + variables.managedNames
+    name: gpuClasses
   - expression: 'request.operation == "CREATE" ? [object] : request.operation == "DELETE"
       ? [oldObject] : [object, oldObject]'
     name: targets
@@ -5575,8 +5593,8 @@ spec:
         has(t.spec.devices) && has(t.spec.devices.requests) &&
         type(t.spec.devices.requests) == list &&
         (t.spec.devices.requests.exists(r,
-          (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
-          (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))) ||
+          (has(r.exactly) && r.exactly.deviceClassName in variables.gpuClasses) ||
+          (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.gpuClasses))) ||
          (t.spec.devices.requests.exists(r,
            (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&
@@ -5648,8 +5666,10 @@ spec:
     name: devicePluginResourceNames
   - expression: '"opengpuaas.io/team"'
     name: teamLabel
-  - expression: (variables.pools + variables.protectedDeviceClasses).map(p, "deviceclass.resource.kubernetes.io/"
-      + p) + variables.extendedResourceNames
+  - expression: '[]'
+    name: managedNames
+  - expression: (variables.pools + variables.managedNames + variables.protectedDeviceClasses).map(p,
+      "deviceclass.resource.kubernetes.io/" + p) + variables.extendedResourceNames
     name: gpuResourceNames
   - expression: 'object.spec.containers + (has(object.spec.initContainers) ? object.spec.initContainers
       : [])'
@@ -6382,11 +6402,26 @@ spec:
     message: the annotation opengpuaas.io/reclaim is removed by an administrator through
       the portal
     reason: Forbidden
+  - expression: '!variables.isCreate || !variables.closed'
+    message: 'the pool is being removed or was removed: choose another pool'
+    reason: Forbidden
+  - expression: variables.isCreate || !variables.durationChanged || variables.notLonger
+      || !variables.closed
+    message: 'the pool is being removed: the reservation runs to its end and cannot
+      be made longer'
+    reason: Forbidden
+  - expression: variables.isCreate || !has(object.spec.kind) || object.spec.kind !=
+      "Lifetime" || (has(oldObject.spec.kind) && oldObject.spec.kind == "Lifetime")
+      || !variables.closed
+    message: 'the pool is being removed: the reservation cannot become a Lifetime'
+    reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     name: controllerServiceAccount
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     name: portalServiceAccount
+  - expression: '[]'
+    name: closedNames
   - expression: request.operation == "CREATE"
     name: isCreate
   - expression: request.userInfo.username == variables.portalServiceAccount
@@ -6399,6 +6434,12 @@ spec:
   - expression: has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
       && duration(object.spec.duration) > duration('0s')
     name: durationValid
+  - expression: '!variables.isCreate && variables.durationValid && has(oldObject.spec.duration)
+      && oldObject.spec.duration.matches(r''^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$'')
+      && duration(object.spec.duration) <= duration(oldObject.spec.duration)'
+    name: notLonger
+  - expression: object.spec.pool in variables.closedNames
+    name: closed
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
   - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)
