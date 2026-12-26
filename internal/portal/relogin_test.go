@@ -185,12 +185,12 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 	logs := s.logs.String()
 	for _, tok := range []string{tokenAlice, tokenWideScopes, tokenOtherClient, tokenNoObject, "unknown-0123456789", "legacy-0123456789", "not a token"} {
 		if strings.Contains(logs, tok) {
-			t.Fatalf("log holds a token:\n%s", logs)
+			t.Fatal("log holds a token")
 		}
 	}
 	for _, want := range []string{"sending the browser to sign out", "showing the sign-in page", "token issued to another OAuth client", "token scopes are not the required ones"} {
 		if !strings.Contains(logs, want) {
-			t.Fatalf("log lacks %q:\n%s", want, logs)
+			t.Fatalf("log lacks %q", want)
 		}
 	}
 }

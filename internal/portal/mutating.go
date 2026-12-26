@@ -152,7 +152,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := s.authn.AuthenticateFresh(r)
 		if err != nil {
-			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", authRefusalCategory(err)}, s.claimedAttrs(r)...)...)
+			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", auth.RefusalCategory(err)}, s.claimedAttrs(r)...)...)
 			s.refuseAuth(w, r, err)
 			return auth.Identity{}, false
 		}
@@ -320,14 +320,6 @@ func (s *Server) allowFreshReview(r *http.Request, sameOrigin bool) bool {
 		key = "cross-origin\x00" + key
 	}
 	return s.reviewLimiter.allow(key)
-}
-
-// A reviewer error may include upstream response text. Log only the category.
-func authRefusalCategory(err error) string {
-	if errors.Is(err, auth.ErrUnavailable) {
-		return "identity unavailable"
-	}
-	return "unauthenticated"
 }
 
 // claimedAttrs counts unverified user headers without recording their values.
