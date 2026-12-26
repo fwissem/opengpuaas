@@ -1838,8 +1838,8 @@ func TestTellHeldRenewal(t *testing.T) {
 			if tt.cond != nil {
 				ga.Status.Conditions = []metav1.Condition{*tt.cond}
 			}
-			r.tellHeldRenewal(ga, tt.pending, tt.allowed)
-			r.tellHeldRenewal(ga, tt.pending, tt.allowed) // the next reconcile: no second event
+			r.tellHeldRenewal(ga, tt.pending, tt.allowed, "")
+			r.tellHeldRenewal(ga, tt.pending, tt.allowed, "") // the next reconcile: no second event
 			close(rec.Events)
 			var got []string
 			for e := range rec.Events {
@@ -1854,6 +1854,27 @@ func TestTellHeldRenewal(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTellHeldRenewalPool: what holds a renewal in a managed pool is told once
+// each: the node may leave while the pool could not be checked.
+func TestTellHeldRenewalPool(t *testing.T) {
+	rec := record.NewFakeRecorder(8)
+	r := &GPUReservationReconciler{recorder: rec, warned: &sync.Map{}}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "u1", Generation: 2}}
+	for _, hold := range []string{poolUncheckedHold, poolUncheckedHold, nodeLeftHold, poolUncheckedHold, nodeLeftHold} {
+		r.tellHeldRenewal(ga, new(time.Now()), true, hold)
+	}
+	close(rec.Events)
+	var got []string
+	for e := range rec.Events {
+		got = append(got, e)
+	}
+	if len(got) != 2 || !strings.Contains(got[0], poolUncheckedHold) || !strings.Contains(got[1], nodeLeftHold) {
+		t.Errorf("events %q, want one for each of the two holds", got)
+	}
+	r.forgetWarned("u1")
+	r.warned.Range(func(k, _ any) bool { t.Errorf("%v is kept after the reservation", k); return true })
 }
 
 // heldDurationAnchor returns the first hold recorded for a Timed reservation

@@ -94,6 +94,14 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+              reviewed:
+                description: |-
+                  Reviewed has no effect on the pool. A cluster administrator changes it
+                  (to a date, a ticket, a name) after checking a pool that the operator
+                  reports as WrittenUnprotected: any change of the spec raises
+                  metadata.generation, and this one gives up no node.
+                maxLength: 253
+                type: string
             required:
             - model
             type: object
@@ -103,9 +111,75 @@ spec:
               rule: has(self.nodes) != (has(self.allNodes) && self.allNodes)
           status:
             description: |-
-              GPUPoolClassStatus is what the operator reports. Only the operator writes
-              it.
+              GPUPoolClassStatus is what the operator reports, and the allocation, which
+              is the controller's. Nobody else writes it.
             properties:
+              accepted:
+                description: |-
+                  Accepted is the node choice in force: the last one of the spec that the
+                  operator accepted. It is what the pool's requests are placed on, and no
+                  other pool of the same model gets these nodes. A choice that is refused
+                  or not judged yet leaves it as it is. Absent: nothing was accepted, and
+                  the pool gives no GPU; it never means every node.
+                properties:
+                  allNodes:
+                    description: |-
+                      AllNodes true: every node with a card of the model, also one that comes
+                      later.
+                    type: boolean
+                  nodes:
+                    description: Nodes are the names of the nodes, sorted.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 256
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: either allNodes is true, or nodes has at least one name
+                  rule: has(self.nodes) != (has(self.allNodes) && self.allNodes)
+              allocation:
+                description: |-
+                  Allocation is where the controller stands with the claims of the pool.
+                  Once the object is being deleted and allocation.slot is absent, no new
+                  claim of the pool can appear.
+                properties:
+                  controller:
+                    description: |-
+                      Controller names the running controller that makes the pool's claims.
+                      One that is not named here makes none.
+                    maxLength: 64
+                    type: string
+                  slot:
+                    description: 'Slot is the reservation whose claim is being made;
+                      absent: none.'
+                    properties:
+                      name:
+                        description: Name is the reservation's.
+                        maxLength: 253
+                        type: string
+                      namespace:
+                        description: Namespace is the reservation's.
+                        maxLength: 63
+                        type: string
+                      since:
+                        description: Since is when the slot was taken, for information.
+                        format: date-time
+                        type: string
+                      uid:
+                        description: UID is the reservation's.
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    - since
+                    - uid
+                    type: object
+                required:
+                - controller
+                type: object
               conditions:
                 description: Conditions tell the state of the pool in plain words
                   (Ready).

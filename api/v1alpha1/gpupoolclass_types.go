@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // GPUPoolClassSpec says which cards a managed pool is made of. The nodes are
@@ -37,10 +38,18 @@ type GPUPoolClassSpec struct {
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	Nodes []string `json:"nodes,omitempty"`
+
+	// Reviewed has no effect on the pool. A cluster administrator changes it
+	// (to a date, a ticket, a name) after checking a pool that the operator
+	// reports as WrittenUnprotected: any change of the spec raises
+	// metadata.generation, and this one gives up no node.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	Reviewed string `json:"reviewed,omitempty"`
 }
 
-// GPUPoolClassStatus is what the operator reports. Only the operator writes
-// it.
+// GPUPoolClassStatus is what the operator reports, and the allocation, which
+// is the controller's. Nobody else writes it.
 type GPUPoolClassStatus struct {
 	// ObservedGeneration is the generation of the spec the status is about.
 	// +optional
@@ -50,6 +59,60 @@ type GPUPoolClassStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// Accepted is the node choice in force: the last one of the spec that the
+	// operator accepted. It is what the pool's requests are placed on, and no
+	// other pool of the same model gets these nodes. A choice that is refused
+	// or not judged yet leaves it as it is. Absent: nothing was accepted, and
+	// the pool gives no GPU; it never means every node.
+	// +optional
+	Accepted *PoolClassNodes `json:"accepted,omitempty"`
+	// Allocation is where the controller stands with the claims of the pool.
+	// Once the object is being deleted and allocation.slot is absent, no new
+	// claim of the pool can appear.
+	// +optional
+	Allocation *PoolAllocation `json:"allocation,omitempty"`
+}
+
+// PoolClassNodes is a node choice: every node, or the ones named.
+// +kubebuilder:validation:XValidation:rule="has(self.nodes) != (has(self.allNodes) && self.allNodes)",message="either allNodes is true, or nodes has at least one name"
+type PoolClassNodes struct {
+	// AllNodes true: every node with a card of the model, also one that comes
+	// later.
+	// +optional
+	AllNodes bool `json:"allNodes,omitempty"`
+	// Nodes are the names of the nodes, sorted.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:items:MaxLength=253
+	Nodes []string `json:"nodes,omitempty"`
+}
+
+// PoolAllocation is written by the controller only, always on the version of
+// the object it read.
+type PoolAllocation struct {
+	// Controller names the running controller that makes the pool's claims.
+	// One that is not named here makes none.
+	// +kubebuilder:validation:MaxLength=64
+	Controller string `json:"controller"`
+	// Slot is the reservation whose claim is being made; absent: none.
+	// +optional
+	Slot *PoolAllocationSlot `json:"slot,omitempty"`
+}
+
+// PoolAllocationSlot is one claim on its way.
+type PoolAllocationSlot struct {
+	// Namespace is the reservation's.
+	// +kubebuilder:validation:MaxLength=63
+	Namespace string `json:"namespace"`
+	// Name is the reservation's.
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// UID is the reservation's.
+	UID types.UID `json:"uid"`
+	// Since is when the slot was taken, for information.
+	Since metav1.Time `json:"since"`
 }
 
 // GPUPoolClass is one pool that the operator manages: it names the cards, and

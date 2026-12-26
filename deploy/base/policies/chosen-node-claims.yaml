@@ -1,0 +1,75 @@
+# Pools of chosen nodes (docs/architecture.md, section 5, "Chosen nodes"). The
+# claim of such a pool carries the names of its nodes in the annotation
+# opengpuaas.io/nodes. The controller's own pod has a node affinity for them,
+# but the scheduler allocates a claim for any pod that names it: this policy
+# refuses the allocation on another node, or on none, whichever pod it is for.
+#
+# The claims judged are those labelled app.kubernetes.io/part-of=opengpuaas,
+# which only the controller may set (claim-label-protection), and only when they
+# have the annotation: without it a claim may get its card on every node, and
+# nothing here is evaluated. Only the write that allocates is judged. A claim
+# allocated before its node left the pool keeps working, and its release is
+# never blocked.
+#
+# The list is read from the stored claim (oldObject): a write cannot bring its
+# own. Users do not write GPU claims at all (gpu-claim-write-protection).
+#
+# There is no parameter, so nothing the API server might fail to read, and
+# failurePolicy is Fail. An allocation names its node as Kubernetes writes it for
+# a node-local resource pool (matchFields metadata.name In [node]). Every term
+# must be exactly that, with one listed name: a card published for several nodes
+# is not given to such a pool. A claim without a list never reaches the
+# validation, so it costs a site without managed pools two short expressions per
+# allocation.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: chosen-node-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    objectSelector:
+      matchLabels:
+        app.kubernetes.io/part-of: opengpuaas
+    resourceRules:
+      - apiGroups: ["resource.k8s.io"]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["resourceclaims/status"]
+  matchConditions:
+    - name: allocates
+      expression: >-
+        has(object.status) && has(object.status.allocation) &&
+        !(has(oldObject.status) && has(oldObject.status.allocation))
+    - name: has-chosen-nodes
+      expression: >-
+        has(oldObject.metadata.annotations) && "opengpuaas.io/nodes" in oldObject.metadata.annotations
+  variables:
+    # Whole names: one name may be a part of another.
+    - name: nodes
+      expression: oldObject.metadata.annotations["opengpuaas.io/nodes"].split(",")
+  validations:
+    - expression: >-
+        has(object.status.allocation.nodeSelector) &&
+        size(object.status.allocation.nodeSelector.nodeSelectorTerms) > 0 &&
+        object.status.allocation.nodeSelector.nodeSelectorTerms.all(t,
+          (!has(t.matchExpressions) || size(t.matchExpressions) == 0) &&
+          has(t.matchFields) && size(t.matchFields) == 1 &&
+          t.matchFields[0].key == "metadata.name" && t.matchFields[0].operator == "In" &&
+          has(t.matchFields[0].values) && size(t.matchFields[0].values) == 1 &&
+          t.matchFields[0].values[0] in variables.nodes)
+      message: "the node is not one of the nodes chosen for the pool: this GPU reservation is not placed on it"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: chosen-node-claims
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: chosen-node-claims
+  validationActions: ["Deny"]

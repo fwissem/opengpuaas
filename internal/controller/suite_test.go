@@ -269,11 +269,14 @@ func run(m *testing.M) int {
 var stopManager func() error
 
 // restartManager stops the manager under test and starts a new one, as a
-// restart or a leader change of the controller does.
-func restartManager(t *testing.T) {
+// restart or a leader change of the controller does. between runs while there is none.
+func restartManager(t *testing.T, between ...func()) {
 	t.Helper()
 	if err := stopManager(); err != nil {
 		t.Fatalf("stop the manager: %v", err)
+	}
+	for _, do := range between {
+		do()
 	}
 	stop, err := startManager(impersonating(testCfg, controllerIdentity), testScheme)
 	if err != nil {
@@ -281,6 +284,10 @@ func restartManager(t *testing.T) {
 	}
 	stopManager = stop
 }
+
+// testManagedPools are the pools of testPools that the next manager started
+// manages (useManagedPool); none by default.
+var testManagedPools []string
 
 // testClient wraps the client of the next controller started; nil: as it is.
 var testClient func(client.Client) client.Client
@@ -302,6 +309,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	}
 	r, err := NewGPUReservationReconciler(mgr, Config{
 		Pools:              testPools,
+		ManagedPools:       testManagedPools,
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,
@@ -604,6 +612,7 @@ var policyNames = []string{
 	"controller-restrictions-quotas",
 	"namespace-label-fence",
 	"unmanaged-node-claims",
+	"chosen-node-claims",
 	"gpu-stack-node-writes",
 	"managed-label-protection",
 	"managed-node-delete-protection",
@@ -968,7 +977,11 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		Labels: map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}}}
 	outsideClaim := otherClassClaim(on.Name, "probe-outside")
 	outsideClaim.Labels = map[string]string{LabelPartOf: PartOfValue}
-	for _, obj := range []client.Object{outsideNode, outsideClaim} {
+	// And one made for chosen nodes, whose allocation elsewhere
+	// chosen-node-claims refuses.
+	chosenClaim := otherClassClaim(on.Name, "probe-chosen")
+	chosenClaim.Labels, chosenClaim.Annotations = map[string]string{LabelPartOf: PartOfValue}, map[string]string{AnnotationNodes: "policy-probe-listed"}
+	for _, obj := range []client.Object{outsideNode, outsideClaim, chosenClaim} {
 		if err := adminClient.Create(ctx, obj); err != nil {
 			return fmt.Errorf("create the probe %T: %w", obj, err)
 		}
@@ -1047,6 +1060,11 @@ func waitForEnforcement(ctx context.Context) (err error) {
 			c.Status.Allocation = onNode(c, "other.example.com", outsideNode.Name, "d")
 			return controlPlane.Status().Update(ctx, c, client.DryRunAll)
 		}, unmanagedNodeDenial},
+		{"chosen-node-claims", func(ctx context.Context) error {
+			c := chosenClaim.DeepCopy()
+			c.Status.Allocation = onNode(c, "other.example.com", "policy-probe-other", "d")
+			return controlPlane.Status().Update(ctx, c, client.DryRunAll)
+		}, chosenNodeDenial},
 		{"gpu-stack-node-writes", func(ctx context.Context) error {
 			return patchNodeAs(ctx, controller, outsideNode.Name, map[string]any{"example.com/other": "x"}, nil, client.DryRunAll)
 		}, stackLabelDenial},

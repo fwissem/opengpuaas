@@ -6,6 +6,7 @@ import (
 	"flag"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,5 +313,20 @@ func TestReleaseStopDelayFlag(t *testing.T) {
 		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "release stop delay") {
 			t.Errorf("--release-stop-delay %s was accepted: %v", bad, err)
 		}
+	}
+}
+
+// TestFlagManagedPools: the managed pools are a list of their own; without the
+// flag there are none.
+func TestFlagManagedPools(t *testing.T) {
+	if got := parse(t).ManagedPools; len(got) != 0 {
+		t.Errorf("managed pools %v without the flag, want none", got)
+	}
+	if got := parse(t, "--managed-pools", "gpu-pool").ManagedPools; !slices.Equal(got, []string{"gpu-pool"}) {
+		t.Errorf("managed pools %v, want gpu-pool", got)
+	}
+	cfg := parse(t, "--managed-pools", "other")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--managed-pools") {
+		t.Errorf("a managed pool that is not among --pools: %v, want an error that names the flag", err)
 	}
 }

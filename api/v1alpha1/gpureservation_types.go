@@ -468,6 +468,11 @@ const (
 	// reserved assignment runs until it expires and cannot be renewed, and a
 	// pending one waits (condition Reserved) until the pool is switched on.
 	ReasonPoolDisabled = "PoolDisabled"
+	// ReasonPoolBeingRemoved means the assignment's pool is being removed (its
+	// GPUPoolClass is deleted): a reserved assignment runs until it expires and
+	// cannot be renewed; a pending one never gets a GPU there, so its user
+	// deletes it (condition Reserved).
+	ReasonPoolBeingRemoved = "PoolBeingRemoved"
 	// ReasonPoolUnreadable means the pool's GPUPool cannot be read: whether
 	// the pool is switched on is not known, and a renewal is held until it is.
 	ReasonPoolUnreadable = "PoolUnreadable"

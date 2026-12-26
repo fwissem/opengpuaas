@@ -251,6 +251,8 @@ func observeTimeToReserved(pool string, d time.Duration) {
 type stateSource struct {
 	reader client.Reader
 	pools  []string
+	// managed are those of pools with a GPUPoolClass (--managed-pools).
+	managed []string
 	// keys are the team label keys in force (TeamPublisher.Keys); while none
 	// is known, only the namespaces of admitted assignments are labels.
 	keys func() (teams.Keys, bool)
@@ -588,7 +590,7 @@ func collectQuota(ctx context.Context, src *stateSource, keys teams.Keys, nss []
 	if src.levels != nil {
 		levels = src.levels()
 	}
-	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault(), Levels: levels}
+	opts := pools.CatalogOptions{NewPoolsDefault: src.newPoolsDefault == nil || src.newPoolsDefault(), Levels: levels, Managed: src.managed}
 	catalog := pools.NewCatalog(src.pools, gps, nil, opts)
 	for _, gt := range gts.Items {
 		names[gt.Spec.Team] = true

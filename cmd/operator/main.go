@@ -124,8 +124,8 @@ func main() {
 		logger.Info("write protection of the OpenGPUaaS in place", "policy", operator.WriteProtectionPolicy, "record", record)
 	}
 	// The kind GPUPoolClass is served as soon as the operator is installed, so
-	// its policy does not wait for an OpenGPUaaS. Every reconcile applies it
-	// again, and nothing acts on a class before that.
+	// its policy does not wait for an OpenGPUaaS. Every reconcile, and every
+	// look at the classes, applies it again before it acts on one.
 	if err := r.ProtectPoolClasses(ctx); err != nil {
 		logger.Error("unable to apply the write protection of the GPUPoolClasses; the next reconcile tries again", "error", err)
 	}

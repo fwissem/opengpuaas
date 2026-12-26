@@ -87,6 +87,9 @@ type SizesPublisher struct {
 	writer client.Client
 	cache  cache.Cache
 	pools  []string
+	// managed are those of pools with a GPUPoolClass: their settings are created
+	// closed, and they have the accepted nodes of the class.
+	managed []string
 	// pricing is held for writing while the applied prices of a pool are
 	// dated and written, for reading while a billing record reads them from
 	// the API server (writePricedStatus, livePrices). unsettled, under it, is
@@ -238,10 +241,11 @@ func (p *SizesPublisher) wakeAtMaintenance(gps []v1alpha1.GPUPool) {
 // NewSizesPublisher builds the publisher for the reconciler's pools.
 func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPublisher {
 	return &SizesPublisher{
-		reader: c,
-		cache:  c,
-		writer: writer,
-		pools:  slices.Clone(cfg.Pools),
+		reader:  c,
+		cache:   c,
+		writer:  writer,
+		pools:   slices.Clone(cfg.Pools),
+		managed: slices.Clone(cfg.ManagedPools),
 		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
 			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
 			DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute},
@@ -343,6 +347,21 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 		DeleteFunc: func(any) { p.Notify() },
 	}
 	p.watchInformer(ctx, c, unmanagedNodeMetadata(), nodes, cache.BlockUntilSynced(false))
+	// The accepted nodes of the managed pools. Without such a pool their kind
+	// may not be installed, and nothing asks for it.
+	if len(p.managed) > 0 {
+		p.watchInformer(ctx, c, &v1alpha1.GPUPoolClass{}, toolscache.ResourceEventHandlerFuncs{
+			AddFunc: func(any) { p.Notify() },
+			UpdateFunc: func(o, n any) {
+				oc, ook := o.(*v1alpha1.GPUPoolClass)
+				nc, nok := n.(*v1alpha1.GPUPoolClass)
+				if !ook || !nok || poolClassChanged(oc, nc) {
+					p.Notify()
+				}
+			},
+			DeleteFunc: func(any) { p.Notify() },
+		}, cache.BlockUntilSynced(false))
+	}
 	// The GPUPool watch comes last and never fails the others: the pool
 	// metrics must not depend on the CRD being established or on the right
 	// to read it (Rule 1). Without it the resync still mirrors the pools,
@@ -685,6 +704,14 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 		opts.FullCardOnly = poolcatalog.CardSet(reserved[name])
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], p.now()
 		opts.UnmanagedNodes = unmanaged
+		if slices.Contains(p.managed, name) {
+			nodes, err := PoolNodes(ctx, p.reader, name)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			opts.Nodes = nodes
+		}
 		drivers[DriverName(&class)] = true
 		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {

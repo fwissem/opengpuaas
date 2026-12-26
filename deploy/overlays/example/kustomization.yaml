@@ -451,6 +451,7 @@ replacements:
 #         path: /spec/variables/3/expression
 #         value: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
 #   # variables[0] controllerServiceAccount, [1] pools, [2] portalServiceAccount
+#   # ([3] managedPools stays empty: only the operator manages pools)
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpupool-write-protection
