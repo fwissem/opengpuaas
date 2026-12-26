@@ -190,6 +190,8 @@ Break-glass: a cluster administrator holding `update` on `gpureservations/finali
 
 Rolling the operator back to a version before decision 79: the older operator neither renders nor may delete `gpureservation-static-policy`, its binding, or the binding `gpureservation-policy-updates`; it puts back its full `gpureservation-policy`. The three objects left behind are harmless (the same rules, refused with the same messages; the updates binding lets updates through only without the parameters), but that operator's uninstall leaves them: delete them by hand, or run `scripts/uninstall.sh`, which deletes by label.
 
+Uninstalling the OpenShift AI option removes its access rule, the ClusterRole `opengpuaas-openshift-ai`, completely: an account that somebody added to its role binding by hand loses that access too.
+
 Each binary prints its flags and their meanings with `--help`.
 
 NVIDIA's driver and GPU Operator have open issues that touch static MIG; each has a link, what happens and what to do in [known-issues.md](../known-issues.md).

@@ -73,7 +73,9 @@
 #      bindings, then the whole rendered overlay; delete the obsolete policy
 #      portal-namespace-protection, portal-quota-protection and their
 #      bindings, to tidy a leftover 0.1 install (fresh install only; idempotent);
-#      and label the namespace
+#      delete what an earlier install of the OpenShift AI option in this
+#      namespace left, when the overlay does not include
+#      deploy/components/openshift-ai (idempotent); and label the namespace
 #      openshift.io/cluster-monitoring=true so that the platform Prometheus
 #      scrapes the controller and the portal (idempotent). An overlay with
 #      deploy/components/user-workload-monitoring (its namespace carries
@@ -93,8 +95,10 @@
 #      point the OAuthClient at the Route and give it the client secret
 #   5. write the portal's public URL (https://<route host>) into the
 #      ConfigMap opengpuaas-portal-config and restart the portal
-#   6. make sure the service CA issued the four serving certificates
-#   7. wait for the three Deployments
+#   6. make sure the service CA issued the four serving certificates (five
+#      with the OpenShift AI option)
+#   7. wait for the three Deployments (four with the OpenShift AI option, whose
+#      webhook and policy bindings are applied only then)
 #   8. print the portal URL and the next steps, and a WARNING when no
 #      ClusterRoleBinding grants opengpuaas-admin to anyone
 #
@@ -198,6 +202,32 @@ fi
 # The monitoring mode (decision 84): user-workload when the overlay has
 # deploy/components/user-workload-monitoring, else the platform monitoring.
 monitoring="$(printf '%s\n' "$rendered" | awk '/^---$/ {k=0} /^kind: Namespace$/ {k=1} k && /^    opengpuaas\.io\/monitoring: / {print $2; exit}')"
+# The OpenShift AI option (decision 101): on when the overlay has
+# deploy/components/openshift-ai. On, its policy bindings and its webhook
+# are applied last, once the helper runs (step 7): bound before, the policies
+# would refuse the workloads a helper that does not start cannot complete.
+# Off, step 1 removes what an earlier install of it left.
+# shellcheck source=scripts/openshift-ai.sh
+. "$(dirname "$0")/openshift-ai.sh"
+oa_load || { echo "deploy/components/openshift-ai does not build: run this script from its repository" >&2; fail_with 3 "RESULT=noresult WHY=overlay-render-failed"; }
+openshift_ai=0
+option_state="$(oa_state "$rendered")"
+case "$option_state" in
+  on) openshift_ai=1 ;;
+  partial*)
+    echo "the overlay has only a part of the OpenShift AI option; missing:${option_state#partial}. Nothing was changed. Include deploy/components/openshift-ai whole, or not at all." >&2
+    fail_with 1 "RESULT=overlay-refused WHY=openshift-ai-incomplete" ;;
+esac
+# oc apply would take over an object that has one of the option's names, and
+# an uninstall then delete it.
+if [ "$openshift_ai" -eq 1 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -eq 0 ]; then
+  oa_look "$ns" || exit 1
+  option_taken="$(oa_taken "$ns")"
+  if [ -n "$option_taken" ]; then
+    echo "names of the OpenShift AI option are taken: $option_taken. Nothing was changed. Delete what is not needed, or remove deploy/components/openshift-ai from the overlay." >&2
+    exit 1
+  fi
+fi
 
 # 0. The preflight (decision 64).
 preflight="$(dirname "$0")/preflight.sh"
@@ -342,8 +372,9 @@ fi
 collect shadow_stream shadow ValidatingAdmissionPolicy
 collect crd_stream docs CustomResourceDefinition
 # Pass 2 applies gpureservation-policy and its creates binding last, apart
-# (decision 79): policy_stream is every other policy and binding.
-docs_skip="ValidatingAdmissionPolicy/gpureservation-policy ValidatingAdmissionPolicyBinding/gpureservation-policy"
+# (decision 79): policy_stream is every other policy and binding, but for the
+# bindings of the OpenShift AI option (step 7).
+docs_skip="ValidatingAdmissionPolicy/gpureservation-policy ValidatingAdmissionPolicyBinding/gpureservation-policy $(printf '%s\n' "$oa_objects" | grep '^ValidatingAdmissionPolicyBinding/' | tr '\n' ' ')"
 collect policy_stream docs ValidatingAdmissionPolicy ValidatingAdmissionPolicyBinding
 docs_skip="" docs_only="ValidatingAdmissionPolicy/gpureservation-policy"
 collect params_policy_stream docs ValidatingAdmissionPolicy
@@ -463,6 +494,11 @@ n_shadow="$(count "$shadow_stream" '^  name: .*-typecheck$')"
 if [ "$n_vap" != "$n_policies" ] || [ "$n_vapb" != "$n_refs" ] || [ "$n_shadow" != "$n_policies" ] || [ "$n_shadow_docs" != "$n_policies" ]; then
   echo "the overlay was not read consistently: the rendered text holds $n_vap policies and $n_vapb bindings, this script read $n_policies policies and $n_refs bindings, and the shadow stream holds $n_shadow_docs policies of which $n_shadow are named <name>-typecheck. Nothing was changed. Write the overlay's policies and bindings in block style with plain kind values, as in deploy/base." >&2
   fail_with 1 "RESULT=overlay-refused WHY=count-mismatch"
+fi
+# The OpenShift AI option, off: what its removal below (oa_remove) would stop
+# on is said now, before the first write, not halfway.
+if [ "$openshift_ai" -eq 0 ] && [ "$typecheck_only" -eq 0 ] && [ "$print_only" -eq 0 ]; then
+  oa_find "$ns" >/dev/null || { echo "Nothing was changed. The overlay has no OpenShift AI option, and install.sh removes what an earlier install of it left: fix the error above, then run it again." >&2; exit 1; }
 fi
 # The partial state an abort after the CRD apply leaves.
 after_crd="The CustomResourceDefinition was applied (on an upgrade its new version is live now); no policy or binding was touched."
@@ -854,9 +890,13 @@ if [ "$print_only" -eq 0 ]; then
   printf '%s\n' "$params_binding_stream" | oc apply -f - ||
     { echo "could not apply the ValidatingAdmissionPolicyBinding gpureservation-policy. Run again." >&2; exit 1; }
 fi
-show "oc kustomize $overlay | oc apply -f -   (pass 2: the whole overlay, rendered once above)"
+if [ "$openshift_ai" -eq 1 ]; then
+  show "oc kustomize $overlay | <all but the policy bindings and the webhook configuration of the OpenShift AI option> | oc apply -f -   (pass 2: the overlay, rendered once above)"
+else
+  show "oc kustomize $overlay | oc apply -f -   (pass 2: the whole overlay, rendered once above)"
+fi
 if [ "$print_only" -eq 0 ]; then
-  printf '%s\n' "$rendered" | oc apply -f - || { echo "apply failed" >&2; exit 1; }
+  oa_docs rest "$rendered" | oc apply -f - || { echo "apply failed" >&2; exit 1; }
 fi
 # 0.1 shipped the policies portal-namespace-protection and
 # portal-quota-protection; the portal no longer writes namespaces or
@@ -869,6 +909,14 @@ for obsolete in portal-namespace-protection portal-quota-protection; do
   run oc delete validatingadmissionpolicy "$obsolete" --ignore-not-found ||
     { echo "could not delete the obsolete policy $obsolete" >&2; exit 1; }
 done
+# The OpenShift AI option, off (decision 101): what an earlier install of it
+# left. Running workloads keep their GPU until their reservation ends.
+if [ "$openshift_ai" -eq 0 ]; then
+  show "oc -n $ns get <the objects of deploy/components/openshift-ai>, then oc delete of those an earlier install of this namespace left   (the webhook configuration, then the policy bindings, then the rest; never somebody else's)"
+  if [ "$print_only" -eq 0 ]; then
+    oa_remove "$ns" || exit 1
+  fi
+fi
 if [ "$monitoring" = user-workload ]; then
   # User workload monitoring (decision 84): the label is reserved for
   # platform namespaces, and user workload monitoring ignores a namespace
@@ -1137,7 +1185,10 @@ step "6. Serving certificates"
 certs="opengpuaas:opengpuaas-proxy-tls opengpuaas-portal:opengpuaas-portal-tls"
 certs="$certs opengpuaas-controller-metrics:opengpuaas-controller-metrics-tls"
 certs="$certs opengpuaas-portal-metrics:opengpuaas-portal-metrics-tls"
-show "oc -n $ns get secret opengpuaas-proxy-tls opengpuaas-portal-tls opengpuaas-controller-metrics-tls opengpuaas-portal-metrics-tls   (wait up to 30 s)"
+[ "$openshift_ai" -eq 0 ] || certs="$certs opengpuaas-openshift-ai:opengpuaas-openshift-ai-tls"
+cert_secrets=""
+for pair in $certs; do cert_secrets="$cert_secrets ${pair#*:}"; done
+show "oc -n $ns get secret$cert_secrets   (wait up to 30 s)"
 show "oc -n $ns get service <name> -o jsonpath='{.metadata.annotations}'   (look for serving-cert-generation-error)"
 show "oc -n $ns annotate service <name> service.beta.openshift.io/serving-cert-generation-error- service.beta.openshift.io/serving-cert-generation-error-num-"
 missing=""
@@ -1179,7 +1230,9 @@ fi
 # ---------------------------------------------------------------- step 7
 step "7. Wait for the Deployments"
 failed=0
-for d in opengpuaas-controller opengpuaas-portal opengpuaas-proxy; do
+deployments="opengpuaas-controller opengpuaas-portal opengpuaas-proxy"
+[ "$openshift_ai" -eq 0 ] || deployments="$deployments opengpuaas-openshift-ai"
+for d in $deployments; do
   if ! run oc -n "$ns" rollout status "deployment/$d" --timeout=180s; then
     failed=1
     echo "Deployment $d did not become ready. Pods:"
@@ -1189,7 +1242,38 @@ for d in opengpuaas-controller opengpuaas-portal opengpuaas-proxy; do
       sed -E '/(secret|token)/I s/.*/[line hidden]/'
   fi
 done
-[ "$failed" -eq 0 ] || { echo "install finished with failed Deployments" >&2; exit 1; }
+if [ "$failed" -ne 0 ]; then
+  [ "$openshift_ai" -eq 0 ] || echo "the policy bindings and the webhook of the OpenShift AI option were not applied: run install.sh again once the Deployments are ready" >&2
+  echo "install finished with failed Deployments" >&2
+  exit 1
+fi
+if [ "$openshift_ai" -eq 1 ]; then
+  # The helper runs: now what makes workloads depend on it, the webhook, then,
+  # once the service CA has written the certificate the API server calls the
+  # helper with, the policy bindings. A failure on a first install leaves no
+  # workload refused; bindings of an earlier install stay as they are.
+  show "oc kustomize $overlay | <the webhook configuration of the OpenShift AI option> | oc apply -f -"
+  show "oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}' | wc -c   (until not 0, up to 60 s)"
+  show "oc kustomize $overlay | <the policy bindings of the OpenShift AI option> | oc apply -f -"
+  if [ "$print_only" -eq 0 ]; then
+    oa_docs webhook "$rendered" | oc apply -f - ||
+      { echo "could not apply the webhook configuration of the OpenShift AI option, so its policies are not bound (bindings of an earlier install stay). Run again." >&2; exit 1; }
+    i=0
+    while :; do
+      ca_error=""
+      ca="$(oc get mutatingwebhookconfiguration opengpuaas-openshift-ai -o jsonpath='{.webhooks[0].clientConfig.caBundle}')" || { ca_error=" (it cannot be read: the error above)"; ca=""; }
+      [ -z "$ca" ] || break
+      i=$((i + 1))
+      if [ "$i" -ge 30 ]; then
+        echo "the webhook configuration opengpuaas-openshift-ai has no caBundle after 60 s$ca_error, so the API server cannot call the helper, and the policies of the OpenShift AI option are not bound (bindings of an earlier install stay). OpenShift's service CA operator writes the caBundle: check it (oc get clusteroperator service-ca), then run install.sh again. The rest of the application is installed." >&2
+        exit 1
+      fi
+      sleep 2
+    done
+    oa_docs bindings "$rendered" | oc apply -f - ||
+      { echo "could not apply the policy bindings of the OpenShift AI option: a workload the helper could not complete is not refused. Run again." >&2; exit 1; }
+  fi
+fi
 
 # ---------------------------------------------------------------- step 8
 step "8. Done"

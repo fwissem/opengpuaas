@@ -1,0 +1,155 @@
+# The policy of model servers (InferenceService): policy-workbenches.yaml says
+# what the three policies refuse and why there is one per kind.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openshift-ai-model-servers
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["serving.kserve.io"]
+        apiVersions: ["v1beta1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["inferenceservices"]
+  matchConditions:
+    - name: not-being-deleted
+      expression: "!has(object.metadata.deletionTimestamp)"
+    - name: names-a-reservation-profile
+      expression: >-
+        (has(object.metadata.annotations) && "opendatahub.io/hardware-profile-name" in object.metadata.annotations &&
+          object.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-")) ||
+        (oldObject != null && has(oldObject.metadata.annotations) && "opendatahub.io/hardware-profile-name" in oldObject.metadata.annotations &&
+          oldObject.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-"))
+  variables:
+    - name: isUpdate
+      expression: request.operation == "UPDATE"
+    - name: annotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldAnnotations
+      expression: "variables.isUpdate && has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+    - name: profile
+      expression: >-
+        "opendatahub.io/hardware-profile-name" in variables.annotations ?
+        variables.annotations["opendatahub.io/hardware-profile-name"] : ""
+    - name: oldProfile
+      expression: >-
+        "opendatahub.io/hardware-profile-name" in variables.oldAnnotations ?
+        variables.oldAnnotations["opendatahub.io/hardware-profile-name"] : ""
+    # Without the annotation, or with an empty one, the profile is in the
+    # workload's own namespace.
+    - name: profileNamespace
+      expression: >-
+        "opendatahub.io/hardware-profile-namespace" in variables.annotations &&
+        variables.annotations["opendatahub.io/hardware-profile-namespace"] != "" ?
+        variables.annotations["opendatahub.io/hardware-profile-namespace"] : request.namespace
+    - name: oldProfileNamespace
+      expression: >-
+        "opendatahub.io/hardware-profile-namespace" in variables.oldAnnotations &&
+        variables.oldAnnotations["opendatahub.io/hardware-profile-namespace"] != "" ?
+        variables.oldAnnotations["opendatahub.io/hardware-profile-namespace"] : request.namespace
+    - name: changed
+      expression: >-
+        !variables.isUpdate || variables.profile != variables.oldProfile ||
+        variables.profileNamespace != variables.oldProfileNamespace
+    - name: ours
+      expression: variables.profile.startsWith("gpur-") && variables.profileNamespace == request.namespace
+    - name: oldOurs
+      expression: variables.oldProfile.startsWith("gpur-") && variables.oldProfileNamespace == request.namespace
+    # The predictor is the pod template of a model server.
+    - name: claims
+      expression: >-
+        has(object.spec) && has(object.spec.predictor) && has(object.spec.predictor.resourceClaims) ?
+        object.spec.predictor.resourceClaims : []
+    - name: containers
+      expression: >-
+        has(object.spec) && has(object.spec.predictor) && has(object.spec.predictor.containers) ?
+        object.spec.predictor.containers : []
+    - name: hasModel
+      expression: has(object.spec) && has(object.spec.predictor) && has(object.spec.predictor.model)
+    - name: modelUses
+      expression: >-
+        variables.hasModel && has(object.spec.predictor.model.resources) && has(object.spec.predictor.model.resources.claims) ?
+        object.spec.predictor.model.resources.claims : []
+    - name: oldClaims
+      expression: >-
+        variables.isUpdate && has(oldObject.spec) && has(oldObject.spec.predictor) && has(oldObject.spec.predictor.resourceClaims) ?
+        oldObject.spec.predictor.resourceClaims : []
+    - name: oldContainers
+      expression: >-
+        variables.isUpdate && has(oldObject.spec) && has(oldObject.spec.predictor) && has(oldObject.spec.predictor.containers) ?
+        oldObject.spec.predictor.containers : []
+    - name: oldHasModel
+      expression: >-
+        variables.isUpdate && has(oldObject.spec) && has(oldObject.spec.predictor) && has(oldObject.spec.predictor.model)
+    - name: oldModelUses
+      expression: >-
+        variables.oldHasModel && has(oldObject.spec.predictor.model.resources) && has(oldObject.spec.predictor.model.resources.claims) ?
+        oldObject.spec.predictor.model.resources.claims : []
+    # What needs the GPU: predictor.model, else the container KServe runs the
+    # model in, kserve-container.
+    - name: complete
+      expression: >-
+        variables.claims.exists(e, has(e.resourceClaimName) && e.resourceClaimName == variables.profile &&
+          (variables.hasModel ? variables.modelUses.exists(u, u.name == e.name) :
+           variables.containers.exists(c, c.name == "kserve-container" &&
+             has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name))))
+    - name: wasComplete
+      expression: >-
+        variables.oldClaims.exists(e, has(e.resourceClaimName) && e.resourceClaimName == variables.oldProfile &&
+          (variables.oldHasModel ? variables.oldModelUses.exists(u, u.name == e.name) :
+           variables.oldContainers.exists(c, c.name == "kserve-container" &&
+             has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == e.name))))
+    # Any container that uses our entry, the init containers included.
+    - name: usesOurEntry
+      expression: >-
+        variables.modelUses.exists(u, u.name == "opengpuaas") ||
+        variables.containers.exists(c, has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")) ||
+        (has(object.spec) && has(object.spec.predictor) && has(object.spec.predictor.initContainers) &&
+          object.spec.predictor.initContainers.exists(c,
+            has(c.resources) && has(c.resources.claims) && c.resources.claims.exists(u, u.name == "opengpuaas")))
+  validations:
+    - expression: >-
+        !(variables.changed && variables.profile.startsWith("gpur-") && !variables.ours)
+      message: "this hardware profile belongs to another project: choose a hardware profile of this project"
+      reason: Forbidden
+    - expression: >-
+        !variables.ours || variables.complete || (!variables.changed && !variables.wasComplete)
+      message: >-
+        the GPU of this hardware profile could not be attached: try again in a minute; if it goes on, ask your
+        administrator, or choose another hardware profile
+      reason: Forbidden
+    - expression: >-
+        !(variables.isUpdate && variables.changed && variables.oldOurs && (
+          variables.claims.exists(e,
+            e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-") &&
+            !(variables.ours && e.resourceClaimName == variables.profile)) ||
+          (variables.usesOurEntry && !variables.claims.exists(e, e.name == "opengpuaas") &&
+            variables.oldClaims.exists(e,
+              e.name == "opengpuaas" && has(e.resourceClaimName) && e.resourceClaimName.startsWith("gpur-")))))
+      message: >-
+        the GPU of the former hardware profile could not be removed: try again in a minute; if it goes on, ask your
+        administrator
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openshift-ai-model-servers
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  policyName: openshift-ai-model-servers
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - {key: opengpuaas.io/team, operator: Exists}
+        - {key: opengpuaas.io/team, operator: NotIn, values: [""]}

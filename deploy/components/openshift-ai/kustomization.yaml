@@ -1,0 +1,28 @@
+# The OpenShift AI option (docs/architecture.md, decision 101): a workbench or
+# a model server that names a reservation's hardware profile gets its GPU.
+# Off by default: without this component none of these objects exists. The
+# operator route applies the same objects from
+# OpenGPUaaS.spec.openshiftAI.enabled.
+#
+# Needs OpenShift AI 3.5 or later (its kinds Notebook, InferenceService and
+# LLMInferenceService; written and tested for 3.6); the preflight checks it.
+# scripts/uninstall.sh reads this component to remove these objects, also from
+# an overlay that no longer includes it. An overlay includes it after
+# deploy/base, and before the component user-workload-monitoring when it has
+# both:
+#   components:
+#     - ../../components/openshift-ai     (the path from your overlay)
+#
+# An overlay with another namespace, or another team label key, also sets
+# them where Kustomize does not follow by itself: the Service's namespace in
+# the webhook configuration, the serverName of the ServiceMonitor, and the
+# key of the namespace selectors (webhook configuration and the three policy
+# bindings). deploy/overlays/example shows how.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - policy-workbenches.yaml
+  - policy-model-servers.yaml
+  - policy-llm-services.yaml
+  - helper.yaml
+  - webhook.yaml

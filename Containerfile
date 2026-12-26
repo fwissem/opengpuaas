@@ -1,10 +1,11 @@
-# Image for the four binaries of opengpuaas: the controller, the portal, the
-# operator (installed by OLM, docs/olm-packaging.md) and hold, the process of
-# the allocation pod (internal/controller/allocationpod.go).
+# Image for the five binaries of opengpuaas: the controller, the portal, the
+# operator (installed by OLM, docs/olm-packaging.md), hold, the process of
+# the allocation pod (internal/controller/allocationpod.go), and attach, the
+# helper of the OpenShift AI option (deploy/components/openshift-ai).
 # Build with: podman build --build-arg APP_VERSION=<v> --build-arg APP_COMMIT=<sha> -f Containerfile .
 # The build runs offline: Go modules are vendored and -mod=vendor is set.
 
-# Stage 1: build the four binaries.
+# Stage 1: build the five binaries.
 # The build arguments are APP_VERSION and APP_COMMIT: the go-toolset image sets
 # an environment variable named VERSION (the Go version) that would shadow a
 # build argument of the same name.
@@ -40,6 +41,9 @@ RUN set -eu; \
       -ldflags "-s -w -X github.com/fwissem/opengpuaas/internal/version.Version=${APP_VERSION} -X github.com/fwissem/opengpuaas/internal/version.Commit=${APP_COMMIT}" \
       -o /opt/app-root/src/out/operator ./cmd/operator; \
     CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
+      -ldflags "-s -w -X github.com/fwissem/opengpuaas/internal/version.Version=${APP_VERSION} -X github.com/fwissem/opengpuaas/internal/version.Commit=${APP_COMMIT}" \
+      -o /opt/app-root/src/out/attach ./cmd/attach; \
+    CGO_ENABLED=0 GOOS=linux GOFLAGS=-mod=vendor go build -trimpath \
       -ldflags "-s -w" \
       -o /opt/app-root/src/out/hold ./cmd/hold
 
@@ -54,6 +58,7 @@ COPY --from=build --chmod=0755 /opt/app-root/src/out/controller /usr/local/bin/c
 COPY --from=build --chmod=0755 /opt/app-root/src/out/portal /usr/local/bin/portal
 COPY --from=build --chmod=0755 /opt/app-root/src/out/operator /usr/local/bin/operator
 COPY --from=build --chmod=0755 /opt/app-root/src/out/hold /usr/local/bin/hold
+COPY --from=build --chmod=0755 /opt/app-root/src/out/attach /usr/local/bin/attach
 
 LABEL org.opencontainers.image.source="https://github.com/fwissem/opengpuaas" \
       org.opencontainers.image.version="${APP_VERSION}" \
@@ -65,5 +70,6 @@ USER 65532
 
 # The portal Deployment overrides the command to run /usr/local/bin/portal, the
 # operator Deployment of the bundle to run /usr/local/bin/operator, the
-# controller's allocation pods to run /usr/local/bin/hold.
+# controller's allocation pods to run /usr/local/bin/hold, the helper of the
+# OpenShift AI option to run /usr/local/bin/attach.
 ENTRYPOINT ["/usr/local/bin/controller"]

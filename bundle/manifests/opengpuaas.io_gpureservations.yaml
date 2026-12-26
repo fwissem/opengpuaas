@@ -182,6 +182,16 @@ spec:
                   rule: '!isQuantity(string(self)) || !quantity(string(self)).isLessThan(quantity(''1''))'
                 - message: memory is immutable
                   rule: self == oldSelf
+              openshiftAI:
+                description: |-
+                  OpenShiftAI marks the reservation for OpenShift AI: a workbench or a
+                  model server of this namespace whose hardware profile has the name of
+                  the reservation's claim (status.claimName) gets its GPU. It has an
+                  effect only while an administrator has switched the OpenShift AI option
+                  on. It may change at any time; clearing it stops new use only, and is
+                  no access control: work that has the claim keeps it until it names
+                  another hardware profile or the reservation ends.
+                type: boolean
               pool:
                 description: |-
                   Pool is the GPU pool to assign from: the name of the DeviceClass that
@@ -658,6 +668,8 @@ spec:
         required:
         - spec
         type: object
+    selectableFields:
+    - jsonPath: .status.claimName
     served: true
     storage: true
     subresources:

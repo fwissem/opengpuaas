@@ -270,8 +270,9 @@ func parityEntries() map[string][]parityEntry {
 // onlyWithoutThePortal are the fields of the specs that no action of the portal
 // writes, each with its reason.
 var onlyWithoutThePortal = map[string]string{
-	"GPUPool spec.deviceClassName": "set when the pool is created, by the controller or a cluster administrator, and never changed",
-	"GPUTeam spec.discounts":       "a cluster administrator sets the discounts of a team with oc or from Git: the portal has no page for them yet",
+	"GPUPool spec.deviceClassName":    "set when the pool is created, by the controller or a cluster administrator, and never changed",
+	"GPUTeam spec.discounts":          "a cluster administrator sets the discounts of a team with oc or from Git: the portal has no page for them yet",
+	"GPUReservation spec.openshiftAI": "the portal's own mark comes with a later step of the OpenShift AI option: until then its user sets it with oc or from Git",
 }
 
 // parityPath is route for the reservation team-b/one.
