@@ -124,7 +124,8 @@ func (s siteReader) Get(_ context.Context, key client.ObjectKey, obj client.Obje
 }
 
 func (s siteReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
-	what, copyInto := "", func() {}
+	var what string
+	var copyInto func()
 	switch l := list.(type) {
 	case *resourcev1.DeviceClassList:
 		what, copyInto = "deviceclasses", func() { s.deviceClasses.DeepCopyInto(l) }

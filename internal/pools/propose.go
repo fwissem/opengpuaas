@@ -104,9 +104,12 @@ func Propose(ctx context.Context, s ClusterState, c PoolCandidate) (PoolProposal
 	if !out.Good() {
 		return out, nil
 	}
+	if pool.Driver == "" || pool.Model == "" {
+		return out, nil // not noted; the operator says so before it makes the DeviceClass
+	}
 	want, err := pool.DeviceClass()
 	if err != nil {
-		return out, nil // the names contradict each other; the operator says so
+		return PoolProposal{}, &NoVerdictError{Why: "The cards of the pool cannot be counted: " + err.Error()}
 	}
 	opts := s.Options
 	opts.ProductAttribute, opts.Nodes = pool.Attribute, nil

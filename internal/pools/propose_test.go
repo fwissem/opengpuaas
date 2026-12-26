@@ -309,3 +309,15 @@ func TestProposeNoVerdict(t *testing.T) {
 		}
 	}
 }
+
+// TestProposeNoDriver: a pool noted without its driver may be changed, and
+// nobody can tell its cards.
+func TestProposeNoDriver(t *testing.T) {
+	t.Parallel()
+	w := newProposeWorld(t)
+	w.pool("a", true, "n1")
+	w.used[0].Driver = ""
+	if got, err := w.propose(changeTo("a", "n2")); err != nil || !got.Good() || got.Verdict.Reason != ReasonPoolPreparing || got.Cards != nil {
+		t.Errorf("%+v, %v", got, err)
+	}
+}

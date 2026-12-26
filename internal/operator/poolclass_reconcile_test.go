@@ -33,8 +33,6 @@ import (
 const (
 	cardA = "NVIDIA A100-SXM4-80GB"
 	cardB = "NVIDIA H100-PCIE-80GB"
-	// every is the node choice "all nodes".
-	every = "*"
 )
 
 const (
