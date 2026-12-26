@@ -74,10 +74,13 @@ func (g gitSync) apply(t *testing.T, args []string, files ...string) string {
 	return ""
 }
 
-// gitFile is the text the portal shows for Git.
+// gitFile is the text the portal shows for Git, with the nodes in the order
+// given, as somebody may write them.
 func gitFile(t *testing.T, name, model string, on v1alpha1.PoolClassNodes) string {
 	t.Helper()
-	text, err := pools.PoolClassYAML(pools.NewPoolClass(name, model, on))
+	pc := pools.NewPoolClass(name, model, on)
+	pc.Spec.Nodes = on.Nodes
+	text, err := pools.PoolClassYAML(pc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,10 +101,9 @@ var (
 // Git tool and the portal change; the guide's table comes from here. Nothing
 // in it is a promise of the portal: the results are those of kubectl's apply.
 //
-// The two that matter: a file and a portal change that name the nodes in
+// The one that matters: a file and a portal change that name the nodes in
 // different ways (every node, a list) leave a file that no longer applies,
-// and server-side apply adds the file's nodes to the portal's instead of
-// replacing them.
+// also with force. Two different lists are never joined.
 func TestPoolClassGitAndPortal(t *testing.T) {
 	_, w := portalPools(t)
 	git := newGitSync(t)
@@ -130,6 +132,7 @@ func TestPoolClassGitAndPortal(t *testing.T) {
 	const (
 		bothFields = "either allNodes: true, or nodes"
 		fixedModel = "model is fixed"
+		otherOwner = "conflict"
 	)
 	// A step is a change in the portal, or an apply of the file with these
 	// nodes; fails is a part of what the failed apply says.
@@ -200,16 +203,24 @@ func TestPoolClassGitAndPortal(t *testing.T) {
 			byGit(serverApply, a, bothFields, "every node"),
 			byGit(forcedApply, a, bothFields, "every node"),
 		}},
-		"server-side: the two lists are joined": {nil, []step{
+		"server-side: two different lists conflict, force replaces the whole list": {nil, []step{
 			byGit(serverApply, ab, "", "node-a node-b"),
 			byPortal(bc, "node-b node-c"),
-			byGit(serverApply, ab, "", "node-a node-b node-c"),
-			byGit(forcedApply, ab, "", "node-a node-b node-c"),
+			byGit(serverApply, ab, otherOwner, "node-b node-c"),
+			byGit(forcedApply, ab, "", "node-a node-b"),
+			byPortal(bc, "node-b node-c"),
+			byGit(serverApply, bc, "", "node-b node-c"),
 		}},
-		"server-side: a node taken out of the file of a pool made in the portal stays": {&ab, []step{
+		"server-side: an equal list is shared, a node leaves the file of a pool made in the portal by force": {&ab, []step{
 			byGit(serverApply, ab, "", "node-a node-b"),
-			byGit(serverApply, a, "", "node-a node-b"),
-			byGit(forcedApply, a, "", "node-a node-b"),
+			byGit(serverApply, a, otherOwner, "node-a node-b"),
+			byGit(forcedApply, a, "", "node-a"),
+			byGit(serverApply, ab, "", "node-a node-b"),
+		}},
+		"the same nodes in another order": {&ab, []step{
+			byGit(serverApply, theNodes("node-b", "node-a"), otherOwner, "node-a node-b"),
+			byGit(plainApply, theNodes("node-b", "node-a"), "", "node-a node-b"),
+			byGit(plainApply, theNodes("node-b", "node-a", "node-b"), "named twice", "node-a node-b"),
 		}},
 		"server-side: the file itself changes": {nil, []step{
 			byGit(serverApply, everyNode, "", "every node"),

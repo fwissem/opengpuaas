@@ -30,11 +30,13 @@ type GPUPoolClassSpec struct {
 	AllNodes bool `json:"allNodes,omitempty"`
 
 	// Nodes are the names of the nodes whose cards belong to the pool, when
-	// not all do.
+	// not all do, each once. The list is one choice with one owner: for
+	// server-side apply another list is a conflict, never joined to this one.
 	// +optional
-	// +listType=set
+	// +listType=atomic
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=256
+	// +kubebuilder:validation:XValidation:rule="self.transformMapEntry(i, n, {n: i}).size() == self.size()",message="a node is named twice: name each node once"
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	Nodes []string `json:"nodes,omitempty"`
