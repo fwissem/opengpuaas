@@ -226,12 +226,10 @@ func UserNodeClient(base *rest.Config) NodeClient { return userNodes{base: base}
 type userNodes struct{ base *rest.Config }
 
 func (c userNodes) client(token string) (corev1client.CoreV1Interface, error) {
-	if token == "" {
-		// The anonymous copy would send the request unauthenticated.
-		return nil, errors.New("no token for the administrator's request")
+	cfg, err := ownTokenConfig(c.base, token)
+	if err != nil {
+		return nil, err
 	}
-	cfg := rest.AnonymousClientConfig(c.base)
-	cfg.BearerToken = token
 	cs, err := corev1client.NewForConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("client for the administrator's token: %w", err)

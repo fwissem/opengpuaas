@@ -463,3 +463,7 @@ Findings of the reviews of merged pull requests, each checked again on dev at 94
 
 - **The portal could show the namespace fence as missing for a moment at its start** [Low, fixed, owner decision: no] `opengpuaas_namespace_label_fence_present` was made at 0 and set to 1 in a second step, so a scrape exactly in between read 0. The alert waits 5 minutes and never fired. Seen as a red `TestFenceGaugeServedOnlyAfterARead` on GitHub, 25 Dec 2026; the series now appears with its value. Recommendation: none, fixed.
 - **`opengpuaas_policy_params_present` and `opengpuaas_activity_source_up` have the same gap at their first value** [Low, open, owner decision: no] Same cause, in the controller: a scrape exactly in between reads 0 once. Recommendation: the same small gauge type, with the next change of the controller's metrics.
+
+## Requests with a person's own token, 26 Dec 2026
+
+- **A request with an administrator's own token could be sent on or sent again** [Medium, fixed, owner decision: no] The clients for namespace labels, the node switch and the MIG mode followed a redirect, with the token, and sent a change again by themselves when a busy server asked to come back later. Only the API server, or something in front of it, can answer so; it was measured with test servers and not seen on a cluster. The three clients now share `ownTokenConfig`: no redirect is followed and a change is sent once. A read still waits and tries again, so a page works under load as before. Recommendation: none, fixed.
