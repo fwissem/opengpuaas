@@ -167,10 +167,16 @@ func TestMutatingRouteRefusals(t *testing.T) {
 	// A failing token review is 503.
 	s.tokens.mu.Lock()
 	s.tokens.revoked[tokenAlice] = false
-	s.tokens.err = errors.New("api down")
+	s.tokens.err = errors.New("synthetic-review-detail")
 	s.tokens.mu.Unlock()
 	if rec := postWrite(s, tokenAlice, cookie, tok, ""); rec.Code != http.StatusServiceUnavailable || p.called {
 		t.Fatalf("write during a review outage: %d", rec.Code)
+	}
+	if strings.Contains(s.logs.String(), "synthetic-review-detail") {
+		t.Fatal("authentication refusal logged external error details")
+	}
+	if !strings.Contains(s.logs.String(), "identity unavailable") {
+		t.Fatal("missing authentication outage category")
 	}
 }
 
@@ -408,7 +414,7 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 
 // TestRefusedWriteLogsIdentity checks that a cross-origin or unauthenticated
 // write is logged with who it claims to be: the authenticated user on an
-// admin route, the claimed (never trusted) user and a token hash prefix on a
+// admin route, a header count and a token hash prefix on a
 // user route, and never the token itself.
 func TestRefusedWriteLogsIdentity(t *testing.T) {
 	t.Parallel()
@@ -426,19 +432,19 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 		want    map[string]string // attribute -> value; "" means absent
 	}{
 		{"user route, cross-origin", false, secret, "alice", "https://evil.example", false, false,
-			map[string]string{"claimedUser": "alice", "tokenHash": wantHash, "user": ""}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": wantHash, "user": ""}},
 		{"user route, no token", false, "", "mallory", testPublicURL, false, false,
-			map[string]string{"claimedUser": "mallory", "tokenHash": ""}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": ""}},
 		{"user route, hostile value", false, secret, "a\nb\x1b[31m" + strings.Repeat("x", 100), "https://evil.example", false, false,
-			map[string]string{"claimedUser": "a?b?[31m" + strings.Repeat("x", 64-8), "tokenHash": wantHash}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": wantHash}},
 		{"user route, bearer fallback", false, "", "alice", "https://evil.example", true, false,
-			map[string]string{"claimedUser": "alice", "tokenHash": wantHash}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": wantHash}},
 		{"user route, user header twice", false, secret, "alice", "https://evil.example", false, true,
-			map[string]string{"claimedUser": "alice", "claimedUserCount": "2"}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "2"}},
 		{"user route, bidi override", false, secret, "ali\xe2\x80\xaece\xe2\x80\x8b", "https://evil.example", false, false,
-			map[string]string{"claimedUser": "ali?ce?"}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1"}},
 		{"user route, character straddling the limit", false, secret, strings.Repeat("x", 63) + "\xc3\xa9y", "https://evil.example", false, false,
-			map[string]string{"claimedUser": strings.Repeat("x", 63)}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1"}},
 		{"admin route, cross-origin", true, tokenRoot, "root", "https://evil.example", false, false,
 			map[string]string{"user": "root", "claimedUser": "", "tokenHash": ""}},
 	} {
@@ -472,7 +478,7 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 			out := s.logs.String()
 			for _, banned := range []string{tt.token, secret, "cookie-secret"} {
 				if banned != "" && strings.Contains(out, banned) {
-					t.Fatalf("log carries %q: %s", banned, out)
+					t.Fatal("refusal log contains sensitive data")
 				}
 			}
 			var rec map[string]any
@@ -483,16 +489,16 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 				}
 			}
 			if rec == nil {
-				t.Fatalf("no refusal logged: %s", out)
+				t.Fatal("no refusal logged")
 			}
 			for attr, want := range tt.want {
 				got, present := rec[attr].(string)
 				if f, ok := rec[attr].(float64); ok {
 					got, present = strconv.Itoa(int(f)), true
 				}
-				if want == "" && present {
-					t.Errorf("%s = %q, want absent", attr, got)
-				} else if want != "" && got != want {
+				if _, exists := rec[attr]; want == "" && exists {
+					t.Errorf("%s should be absent", attr)
+				} else if want != "" && (!present || got != want) {
 					t.Errorf("%s = %q, want %q", attr, got, want)
 				}
 			}

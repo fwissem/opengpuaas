@@ -71,6 +71,26 @@ var ErrUnauthenticated = errors.New("unauthenticated")
 // answered 503, not 401, since the token is not known to be bad.
 var ErrUnavailable = errors.New("identity unavailable")
 
+var (
+	errTokenScopes = fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
+	errTokenClient = fmt.Errorf("%w: token issued to another OAuth client", ErrUnauthenticated)
+)
+
+// RefusalCategory returns only local, fixed diagnostics for authentication logs.
+// A review outage may wrap external error text, so classify it first.
+func RefusalCategory(err error) string {
+	switch {
+	case errors.Is(err, ErrUnavailable):
+		return "identity unavailable"
+	case errors.Is(err, errTokenScopes):
+		return errTokenScopes.Error()
+	case errors.Is(err, errTokenClient):
+		return errTokenClient.Error()
+	default:
+		return "unauthenticated"
+	}
+}
+
 // Identity is the user on whose behalf a request runs, as the API server's
 // TokenReview returned it.
 type Identity struct {
@@ -405,7 +425,7 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, tim
 	}
 	u := res.Status.User
 	if scopes, scoped := u.Extra[scopesExtraKey]; scoped && !sameSet(scopes, a.opts.RequiredScopes) {
-		return Identity{}, time.Time{}, fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
+		return Identity{}, time.Time{}, errTokenScopes
 	}
 	exp, err := a.checkClient(ctx, token, u.Username)
 	if err != nil {
@@ -556,7 +576,7 @@ func (a *Authenticator) checkClient(ctx context.Context, token, user string) (ti
 	clientName, _, _ := unstructured.NestedString(obj.Object, "clientName")
 	userName, _, _ := unstructured.NestedString(obj.Object, "userName")
 	if clientName != a.opts.OAuthClient {
-		return time.Time{}, fmt.Errorf("%w: token issued to another OAuth client", ErrUnauthenticated)
+		return time.Time{}, errTokenClient
 	}
 	if userName != user {
 		return time.Time{}, fmt.Errorf("%w: token object names another user", ErrUnauthenticated)
