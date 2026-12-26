@@ -205,6 +205,48 @@ func (in *PoolClassInput) SetGuard(policy, binding *unstructured.Unstructured) (
 	return vouched
 }
 
+// AddUsed is the input once the names of the first judgement (Note) are noted.
+// While the install object is not reviewed, those made by hand are left out:
+// they refuse a pool as long as they are on its list, but a stranger may have
+// put them there, and a name noted is noted for ever.
+func (in PoolClassInput) AddUsed(note []UsedPoolName) PoolClassInput {
+	if in.InstallUntrusted {
+		note = slices.DeleteFunc(slices.Clone(note), func(u UsedPoolName) bool { return u.UID == "" })
+	}
+	in.Used = slices.Concat(in.Used, note)
+	in.UsedListFound, in.NoUsedList, in.UsedListGarbled = true, false, false
+	return in
+}
+
+// ManagedNames are the names every managed pool has or had, sorted: the used
+// names with the UID of a class.
+func ManagedNames(used []UsedPoolName) []string {
+	var names []string
+	for _, u := range used {
+		if u.UID != "" {
+			names = append(names, u.Name)
+		}
+	}
+	return nodeSet(names)
+}
+
+// NotedPool is the pool with the driver and the model noted for it; without
+// them when the entries disagree.
+func NotedPool(used []UsedPoolName, name string, uid types.UID) ManagedPool {
+	p := ManagedPool{Name: name, UID: uid}
+	entries := 0
+	for _, u := range used {
+		if u.Name == name && u.UID == uid {
+			entries++
+			p.Driver, p.Model = u.Driver, u.Model
+		}
+	}
+	if entries != 1 {
+		p.Driver, p.Model = "", ""
+	}
+	return p
+}
+
 // JoinUsedPoolName adds an entry to the list. An entry is known by its name
 // and UID: a second one only fills in what the first does not say. Where the
 // two say different things, both stay, for the reader to see.

@@ -400,7 +400,7 @@ func notedOn(object *unstructured.Unstructured, name string) bool {
 		return false
 	}
 	list, err := pools.ParseUsedPoolNames(object.GetAnnotations()[AnnotationUsedPoolNames])
-	return err == nil && slices.Contains(managedNames(list), name)
+	return err == nil && slices.Contains(pools.ManagedNames(list), name)
 }
 
 // sameRule tells whether a live policy or binding refuses what the rendered

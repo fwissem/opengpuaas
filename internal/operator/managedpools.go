@@ -44,7 +44,7 @@ func (r *Reconciler) managedPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 // managedNow are the managed pools of managedPools, by the used names and the
 // classes read just before.
 func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classes []v1alpha1.GPUPoolClass, handMade []string) ([]pools.ManagedPool, error) {
-	if len(managedNames(used)) == 0 {
+	if len(pools.ManagedNames(used)) == 0 {
 		return nil, nil
 	}
 	var deviceClasses resourcev1.DeviceClassList
@@ -57,7 +57,7 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 			slices.ContainsFunc(out, func(p pools.ManagedPool) bool { return p.Name == name }) {
 			return
 		}
-		out = append(out, usedPool(used, name, uid))
+		out = append(out, pools.NotedPool(used, name, uid))
 	}
 	for i := range classes {
 		// One in use that lost its finalizer gets it back at the next look.
@@ -80,7 +80,7 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 func (r *Reconciler) likelyManaged(ctx context.Context) ([]string, error) {
 	guard, err := r.readPoolClassGuard(ctx)
 	if names := pools.ReadUsedPoolNames(guard.policy, guard.binding); err == nil && names.Found {
-		return managedNames(names.Used), nil
+		return pools.ManagedNames(names.Used), nil
 	}
 	var classes v1alpha1.GPUPoolClassList
 	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
@@ -147,23 +147,6 @@ func neverManaged(cr *v1alpha1.OpenGPUaaS, live []*unstructured.Unstructured) bo
 		}
 	}
 	return true
-}
-
-// usedPool is the pool with the driver and the model noted for it; without
-// them when the entries disagree.
-func usedPool(used []UsedPoolName, name string, uid types.UID) pools.ManagedPool {
-	p := pools.ManagedPool{Name: name, UID: uid}
-	entries := 0
-	for _, u := range used {
-		if u.Name == name && u.UID == uid {
-			entries++
-			p.Driver, p.Model = u.Driver, u.Model
-		}
-	}
-	if entries != 1 {
-		p.Driver, p.Model = "", ""
-	}
-	return p
 }
 
 // managedModel is what a GPUPoolClass takes for a model. The regexp is never

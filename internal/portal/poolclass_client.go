@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
@@ -345,15 +346,21 @@ func poolNodesPatch(cur *v1alpha1.GPUPoolClass, to v1alpha1.PoolClassNodes, entr
 }
 
 // poolGone tells whether err is the API server's word that there is no pool
-// name. client-go makes a NotFound of any 404, also of a proxy's or of a
-// server that does not know the kind: those say nothing about the pool.
+// name.
 func poolGone(err error, name string) bool {
+	return notThere(err, poolClassResource.GroupResource(), name)
+}
+
+// notThere tells whether err is the API server's word that there is no object
+// name of this resource. client-go makes a NotFound of any 404, also of a
+// proxy's or of a server that does not know the kind: those say nothing.
+func notThere(err error, resource schema.GroupResource, name string) bool {
 	var st apierrors.APIStatus
 	if !apierrors.IsNotFound(err) || apierrors.IsUnexpectedServerError(err) || !errors.As(err, &st) {
 		return false
 	}
 	d := st.Status().Details
-	return d != nil && d.Group == poolClassResource.Group && d.Kind == poolClassResource.Resource && d.Name == name
+	return d != nil && d.Group == resource.Group && d.Kind == resource.Resource && d.Name == name
 }
 
 // answerLost tells whether err leaves open what the API server did: no

@@ -127,7 +127,7 @@ func (g *passRig) noteAll(list ...UsedPoolName) {
 	g.t.Helper()
 	for policy, names := range namePolicies {
 		if names == managedNamesList {
-			g.setVariable(policy, names, celList(managedNames(list)))
+			g.setVariable(policy, names, celList(pools.ManagedNames(list)))
 		}
 	}
 	text, err := pools.UsedPoolNamesText(list)

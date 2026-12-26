@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // ReasonUnprotectedDeviceClasses: there is a way around the pools, for a managed
@@ -25,6 +27,18 @@ type BypassInput struct {
 	Protected, Acknowledged []string
 	// Claims are all ResourceClaims.
 	Claims []resourcev1.ResourceClaim
+}
+
+// SetInstall fills Protected and Acknowledged. A class counts as protected only
+// when the policies have it already.
+func (in *BypassInput) SetInstall(cr *v1alpha1.OpenGPUaaS) {
+	if cr == nil {
+		return
+	}
+	in.Acknowledged = cr.Spec.AcknowledgedDeviceClasses
+	if carried := cr.Status.PolicySettings; carried != nil {
+		in.Protected = slices.DeleteFunc(slices.Clone(cr.Spec.ProtectedDeviceClasses), func(name string) bool { return !slices.Contains(carried.ProtectedDeviceClasses, name) })
+	}
 }
 
 // PoolBypass says, for an administrator, how somebody could get a card of a

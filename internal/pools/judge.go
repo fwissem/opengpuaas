@@ -620,7 +620,7 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		return ReasonPoolNodeTaken, what + p.consequence()
 	}
 	if j.in.BeingPublished != "" {
-		return ReasonPoolCardsBeingPublished, j.in.BeingPublished + " The pool is judged when that is done."
+		return ReasonPoolCardsBeingPublished, j.in.BeingPublished + judgedLater
 	}
 	if what, taken := j.takenByHand(p); taken {
 		return ReasonPoolCardsInHandMade, what + p.consequence()
@@ -673,6 +673,8 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 // has (ReasonPoolNameTaken).
 const ForeignDeviceClass = "A DeviceClass with this name exists and was not made by OpenGPUaaS; a GPU driver or another product may own it. For a new pool choose another name; the name shown to users can stay the same. " +
 	"Delete the DeviceClass only when you know that nothing uses it."
+
+const judgedLater = " The pool is judged when that is done."
 
 const chooseAnotherName = "Choose another name; the name shown to users can stay the same."
 

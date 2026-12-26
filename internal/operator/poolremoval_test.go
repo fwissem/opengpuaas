@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // The names that go into the policies: managed for every entry with the UID
@@ -82,7 +83,7 @@ func TestPoolNameLists(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := managedNames(tc.used); !slices.Equal(got, tc.managed) {
+			if got := pools.ManagedNames(tc.used); !slices.Equal(got, tc.managed) {
 				t.Errorf("managed = %q, want %q", got, tc.managed)
 			}
 			if got := closedNames(tc.used, tc.classes, tc.handMade); !slices.Equal(got, tc.closed) {

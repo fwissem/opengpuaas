@@ -14,6 +14,7 @@ import (
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/operator"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal"
@@ -584,4 +586,43 @@ func TestPoolClassWriter(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestPoolProposer: the portal's reads against a real API server give the judge
+// what the operator gives it. An object that is not there is told by the API
+// server's own answer: the OpenGPUaaS first, then the policy and its binding.
+func TestPoolProposer(t *testing.T) {
+	identitiesForPoolClasses(t)
+	judgeRig(t)
+	rec.Kube = rec.Kube.(installedKube).Kube // no OpenGPUaaS for the operator either; judgeRig puts it back
+	g := newTokenGateway(t)
+	cfg := &rest.Config{Host: g.url}
+	p := portal.NewPoolProposer(portal.UserPoolClassLister(cfg), portal.UserInstallObjectClient(cfg), admin, inventory.Options{})
+
+	const name = "proposed.example.com"
+	got, err := p.Propose(ctx, tokenAdmin, pools.PoolCandidate{Name: name, Model: realModel, Nodes: everyNode})
+	if err != nil {
+		t.Fatal(err)
+	}
+	createdPoolClass(t, name)
+	judge(t)
+	cond := meta.FindStatusCondition(judged(t, name).Status.Conditions, operator.ConditionPoolAccepted)
+	if cond == nil || got.Verdict.Reason != operator.ReasonPoolWaitingForInstall || cond.Reason != got.Verdict.Reason || cond.Message != got.Verdict.Message {
+		t.Errorf("proposed: %+v\noperator: %+v", got.Verdict, cond)
+	}
+
+	change := pools.PoolCandidate{UID: judged(t, name).UID, Name: name, Nodes: theNodes("judge-node")}
+	loseProtection(t)
+	if got, err := p.Propose(ctx, tokenAdmin, change); err != nil || got.Verdict.Reason != operator.ReasonPoolNamesLost {
+		t.Errorf("without the policy: %+v, %v", got.Verdict, err)
+	}
+
+	// Refused, or unknown to the API server: no verdict.
+	for _, token := range []string{tokenPoolOnly, "unknown"} {
+		var none *pools.NoVerdictError
+		if got, err := p.Propose(ctx, token, change); !errors.As(err, &none) || got.Verdict.Reason != "" {
+			t.Errorf("token %s: %+v, %v", token, got.Verdict, err)
+		}
+	}
+	settleJudge(t)
 }

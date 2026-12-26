@@ -410,7 +410,7 @@ func policyVariable(policy *unstructured.Unstructured, name string) map[string]a
 // pool is what the DeviceClass is made of: the driver and the model noted with
 // the name; without them when the entries disagree.
 func (c *classRules) pool(class *v1alpha1.GPUPoolClass) pools.ManagedPool {
-	p := usedPool(c.names.Used, class.Name, class.UID)
+	p := pools.NotedPool(c.names.Used, class.Name, class.UID)
 	p.Attribute = pools.ProductAttribute(c.install)
 	return p
 }
@@ -493,15 +493,9 @@ func noSelector(published []PublishedCards, pool pools.ManagedPool) string {
 	return published[i].NoSelector
 }
 
-// bypass asks PoolBypass. A class counts as protected only when the policies
-// have it already.
+// bypass asks PoolBypass.
 func (c *classRules) bypass(look classLookInput, driver string) string {
-	in := pools.BypassInput{Driver: driver, Classes: c.deviceClasses, Pools: slices.Concat(c.handMade, managedNames(c.names.Used)), Claims: look.claims}
-	if cr := c.install; cr != nil {
-		in.Acknowledged = cr.Spec.AcknowledgedDeviceClasses
-		if carried := cr.Status.PolicySettings; carried != nil {
-			in.Protected = slices.DeleteFunc(slices.Clone(cr.Spec.ProtectedDeviceClasses), func(name string) bool { return !slices.Contains(carried.ProtectedDeviceClasses, name) })
-		}
-	}
+	in := pools.BypassInput{Driver: driver, Classes: c.deviceClasses, Pools: slices.Concat(c.handMade, pools.ManagedNames(c.names.Used)), Claims: look.claims}
+	in.SetInstall(c.install)
 	return pools.PoolBypass(in)
 }

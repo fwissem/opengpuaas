@@ -178,18 +178,12 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 				"policy", PoolClassProtectionPolicy, "annotation", usedPoolNamesConfirmed, "classes", len(in.Classes))
 		}
 	} else {
-		note := judgement.Note
-		if in.InstallUntrusted {
-			// They refuse a pool as long as they are on the list of the install
-			// object, but a stranger may have put them there, and a name noted
-			// is noted for ever.
-			note = slices.DeleteFunc(note, func(u UsedPoolName) bool { return u.UID == "" })
-		}
-		used = slices.Concat(used, note)
+		named := in.AddUsed(judgement.Note)
+		used = named.Used
 		if err := r.writeUsedPoolNames(ctx, guard, used); err != nil {
 			return 0, err
 		}
-		in.Used, in.UsedListFound, in.NoUsedList, in.UsedListGarbled = used, true, false, false
+		in = named
 	}
 	r.poolNamesLost, look.noted = judgement.NamesLost, true
 

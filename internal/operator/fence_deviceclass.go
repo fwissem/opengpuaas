@@ -198,7 +198,7 @@ func DeviceClassProtection(id Identity, f DeviceClassFence) ([]*unstructured.Uns
 // that is being removed or whose selector cannot be written, and one that such
 // a pool, now gone, has left behind.
 func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, deviceClasses []resourcev1.DeviceClass, attribute string) DeviceClassFence {
-	f := DeviceClassFence{Names: managedNames(used), Removing: map[string]types.UID{}}
+	f := DeviceClassFence{Names: pools.ManagedNames(used), Removing: map[string]types.UID{}}
 	for i := range classes {
 		c := &classes[i]
 		if c.UID == "" || !controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || !pools.Noted(used, c.Name, c.UID) {

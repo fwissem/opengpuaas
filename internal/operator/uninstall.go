@@ -318,7 +318,7 @@ func (r *Reconciler) poolsLeft(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (st
 			removing[c.Name] = true
 		}
 	}
-	if !rules.names.Found || len(managedNames(rules.names.Used)) > 0 { // else no DeviceClass is the operator's
+	if !rules.names.Found || len(pools.ManagedNames(rules.names.Used)) > 0 { // else no DeviceClass is the operator's
 		var deviceClasses resourcev1.DeviceClassList
 		err := r.Kube.List(ctx, &deviceClasses)
 		if err != nil && !meta.IsNoMatchError(err) {
