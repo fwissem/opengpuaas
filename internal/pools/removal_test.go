@@ -13,12 +13,13 @@ import (
 
 const removalPool = "pool-a"
 
-// removalReservation is a reservation of the pool with its own UID.
+// removalReservation is a reservation of the pool with its own UID and a
+// claim named gpur-<name>, as removalClaim names it.
 func removalReservation(name string, phase v1alpha1.GPUReservationPhase, change func(*v1alpha1.GPUReservation)) v1alpha1.GPUReservation {
 	ga := v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: name, UID: types.UID("uid-" + name)},
 		Spec:       v1alpha1.GPUReservationSpec{Pool: removalPool},
-		Status:     v1alpha1.GPUReservationStatus{Phase: phase},
+		Status:     v1alpha1.GPUReservationStatus{Phase: phase, ClaimName: "gpur-" + name},
 	}
 	if change != nil {
 		change(&ga)
@@ -28,7 +29,7 @@ func removalReservation(name string, phase v1alpha1.GPUReservationPhase, change 
 
 func removalClaim(name string, change func(*resourcev1.ResourceClaim), requests ...resourcev1.DeviceRequest) resourcev1.ResourceClaim {
 	claim := resourcev1.ResourceClaim{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: name, UID: types.UID("claim-" + name)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: "gpur-" + name, UID: types.UID("claim-" + name)},
 		Spec:       resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: requests}},
 	}
 	if change != nil {
@@ -175,15 +176,57 @@ func TestCountRemoval(t *testing.T) {
 			want: RemovalCount{OutsideClaims: 4}, held: true,
 		},
 		{
-			name:         "a claim that lost its owner and is still kept for the reservation",
+			name:         "a claim that lost its owner is outside, also when it is still kept for the reservation",
 			reservations: reservations{removalReservation("a", v1alpha1.PhaseReleasing, deleted)},
 			claims: claims{removalClaim("a", func(c *resourcev1.ResourceClaim) {
-				c.Status.ReservedFor = []resourcev1.ResourceClaimConsumerReference{{Resource: "gpureservations", Name: "a", UID: "uid-a"}}
+				c.Status.ReservedFor = []resourcev1.ResourceClaimConsumerReference{{APIGroup: "opengpuaas.io", Resource: "gpureservations", Name: "a", UID: "uid-a"}}
 			}, exactly(removalPool))},
-			want: RemovalCount{Releasing: 1}, held: true,
+			want: RemovalCount{Releasing: 1, OutsideClaims: 1}, held: true,
 		},
 		{
-			name:         "a claim of an earlier reservation of the same name is outside",
+			name: "the product's labels prove nothing: a claim from before the installation can carry them",
+			claims: claims{removalClaim("a", func(c *resourcev1.ResourceClaim) {
+				c.Labels = map[string]string{"app.kubernetes.io/part-of": "opengpuaas", "opengpuaas.io/reservation": "a"}
+			}, exactly(removalPool))},
+			want: RemovalCount{OutsideClaims: 1}, held: true,
+		},
+		{
+			name:   "a claim whose reservation is gone",
+			claims: claims{removalClaim("a", ownedBy("a"), exactly(removalPool))},
+			want:   RemovalCount{OutsideClaims: 1}, held: true,
+		},
+		{
+			name:         "a second claim that says it is the reservation's, by another name",
+			reservations: reservations{removalReservation("a", v1alpha1.PhaseFailed, nil)},
+			claims:       claims{removalClaim("b", ownedBy("a"), exactly(removalPool))},
+			want:         RemovalCount{Failed: 1, OutsideClaims: 1}, held: true,
+		},
+		{
+			name:         "an owner that is not the controlling one",
+			reservations: reservations{removalReservation("a", v1alpha1.PhaseFailed, nil)},
+			claims: claims{removalClaim("a", both(ownedBy("a"), func(c *resourcev1.ResourceClaim) {
+				c.OwnerReferences[0].Controller = nil
+			}), exactly(removalPool))},
+			want: RemovalCount{Failed: 1, OutsideClaims: 1}, held: true,
+		},
+		{
+			name:         "an owner of another kind",
+			reservations: reservations{removalReservation("a", v1alpha1.PhaseFailed, nil)},
+			claims: claims{removalClaim("a", both(ownedBy("a"), func(c *resourcev1.ResourceClaim) {
+				c.OwnerReferences[0].Kind = "Pod"
+			}), exactly(removalPool))},
+			want: RemovalCount{Failed: 1, OutsideClaims: 1}, held: true,
+		},
+		{
+			name: "a claim the status does not name yet",
+			reservations: reservations{removalReservation("a", v1alpha1.PhasePending, func(ga *v1alpha1.GPUReservation) {
+				ga.Status.ClaimName = ""
+			})},
+			claims: claims{removalClaim("a", ownedBy("a"), exactly(removalPool))},
+			want:   RemovalCount{Waiting: 1, OutsideClaims: 1}, held: true,
+		},
+		{
+			name:         "the right owner name and the wrong UID: a claim of an earlier reservation",
 			reservations: reservations{removalReservation("a", v1alpha1.PhaseFailed, func(ga *v1alpha1.GPUReservation) { ga.UID = "uid-again" })},
 			claims:       claims{removalClaim("a", ownedBy("a"), exactly(removalPool))},
 			want:         RemovalCount{Failed: 1, OutsideClaims: 1}, held: true,

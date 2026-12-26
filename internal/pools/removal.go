@@ -22,8 +22,9 @@ type RemovalCount struct {
 	Releasing int
 	// Waiting reservations have no GPU yet.
 	Waiting int
-	// OutsideClaims are ResourceClaims that belong to no reservation of the
-	// pool.
+	// OutsideClaims are ResourceClaims that are not proven to be the claim of
+	// a reservation of the pool: by its name and namespace, and by their
+	// controlling owner.
 	OutsideClaims int
 	// Failed reservations have no claim of their own, and can get none: they
 	// are listed and hold nothing.
@@ -46,46 +47,32 @@ func CountRemoval(pool string, reservations []v1alpha1.GPUReservation, claims []
 		return RemovalCount{}, errors.New("the pool name is required")
 	}
 	var count RemovalCount
-	type owner struct {
-		namespace string
-		uid       types.UID
-	}
-	// own holds, per reservation of the pool, whether one of its claims has a
-	// card; a reservation without a claim is not in it.
-	own := map[owner]bool{}
-	ofPool := map[owner]bool{}
+	byClaim := map[types.NamespacedName]*v1alpha1.GPUReservation{}
 	for i := range reservations {
-		if reservations[i].Spec.Pool == pool {
-			ofPool[owner{reservations[i].Namespace, reservations[i].UID}] = true
+		if ga := &reservations[i]; ga.Spec.Pool == pool && ga.Status.ClaimName != "" {
+			byClaim[types.NamespacedName{Namespace: ga.Namespace, Name: ga.Status.ClaimName}] = ga
 		}
 	}
+	// hasCard says, for every reservation with a claim, whether it has a card.
+	hasCard := map[types.UID]bool{}
 	for i := range claims {
 		claim := &claims[i]
 		if !claimNames(claim, pool) {
 			continue
 		}
-		by := owner{claim.Namespace, claimReservation(claim)}
-		if !ofPool[by] {
-			// A claim that lost its owner is still kept for its reservation.
-			by.uid = ""
-			for _, ref := range claim.Status.ReservedFor {
-				if ofPool[owner{claim.Namespace, ref.UID}] {
-					by.uid = ref.UID
-				}
-			}
-		}
-		if by.uid == "" {
+		ga := byClaim[types.NamespacedName{Namespace: claim.Namespace, Name: claim.Name}]
+		if ga == nil || !controls(ga, claim) {
 			count.OutsideClaims++
 			continue
 		}
-		own[by] = own[by] || claim.Status.Allocation != nil
+		hasCard[ga.UID] = claim.Status.Allocation != nil
 	}
 	for i := range reservations {
 		ga := &reservations[i]
 		if ga.Spec.Pool != pool {
 			continue
 		}
-		card, claimed := own[owner{ga.Namespace, ga.UID}]
+		card, claimed := hasCard[ga.UID]
 		switch phase := ga.Status.Phase; {
 		case ga.DeletionTimestamp != nil || phase == v1alpha1.PhaseReleasing:
 			count.Releasing++
@@ -103,12 +90,13 @@ func CountRemoval(pool string, reservations []v1alpha1.GPUReservation, claims []
 	return count, nil
 }
 
-// claimReservation is the UID of the claim's controlling owner.
-func claimReservation(claim *resourcev1.ResourceClaim) types.UID {
-	if ref := metav1.GetControllerOf(claim); ref != nil {
-		return ref.UID
-	}
-	return ""
+// controls tells whether the reservation is the controlling owner of the claim
+// with its name. Labels prove nothing: a claim from before the installation
+// can carry them, and the policies then keep them. A claim that is not proven
+// is outside, and so holds the pool: a mistake here only makes a removal wait.
+func controls(ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) bool {
+	owner := metav1.GetControllerOf(claim)
+	return owner != nil && owner.Kind == "GPUReservation" && owner.Name == ga.Name && owner.UID == ga.UID
 }
 
 // claimNames tells whether a request of the claim, or one of its
