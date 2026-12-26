@@ -6,7 +6,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 Version 0.3 is for fresh install only.
 
-- The portal no longer logs unverified usernames or upstream authentication errors and rejects credential headers as username sources.
+- The portal no longer logs unverified usernames or upstream authentication errors and rejects credential headers as username sources. In 0.2.0 and 0.2.1, the portal could log credentials if an administrator manually set `--user-header` to `Authorization`, `Proxy-Authorization` or `Cookie`. It could also log error text from a failed token review.
 
 - With the billing pause for unhealthy cards on (`spec.billing.pauseWhileCardUnhealthy`), only the unhealthy cards of a reservation of several whole cards are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and memory that were billed, and the reservation's message names the unhealthy cards. Not yet checked on real GPUs. (decision 113)
 
