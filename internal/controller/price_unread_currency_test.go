@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"math/big"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -65,7 +66,8 @@ func (u *currencyPool) written(now time.Time) (costs [2]float64) {
 // prices are edited at 12:00 (and at 14:00), while the currency cannot be read
 // until 16:00. No bill is higher than with a currency that can be read, the
 // edit counts once it can, and a restart of the controller changes nothing. A
-// record written each hour and one written at the end say the same.
+// record written each hour, one written at the end and the estimate of the whole
+// hold say the same; so does the estimate of a day at each hour.
 func TestPriceEditedWhileTheCurrencyIsUnread(t *testing.T) {
 	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
 	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
@@ -127,7 +129,25 @@ func TestPriceEditedWhileTheCurrencyIsUnread(t *testing.T) {
 				if c := u.s.pool.Status.PricingByServerClock; c != nil {
 					t.Errorf("%s: two lists by clocks that agree: %+v", tc.name, c)
 				}
-				return u.bill(held, hour(8), hour(20)), u.written(hour(20))[i]
+				tariff := billing.PoolTariff(u.s.pool)
+				hold, attrs := billing.Holding{Memory: held.Memory, Cards: held.Cards}, billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}
+				bill, estimate := u.bill(held, hour(8), hour(20)), new(big.Rat)
+				if e := tariff.Estimate(hold, attrs, hour(8), hour(20)); e.Amounts[""] != nil {
+					estimate = e.Amounts[""]
+				}
+				if got, _ := estimate.Float64(); got != bill {
+					t.Errorf("%s, unread %v: estimate %g, bill %g", tc.name, unread, got, bill)
+				}
+				for h := 8; h < 20; h++ {
+					var day float64
+					if a := tariff.Day(hold, attrs, hour(h)).Amounts[""]; a != nil {
+						day, _ = new(big.Rat).Quo(a, big.NewRat(24, 1)).Float64()
+					}
+					if got := u.bill(held, hour(h), hour(h+1)); got != day {
+						t.Errorf("%s, unread %v: an hour of the day from %d:00 is %g, its bill %g", tc.name, unread, h, day, got)
+					}
+				}
+				return bill, u.written(hour(20))[i]
 			}
 			if got, hourly := run(false); got != tc.readable || hourly != tc.readable {
 				t.Errorf("%s, restarts %v: bill %g, written each hour %g with a currency that is read, want %g", tc.name, restarts, got, hourly, tc.readable)

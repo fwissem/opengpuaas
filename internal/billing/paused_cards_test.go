@@ -224,3 +224,28 @@ func TestPausedCardsWithLevelAndDiscount(t *testing.T) {
 		t.Errorf("rows %v, want %v", got, want)
 	}
 }
+
+// TestPausedCardsKeepTheSize: a reservation of 8 cards stays one of 8 cards
+// while one is paused, by the size it is grouped on; its hours and its cost,
+// also so far, are those of the billed cards.
+func TestPausedCardsKeepTheSize(t *testing.T) {
+	r := eightCards(t0)
+	r.Written = t0.Add(3 * time.Hour)
+	a := redAttrs()
+	a.Weights = Weights{PerCardHour: weight(t, "2"), From: t0.Add(-time.Hour)}
+	r.Intervals = []Interval{
+		{Attrs: a, Start: t0, End: t0.Add(time.Hour), CloseReason: v1alpha1.UsageCloseCardUnhealthy},
+		{Attrs: a, Start: t0.Add(time.Hour), PausedCards: 1},
+	}
+	now := t0.Add(3 * time.Hour)
+	lines := Figures([]Record{r}, MonthOf(t0), now, func(k Key) Key { return Key{Size: k.Size} })
+	if len(lines) != 1 || lines[0].Size != (Holding{Memory: 8 * 80 * gi, Cards: 8}) {
+		t.Fatalf("%d lines %+v, want one of 8 cards", len(lines), lines)
+	}
+	if l := lines[0]; Decimal(l.CardHours()) != "22.000000" || Decimal(l.GBHours()) != "1760.000000" || Decimal(l.Cost) != "44.000000" {
+		t.Errorf("%s card-hours, %s GB-hours, cost %s; want 22, 1760 and 44", Decimal(l.CardHours()), Decimal(l.GBHours()), Decimal(l.Cost))
+	}
+	if got := CostSoFar(r, a.Team, now).Amounts[""]; got == nil || Decimal(got) != "44.000000" {
+		t.Errorf("cost so far %v, want 44", got)
+	}
+}

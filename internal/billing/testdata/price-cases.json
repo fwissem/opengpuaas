@@ -100,5 +100,11 @@
     {"field": "currency", "value": "EURO", "valid": false, "why": "4 letters"},
     {"field": "currency", "value": "€", "valid": false, "why": "symbol"},
     {"field": "currency", "value": "=EU", "valid": false, "why": "formula start"}
+  ],
+  "estimates": [
+    {"id": "reserve-3-days", "why": "The design's example amount: 10 GB, 3 days, 0.02.", "memoryBytes": 10737418240, "cards": 0, "start": "2027-01-10T09:00:00Z", "end": "2027-01-13T09:00:00Z", "pricing": [{"from": "2027-01-01T00:00:00Z", "currency": "EUR", "costPerGBHour": "0.02"}], "expected": {"export": "14.400000", "screen": "14.40", "namesPriceChangeAt": []}},
+    {"id": "renewal-across-price-date", "why": "Add 2 days: only the added time is priced, old end to new end: 36 h at 0.10, then 12 h at 0.20.", "memoryBytes": 10737418240, "cards": 0, "start": "2027-01-30T12:00:00Z", "end": "2027-02-01T12:00:00Z", "pricing": [{"from": "2027-01-01T00:00:00Z", "currency": "EUR", "costPerGBHour": "0.10"}, {"from": "2027-02-01T00:00:00Z", "currency": "EUR", "costPerGBHour": "0.20"}], "expected": {"export": "60.000000", "screen": "60.00", "namesPriceChangeAt": ["2027-02-01T00:00:00Z"]}},
+    {"id": "price-date-equals-end", "why": "A change exactly at the end is outside the period: not included, not named.", "memoryBytes": 10737418240, "cards": 0, "start": "2027-01-31T00:00:00Z", "end": "2027-02-01T00:00:00Z", "pricing": [{"from": "2027-01-01T00:00:00Z", "currency": "EUR", "costPerGBHour": "0.10"}, {"from": "2027-02-01T00:00:00Z", "currency": "EUR", "costPerGBHour": "0.20"}], "expected": {"export": "24.000000", "screen": "24.00", "namesPriceChangeAt": []}},
+    {"id": "discounted", "why": "The user sees the price after the team's 12.5 % discount, never the percent.", "memoryBytes": 10737418240, "cards": 0, "start": "2027-01-10T00:00:00Z", "end": "2027-01-11T00:00:00Z", "pricing": [{"from": "2027-01-01T00:00:00Z", "currency": "EUR", "costPerGBHour": "0.10"}], "discountPercent": "12.5", "expected": {"export": "21.000000", "screen": "21.00", "namesPriceChangeAt": []}}
   ]
 }

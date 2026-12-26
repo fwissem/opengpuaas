@@ -21,8 +21,12 @@ var (
 )
 
 // Key is what figures are grouped by; a group function zeroes the fields
-// it does not group on.
-type Key struct{ Team, Organisation, Level, Namespace, Pool, Model, Kind string }
+// it does not group on. Size is what a reservation holds, its
+// paused cards too.
+type Key struct {
+	Team, Organisation, Level, Namespace, Pool, Model, Kind string
+	Size                                                    Holding
+}
 
 // Line is the figures of one key, exact.
 type Line struct {
@@ -113,6 +117,7 @@ type Row struct {
 	Seconds        int64     // in the month
 	Memory         int64     // billed: without the paused cards
 	Cards          int32
+	Held           Holding  // what the reservation holds, the paused cards too
 	Cost           *big.Rat // in cost units; nil: not priced in them
 	Amount         *big.Rat // in Weights.Currency; nil: no price in a currency
 	UsedGPUSeconds *int64   // nil: not measured
@@ -168,7 +173,7 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			b := r.billed(iv)
 			row := Row{
 				Namespace: r.Namespace, Reservation: r.Name, UID: r.UID, Pool: r.Pool, Model: r.Model, Node: r.Node, Attrs: iv.Attrs,
-				Start: start, Seconds: secs, Memory: b.Memory, Cards: b.Cards,
+				Start: start, Seconds: secs, Memory: b.Memory, Cards: b.Cards, Held: Holding{Memory: r.Memory, Cards: r.Cards},
 				UsedGPUSeconds: used(iv, secs), CloseReason: iv.CloseReason, EndReason: r.EndReason,
 				Estimated: iv.CloseReason == v1alpha1.UsageCloseOrphaned,
 			}
@@ -207,17 +212,17 @@ func (r Record) billed(iv Interval) Record {
 }
 
 // Figures sums the records over m, open intervals up to now, grouped by
-// group (nil: no grouping), in key order.
+// group (nil: by everything but the size), in key order.
 func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
+	if group == nil {
+		group = func(k Key) Key { k.Size = Holding{}; return k }
+	}
 	byKey := map[Key]*Line{}
 	for _, row := range Rows(rs, m, now) {
-		k := Key{
+		k := group(Key{
 			Team: row.Team, Organisation: row.Organisation, Level: row.Level, Namespace: row.Namespace,
-			Pool: row.Pool, Model: row.Model, Kind: string(row.Kind),
-		}
-		if group != nil {
-			k = group(k)
-		}
+			Pool: row.Pool, Model: row.Model, Kind: string(row.Kind), Size: row.Held,
+		})
 		l := byKey[k]
 		if l == nil {
 			n := NewLine(k)
@@ -252,7 +257,7 @@ func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
 		return cmp.Or(
 			cmp.Compare(a.Team, b.Team), cmp.Compare(a.Organisation, b.Organisation), cmp.Compare(a.Level, b.Level),
 			cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Pool, b.Pool), cmp.Compare(a.Model, b.Model),
-			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Size.Memory, b.Size.Memory), cmp.Compare(a.Size.Cards, b.Size.Cards),
 		)
 	})
 	return lines

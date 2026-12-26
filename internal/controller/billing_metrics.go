@@ -250,7 +250,7 @@ func collectBilling(ctx context.Context, src *billingSource, now time.Time, ch c
 	// One snapshot of the ledger for both groupings, so that a scrape's team
 	// and namespace series agree.
 	totals := src.ledger.Totals(now, func(k billing.Key) billing.Key {
-		k.Level = ""
+		k.Level, k.Size = "", billing.Holding{} // no label tells them
 		if !withOrg {
 			k.Organisation = ""
 		}
