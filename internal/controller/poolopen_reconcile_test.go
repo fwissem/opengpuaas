@@ -221,8 +221,8 @@ func TestStoredTimeNeverRevives(t *testing.T) {
 					t.Fatalf("closed: ends %s, want %s", ga.Status.ExpiresAt, ends)
 				}
 				tt.close(n, false)
+				n.reconciled(t)
 				ga := n.reconciled(t)
-				ga = n.reconciled(t)
 				if ended != ga.Status.ExpiresAt.Equal(ends) {
 					t.Errorf("ended %v: open again it ends %s, was %s", ended, ga.Status.ExpiresAt, ends)
 				}
