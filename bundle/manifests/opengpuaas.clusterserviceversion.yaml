@@ -45,6 +45,12 @@ spec:
       kind: GPUPool
       name: gpupools.opengpuaas.io
       version: v1alpha1
+    - description: 'The cards of one managed pool: a card model, on every node or
+        on chosen ones. Written by cluster administrators only.'
+      displayName: GPU Pool Class
+      kind: GPUPoolClass
+      name: gpupoolclasses.opengpuaas.io
+      version: v1alpha1
     - description: A node layout request and its read-only planning status.
       displayName: GPU Node Layout
       kind: GPUNodeLayout
@@ -290,6 +296,14 @@ spec:
           - update
           - delete
         - apiGroups:
+          - infrastructure.opendatahub.io
+          resources:
+          - hardwareprofiles
+          verbs:
+          - get
+          - create
+          - update
+        - apiGroups:
           - opengpuaas.io
           resourceNames:
           - cluster
@@ -398,6 +412,7 @@ spec:
           resourceNames:
           - opengpuaas-controller
           - opengpuaas-metrics-scraper
+          - opengpuaas-openshift-ai
           - opengpuaas-portal
           - opengpuaas-proxy
           resources:
@@ -441,6 +456,7 @@ spec:
           resourceNames:
           - opengpuaas
           - opengpuaas-controller-metrics
+          - opengpuaas-openshift-ai
           - opengpuaas-portal
           - opengpuaas-portal-metrics
           resources:
@@ -534,6 +550,7 @@ spec:
           - apps
           resourceNames:
           - opengpuaas-controller
+          - opengpuaas-openshift-ai
           - opengpuaas-portal
           - opengpuaas-proxy
           resources:
@@ -552,6 +569,8 @@ spec:
           resourceNames:
           - opengpuaas-controller-metrics
           - opengpuaas-default-deny
+          - opengpuaas-openshift-ai
+          - opengpuaas-openshift-ai-metrics
           - opengpuaas-portal
           - opengpuaas-portal-metrics
           - opengpuaas-proxy
@@ -569,6 +588,7 @@ spec:
           - monitoring.coreos.com
           resourceNames:
           - opengpuaas-controller
+          - opengpuaas-openshift-ai
           - opengpuaas-portal
           resources:
           - servicemonitors
@@ -636,10 +656,12 @@ spec:
           resourceNames:
           - opengpuaas-admin
           - opengpuaas-controller
+          - opengpuaas-controller-openshift-ai
           - opengpuaas-gpureservations-edit
           - opengpuaas-gpureservations-view
           - opengpuaas-metrics-reader
           - opengpuaas-namespace-labeler
+          - opengpuaas-openshift-ai
           - opengpuaas-portal
           resources:
           - clusterroles
@@ -652,7 +674,9 @@ spec:
           resourceNames:
           - opengpuaas-admins
           - opengpuaas-controller
+          - opengpuaas-controller-openshift-ai
           - opengpuaas-metrics-reader
+          - opengpuaas-openshift-ai
           - opengpuaas-portal
           resources:
           - clusterrolebindings
@@ -675,6 +699,7 @@ spec:
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods
+          - controller-restrictions-profiles
           - controller-restrictions-quotas
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
@@ -694,6 +719,9 @@ spec:
           - managed-label-protection
           - managed-node-delete-protection
           - namespace-label-fence
+          - openshift-ai-llm-services
+          - openshift-ai-model-servers
+          - openshift-ai-workbenches
           - pod-access-protection
           - policy-params-protection
           - unmanaged-node-claims
@@ -711,6 +739,7 @@ spec:
           - controller-restrictions-assignments
           - controller-restrictions-claims
           - controller-restrictions-pods
+          - controller-restrictions-profiles
           - controller-restrictions-quotas
           - gpu-claim-template-write-protection
           - gpu-claim-write-protection
@@ -731,6 +760,9 @@ spec:
           - managed-label-protection
           - managed-node-delete-protection
           - namespace-label-fence
+          - openshift-ai-llm-services
+          - openshift-ai-model-servers
+          - openshift-ai-workbenches
           - pod-access-protection
           - policy-params-protection
           - unmanaged-node-claims
@@ -762,6 +794,7 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - operator-restrictions-secrets
+          - gpupoolclass-write-protection
           resources:
           - validatingadmissionpolicies
           - validatingadmissionpolicybindings
@@ -793,6 +826,87 @@ spec:
           verbs:
           - get
           - patch
+          - delete
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resources:
+          - mutatingwebhookconfigurations
+          verbs:
+          - create
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - opengpuaas-openshift-ai
+          resources:
+          - mutatingwebhookconfigurations
+          verbs:
+          - get
+          - patch
+          - delete
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - operator-restrictions-webhook
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - get
+          - patch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
+          - controller-restrictions-profiles-typecheck
+          - openshift-ai-llm-services-typecheck
+          - openshift-ai-model-servers-typecheck
+          - openshift-ai-workbenches-typecheck
+          resources:
+          - validatingadmissionpolicies
+          verbs:
+          - get
+          - patch
+          - delete
+        - apiGroups:
+          - datasciencecluster.opendatahub.io
+          resources:
+          - datascienceclusters
+          verbs:
+          - list
+        - apiGroups:
+          - ""
+          resourceNames:
+          - opengpuaas-openshift-ai
+          resources:
+          - serviceaccounts
+          - services
+          verbs:
+          - delete
+        - apiGroups:
+          - apps
+          resourceNames:
+          - opengpuaas-openshift-ai
+          resources:
+          - deployments
+          verbs:
+          - delete
+        - apiGroups:
+          - networking.k8s.io
+          resourceNames:
+          - opengpuaas-openshift-ai
+          - opengpuaas-openshift-ai-metrics
+          resources:
+          - networkpolicies
+          verbs:
+          - get
+          - delete
+        - apiGroups:
+          - monitoring.coreos.com
+          resourceNames:
+          - opengpuaas-openshift-ai
+          resources:
+          - servicemonitors
+          verbs:
+          - get
           - delete
         serviceAccountName: opengpuaas-operator
       deployments:

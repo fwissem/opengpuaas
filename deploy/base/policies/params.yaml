@@ -16,8 +16,9 @@
 # The controller only reads this ConfigMap (the keys teamLabel,
 # organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
 # idleReleaseDelay, levels and the levels' durations, migMode,
-# migTechnologyPreviewAcknowledged, stopGracePeriod,
-# billingPauseWhileCardUnhealthy, reservationDurationFrom and switchGPUStack).
+# migTechnologyPreviewAcknowledged, stopGracePeriod, billingCurrency,
+# billingPauseWhileCardUnhealthy, reservationDurationFrom, switchGPUStack and
+# openShiftAIProfiles).
 #
 # One optional key is not set here, so that the operator, which owns the keys
 # below, leaves it to the administrator: stopGracePeriod, the longest grace
@@ -62,6 +63,12 @@ data:
   # still holds GPUs is never deleted. A lower value deletes the older
   # records for good. No policy reads it.
   billingRetentionMonths: "13"
+  # The currency of the pools' prices, a code of three capitals such as EUR;
+  # empty: the prices are cost units. It holds for the prices added or edited
+  # from then on; those the controller has seen keep theirs
+  # (GPUPool.status.appliedPricing). Read live by the controller and the
+  # portal; no policy reads it.
+  billingCurrency: ""
   # Whether the billing of a reservation pauses while its card is unhealthy
   # (decision 85): "true" (the default) closes its billing interval when the card turns
   # unhealthy (close reason CardUnhealthy) and opens a new one when it
@@ -80,6 +87,13 @@ data:
   # "false" (the default) only publishes the nodes' phases in the GPUPools.
   # Read live by the controller; no policy reads it.
   switchGPUStack: "false"
+  # Whether the controller keeps an OpenShift AI hardware profile for every
+  # reservation marked for it (decision 102). Not to be set by hand: the
+  # component openshift-ai and the operator set "true" once the option is
+  # there, because a profile offered without it starts workloads that have no
+  # GPU. "false" disables every profile. Read live by the controller; no
+  # policy reads it.
+  openShiftAIProfiles: "false"
   # Where a reservation's duration and its level maximum count from
   # (decision 85): Creation or Reserved (the default),
   # the first time it holds a GPU, so the time a request waits does

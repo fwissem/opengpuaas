@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -64,20 +65,16 @@ const (
 type NamespacePatcher func(ctx context.Context, token, name string, patch []byte) error
 
 // UserNamespacePatcher patches through a client made for each call from
-// base without any of its credentials (rest.AnonymousClientConfig keeps the
-// server and its CA; it drops the token, the token file, which would win
-// over a token, the client certificate and any impersonation), carrying
-// token only. The token is never kept.
+// base without any of its credentials (ownTokenConfig), carrying token only.
+// The token is never kept.
 func UserNamespacePatcher(base *rest.Config) NamespacePatcher {
 	return func(ctx context.Context, token, name string, patch []byte) error {
-		if token == "" {
-			// The anonymous copy would send the patch unauthenticated.
-			return errors.New("no token for the administrator's write")
+		cfg, err := ownTokenConfig(base, token)
+		if err != nil {
+			return err
 		}
 		ctx, cancel := context.WithTimeout(ctx, patchTimeout)
 		defer cancel()
-		cfg := rest.AnonymousClientConfig(base)
-		cfg.BearerToken = token
 		c, err := corev1client.NewForConfig(cfg)
 		if err != nil {
 			return fmt.Errorf("client for the administrator's token: %w", err)
@@ -282,17 +279,36 @@ func (s *Server) heldReservations(ctx context.Context, ns string) (held, waiting
 
 // fenceGauge says whether namespace-label-fence and its binding were found at
 // the portal's last read of them (WatchFence's, the Namespaces page and every
-// label save). A vector without labels serves no series until it is set, so
-// a portal that has not read the fence yet exports nothing, never a 0.
+// label save). It serves no series until it is set, so a portal that has not
+// read the fence yet exports nothing, never a 0.
 //
 // PromQL: max(opengpuaas_namespace_label_fence_present) == 0
 // Alert idea: that for 5 minutes means the fence was deleted: a stolen
 // administrator token could then change any field of a namespace its user
 // may patch. max: with several replicas, only when none of them sees it.
-var fenceGauge = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+var fenceGauge = &readGauge{Gauge: prometheus.NewGauge(prometheus.GaugeOpts{
 	Name: "opengpuaas_namespace_label_fence_present",
 	Help: "1 when namespace-label-fence and its binding were found at the portal's last read of them, 0 when either was missing. No series before the first read.",
-}, nil)
+})}
+
+// readGauge serves no series before its first Set. A GaugeVec without labels
+// does not do: it creates its series at 0 and sets it in a second step, and a
+// scrape in between reads that 0.
+type readGauge struct {
+	prometheus.Gauge
+	read atomic.Bool
+}
+
+func (g *readGauge) Set(v float64) {
+	g.Gauge.Set(v)
+	g.read.Store(true)
+}
+
+func (g *readGauge) Collect(ch chan<- prometheus.Metric) {
+	if g.read.Load() {
+		g.Gauge.Collect(ch)
+	}
+}
 
 // WatchFence reads the fence at start and then every interval until ctx
 // ends, so the gauge is current whether or not anybody opens the Namespaces
@@ -332,9 +348,9 @@ func (s *Server) fencePresent(ctx context.Context) error {
 	err := s.policyGuards(ctx, fencePolicy, "", "v1", resourceNamespaces)
 	switch {
 	case err == nil:
-		fenceGauge.WithLabelValues().Set(1)
+		fenceGauge.Set(1)
 	case apierrors.IsNotFound(err) || errors.Is(err, errPolicyUnfit):
-		fenceGauge.WithLabelValues().Set(0)
+		fenceGauge.Set(0)
 	}
 	return err
 }

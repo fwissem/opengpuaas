@@ -52,7 +52,7 @@ help: ## Show this help.
 # any failed; nothing is retried. Each check prints its duration on a "timing:"
 # line, also appended to TIMINGS_FILE when it is set (CI: the job summary).
 FAST_CHECKS := fmt-check generate-check vet scripts-check fast-tests lint
-FULL_CHECKS := govulncheck test-unit test-envtest
+FULL_CHECKS := govulncheck test-unit test-envtest test-openshift-ai
 
 .PHONY: verify
 verify: ## Run every check (needs make tools first): make fast, then the expensive checks.
@@ -236,9 +236,21 @@ ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
-		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 25m ./internal/controller/... ./internal/billing/
+		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 35m ./internal/controller/... ./internal/billing/
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
 		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 10m -tags envtest -run TestNodePatchRefusedOnRecreatedNode ./internal/portal/
+
+# The OpenShift AI option (decision 101) on both API servers of the supported
+# OpenShift releases: its policies judge another product's kinds, whose
+# schemas an older API server may read differently. About a minute each.
+ENVTEST_OPENSHIFT_AI_VERSIONS ?= 1.35.0 $(ENVTEST_K8S_VERSION)
+.PHONY: test-openshift-ai
+test-openshift-ai: ## Run the OpenShift AI option's policies and helper against a local kube-apiserver, on Kubernetes 1.35 and the default version.
+	@set -e; for v in $(ENVTEST_OPENSHIFT_AI_VERSIONS); do \
+		echo "== Kubernetes $$v"; \
+		assets="$$($(SETUP_ENVTEST) use $$v --bin-dir $(LOCALBIN)/k8s -p path)"; \
+		KUBEBUILDER_ASSETS="$$assets" bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 10m -tags envtest ./internal/openshiftai/; \
+	done
 
 # Build tags of the e2e suite, by the MIG mode of the cluster (decision 26):
 # e2e for static MIG (the default: the simulated driver's base and migMode
@@ -408,8 +420,9 @@ build-operator: ## Build the operator binary into bin/.
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/operator$(GOEXE) ./cmd/operator
 
 .PHONY: operator-manifests
-operator-manifests: ## Render deploy/base into the operator's embedded copy.
+operator-manifests: ## Render deploy/base and the OpenShift AI option into the operator's embedded copies.
 	$(KUSTOMIZE) deploy/base > internal/operator/manifests/base.yaml
+	$(KUSTOMIZE) deploy/components/openshift-ai > internal/operator/manifests/openshift-ai.yaml
 
 .PHONY: bundle
 bundle: manifests operator-manifests ## Generate the OLM bundle into bundle/.

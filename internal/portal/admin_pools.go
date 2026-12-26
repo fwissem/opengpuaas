@@ -413,10 +413,15 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	page.Rows = poolRows(inv, objs.Items, reservations.Items, levels, s.now())
 	stack := s.stackSettingFrom(data, perr)
 	page.NodesIntro = nodesIntro(stack)
+	newUnit := ""
+	if currency, err := billing.ParseCurrency(params[billing.ParamCurrency]); params != nil && err == nil {
+		newUnit = priceUnit(currency)
+	}
 	page.Nodes, page.NodesWhy = s.nodeRows(r, id, inv, objs.Items, reservations.Items, stack)
 	for i := range page.Rows {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
 			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
+			page.Rows[i].Pricing.NewUnit = newUnit
 			page.Rows[i].Maintenance = poolMaintenanceOf(&objs.Items[j], page.Rows[i].Title, page.Rows[i].Cards, reservations.Items, s.now())
 			page.Rows[i].Cards = withMaintenance(page.Rows[i].Cards, objs.Items[j].Spec.Maintenance)
 			page.Rows[i].DemandSince = demandSince(objs.Items[j].Status.Demand, s.now())
@@ -1238,15 +1243,22 @@ type priceRow struct {
 	// From is the day (or the time, for an entry not at midnight UTC set
 	// with oc), Value what the remove form sends.
 	From, Value, PerGB, PerCard, State string
-	Applied, Removable                 bool
+	// Unit is the currency the controller gave it, or cost units; "": none
+	// yet. Waits: it could not be read.
+	Unit                      string
+	Applied, Removable, Waits bool
 }
 
 // poolPricing is the price block of a pool: the weights in force as the
 // controller applied them, read only, and the entries of the spec.
 type poolPricing struct {
-	InForcePerGB, InForcePerCard, EffectiveFrom string
-	HasInForce                                  bool
-	Rows                                        []priceRow
+	InForcePerGB, InForcePerCard, InForceUnit, EffectiveFrom string
+	HasInForce                                               bool
+	// TwoLists: the prices by the API server's clock count too, and are others.
+	TwoLists bool
+	// NewUnit is what an entry added now is in; "": the setting cannot be read.
+	NewUnit string
+	Rows    []priceRow
 	// Today and Tomorrow are UTC days: an entry starts on a later day only.
 	Today, Tomorrow string
 }
@@ -1270,15 +1282,18 @@ func effective(applied []v1alpha1.AppliedPriceWeight, from, now time.Time) bool 
 	})
 }
 
+// priceUnit is the unit of a price in currency.
+func priceUnit(currency string) string { return cmp.Or(currency, "cost units") }
+
 // pricingOf is the price block of o at now.
 func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
 	now = now.UTC()
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	p := poolPricing{Today: today.Format(time.DateOnly), Tomorrow: today.AddDate(0, 0, 1).Format(time.DateOnly)}
+	p := poolPricing{TwoLists: o.Status.PricingByServerClock != nil, Today: today.Format(time.DateOnly), Tomorrow: today.AddDate(0, 0, 1).Format(time.DateOnly)}
 	// The entry in force: the latest effectiveFrom not after now, then from.
 	var in *v1alpha1.AppliedPriceWeight
 	for i, a := range o.Status.AppliedPricing {
-		if a.EffectiveFrom.After(now) {
+		if a.EffectiveFrom.After(now) || a.CurrencyUnread {
 			continue
 		}
 		if in == nil || a.EffectiveFrom.After(in.EffectiveFrom.Time) || a.EffectiveFrom.Equal(&in.EffectiveFrom) && !a.From.Before(&in.From) {
@@ -1287,11 +1302,20 @@ func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
 	}
 	if in != nil {
 		p.HasInForce, p.InForcePerGB, p.InForcePerCard = true, in.CostPerGBHour, in.CostPerCardHour
+		p.InForceUnit = priceUnit(in.Currency)
 		p.EffectiveFrom = in.EffectiveFrom.UTC().Format(time.RFC3339)
 	}
 	for _, e := range o.Spec.Pricing {
 		row := priceRow{From: priceDay(e.From.Time), Value: e.From.UTC().Format(time.RFC3339), PerGB: e.CostPerGBHour, PerCard: e.CostPerCardHour}
 		row.Applied = effective(o.Status.AppliedPricing, e.From.Time, now)
+		for _, a := range o.Status.AppliedPricing { // one that waited has a second entry once its currency is read
+			if a.From.Time.Equal(e.From.Truncate(time.Second)) {
+				row.Unit, row.Waits = priceUnit(a.Currency), a.CurrencyUnread
+			}
+		}
+		if row.Waits {
+			row.Unit = ""
+		}
 		switch {
 		case row.Applied && in != nil && in.From.Time.Equal(e.From.Truncate(time.Second)):
 			row.State = "Applied, in force"
@@ -1360,7 +1384,7 @@ func addPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (strin
 			continue
 		}
 		if _, err := billing.ParseWeight(c.value); err != nil {
-			return "", errors.New("a cost is a number of cost units with at most 9 digits and 6 decimals, without sign, exponent or unit")
+			return "", errors.New("a cost is a number with at most 9 digits and 6 decimals, without sign, exponent or unit")
 		}
 		parts = append(parts, c.value+" per "+c.unit)
 	}

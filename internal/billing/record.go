@@ -19,11 +19,31 @@ import (
 const MaxIntervals = v1alpha1.MaxUsageIntervals
 
 // Weights are the weights of an interval; From is when they took effect.
-// A nil weight is not set.
+// A nil weight is not set. Currency is their unit; "": cost units. Factor
+// multiplies them for the interval's level; nil: 1. Discount is what its team
+// has off, nil: nothing, and DiscountFrom since when, also when it is
+// nothing again: zero when the team never had one. The two say how the
+// interval follows the dates to come, so they do not depend on a price.
 type Weights struct {
 	PerGBHour, PerCardHour *Weight
 	From                   time.Time
+	Currency               string
+	Factor                 *Weight
+	Discount               *Percent
+	DiscountFrom           time.Time
 }
+
+// setPrice gives w the price of p and keeps its discount.
+func (w *Weights) setPrice(p Weights) {
+	p.Discount, p.DiscountFrom = w.Discount, w.DiscountFrom
+	*w = p
+}
+
+// setDiscount gives w the discount of d and keeps its price.
+func (w *Weights) setDiscount(d Weights) { w.Discount, w.DiscountFrom = d.Discount, d.DiscountFrom }
+
+// priced tells whether w has a price at all.
+func (w Weights) priced() bool { return w.PerGBHour != nil || w.PerCardHour != nil }
 
 // Attrs are what an interval is billed as; a change of any of them splits it.
 type Attrs struct {
@@ -91,6 +111,15 @@ type Overrun struct{ Start, PossibleEnd time.Time }
 // more.
 func (r Record) Ended() bool { return r.EndReason != "" }
 
+// Team is the team of the last interval, whose discounts it follows; "" for
+// a record without one.
+func (r Record) Team() string {
+	if n := len(r.Intervals); n > 0 {
+		return r.Intervals[n-1].Team
+	}
+	return ""
+}
+
 // Full tells whether the record holds MaxIntervals intervals, none open: a
 // new hold cannot be recorded, and Next opens nothing for it. A caller that
 // observes the reservation holding a full record raises a Warning event and
@@ -152,8 +181,10 @@ type Observation struct {
 	Attrs      Attrs
 	AttrsKnown bool
 	// Tariff are the prices of the reservation's pool, empty when it does not
-	// exist. Nil: they could not be read, and Next writes nothing, since an
-	// interval closed at a wrong price stays wrong.
+	// exist, and the discounts of its teams: the one of the record's last
+	// interval and the one of Attrs. Nil, or without one of the two: they
+	// could not be read, and Next writes nothing, since an interval closed at
+	// a wrong price stays wrong.
 	Tariff *Tariff
 	// KindSince is the LastTransitionTime of the Lifetime condition while a
 	// Lifetime is active: its turn to True, where the activation splits.
@@ -181,14 +212,37 @@ type Observation struct {
 	Unhealthy bool
 }
 
-// Latest is the latest time o knows of: when it was seen, or a stored time of
-// a hold when the clock was set back since. Next takes no price later.
+// priced tells whether o has the prices, and the discounts of the teams, that
+// bringing r up to date needs.
+func (o Observation) priced(r Record) bool {
+	if o.Tariff == nil {
+		return false
+	}
+	return o.Tariff.knows(r.Team()) && (!o.AttrsKnown || o.Tariff.knows(o.Attrs.Team))
+}
+
+// Latest is the latest time o knows of: when it was seen, or the stored end of
+// a hold when the clock was set back since. Next takes no price later. A start
+// can be later (two clocks that differ), and takes none: pricedAt.
 func (o Observation) Latest() time.Time {
-	times := []time.Time{o.Now, o.HeldSince, o.HoldEndedAt}
+	times := []time.Time{o.Now, o.HoldEndedAt}
+	if !o.Holding {
+		times = append(times, o.HeldSince)
+	}
 	for _, h := range o.PendingCloses {
-		times = append(times, h.Start, h.End)
+		times = append(times, h.End)
 	}
 	return slices.MaxFunc(times, time.Time.Compare)
+}
+
+// pricedAt is the time whose price a hold that started at start takes: start,
+// or Now while that is still to come. A price announced for the time between
+// can be taken back; once it is in force the hold is split at it (split).
+func (o Observation) pricedAt(start time.Time) time.Time {
+	if now := toSecond(o.Now); start.After(now) {
+		return now
+	}
+	return start
 }
 
 // Hold is a hold that ended, [Start, End), from status.pendingCloses. One the
@@ -305,7 +359,7 @@ func (r *Record) closeHold(h Hold, o Observation) (changed, blocked bool) {
 		return changed, true
 	}
 	a := o.Attrs
-	a.Weights, _ = o.Tariff.At(start)
+	a.Weights, _ = o.Tariff.At(o.pricedAt(start), a)
 	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, Undated: h.Undated,
 		PausedCards: h.PausedCards, GPUSecondsAtStart: o.GPUSeconds})
 	r.closeAt(end, h.Reason, o)
@@ -376,10 +430,11 @@ func (r Record) past(start, claim time.Time) bool {
 // that hour, however late the write is.
 // Instants are taken to the second, as the record stores them.
 func Next(r Record, o Observation) (next Record, changed bool) {
-	if r.Ended() || o.Tariff == nil {
+	if r.Ended() || !o.priced(r) {
 		return r, false
 	}
 	o.KindSince = toSecond(o.KindSince)
+	o.Tariff = o.Tariff.forHolding(r)
 	next = r
 	next.Intervals = slices.Clone(r.Intervals)
 	now := toSecond(o.Now)
@@ -433,7 +488,7 @@ func (r *Record) start(o Observation) bool {
 		return false // a stale observation of a stretch already recorded
 	}
 	a := o.Attrs
-	a.Weights, _ = o.Tariff.At(at)
+	a.Weights, _ = o.Tariff.At(o.pricedAt(at), a)
 	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, Undated: o.Undated,
 		PausedCards: o.PausedCards, GPUSecondsAtStart: o.GPUSeconds})
 	return true
@@ -444,14 +499,24 @@ type change struct {
 	at     time.Time
 	from   time.Time // when the next interval starts, if later than at
 	reason v1alpha1.UsageCloseReason
-	apply  func(*Attrs)
+	// apply makes the change and tells whether there was one: a step that
+	// changes nothing for the interval does not split it.
+	apply func(*Attrs) bool
+}
+
+// always is a change that is one whatever the attributes are.
+func always(apply func(*Attrs)) func(*Attrs) bool {
+	return func(a *Attrs) bool { apply(a); return true }
 }
 
 // split brings the open interval up to now: it closes and the next opens at
 // each change of an attribute and at each price since its own. The price it
 // has stands until a later one, so a stale read of the pool or a clock
 // behind never takes a price back. A pool that is gone has no stored time:
-// its hours are unpriced from now.
+// its hours are unpriced from now. The discount is told the same way, by the
+// dates of the interval's own team: a new team counts from now with what it
+// has off now, and a GPUTeam that is gone, or made again without a discount
+// in force, leaves nothing off from now.
 func (r *Record) split(i int, o Observation, now time.Time) bool {
 	cur, want := r.Intervals[i].Attrs, o.Attrs
 	if !o.AttrsKnown {
@@ -471,43 +536,67 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 	gap := max(toSecond(o.NowLatest).Sub(now), 0)
 	add := func(differs bool, at time.Time, reason v1alpha1.UsageCloseReason, apply func(*Attrs)) {
 		if differs {
-			changes = append(changes, change{at: at, from: at.Add(gap), reason: reason, apply: apply})
+			changes = append(changes, change{at: at, from: at.Add(gap), reason: reason, apply: always(apply)})
 		}
 	}
-	add(cur.Team != want.Team, now, v1alpha1.UsageCloseTeamChanged, func(a *Attrs) { a.Team = want.Team })
+	add(cur.Team != want.Team, now, v1alpha1.UsageCloseTeamChanged, func(a *Attrs) {
+		a.Team = want.Team
+		w, _ := o.Tariff.At(now, *a)
+		a.Weights.setDiscount(w)
+	})
 	add(cur.Organisation != want.Organisation, now, v1alpha1.UsageCloseOrganisationChanged, func(a *Attrs) { a.Organisation = want.Organisation })
-	add(cur.Level != want.Level, now, v1alpha1.UsageCloseLevelChanged, func(a *Attrs) { a.Level = want.Level })
+	add(cur.Level != want.Level, now, v1alpha1.UsageCloseLevelChanged, func(a *Attrs) {
+		a.Level = want.Level
+		// The price it has, for its new level: that can be another number, not
+		// only another factor (forHolding). Of one that is no longer in the
+		// lists, as after a wrong clock, the lower counts, before the discount:
+		// that has its own dates, and with all off both would cost nothing.
+		kept := a.Weights
+		w, _ := o.Tariff.At(kept.From, *a)
+		kept.setDiscount(Weights{})
+		w.setDiscount(Weights{})
+		kept.Factor = w.Factor
+		if w.From.Equal(kept.From) || !w.From.IsZero() && r.paysLess(w, kept) {
+			w.From = kept.From
+			kept = w
+		}
+		a.Weights.setPrice(kept)
+	})
 	add(cur.Kind != want.Kind, atOrNow(o.KindSince), v1alpha1.UsageCloseKindChanged, func(a *Attrs) { a.Kind = want.Kind })
-	prices := priceChanges(o.Tariff, cur.Weights, now.Add(time.Second)) // one effective now counts
-	known, _ := o.Tariff.At(cur.Weights.From)
+	soon := now.Add(time.Second) // one effective now counts
+	prices, discounts := o.Tariff.priceChanges(cur, soon), o.Tariff.discountChanges(cur, soon)
+	known, _ := o.Tariff.At(cur.Weights.From, cur)
 	if len(prices) == 0 && !cur.Weights.From.IsZero() && known.From.IsZero() {
-		changes = append(changes, change{at: now, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) { a.Weights = Weights{} }})
+		changes = append(changes, change{at: now, reason: v1alpha1.UsageClosePriceChanged,
+			apply: always(func(a *Attrs) { a.Weights.setPrice(Weights{}) })})
 	}
-	changes = append(changes, prices...)
+	// The end of a discount is nobody's between two clocks too: at the earlier
+	// one the team would pay in full for hours it had something off.
+	known, _ = o.Tariff.At(cur.Weights.DiscountFrom, cur)
+	add(cur.Team == want.Team && len(discounts) == 0 && cur.Weights.Discount != nil && known.DiscountFrom.IsZero(), now, v1alpha1.UsageClosePriceChanged,
+		func(a *Attrs) { a.Weights.setDiscount(Weights{DiscountFrom: now}) })
+	changes = append(append(changes, prices...), discounts...)
 	slices.SortStableFunc(changes, func(a, b change) int { return a.at.Compare(b.at) })
 	return r.splitAt(changes, now, o.GPUSeconds)
-}
-
-// priceChanges are the prices of t later than w and before to, as changes.
-func priceChanges(t *Tariff, w Weights, to time.Time) []change {
-	var changes []change
-	for _, p := range t.After(w, to) {
-		changes = append(changes, change{at: p.From, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) { a.Weights = p }})
-	}
-	return changes
 }
 
 // splitAt closes the open interval and opens the next at each of changes,
 // which are in time order. An instant is never before the open interval's
 // start nor after hi; a change at the start changes the open interval in
 // place, unless the next starts later (change.from): the open one is then left
-// with no hour. It tells whether the record changed.
-func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool {
+// with no hour. A discount without a price changes it in place too, and what
+// changes nothing is left out. It tells whether the record changed.
+func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) (changed bool) {
 	if len(changes) == 0 || r.Intervals[len(r.Intervals)-1].CloseReason == v1alpha1.UsageCloseSplitsExhausted {
 		return false
 	}
 	for _, c := range changes {
 		last := &r.Intervals[len(r.Intervals)-1]
+		attrs := last.Attrs
+		if !c.apply(&attrs) {
+			continue
+		}
+		changed = true
 		at := clampTime(c.at, last.Start, hi)
 		// The start is the key of an interval. After a wrong clock another
 		// hold can have been split at the same price: a second before, then,
@@ -526,22 +615,23 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 			}
 			from = at
 		}
-		if !from.After(last.Start) {
-			c.apply(&last.Attrs)
+		// A discount of hours without a price is not worth an interval, which
+		// would tell a user that something changed.
+		if !from.After(last.Start) || !last.Weights.priced() && !attrs.Weights.priced() && c.reason == v1alpha1.UsageClosePriceChanged {
+			last.Attrs = attrs
 			continue
 		}
 		if len(r.Intervals) >= MaxIntervals-1 {
 			last.CloseReason = v1alpha1.UsageCloseSplitsExhausted
 			return true
 		}
-		nextIv := Interval{Attrs: last.Attrs, Start: from, ClaimCreated: last.ClaimCreated, Undated: last.Undated,
+		nextIv := Interval{Attrs: attrs, Start: from, ClaimCreated: last.ClaimCreated, Undated: last.Undated,
 			PausedCards: last.PausedCards, GPUSecondsAtStart: gpuSeconds}
-		c.apply(&nextIv.Attrs)
 		last.End, last.CloseReason, last.GPUSecondsAtEnd = at, c.reason, gpuSeconds
 		last.WrongEnd = c.at.Before(last.Start) // by a clock that is behind: it had hours
 		r.Intervals = append(r.Intervals, nextIv)
 	}
-	return true
+	return changed
 }
 
 // closeAt ends the open interval at end, for reason unless it already has
@@ -551,10 +641,13 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 func (r *Record) closeAt(end time.Time, reason v1alpha1.UsageCloseReason, o Observation) {
 	start := r.Intervals[len(r.Intervals)-1].Start
 	wrong := end.Before(start)
+	cur := r.Intervals[len(r.Intervals)-1].Attrs
+	changes := append(o.Tariff.priceChanges(cur, end), o.Tariff.discountChanges(cur, end)...) // until the end as stored: none to come
+	slices.SortStableFunc(changes, func(a, b change) int { return a.at.Compare(b.at) })
 	if wrong {
 		end = start
 	}
-	r.splitAt(priceChanges(o.Tariff, r.Intervals[len(r.Intervals)-1].Weights, end), end, o.GPUSeconds)
+	r.splitAt(changes, end, o.GPUSeconds)
 	iv := &r.Intervals[len(r.Intervals)-1]
 	if iv.CloseReason == "" {
 		iv.CloseReason = reason
@@ -706,6 +799,9 @@ func Apply(ctx context.Context, s Store, r Record, o Observation) (Record, error
 	}
 	if !found {
 		return Record{}, fmt.Errorf("billing record %s: %w, %w", r.UID, ErrConflict, ErrGone)
+	}
+	if !o.priced(cur) {
+		return Record{}, fmt.Errorf("billing record %s: %w: the discounts of its team were not read", r.UID, ErrConflict)
 	}
 	if next, changed = Next(cur, o); !changed {
 		return cur, nil

@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -98,9 +99,15 @@ func main() {
 		logger.Error("unable to read the operator's ServiceAccount, whose UID the write protection of the OpenGPUaaS admits", "serviceAccount", operator.OperatorServiceAccountName, "error", err)
 		os.Exit(1)
 	}
+	kinds, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
+	if err != nil {
+		logger.Error("unable to create the discovery client", "error", err)
+		os.Exit(1)
+	}
 	r := &operator.Reconciler{
 		Client:            mgr.GetClient(),
 		Kube:              kube,
+		Discovery:         kinds,
 		Images:            images,
 		OperatorNamespace: ns,
 		OperatorUID:       string(sa.UID),
@@ -115,6 +122,12 @@ func main() {
 		logger.Error("unable to apply the write protection of the OpenGPUaaS; reconciles wait for it", "error", err)
 	} else {
 		logger.Info("write protection of the OpenGPUaaS in place", "policy", operator.WriteProtectionPolicy, "record", record)
+	}
+	// The kind GPUPoolClass is served as soon as the operator is installed, so
+	// its policy does not wait for an OpenGPUaaS. Every reconcile applies it
+	// again, and nothing acts on a class before that.
+	if err := r.ProtectPoolClasses(ctx); err != nil {
+		logger.Error("unable to apply the write protection of the GPUPoolClasses; the next reconcile tries again", "error", err)
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		logger.Error("unable to set up reconciler", "error", err)

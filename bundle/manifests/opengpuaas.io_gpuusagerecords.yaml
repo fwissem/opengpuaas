@@ -129,6 +129,23 @@ spec:
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
+                    currency:
+                      description: 'Currency is the currency of the weights; absent:
+                        cost units.'
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
+                    discountFrom:
+                      format: date-time
+                      type: string
+                    discountPercent:
+                      description: |-
+                        DiscountPercent is what Team has off (from the GPUTeam's
+                        status.appliedDiscounts); absent: nothing. DiscountFrom is since when,
+                        also when it is nothing again; absent: the team never had a discount.
+                      maxLength: 6
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
                     end:
                       description: End is absent while the interval is open.
                       format: date-time
@@ -155,6 +172,13 @@ spec:
                       type: string
                     level:
                       maxLength: 63
+                      type: string
+                    levelFactor:
+                      description: |-
+                        LevelFactor multiplies the weights: the factor of Level in that price;
+                        absent: 1.
+                      maxLength: 10
+                      pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
                       type: string
                     organisation:
                       maxLength: 63

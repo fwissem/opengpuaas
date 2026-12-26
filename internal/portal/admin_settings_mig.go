@@ -81,12 +81,10 @@ func UserInstallObjectClient(base *rest.Config) InstallObjectClient {
 type userInstallObject struct{ base *rest.Config }
 
 func (c userInstallObject) resource(token string) (dynamic.ResourceInterface, error) {
-	if token == "" {
-		// The anonymous copy would send the request unauthenticated.
-		return nil, errors.New("no token for the administrator's write")
+	cfg, err := ownTokenConfig(c.base, token)
+	if err != nil {
+		return nil, err
 	}
-	cfg := rest.AnonymousClientConfig(c.base)
-	cfg.BearerToken = token
 	dc, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("client for the administrator's token: %w", err)

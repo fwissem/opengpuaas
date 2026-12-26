@@ -423,7 +423,7 @@ func TestAppliedPricing(t *testing.T) {
 			obj.Spec.Pricing = tc.spec
 			obj.Status.AppliedPricing = tc.stored
 			st := listedStatus(obj, nil)
-			applyPricing(obj, &st, now)
+			applyPricing(obj, &st, now, pricingSite{})
 			if !equality.Semantic.DeepEqual(st.AppliedPricing, tc.want) {
 				t.Errorf("appliedPricing = %+v, want %+v", st.AppliedPricing, tc.want)
 			}
@@ -453,7 +453,7 @@ func TestAppliedPricingKeepsEveryEntryOfTheSpec(t *testing.T) {
 		obj.Status.AppliedPricing = append(obj.Status.AppliedPricing, v1alpha1.AppliedPriceWeight{PriceWeight: w, EffectiveFrom: from})
 	}
 	st := listedStatus(obj, nil)
-	applyPricing(obj, &st, now)
+	applyPricing(obj, &st, now, pricingSite{})
 	if !equality.Semantic.DeepEqual(st.AppliedPricing, obj.Status.AppliedPricing) {
 		t.Errorf("applied pricing has %d entries, want the 70 stored unchanged", len(st.AppliedPricing))
 	}
@@ -464,7 +464,7 @@ func TestAppliedPricingKeepsEveryEntryOfTheSpec(t *testing.T) {
 func applyPass(t *testing.T, obj *v1alpha1.GPUPool, now time.Time) {
 	t.Helper()
 	st := listedStatus(obj, nil)
-	applyPricing(obj, &st, now)
+	applyPricing(obj, &st, now, pricingSite{})
 	raw, err := json.Marshal(st)
 	if err != nil {
 		t.Fatal(err)
@@ -580,7 +580,7 @@ func TestScheduledPriceInForceSurvivesAClockSetBack(t *testing.T) {
 			if billed {
 				want = tc.gb
 			}
-			if w, _ := got.At(date.Add(time.Minute)); w.PerGBHour == nil || w.PerGBHour.String() != want {
+			if w, _ := got.At(date.Add(time.Minute), billing.Attrs{}); w.PerGBHour == nil || w.PerGBHour.String() != want {
 				t.Errorf("%s, billed %v: price %v from %s, want %s", tc.name, billed, w.PerGBHour, w.From, want)
 			}
 		}

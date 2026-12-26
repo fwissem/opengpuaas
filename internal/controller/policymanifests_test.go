@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -48,7 +49,7 @@ var policySettings = map[string][]string{
 	"gpureservation-ended-claim":          nil,
 	"gpunodelayout-write-protection":      {"controllerServiceAccount"},
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
-	"gputeam-write-protection":            {"portalServiceAccount"},
+	"gputeam-write-protection":            {"portalServiceAccount", "controllerServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
 	"gpuusagehistory-write-protection":    {"controllerServiceAccount", "applicationNamespace"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},
@@ -206,6 +207,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
 		// The GPU stack switch (decision 90): off, the phases only published.
 		"switchGPUStack": "false", // pools.ParamSwitchGPUStack (pools is a list here)
+		// The OpenShift AI option's profiles (decision 102): off without it.
+		hwprofile.ParamProfiles: "false",
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,
@@ -328,7 +331,11 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 				if v, ok := o.Data[ParamProtectedDeviceClasses]; !ok || v != "" {
 					t.Errorf("ConfigMap %s: %s = %q (set %v), want \"\"", o.Name, ParamProtectedDeviceClasses, v, ok)
 				}
-				wantKeys := append(slices.Collect(maps.Keys(param)), teams.ParamOrgLabel, ParamProtectedDeviceClasses)
+				// No currency in base: the prices are cost units.
+				if v, ok := o.Data[billing.ParamCurrency]; !ok || v != "" {
+					t.Errorf("ConfigMap %s: %s = %q (set %v), want \"\"", o.Name, billing.ParamCurrency, v, ok)
+				}
+				wantKeys := append(slices.Collect(maps.Keys(param)), teams.ParamOrgLabel, ParamProtectedDeviceClasses, billing.ParamCurrency)
 				if got := slices.Sorted(maps.Keys(o.Data)); !slices.Equal(got, slices.Sorted(slices.Values(wantKeys))) {
 					t.Errorf("ConfigMap %s has the keys %v, want %v", o.Name, got, slices.Sorted(slices.Values(wantKeys)))
 				}

@@ -201,6 +201,71 @@ replacements:
 #       - op: replace
 #         path: /spec/matchConditions/0/expression
 #         value: request.namespace == "my-namespace" && request.name == "opengpuaas-policy-params"
+# Example: the OpenShift AI option (decision 101; needs OpenShift AI, which the
+# preflight checks), before the component user-workload-monitoring if you
+# have it:
+# components:
+#   - ../../components/openshift-ai
+# With another namespace or another team label key, add these entries to
+# replacements: above; Kustomize does not follow into these fields by itself:
+#   - source:
+#       kind: ConfigMap
+#       name: opengpuaas-policy-params
+#       fieldPath: data.teamLabel
+#     targets:
+#       - select:
+#           kind: ValidatingAdmissionPolicyBinding
+#           name: openshift-ai-(workbenches|model-servers|llm-services)
+#         fieldPaths:
+#           - spec.matchResources.namespaceSelector.matchExpressions.*.key
+#       - select:
+#           kind: MutatingWebhookConfiguration
+#           name: opengpuaas-openshift-ai
+#         fieldPaths:
+#           - webhooks.*.namespaceSelector.matchExpressions.*.key
+#       - select:
+#           kind: ValidatingAdmissionPolicy
+#           name: controller-restrictions-profiles
+#         fieldPaths:
+#           - spec.variables.[name=teamLabel].expression
+#         options:
+#           delimiter: '"'
+#           index: 1
+#   - source:
+#       kind: Service
+#       name: opengpuaas-openshift-ai
+#       fieldPath: metadata.namespace
+#     targets:
+#       - select:
+#           kind: ClusterRoleBinding
+#           name: opengpuaas-controller-openshift-ai
+#         fieldPaths:
+#           - subjects.*.namespace
+#       - select:
+#           kind: ValidatingAdmissionPolicy
+#           name: controller-restrictions-profiles
+#         fieldPaths:
+#           - spec.variables.[name=controllerServiceAccount].expression
+#         options:
+#           delimiter: ":"
+#           index: 2
+#       - select:
+#           kind: MutatingWebhookConfiguration
+#           name: opengpuaas-openshift-ai
+#         fieldPaths:
+#           - webhooks.*.clientConfig.service.namespace
+#       - select:
+#           kind: ServiceMonitor
+#           name: opengpuaas-openshift-ai
+#         fieldPaths:
+#           - spec.endpoints.*.tlsConfig.serverName
+#         options:
+#           delimiter: "."
+#           index: 1
+# An overlay that changes --allocation-pod-tolerations also patches the
+# variable allocationPodTolerationKeys of controller-restrictions-profiles, as
+# it does that of controller-restrictions-pods: the hardware profiles carry
+# the same tolerations.
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:
@@ -429,7 +494,8 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '"opengpuaas"'
-#   # variables[0] portalServiceAccount
+#   # variables[0] portalServiceAccount, [1] controllerServiceAccount: with the
+#   # wrong one every write of a GPUTeam's status is refused
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gputeam-write-protection
@@ -437,6 +503,9 @@ replacements:
 #       - op: replace
 #         path: /spec/variables/0/expression
 #         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] controllerServiceAccount, [1] portalServiceAccount: who
 #   # removes the release finalizer, decides a Lifetime request, sets Reclaim
 #   # now (decision 79); the ConfigMap keys of the same names must be equal

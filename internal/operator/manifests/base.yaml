@@ -681,25 +681,35 @@ spec:
                 - Sliced
                 - WholeCard
                 type: string
+              openshiftAI:
+                description: |-
+                  OpenShiftAI opens the pool to OpenShift AI: while the OpenShift AI option
+                  is on, a reservation of the pool may be marked for it (its
+                  spec.openshiftAI) and OpenShift AI offers its hardware profile. Absent or
+                  false: a mark is refused and nothing is offered, the option on or off. It
+                  is an offer, not a lock: any pod may use a reservation's claim. Taken
+                  back, running work keeps its GPU until its reservation ends.
+                type: boolean
               pricing:
                 description: |-
                   Pricing are the pool's weights, each from its date. An hour is priced
                   at the weight in force at that hour; see status.appliedPricing.
                 items:
                   description: |-
-                    PriceWeight prices an hour of the pool from From, in cost units: the
-                    product never handles money. At least one of the two costs is set. On a
-                    whole-card pool the card weight applies when set, else the GB weight.
+                    PriceWeight prices an hour of the pool from From, in the currency of
+                    status.appliedPricing, in cost units without one. At least one of the two
+                    costs is set. On a whole-card pool the card weight applies when set, else
+                    the GB weight.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
@@ -710,6 +720,37 @@ spec:
                       format: date-time
                       pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
                   required:
                   - from
                   type: object
@@ -721,6 +762,9 @@ spec:
                 x-kubernetes-list-map-keys:
                 - from
                 x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
               strictOrder:
                 description: |-
                   StrictOrder serves the waiting list of a WholeCard pool in strict
@@ -785,23 +829,40 @@ spec:
               appliedPricing:
                 description: |-
                   AppliedPricing are the weights of spec.pricing as the controller
-                  applied them; an entry is frozen once effective.
+                  applied them, by the clock of its node; an entry is frozen once
+                  effective.
                 items:
                   description: AppliedPriceWeight is a weight as the controller applied
                     it.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
+                    currency:
+                      description: |-
+                        Currency is the currency of the costs: the one set
+                        (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                        the entry, or its last edit. A later change of the setting never
+                        changes it. Absent: cost units.
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
+                    currencyUnread:
+                      description: |-
+                        CurrencyUnread: the currency was not known when the entry was seen or
+                        edited. An hour costs it only where that is less than the price before,
+                        in the currency of that one. In force when the currency is known, it
+                        is followed by an entry of the same date that has it.
+                      type: boolean
                     effectiveFrom:
                       description: |-
                         EffectiveFrom is the later of from and the time the controller first
@@ -815,6 +876,37 @@ spec:
                       format: date-time
                       pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
                   required:
                   - effectiveFrom
                   - from
@@ -1069,6 +1161,100 @@ spec:
                   status was computed from.
                 format: int64
                 type: integer
+              pricingByServerClock:
+                description: |-
+                  PricingByServerClock are the weights as applied by the API server's
+                  clock, while they are not those of appliedPricing: the two clocks
+                  differed when the prices were changed. An hour costs the lower.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedPriceWeight is a weight as the controller
+                        applied it.
+                      properties:
+                        costPerCardHour:
+                          description: CostPerCardHour is the cost of a whole card
+                            held for an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        costPerGBHour:
+                          description: CostPerGBHour is the cost of a GiB held for
+                            an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        currency:
+                          description: |-
+                            Currency is the currency of the costs: the one set
+                            (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                            the entry, or its last edit. A later change of the setting never
+                            changes it. Absent: cost units.
+                          maxLength: 3
+                          pattern: ^[A-Z]{3}$
+                          type: string
+                        currencyUnread:
+                          description: |-
+                            CurrencyUnread: the currency was not known when the entry was seen or
+                            edited. An hour costs it only where that is less than the price before,
+                            in the currency of that one. In force when the currency is known, it
+                            is followed by an entry of the same date that has it.
+                          type: boolean
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the weight applies, RFC 3339 UTC; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        levelFactors:
+                          description: |-
+                            LevelFactors multiply the costs for the namespaces of a service level,
+                            from the same date. A level not listed pays the cost as it is.
+                          items:
+                            description: |-
+                              LevelFactor is what the hours of one service level cost, as a multiple of
+                              the price.
+                            properties:
+                              factor:
+                                description: Factor multiplies the costs, from 0 (free)
+                                  to 999.999999.
+                                maxLength: 10
+                                minLength: 1
+                                pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                                type: string
+                              level:
+                                description: Level is the value of the level label.
+                                maxLength: 63
+                                minLength: 1
+                                pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                                type: string
+                            required:
+                            - factor
+                            - level
+                            type: object
+                          maxItems: 8
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - level
+                          x-kubernetes-list-type: map
+                      required:
+                      - effectiveFrom
+                      - from
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set costPerGBHour, costPerCardHour or both
+                        rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               readableName:
                 description: |-
                   ReadableName is the name the portal shows: spec.displayName, else
@@ -1374,6 +1560,17 @@ spec:
                   rule: '!isQuantity(string(self)) || !quantity(string(self)).isLessThan(quantity(''1''))'
                 - message: memory is immutable
                   rule: self == oldSelf
+              openshiftAI:
+                description: |-
+                  OpenShiftAI marks the reservation for OpenShift AI: a workbench or a
+                  model server of this namespace whose hardware profile has the name of
+                  the reservation's claim (status.claimName) gets its GPU. It has an
+                  effect only while an administrator has switched the OpenShift AI option
+                  on. It can be set only in a pool that is open to OpenShift AI (GPUPool
+                  spec.openshiftAI), and cleared at any time; clearing it stops new use
+                  only, and is no access control: work that has the claim keeps it until
+                  it names another hardware profile or the reservation ends.
+                type: boolean
               pool:
                 description: |-
                   Pool is the GPU pool to assign from: the name of the DeviceClass that
@@ -1639,6 +1836,15 @@ spec:
                   from.
                 format: int64
                 type: integer
+              openshiftAIProfile:
+                description: |-
+                  OpenShiftAIProfile names the OpenShift AI hardware profile, in this
+                  namespace, that the controller keeps enabled for the reservation. It
+                  is set before the profile is made or enabled and cleared after it is
+                  disabled: a reservation without it has no enabled profile. Whether
+                  OpenShift AI offers the profile is condition OpenShiftAIReady.
+                maxLength: 253
+                type: string
               pendingCloses:
                 description: |-
                   PendingCloses are the holds that ended (condition Reserved turned from
@@ -1860,6 +2066,8 @@ spec:
         required:
         - spec
         type: object
+    selectableFields:
+    - jsonPath: .status.claimName
     served: true
     storage: true
     subresources:
@@ -1939,6 +2147,41 @@ spec:
               settings for one team, which is every namespace that carries the team label
               with the value spec.team.
             properties:
+              discounts:
+                description: |-
+                  Discounts are what the team has off every price, each from its date.
+                  An hour is billed with the discount in force at that hour; see
+                  status.appliedDiscounts. To end one, add 0 from a date.
+                items:
+                  description: TeamDiscount is what a team has off the prices from
+                    a date.
+                  properties:
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - from
+                  - percent
+                  type: object
+                maxItems: 12
+                type: array
+                x-kubernetes-list-map-keys:
+                - from
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
               enabled:
                 default: true
                 description: |-
@@ -2062,9 +2305,46 @@ spec:
             description: GPUTeamStatus is the observed state of a GPUTeam, written
               by the controller.
             properties:
+              appliedDiscounts:
+                description: |-
+                  AppliedDiscounts are the discounts of spec.discounts as the controller
+                  applied them; an entry is frozen once effective, and a superseded one
+                  stays, since an hour of its time may still be billed late.
+                items:
+                  description: AppliedTeamDiscount is a discount as the controller
+                    applied it.
+                  properties:
+                    effectiveFrom:
+                      description: |-
+                        EffectiveFrom is the later of from and the time the controller first
+                        saw the entry, so that a change never rewrites the past.
+                      format: date-time
+                      type: string
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - effectiveFrom
+                  - from
+                  - percent
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: 'Conditions: NamespacesFound, Unique, NamespacesTruncated,
-                  OrganisationsTruncated.'
+                  OrganisationsTruncated, DiscountsApplied.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -2123,6 +2403,47 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              discountsByServerClock:
+                description: |-
+                  DiscountsByServerClock are the discounts as applied by the API server's
+                  clock, while they are not those of appliedDiscounts, which are by the
+                  clock of the controller's node: the two differed when the discounts were
+                  changed. The team has the larger of the two.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedTeamDiscount is a discount as the controller
+                        applied it.
+                      properties:
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the discount applies, RFC 3339; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        percent:
+                          description: Percent is what is taken off, from 0 to 100,
+                            with at most 2 decimals.
+                          maxLength: 6
+                          minLength: 1
+                          pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                          type: string
+                      required:
+                      - effectiveFrom
+                      - from
+                      - percent
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               namespaceCount:
                 description: |-
                   NamespaceCount is the true number of namespaces; the list is
@@ -2775,6 +3096,23 @@ spec:
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
+                    currency:
+                      description: 'Currency is the currency of the weights; absent:
+                        cost units.'
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
+                    discountFrom:
+                      format: date-time
+                      type: string
+                    discountPercent:
+                      description: |-
+                        DiscountPercent is what Team has off (from the GPUTeam's
+                        status.appliedDiscounts); absent: nothing. DiscountFrom is since when,
+                        also when it is nothing again; absent: the team never had a discount.
+                      maxLength: 6
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
                     end:
                       description: End is absent while the interval is open.
                       format: date-time
@@ -2801,6 +3139,13 @@ spec:
                       type: string
                     level:
                       maxLength: 63
+                      type: string
+                    levelFactor:
+                      description: |-
+                        LevelFactor multiplies the weights: the factor of Level in that price;
+                        absent: 1.
+                      maxLength: 10
+                      pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
                       type: string
                     organisation:
                       maxLength: 63
@@ -3779,6 +4124,7 @@ subjects:
 ---
 apiVersion: v1
 data:
+  billingCurrency: ""
   billingPauseWhileCardUnhealthy: "true"
   billingRetentionMonths: "13"
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
@@ -3790,6 +4136,7 @@ data:
   migMode: Static
   migTechnologyPreviewAcknowledged: "false"
   newPoolsDefault: "true"
+  openShiftAIProfiles: "false"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
@@ -5459,10 +5806,11 @@ spec:
       || object.spec.strictOrder == false) && (!has(object.spec.displayName) || object.spec.displayName
       == "") && !has(object.spec.teamQuota) && !has(object.spec.level) && !has(object.spec.lifetimeLimit)
       && !has(object.spec.wholeCardOnlyCards) && !has(object.spec.maintenance) &&
-      !has(object.spec.pricing) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
+      !has(object.spec.pricing) && (!has(object.spec.openshiftAI) || object.spec.openshiftAI
+      == false) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
       switched on, without a display name, team quota, level, lifetime limit, whole-card-only
-      cards, maintenance, pricing, owner or finalizer
+      cards, maintenance, pricing, OpenShift AI, owner or finalizer
     reason: Forbidden
   - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not change the owner references or finalizers of
@@ -5761,6 +6109,13 @@ spec:
     message: the pool is switched off by an administrator
     messageExpression: '"pool " + object.spec.pool + " is switched off by an administrator"'
     reason: Forbidden
+  - expression: '!variables.thisPool || !variables.marks || (has(params.spec.openshiftAI)
+      && params.spec.openshiftAI)'
+    message: 'the pool is not open to OpenShift AI: ask your administrator, or leave
+      spec.openshiftAI out'
+    messageExpression: '"pool " + object.spec.pool + " is not open to OpenShift AI:
+      ask your administrator, or leave spec.openshiftAI out"'
+    reason: Forbidden
   - expression: '!variables.thisPool || !variables.memoryChanged || variables.sizes.size()
       <= variables.maxSizes'
     message: 'the sizes published for the pool are too many to check: ask an administrator
@@ -5811,6 +6166,9 @@ spec:
   - expression: '!variables.isCreate && variables.durationValid && variables.oldDurationValid
       && duration(object.spec.duration) > duration(oldObject.spec.duration)'
     name: renewal
+  - expression: has(object.spec.openshiftAI) && object.spec.openshiftAI && (variables.isCreate
+      || !has(oldObject.spec.openshiftAI) || !oldObject.spec.openshiftAI)
+    name: marks
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
   - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)
@@ -6064,14 +6422,31 @@ spec:
       - UPDATE
       resources:
       - gputeams
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - UPDATE
+      resources:
+      - gputeams/status
   validations:
-  - expression: '!variables.isPortal || variables.metadataKept'
+  - expression: '!variables.isStatus || request.userInfo.username == variables.controllerServiceAccount
+      || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()'
+    message: the status of a GPUTeam is written only by the GPU portal controller
+      and cluster administrators
+    reason: Forbidden
+  - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not set or change the owner references or finalizers
       of a GPUTeam: only cluster administrators may'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     name: portalServiceAccount
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: has(request.subResource) && request.subResource == "status"
+    name: isStatus
   - expression: request.userInfo.username == variables.portalServiceAccount
     name: isPortal
   - expression: 'request.operation == "CREATE" ? (!has(object.metadata.ownerReferences)

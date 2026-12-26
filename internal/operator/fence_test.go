@@ -79,6 +79,8 @@ func (m *memKube) Apply(_ context.Context, u *unstructured.Unstructured) error {
 
 func (m *memKube) Create(context.Context, client.Object) error { return nil }
 
+func (m *memKube) TryCreate(context.Context, client.Object) error { return nil }
+
 func (m *memKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
 
 func (m *memKube) Patch(context.Context, client.Object, client.Patch) error { return nil }

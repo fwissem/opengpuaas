@@ -2,9 +2,10 @@
 // reservation held GPU memory or cards and what each was billed as, how they
 // open, split and close from the reservation's stored times (Next), the exact
 // figures of a month (Figures, Rows), their CSV and JSON export, and the
-// store the records live in. It computes cost units, never money. Out of it:
-// the collection of the observations (the controller), who may read whose
-// figures (the portal) and the GPUUsageRecord adapter of the store.
+// store the records live in. It computes amounts, in cost units or in the
+// currency of each price, never an invoice. Out of it: the collection of the
+// observations (the controller), who may read whose figures (the portal) and
+// the GPUUsageRecord adapter of the store.
 package billing
 
 import (
@@ -23,6 +24,11 @@ const (
 	MaxRetentionMonths     = 120
 	ParamRetentionMonths   = "billingRetentionMonths"
 )
+
+// ParamCurrency is the policy parameter of OpenGPUaaS spec.billing.currency:
+// the currency of the prices added from then on; empty: cost units. The
+// controller reads it live (ParseCurrency).
+const ParamCurrency = "billingCurrency"
 
 // ParamPauseWhileCardUnhealthy is the policy parameter of OpenGPUaaS
 // spec.billing.pauseWhileCardUnhealthy (decision 85): "true" pauses the

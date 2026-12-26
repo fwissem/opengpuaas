@@ -109,6 +109,8 @@ type Settings struct {
 	ReleaseStopDelay, ExpiryStopDelay *time.Duration
 	// BillingRetentionMonths is the params key billingRetentionMonths.
 	BillingRetentionMonths int32
+	// BillingCurrency is the params key billingCurrency; "": cost units.
+	BillingCurrency string
 	// CreationsPerHour is the params key reservationCreationsPerHour.
 	CreationsPerHour int32
 	// PauseWhileCardUnhealthy and DurationFrom are the params keys
@@ -154,7 +156,14 @@ type Settings struct {
 	ExpiryNoticeHours  int32
 	// SwitchGPUStack is spec.unmanagedNodes.switchGPUStack, the params key
 	// switchGPUStack read live by the controller (decision 90).
-	SwitchGPUStack      bool
+	SwitchGPUStack bool
+	// OpenShiftAI is spec.openshiftAI.enabled (decision 101): the render
+	// then holds the option's objects (PartOpenShiftAI).
+	OpenShiftAI bool
+	// OpenShiftAIProfiles is the params key openShiftAIProfiles, read live
+	// by the controller (decision 102). It is no setting of the spec: the
+	// option's stage moves it (switchProfiles).
+	OpenShiftAIProfiles bool
 	ControllerResources *corev1.ResourceRequirements
 	PortalResources     *corev1.ResourceRequirements
 	ProxyResources      *corev1.ResourceRequirements
@@ -217,6 +226,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		NotificationEvents:       slices.Clone(spec.Notifications.Events),
 		ExpiryNoticeHours:        DefaultExpiryNoticeHours,
 		SwitchGPUStack:           spec.UnmanagedNodes.SwitchGPUStack,
+		OpenShiftAI:              spec.OpenShiftAI.Enabled,
 		ControllerResources:      spec.Resources.Controller,
 		PortalResources:          spec.Resources.Portal,
 		ProxyResources:           spec.Resources.Proxy,
@@ -279,6 +289,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.Billing.RetentionMonths != nil {
 		s.BillingRetentionMonths = *spec.Billing.RetentionMonths
 	}
+	s.BillingCurrency = spec.Billing.Currency
 	s.CreationsPerHour = reservation.DefaultCreationsPerHour
 	if spec.Reservations.CreationsPerHour != nil {
 		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
@@ -477,6 +488,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)
+	}
+	if _, err := billing.ParseCurrency(s.BillingCurrency); err != nil {
+		add("billing.currency: %v", err)
 	}
 	if s.CreationsPerHour < 0 || s.CreationsPerHour > reservation.MaxCreationsPerHour {
 		add("reservations.creationsPerHour must be from 0 (no limit) to %d", reservation.MaxCreationsPerHour)
