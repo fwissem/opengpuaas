@@ -172,6 +172,11 @@ func TestUsedNameInSpecPools(t *testing.T) {
 
 	t.Run("no new name: nothing more is read", func(t *testing.T) {
 		g := namesRig(t, "gone")
+		for policy, list := range namePolicies {
+			if list == managedNamesList {
+				g.with(policy) // and none has a managed name
+			}
+		}
 		g.before = func(request string) error {
 			if strings.Contains(request, PoolClassProtectionPolicy) || request == "list GPUPoolClass" {
 				t.Errorf("read: %s", request)

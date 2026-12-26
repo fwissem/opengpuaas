@@ -2053,6 +2053,12 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: atomic
+                  managedPools:
+                    description: ManagedPools are those of Pools that have a GPUPoolClass.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
                   pools:
                     items:
                       type: string

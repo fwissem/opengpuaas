@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -193,6 +194,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.OpenGPUaaS{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.ConfigMap{}, paramsHandler, builder.WithPredicates(r.paramsDeleted())).
 		Watches(&v1alpha1.GPUPoolClass{}, poolClassesHandler, builder.OnlyMetadata, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1alpha1.GPUPoolClass{}, handler.EnqueueRequestsFromMapFunc(installRequest), builder.OnlyMetadata, builder.WithPredicates(poolComesOrGoes)).
 		Watches(&resourcev1.DeviceClass{}, poolClassesHandler, builder.OnlyMetadata).
 		Watches(&resourcev1.ResourceSlice{}, poolClassesHandler, builder.OnlyMetadata).
 		Watches(&v1alpha1.OpenGPUaaS{}, poolClassesHandler).
@@ -613,6 +615,18 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The settings the policies carry are read from the live policies.
+	live, err := r.livePolicies(ctx, want)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	managed, managedErr := r.managedPools(ctx, cr, s.Pools, live)
+	if len(managed) > 0 {
+		s.ManagedPools = managed
+		if want, err = Render(s); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	// The namespace carries the install marker whenever it is applied:
 	// server-side apply would otherwise remove it.
 	nsObj := want.Find("Namespace", s.Namespace)
@@ -634,11 +648,6 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	if ok, err := r.preflight(ctx, cr, s); !ok || err != nil {
 		return ctrl.Result{RequeueAfter: waitAssignment}, err
 	}
-	// The settings the policies carry are read from the live policies.
-	live, err := r.livePolicies(ctx, want)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	carriedLive := CarriedPolicySettings(live)
 	// Nor while a DeviceClass outside the pools may select a pool driver's
 	// devices, or the pool drivers are unknown: the write protection covers
@@ -647,6 +656,18 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// parameters repaired (repairGated), also when the DeviceClasses cannot
 	// be listed; a first install stops here.
 	poolsOK, listErr := r.checkPools(ctx, cr, s, carriedLive, live)
+	// Nor while the managed pools are not known: no list gets shorter for it.
+	if managedErr != nil {
+		if poolsOK {
+			msg := "the managed pools are not known, so the pools stay as they are: " + managedErr.Error()
+			setCondition(cr, ConditionPoolsAvailable, false, ReasonPoolNamesUnknown, msg)
+			notReady(cr, ReasonPoolNamesUnknown, msg)
+		}
+		poolsOK = false
+		if !errors.Is(managedErr, errPoolNamesLost) { // then an administrator must help
+			listErr = errors.Join(listErr, managedErr)
+		}
+	}
 	if !poolsOK && st.Namespace == "" {
 		if listErr != nil {
 			return ctrl.Result{}, listErr
@@ -791,7 +812,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		notReady(cr, "RollingOut", msg)
 		return ctrl.Result{RequeueAfter: waitRollout}, nil
 	}
-	st.ObservedPools = slices.Clone(s.Pools)
+	st.ObservedPools = s.allPools()
 	setCondition(cr, ConditionFor(PartDeployments), true, "Available", "the three Deployments are rolled out")
 	// 11. Tighten: the policies and the ConfigMap take the new settings.
 	if inTransition {
@@ -1499,7 +1520,7 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		}
 		return false, fmt.Errorf("list DeviceClasses: %w", err)
 	}
-	managed := liveManagedNames(live)
+	managed := append(liveManagedNames(live), s.managedPoolNames()...)
 	classes.Items = slices.DeleteFunc(classes.Items, func(c resourcev1.DeviceClass) bool {
 		return slices.Contains(managed, c.Name) && !slices.Contains(s.Pools, c.Name)
 	})

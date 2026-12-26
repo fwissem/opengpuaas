@@ -786,6 +786,10 @@ type OpenGPUaaSSettings struct {
 	// +optional
 	// +listType=atomic
 	ProtectedDeviceClasses []string `json:"protectedDeviceClasses,omitempty"`
+	// ManagedPools are those of Pools that have a GPUPoolClass.
+	// +optional
+	// +listType=atomic
+	ManagedPools []string `json:"managedPools,omitempty"`
 }
 
 // OpenGPUaaSStatus is the observed state of the application.
