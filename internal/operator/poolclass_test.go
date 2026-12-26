@@ -316,6 +316,42 @@ func TestJudgePoolClassesNames(t *testing.T) {
 		w.create("a", cardA, every)
 		checkOutcome(t, "", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " nothing"})
 	})
+	for _, alive := range []int{0, 1} {
+		t.Run(fmt.Sprintf("noted for two classes, number %d is alive", alive), func(t *testing.T) {
+			w := newPoolWorld()
+			w.create("a", cardA, "n1")
+			two := []UsedPoolName{{Name: "a", UID: "uid-other", Model: cardA}, {Name: "a", UID: "uid-other", Model: cardA}}
+			two[alive].UID = w.class("a").UID
+			w.in.Used = slices.Clone(two)
+			j := w.judge()
+			checkOutcome(t, "new", outcome(j), map[string]string{"a": ReasonPoolNameUsedBefore + " nothing"})
+			if m := verdictOf(t, j, "a").Message; !strings.Contains(m, "two different pools") || !strings.Contains(m, AnnotationUsedPoolNames) {
+				t.Errorf("message %q", m)
+			}
+			w.class("a").Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n1"}}
+			checkOutcome(t, "in use", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " n1"})
+			w.choose("a", "n2")
+			checkOutcome(t, "changed", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " n1"})
+			if !slices.Equal(w.in.Used, two) {
+				t.Errorf("the names are %+v, want both as they were", w.in.Used)
+			}
+			corrected := w.copy()
+			corrected.in.Used = two[alive : alive+1]
+			checkOutcome(t, "corrected", outcome(corrected.judge()), map[string]string{"a": ReasonPoolAccepted + " n2"})
+			w.remove("a")
+			checkOutcome(t, "deleted", outcome(w.judge()), map[string]string{"a": ReasonPoolBeingRemoved + " n1"})
+		})
+	}
+	t.Run("two entries, one class", func(t *testing.T) {
+		for what, second := range map[string]UsedPoolName{
+			"once made by hand": {Name: "a"}, "two drivers": {Name: "a", UID: "uid-1", Model: cardA, Driver: "other"},
+		} {
+			w := newPoolWorld()
+			w.create("a", cardA, "n1")
+			w.in.Used = []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA, Driver: "one"}, second}
+			checkOutcome(t, what, outcome(w.judge()), map[string]string{"a": ReasonPoolAccepted + " n1"})
+		}
+	})
 	t.Run("never accepted, so never used", func(t *testing.T) {
 		w := newPoolWorld()
 		w.create("a", cardA, "n1")

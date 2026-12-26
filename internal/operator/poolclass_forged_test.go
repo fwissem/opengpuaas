@@ -545,6 +545,7 @@ func TestPoolClassesInstallForged(t *testing.T) {
 	g.want("reviewed", "a", false, ReasonPoolCardsInHandMade)
 	read()
 	cr.Spec.Pools = nil
+	cr.Status.AppliedSpec = cr.Spec.DeepCopy() // by the install pass
 	g.put(cr)
 	g.look()
 	g.want("no pool made by hand", "a", true, ReasonPoolAccepted)

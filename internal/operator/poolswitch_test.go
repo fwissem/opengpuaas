@@ -2,6 +2,7 @@ package operator
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -91,6 +93,78 @@ func TestPoolFinalizerFirst(t *testing.T) {
 	}
 	g.before = nil
 	g.wantNames("deleted meanwhile", "a")
+}
+
+// TestPoolStoppedAfterFinalizer: an operator that stops between the finalizer
+// and the first verdict leaves a class without a status. When the used names
+// are lost then, the finalizer tells that there were some, and a confirmation
+// takes the name back, so that the pool can be removed.
+func TestPoolStoppedAfterFinalizer(t *testing.T) {
+	t.Parallel()
+	for how, lose := range map[string]func(*removalRig){
+		"both lists taken off": func(g *removalRig) {
+			g.annotate(vap, AnnotationUsedPoolNames, nil)
+			g.annotate(vapBinding, AnnotationUsedPoolNames, nil)
+		},
+		"both lists garbled": func(g *removalRig) {
+			g.annotate(vap, AnnotationUsedPoolNames, ptr("{"))
+			g.annotate(vapBinding, AnnotationUsedPoolNames, ptr("{"))
+		},
+		"the policy and its binding deleted": func(g *removalRig) { g.lose() },
+	} {
+		for _, deleted := range []bool{false, true} {
+			when := fmt.Sprintf("%s, the class deleted %v", how, deleted)
+			g := newRemovalRig(t)
+			g.settle()
+			s := publishing("n1", 1, cardA)
+			a := s.Spec.Devices[0].Attributes
+			a["productName"] = a["model"] // the attribute of this install
+			g.put(s)
+			g.add("a", cardA)
+			g.failOn("status GPUPoolClass/a")
+			g.fails(when)
+			g.before = nil
+			if c := g.class("a"); !g.held("a") || everAnswered(c) {
+				t.Fatalf("%s: not stopped between the two: %+v, %+v", when, c.Finalizers, c.Status)
+			}
+			uid := g.class("a").UID
+			if deleted {
+				g.change("a", func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = ptr(metav1.NewTime(g.now)) })
+			}
+			g.restart()
+			lose(g)
+			g.settle()
+			g.want(when, "a", false, ReasonPoolNamesLost)
+			if lists, err := g.r.poolNameLists(t.Context()); !errors.Is(err, errPoolNamesLost) || !slices.Contains(lists[managedNamesList], "a") {
+				t.Errorf("%s: the lists are %v, %v", when, lists, err)
+			}
+			g.annotate(vap, usedPoolNamesConfirmed, ptr("me"))
+			g.look()
+			if text, _ := g.annotation(vap, AnnotationUsedPoolNames); !strings.Contains(text, `"name":"a","uid":"`+string(uid)+`"`) {
+				t.Errorf("%s: confirmed, the names are %s", when, text)
+			}
+			if !deleted {
+				if strings.HasPrefix(how, "the policy") {
+					g.review("a")
+					g.look()
+				}
+				g.want(when+", confirmed", "a", true, ReasonPoolAccepted)
+				continue
+			}
+			for end := g.now.Add(10 * time.Minute); g.there("a") && g.now.Before(end); g.later(20 * time.Second) {
+				g.look()
+			}
+			if g.there("a") {
+				t.Errorf("%s, confirmed: never removed: %q", when, g.says("a"))
+			}
+			g.wantIn(when, reservationPolicy, "a")
+		}
+	}
+}
+
+// everAnswered tells whether the operator wrote a verdict on the class.
+func everAnswered(c *v1alpha1.GPUPoolClass) bool {
+	return c.Status.ObservedGeneration != 0 || len(c.Status.Conditions) > 0 || c.Status.Accepted != nil
 }
 
 // TestPoolFinalizerPutBack: a finalizer that was lost on a pool in use is back

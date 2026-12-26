@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -88,7 +89,7 @@ var (
 // the used names first, then the classes and the install object (closedNames).
 //
 // With an error the lists have what is certain all the same: every used name
-// that could be read, and the pools with nodes. No name is closed then unless
+// that could be read, and the pools with nodes or the finalizer. No name is closed then unless
 // the living pools and those made by hand are known: a name that a policy has
 // is never taken out again.
 func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, error) {
@@ -100,7 +101,7 @@ func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, er
 	handMade := handMadeNames(cr)
 	if err != nil {
 		for _, c := range classes {
-			if c.Status.Accepted != nil && !slices.Contains(handMade, c.Name) {
+			if (c.Status.Accepted != nil || controllerutil.ContainsFinalizer(&c, PoolClassFinalizer)) && !slices.Contains(handMade, c.Name) {
 				used = append(used, UsedPoolName{Name: c.Name, UID: c.UID})
 			}
 		}

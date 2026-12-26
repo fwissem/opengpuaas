@@ -22,7 +22,8 @@ import (
 // put its own pools on the lists that these tests compare.
 type installedKube struct {
 	operator.Kube
-	// cr has the spec and the status of that OpenGPUaaS; nil: both empty.
+	// cr has the spec and the status of that OpenGPUaaS; nil: an empty spec,
+	// applied.
 	cr *v1alpha1.OpenGPUaaS
 }
 
@@ -32,7 +33,7 @@ func (k installedKube) Get(ctx context.Context, key client.ObjectKey, obj client
 	if !ok || !apierrors.IsNotFound(err) {
 		return err
 	}
-	*cr = v1alpha1.OpenGPUaaS{}
+	*cr = v1alpha1.OpenGPUaaS{Status: v1alpha1.OpenGPUaaSStatus{AppliedSpec: &v1alpha1.OpenGPUaaSSpec{}}}
 	if k.cr != nil {
 		*cr = *k.cr.DeepCopy()
 	}
@@ -41,8 +42,9 @@ func (k installedKube) Get(ctx context.Context, key client.ObjectKey, obj client
 	return nil
 }
 
-// TestPoolWaitsForInstall: without an OpenGPUaaS on the API server no pool is
-// accepted, and its name is not used up; with one it is, by itself.
+// TestPoolWaitsForInstall: without an OpenGPUaaS on the API server, or with one
+// whose spec was never applied, no pool is accepted, and its name is not used
+// up; after that it is, by itself.
 func TestPoolWaitsForInstall(t *testing.T) {
 	judgeRig(t)
 	installed := rec.Kube
@@ -52,6 +54,10 @@ func TestPoolWaitsForInstall(t *testing.T) {
 	judge(t)
 	wantVerdict(t, "not installed", name, metav1.ConditionFalse, operator.ReasonPoolWaitingForInstall)
 	wantUsedNames(t, "not installed")
+	rec.Kube = installedKube{Kube: rec.Kube, cr: &v1alpha1.OpenGPUaaS{}}
+	judge(t)
+	wantVerdict(t, "no spec applied", name, metav1.ConditionFalse, operator.ReasonPoolWaitingForInstall)
+	wantUsedNames(t, "no spec applied")
 	rec.Kube = installed
 	judge(t)
 	wantVerdict(t, "installed", name, metav1.ConditionTrue, operator.ReasonPoolAccepted)

@@ -7,6 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/poolguard"
@@ -100,8 +101,9 @@ type PoolClassInput struct {
 	// written while its own protection was missing, so a pool may be missing
 	// in it.
 	InstallUntrusted bool
-	// NoInstall: there is no OpenGPUaaS, or it is being deleted. Its uninstall
-	// counts the pools, so none may be added.
+	// NoInstall: there is no OpenGPUaaS, or it is being deleted, or none of its
+	// specs was ever applied. Its uninstall counts the pools, so none may be
+	// added; and a removal waits for policies that only an applied spec brings.
 	NoInstall bool
 	// Removing says, for a pool being removed, what it still waits for.
 	Removing map[string]string
@@ -204,10 +206,14 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	return out
 }
 
-// everJudged tells whether the class has an answer of the operator.
+// everJudged tells whether the class has an answer of the operator, or its
+// finalizer, which comes just before the first answer and after the name was
+// noted. That one is safe to trust: the policy lets nobody but the operator put
+// it on, and it gives no node, so one forged without the policy costs at most a
+// confirmation and a name.
 func everJudged(c v1alpha1.GPUPoolClass) bool {
 	s := &c.Status
-	return s.ObservedGeneration != 0 || len(s.Conditions) > 0 || s.Accepted != nil
+	return s.ObservedGeneration != 0 || len(s.Conditions) > 0 || s.Accepted != nil || controllerutil.ContainsFinalizer(&c, PoolClassFinalizer)
 }
 
 // nodesNotVouched tells whether the nodes in the status may be a stranger's.
@@ -287,10 +293,12 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	}
 	// The pools in use come first: with the names lost, one whose name is on
 	// the hand-made list by mistake must not lose it for good. Nodes in the
-	// status do not give a pool a name that was used before.
+	// status do not give a pool a name that was used before. A class with the
+	// operator's finalizer had its name noted too, also before it had nodes.
 	for _, p := range j.pools {
-		if p.nodes != nil && !p.noted && !j.usedBefore(p) && !(in.UsedListFound && j.untrusted(p.class)) {
-			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: in.driverOf(p.model, p.nodes)})
+		managed := p.nodes != nil || controllerutil.ContainsFinalizer(p.class, PoolClassFinalizer)
+		if managed && !p.noted && !j.usedBefore(p) && !(in.UsedListFound && j.untrusted(p.class)) {
+			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: in.driverOf(p.model, cmp.Or(p.nodes, p.wants))})
 			p.noted = true
 		}
 	}
@@ -318,6 +326,22 @@ func (j *poolJudge) untrusted(c *v1alpha1.GPUPoolClass) bool {
 // usedBefore: the name was given, and not to this pool.
 func (j *poolJudge) usedBefore(p *judgedPool) bool {
 	return !p.noted && slices.ContainsFunc(j.in.Used, func(u UsedPoolName) bool { return u.Name == p.class.Name })
+}
+
+// notedForTwo: the list has the name for two different classes. Nobody can tell
+// which one is right, so neither gets anything until the list is corrected.
+func (j *poolJudge) notedForTwo(name string) bool {
+	var first types.UID
+	for _, u := range j.in.Used {
+		if u.Name != name || u.UID == "" {
+			continue
+		}
+		if first != "" && u.UID != first {
+			return true
+		}
+		first = u.UID
+	}
+	return false
 }
 
 func nodeChoice(all bool, nodes []string) *v1alpha1.PoolClassNodes {
@@ -382,6 +406,9 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		// could not be used again, and another pool could get the nodes.
 		return ReasonPoolUnprotectedWrite, "This pool may have been written while its write protection was missing. Check it, then change spec.reviewed (a date or a name). " +
 			"Until then new requests in this pool wait, and no reservation is made longer. What runs goes on."
+	case j.notedForTwo(c.Name):
+		return ReasonPoolNameUsedBefore, "The list of used pool names has this name for two different pools. Take the wrong entry out of the annotation " + AnnotationUsedPoolNames +
+			" of the ValidatingAdmissionPolicy " + PoolClassProtectionPolicy + " and of its binding." + p.consequence()
 	case c.Spec.Model != p.model:
 		return ReasonPoolModelChanged, fmt.Sprintf("The card model of a pool cannot be changed. Set it back to %q, or make a new pool for the other model.", p.model) + p.consequence()
 	case slices.Contains(j.in.HandMade, c.Name) && p.nodes != nil:
@@ -410,15 +437,15 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	if what, taken := j.takenByHand(p); taken {
 		return ReasonPoolCardsInHandMade, what + p.consequence()
 	}
+	if j.in.InstallUntrusted && !p.inForce() {
+		return ReasonPoolInstallUntrusted, "The OpenGPUaaS may have been written while its write protection was missing, so a pool made by hand may be missing in it. " +
+			"Check it, then change its spec.reviewed. Until then no pool gets a node."
+	}
 	if j.in.NoInstall && !p.inForce() {
 		if p.nodes != nil {
 			return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. This change is applied when it is installed. What runs goes on."
 		}
 		return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. The pool starts by itself when it is installed."
-	}
-	if j.in.InstallUntrusted && !p.inForce() {
-		return ReasonPoolInstallUntrusted, "The OpenGPUaaS may have been written while its write protection was missing, so a pool made by hand may be missing in it. " +
-			"Check it, then change its spec.reviewed. Until then no pool gets a node."
 	}
 	if slices.ContainsFunc(j.in.Published, func(c PublishedCards) bool { return c.Model == p.model }) {
 		return "", ""

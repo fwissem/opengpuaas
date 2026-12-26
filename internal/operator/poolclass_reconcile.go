@@ -248,7 +248,7 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 	if err != nil {
 		return in, fmt.Errorf("read the OpenGPUaaS: %w", err)
 	}
-	in.NoInstall = cr == nil || !cr.DeletionTimestamp.IsZero()
+	in.NoInstall = cr == nil || !cr.DeletionTimestamp.IsZero() || cr.Status.AppliedSpec == nil
 	handMade, product, trusted, err := r.handMadePools(ctx, cr)
 	if err != nil {
 		return in, err

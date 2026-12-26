@@ -351,6 +351,10 @@ func TestPoolsWaitForInstall(t *testing.T) {
 			cr.SetDeletionTimestamp(ptr(metav1.NewTime(g.now)))
 			cr.SetFinalizers([]string{Finalizer})
 		},
+		// The policies that a removal waits for are not there then.
+		"no spec was ever applied": func(g *poolRig) {
+			delete(g.objs["OpenGPUaaS/"+v1alpha1.OpenGPUaaSName].Object["status"].(map[string]any), "appliedSpec")
+		},
 	} {
 		t.Run(what, func(t *testing.T) {
 			g := newPoolRig(t)
@@ -367,6 +371,9 @@ func TestPoolsWaitForInstall(t *testing.T) {
 			g.want(what, "new", false, ReasonPoolWaitingForInstall)
 			if a := g.class("new").Status.Accepted; a != nil {
 				t.Errorf("the new pool has the nodes %+v", a)
+			}
+			if g.held("new") {
+				t.Error("the new pool has the finalizer")
 			}
 			if names := g.usedNames(t); slices.Contains(names, "new") {
 				t.Errorf("the name of a pool that waits is used up: %v", names)
