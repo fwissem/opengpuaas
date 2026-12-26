@@ -94,6 +94,8 @@ type PoolReadiness struct {
 // now. A caller that could not read a part of it does not judge: missing
 // cards or names would be taken for the truth.
 type PoolClassInput struct {
+	// Incomplete: a part could not be read, so only RefusePoolClasses may have it.
+	Incomplete bool
 	// Classes are all GPUPoolClasses, those being deleted included.
 	Classes []v1alpha1.GPUPoolClass
 	// HandMade are the pools whose DeviceClass is made by hand
@@ -320,22 +322,35 @@ func (p *judgedPool) inForce() bool {
 	return p.nodes != nil && p.nodes.AllNodes == p.wants.AllNodes && slices.Equal(p.nodes.Nodes, p.wants.Nodes)
 }
 
-// RefusePoolClasses are the refusals that need only the classes, the names
-// and Untrusted, for a caller that could not read the rest. It accepts
-// nothing, and leaves out every class that this says nothing about.
+// RefusePoolClasses are the refusals that hold for the pools as they stand,
+// for a caller that cannot write its whole judgement: none depends on a spec
+// that is still to be accepted. It accepts nothing, gives no pool a node, and
+// leaves out every pool that nothing proven speaks against. Of an Incomplete
+// input it takes what needs only the classes, the names and Untrusted. A fault
+// in Readiness closes an open pool in every case.
 func RefusePoolClasses(in PoolClassInput) []PoolClassVerdict {
 	j := newPoolJudge(in)
+	j.in.Readiness = nil // what speaks against the pool but for its DeviceClass
 	var out []PoolClassVerdict
 	for _, p := range j.pools {
 		v := j.verdict(p)
+		var proven bool
 		switch v.Reason {
 		case ReasonPoolNamesLost, ReasonPoolBeingRemoved, ReasonPoolUnprotectedWrite:
-			out = append(out, v)
+			proven = true
 		case ReasonPoolNameUsedBefore:
-			if j.namesContradict(p) != "" {
-				out = append(out, v)
-			}
+			proven = !in.Incomplete || j.namesContradict(p) != ""
+		default:
+			proven = !in.Incomplete && !v.Accepted && !v.Unknown && v.Reason != poolKeeps
 		}
+		if !proven {
+			ready, seen := in.Readiness[p.class.UID]
+			if !seen || ready.Ready || ready.Unsure || !poolOpen(p.class) {
+				continue
+			}
+			v = PoolClassVerdict{Name: p.class.Name, Reason: ready.Reason, Message: ready.Message, Nodes: p.nodes}
+		}
+		out = append(out, v)
 	}
 	return out
 }

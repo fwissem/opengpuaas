@@ -179,8 +179,11 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 	}
 	d, memory := NextRemovalStep(s, r.removals[name])
 	r.removals[name] = memory
+	write := ctx // for the write that relies on the last look
 	if d.Step == RemovalConfirm {
-		began := r.now()
+		var cancel context.CancelFunc
+		write, cancel = r.limitWrite(ctx)
+		defer cancel()
 		rules, err := r.readRemovalRules(ctx)
 		if err = errors.Join(err, r.readDenial(ctx, &rules)); err != nil {
 			return removalWait(""), err
@@ -191,11 +194,6 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 		rules.say(&s, name, made)
 		d, memory = NextRemovalStep(s, memory)
 		r.removals[name] = memory
-		if r.now().Sub(began) >= classWriteLimit {
-			// This process was stopped: what was confirmed is old.
-			d = removalWait("Nothing uses it any more.")
-			d.Next = time.Second
-		}
 	}
 	// again looks at once at what a write changed.
 	again := func(why string) RemovalDecision {
@@ -218,15 +216,18 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 		if dc.DeletionTimestamp != nil {
 			return removalWait("Its DeviceClass is being deleted."), nil
 		}
-		err := r.Kube.Delete(ctx, dc, client.Preconditions{UID: &dc.UID, ResourceVersion: &dc.ResourceVersion})
+		err := r.Kube.Delete(write, dc, client.Preconditions{UID: &dc.UID, ResourceVersion: &dc.ResourceVersion})
+		if errors.Is(err, errWriteTooLate) {
+			return again("Nothing uses it any more."), nil
+		}
 		if err != nil && !apierrors.IsConflict(err) {
 			return removalWait("Its DeviceClass cannot be deleted. The operator tries again."), err
 		}
 		return again("Its DeviceClass is being deleted."), nil
 	case RemovalRelease:
-		err := r.setPoolFinalizer(ctx, class, false)
-		if apierrors.IsConflict(err) {
-			return again("Nothing uses it any more."), nil // changed since it was read
+		err := r.setPoolFinalizer(write, class, false)
+		if apierrors.IsConflict(err) || errors.Is(err, errWriteTooLate) {
+			return again("Nothing uses it any more."), nil // changed since it was read, or not sent
 		}
 		if client.IgnoreNotFound(err) != nil {
 			return removalWait("The operator cannot take its finalizer off. It tries again."), err

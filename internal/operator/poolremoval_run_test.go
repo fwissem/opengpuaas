@@ -651,6 +651,38 @@ func TestRemovePoolsConfirms(t *testing.T) {
 	}
 }
 
+// A process that is stopped after the names and the denial were confirmed, with
+// only the sending left, sends nothing.
+func TestRemovePoolsStoppedBeforeSending(t *testing.T) {
+	t.Parallel()
+	for request, left := range map[string]string{"patch GPUPoolClass/a": "GPUPoolClass/a", "delete DeviceClass/a": "DeviceClass/a"} {
+		g := newRemovalRig(t, "a")
+		if left == "DeviceClass/a" {
+			delete(g.objs, "GPUPoolClass/a")
+			g.deviceClass("a", "uid-a")
+		}
+		stopped := false
+		g.once(request, func() error { stopped = true; g.later(classWriteLimit); return nil })
+		for i := 0; i < 60 && !stopped; i++ {
+			out, err := g.step()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stopped && out.next != time.Second {
+				t.Errorf("%s: the next look in %s", request, out.next)
+			}
+			g.later(out.next)
+		}
+		if !stopped || g.objs[left] == nil {
+			t.Errorf("%s: asked %v, sent on a look that is %s old", request, stopped, classWriteLimit)
+		}
+		g.steps(removalDenied+time.Minute, "a")
+		if g.objs[left] != nil {
+			t.Errorf("%s: it does not go on", request)
+		}
+	}
+}
+
 // What cannot be read or written makes that pool wait, and nothing else.
 func TestRemovePoolsFailures(t *testing.T) {
 	t.Parallel()

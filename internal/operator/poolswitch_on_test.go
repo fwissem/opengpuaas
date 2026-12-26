@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -971,6 +972,16 @@ func TestSwitchRefusalWaitsForNoWrite(t *testing.T) {
 		t.Errorf("a open %v, b open %v", g.open("a"), g.open("b"))
 	}
 
+	// Its own verdict, with other nodes in it, fails once.
+	g = openRig(t)
+	nodes := g.edited("a").Accepted
+	delete(g.objs, "DeviceClass/a")
+	g.once("status GPUPoolClass/a", func() error { return errors.New("injected") })
+	_, _ = g.r.ReconcilePoolClasses(g.ctx)
+	if got := g.class("a").Status.Accepted; g.open("a") || !equality.Semantic.DeepEqual(got, nodes) {
+		t.Errorf("open %v, nodes %+v, had %+v", g.open("a"), got, nodes)
+	}
+
 	g = openRig(t)
 	g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Finalizers = nil })
 	delete(g.objs, "DeviceClass/a")
@@ -978,6 +989,157 @@ func TestSwitchRefusalWaitsForNoWrite(t *testing.T) {
 	_, _ = g.r.ReconcilePoolClasses(g.ctx)
 	if g.open("a") {
 		t.Error("open, as its finalizer cannot be written")
+	}
+}
+
+// TestSwitchFaultCloses: a pool whose fault is proven is closed in the same look,
+// on the nodes it has, whatever fails for another pool or for the list of names
+// that all share. The other pool then gets nothing, and no node moves.
+func TestSwitchFaultCloses(t *testing.T) {
+	t.Parallel()
+	const guard, record = vap + "/" + PoolClassProtectionPolicy, vapBinding + "/" + PoolClassProtectionPolicy
+	injected := errors.New("injected")
+	of := schema.GroupResource{Resource: "gpupoolclasses"}
+	conflict, gone := apierrors.NewConflict(of, "b", injected), apierrors.NewNotFound(of, "b")
+	faults := map[string]func(*switchRig){
+		"no DeviceClass": func(g *switchRig) { delete(g.objs, "DeviceClass/a") },
+		"its protection only warns": func(g *switchRig) {
+			g.changeSpec(vapBinding+"/"+userPolicy, warnOnly)
+		},
+		"no DeviceClass, and other nodes asked for": func(g *switchRig) {
+			delete(g.objs, "DeviceClass/a")
+			g.edited("a")
+		},
+	}
+	for what, c := range map[string]struct {
+		requests []string
+		err      error
+		soon     bool // the next look comes at once, and there is no error
+	}{
+		"the names, on the policy":        {[]string{"patch " + guard}, injected, false},
+		"the names, on the binding":       {[]string{"patch " + record}, injected, false},
+		"the finalizer, a conflict":       {[]string{"patch GPUPoolClass/b"}, conflict, true},
+		"the finalizer, the class gone":   {[]string{"patch GPUPoolClass/b"}, gone, true},
+		"the finalizer":                   {[]string{"patch GPUPoolClass/b"}, injected, false},
+		"the status, a conflict":          {[]string{"status GPUPoolClass/b"}, conflict, true},
+		"the status, the class gone":      {[]string{"status GPUPoolClass/b"}, gone, true},
+		"the status":                      {[]string{"status GPUPoolClass/b"}, injected, false},
+		"the policy with the names, read": {[]string{"get " + guard, "get " + record}, injected, false},
+	} {
+		for fault, spoil := range faults {
+			t.Run(what+": "+fault, func(t *testing.T) {
+				t.Parallel()
+				g := openRig(t)
+				nodes := g.class("a").Status.Accepted
+				g.add("b", cardB)
+				// The verdict of the older pool is written first.
+				g.change("b", func(c *v1alpha1.GPUPoolClass) { c.CreationTimestamp = metav1.NewTime(g.now.Add(-time.Hour)) })
+				spoil(g)
+				judging := false // the record of the gap goes on the same policy before
+				g.before = func(r string) error {
+					judging = judging || r == "list ResourceSlice"
+					if judging && slices.Contains(c.requests, r) {
+						return c.err
+					}
+					if r == "apply "+vapBinding+"/"+userPolicy {
+						return injected
+					}
+					return nil
+				}
+				res, err := g.r.ReconcilePoolClasses(g.ctx)
+				if g.open("a") {
+					t.Errorf("open, says %q", g.says("a"))
+				}
+				if got := g.class("a").Status.Accepted; !equality.Semantic.DeepEqual(got, nodes) {
+					t.Errorf("a has the nodes %+v, had %+v", got, nodes)
+				}
+				if b := g.class("b"); b.Status.Accepted != nil || g.open("b") {
+					t.Errorf("b got %+v", b.Status)
+				}
+				if w := g.classWrites(); len(w) > 0 {
+					t.Errorf("written %q", w)
+				}
+				if c.soon && (err != nil || res.RequeueAfter != time.Second) || !c.soon && err == nil {
+					t.Errorf("the next look after %s, %v", res.RequeueAfter, err)
+				}
+				g.before = nil
+				if what == "the policy with the names, read" {
+					return // the look after a gap starts the protection again
+				}
+				g.until("both", func() bool { return g.open("a") && g.open("b") })
+			})
+		}
+	}
+}
+
+// TestSwitchRefusesAll: with everything read, every refusal is proven, also when
+// the protection of the pool classes cannot be written. A pool that has no answer
+// yet waits: its name may not be on the list.
+func TestSwitchRefusesAll(t *testing.T) {
+	t.Parallel()
+	g := openRig(t)
+	g.add("b", cardB)
+	g.change("b", func(c *v1alpha1.GPUPoolClass) { c.Spec.AllNodes = false }) // no nodes said
+	g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Spec.Model = cardB })
+	g.failOn("apply " + vap + "/" + PoolClassProtectionPolicy)
+	if _, err := g.r.ReconcilePoolClasses(g.ctx); err == nil {
+		t.Error("no error")
+	}
+	g.wantVerdict("another model", "a", false, ReasonPoolModelChanged)
+	if a := g.class("a").Status.Accepted; a == nil || !a.AllNodes {
+		t.Errorf("a has %+v", a)
+	}
+	if b := g.class("b"); everJudged(*b) {
+		t.Errorf("b got %+v, %q", b.Status, b.Finalizers)
+	}
+
+	// What is read only in part proves none of that.
+	g = openRig(t)
+	before := g.edited("a")
+	g.cards()
+	g.failOn("get OpenGPUaaS/" + v1alpha1.OpenGPUaaSName)
+	_, _ = g.r.ReconcilePoolClasses(g.ctx)
+	if st := g.class("a").Status; !equality.Semantic.DeepEqual(st, before) {
+		t.Errorf("judged on half of it: %+v", st)
+	}
+}
+
+// TestSwitchFaultOfARival: a pool that is only refused as long as another one
+// gets the node they both ask for has a fault of its own too. When the other
+// one's verdict cannot be written, that fault is what closes it.
+func TestSwitchFaultOfARival(t *testing.T) {
+	t.Parallel()
+	g := newSwitchRig(t)
+	delete(g.objs, "ResourceSlice/gpu-n1")
+	for _, node := range []string{"n1", "n2", "n3"} {
+		s := publishing(node, 1, cardA)
+		s.Spec.Devices[0].Attributes["productName"] = s.Spec.Devices[0].Attributes["model"]
+		g.put(s)
+	}
+	on := func(name string, nodes ...string) {
+		g.change(name, func(c *v1alpha1.GPUPoolClass) { c.Spec.AllNodes, c.Spec.Nodes = false, nodes })
+	}
+	g.add("a", cardA)
+	on("a", "n1")
+	g.later(time.Second)
+	g.add("b", cardA)
+	on("b", "n3")
+	g.until("both", func() bool { return g.open("a") && g.open("b") })
+	g.writes = nil
+
+	on("a", "n1", "n2")
+	on("b", "n2", "n3")
+	delete(g.objs, "DeviceClass/b")
+	g.failOn("status GPUPoolClass/a")
+	if _, err := g.r.ReconcilePoolClasses(g.ctx); err == nil {
+		t.Error("no error")
+	}
+	g.wantVerdict("no DeviceClass", "b", false, ReasonPoolPreparing)
+	if a, b := g.class("a").Status.Accepted.Nodes, g.class("b").Status.Accepted.Nodes; !slices.Equal(a, []string{"n1"}) || !slices.Equal(b, []string{"n3"}) {
+		t.Errorf("a has %q, b %q", a, b)
+	}
+	if w := g.classWrites(); len(w) > 0 {
+		t.Errorf("written %q", w)
 	}
 }
 
@@ -1032,6 +1194,36 @@ func TestSwitchStoppedBeforeAWrite(t *testing.T) {
 	}
 	g.before = nil
 	g.until("made after a new look", func() bool { return g.open("a") })
+}
+
+// TestSwitchStoppedBeforeSending: nor when it is stopped after the look was good,
+// with only the sending left.
+func TestSwitchStoppedBeforeSending(t *testing.T) {
+	t.Parallel()
+	for request, rig := range map[string]func(*testing.T) *switchRig{
+		"create DeviceClass/a": func(t *testing.T) *switchRig {
+			g := newSwitchRig(t)
+			g.add("a", cardA)
+			return g
+		},
+		"delete DeviceClass/a": func(t *testing.T) *switchRig {
+			g := openRig(t)
+			g.changeClass("a", func(c *resourcev1.DeviceClass) { c.Spec.Selectors[0].CEL.Expression = "true" })
+			return g
+		},
+	} {
+		g := rig(t)
+		stopped, at := false, time.Time{}
+		g.once(request, func() error { stopped = true; g.later(classWriteLimit); at = g.now; return nil })
+		g.until(request, func() bool { return stopped })
+		if next := g.now.Sub(at); next != time.Second {
+			t.Errorf("%s: the next look after %s", request, next)
+		}
+		if w := g.classWrites(); len(w) > 0 {
+			t.Errorf("sent on a look that is %s old: %q", classWriteLimit, w)
+		}
+		g.until("goes on", func() bool { return g.open("a") })
+	}
 }
 
 // TestSwitchProtection: what is missing in the protection is put back in the

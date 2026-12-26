@@ -95,29 +95,6 @@ func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, c
 	return ready, next, err
 }
 
-// closeFaulty takes Accepted off the open pools whose DeviceClass or its
-// protection is proven wrong, in a look that could not judge the pools for
-// another reason. It makes and deletes no DeviceClass, and accepts nothing.
-func (r *Reconciler) closeFaulty(ctx context.Context, in PoolClassInput) error {
-	refused := RefusePoolClasses(in)
-	var classes []*v1alpha1.GPUPoolClass
-	for i := range in.Classes {
-		c := &in.Classes[i]
-		if poolOpen(c) && !slices.ContainsFunc(refused, func(v PoolClassVerdict) bool { return v.Name == c.Name }) {
-			classes = append(classes, c)
-		}
-	}
-	ready, _, err := r.keepDeviceClasses(ctx, in, classes, "The operator cannot read which cards there are, and tries again.")
-	errs := []error{err}
-	for _, c := range classes {
-		if is := ready[c.UID]; !is.Ready && !is.Unsure {
-			v := PoolClassVerdict{Name: c.Name, Reason: is.Reason, Message: is.Message, Nodes: c.Status.Accepted}
-			errs = append(errs, client.IgnoreNotFound(r.writePoolClassVerdict(ctx, c, v)))
-		}
-	}
-	return errors.Join(errs...)
-}
-
 // poolOpen: the last verdict is Accepted, whatever spec it was about (ClassState.Edited).
 func poolOpen(c *v1alpha1.GPUPoolClass) bool {
 	return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted)
@@ -128,9 +105,11 @@ func (r *Reconciler) keepDeviceClass(ctx context.Context, rules *classRules, loo
 	log := ctrl.LoggerFrom(ctx).WithValues("pool", c.Name)
 	s := rules.state(look, c)
 	d, memory := NextClassStep(s, r.classMemory[c.UID])
-	var began time.Time
+	write := ctx // for the write that relies on the last look
 	if d.Step == ClassConfirm {
-		began = r.now()
+		var cancel context.CancelFunc
+		write, cancel = r.limitWrite(ctx)
+		defer cancel()
 		again, err := r.readClassRules(ctx)
 		if err != nil {
 			log.Error(err, "the protection of a managed pool cannot be read again; its DeviceClass waits")
@@ -149,16 +128,6 @@ func (r *Reconciler) keepDeviceClass(ctx context.Context, rules *classRules, loo
 		d, memory = NextClassStep(s, memory)
 	}
 	r.classMemory[c.UID] = memory
-	if d.Step == ClassCreate || d.Step == ClassDelete {
-		// What was confirmed is old when this process was stopped meanwhile.
-		left := classWriteLimit - r.now().Sub(began)
-		if left <= 0 {
-			return ClassDecision{Step: ClassWait, Reason: d.Reason, Text: d.Text, Next: time.Second}
-		}
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, left)
-		defer cancel()
-	}
 
 	if s.Unread == "" && s.Ours && !s.MadeBefore && s.Wanted != nil && pools.DeviceClassDifference(s.Live, s.Wanted) == "" {
 		// Read back as wanted: noted before the pool opens, also when the
@@ -174,13 +143,13 @@ func (r *Reconciler) keepDeviceClass(ctx context.Context, rules *classRules, loo
 	case ClassClose:
 		d.Next = time.Second // the verdict of this look closes it, the next one goes on
 	case ClassCreate:
-		err := r.Kube.Create(ctx, s.Wanted)
+		err := r.Kube.Create(write, s.Wanted)
 		if err == nil {
 			log.Info("made the DeviceClass of a managed pool")
 		}
 		d.Next = classWritten(ctx, err, "the DeviceClass of a managed pool cannot be made; trying again", c.Name)
 	case ClassDelete:
-		err := r.Kube.Delete(ctx, s.Live, client.Preconditions{UID: &s.Live.UID, ResourceVersion: &s.Live.ResourceVersion})
+		err := r.Kube.Delete(write, s.Live, client.Preconditions{UID: &s.Live.UID, ResourceVersion: &s.Live.ResourceVersion})
 		if err == nil {
 			log.Info("deleted the DeviceClass of a managed pool, which was changed; it is made again")
 		}
@@ -190,9 +159,10 @@ func (r *Reconciler) keepDeviceClass(ctx context.Context, rules *classRules, loo
 }
 
 // classWritten is when to look at what a write did. An answer that somebody
-// was faster is no failure: the next look decides by what is there.
+// was faster is no failure, nor is a write that came too late and was not sent:
+// the next look decides by what is there.
 func classWritten(ctx context.Context, err error, failed, pool string) time.Duration {
-	if err == nil || apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
+	if err == nil || apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) || errors.Is(err, errWriteTooLate) {
 		return time.Second
 	}
 	ctrl.LoggerFrom(ctx).Error(err, failed, "pool", pool)
@@ -213,10 +183,6 @@ func (r *Reconciler) noteMade(ctx context.Context, rules *classRules, c *v1alpha
 	rules.names.used = used
 	return nil
 }
-
-// classWriteLimit is the longest time from the last look at the protection to
-// the end of the write that relies on it.
-const classWriteLimit = 15 * time.Second
 
 // classLookInput is what is read once in a look, for all pools.
 type classLookInput struct {
@@ -343,7 +309,7 @@ func (c *classRules) missing(class *v1alpha1.GPUPoolClass) string {
 			case c.unreadRules[key]:
 			case c.denial[key] == nil:
 				return "the " + kind + " " + name + " is missing"
-			case !c.baseUnread && !c.refuses(key):
+			case c.want != nil && !c.refuses(key):
 				return "the " + kind + " " + name + " is not as the operator applies it"
 			}
 		}
