@@ -41,11 +41,13 @@ func chooseClassNodes(t *testing.T, pool string, nodes ...string) {
 // nodes with the controller's own identity, rights and policies: the claim and
 // its pod name the nodes, no other node is given, an edit counts once it is
 // judged and also when the controller is replaced just then, and a reservation
-// on a node that left runs on but is not made longer.
+// on a node that left runs on but is not made longer. Before all that the pool
+// has no price: a request waits, and gets its claim when the price starts,
+// which nothing announces.
 func TestManagedPoolOfChosenNodes(t *testing.T) {
 	const second = "chosen-node-b"
 	requirePoolBFree(t)
-	useManagedPool(t, testPoolB)
+	manageUnpricedPool(t, testPoolB)
 	chooseClassNodes(t, testPoolB, testNode)
 	judgeClass(t, testPoolB)
 	ns := newNamespace(t, true)
@@ -70,7 +72,22 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 	}
 	ga := createAssignment(t, ns, "chosen", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, ga) })
+	waitForAssignment(t, ga, "told that the pool has no price", func(g *v1alpha1.GPUReservation) bool {
+		return reasonOf(g) == v1alpha1.ReasonNoPriceInForce && hasCondition(g, v1alpha1.ConditionPoolEnabled, metav1.ConditionFalse, v1alpha1.ReasonNoPriceInForce)
+	})
+	starts := time.Now().Add(4 * time.Second)
+	setPricing(t, testPoolB, v1alpha1.PriceWeight{From: metav1.NewTime(starts), CostPerGBHour: "0"})
+	waitForAssignment(t, ga, "told when the price starts", func(g *v1alpha1.GPUReservation) bool {
+		return strings.Contains(reservedMessage(g), "The first price starts on ")
+	})
+	assertNoClaim(t, ga)
 	first, _ := made(ga, testNode)
+	if first.CreationTimestamp.Time.Before(starts.Truncate(time.Second)) {
+		t.Errorf("claim made at %s, before the price of %s", first.CreationTimestamp, starts)
+	}
+	waitForPool(t, testPoolB, "open", func(p *v1alpha1.GPUPool) bool {
+		return meta.IsStatusConditionTrue(p.Status.Conditions, v1alpha1.PoolConditionOpen)
+	})
 	wantDenied(t, "an allocation on another node", allocateClaimOn(testCtx(t), claimKey(ga), second, client.DryRunAll), chosenNodeDenial)
 
 	chooseClassNodes(t, testPoolB, testNode, second)

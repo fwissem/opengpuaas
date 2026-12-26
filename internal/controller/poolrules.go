@@ -169,6 +169,8 @@ type poolRulesState struct {
 	strictOrder bool
 	// poolRemoved: the pool is a managed one that is being removed.
 	poolRemoved bool
+	// gate is what the settings of a managed pool say.
+	gate poolGate
 	// longerHeld is why a managed pool makes no reservation longer now
 	// (longerHold), "" when it does or was not asked.
 	longerHeld string

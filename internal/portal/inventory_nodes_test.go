@@ -326,11 +326,13 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 
 // TestInventoryManagedPoolWithoutSettings: like the controller, the portal
 // takes a managed pool whose settings are missing or cannot be read as
-// switched off and not default. A pool made by hand is on without them.
+// switched off and not default, and one that is not ready as closed. A pool
+// made by hand is on without them.
 func TestInventoryManagedPoolWithoutSettings(t *testing.T) {
 	t.Parallel()
 	settings := gpuPool("pool-a", true, "20Gi")
 	settings.Spec.Default = new(true)
+	settings.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: "0"}}}
 	for _, tt := range []struct {
 		name     string
 		managed  bool
@@ -353,6 +355,7 @@ func TestInventoryManagedPoolWithoutSettings(t *testing.T) {
 			}
 			r := twoNodes("node-1")
 			r.gpuPools, r.poolsErr = tt.settings, tt.err
+			r.poolClasses = map[string]*v1alpha1.GPUPoolClass{"pool-a": readyClass("pool-a")}
 			v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
 			if err != nil {
 				t.Fatal(err)

@@ -906,6 +906,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// the same way.
 	rules := r.poolRules(ctx, &ga, ns, team)
 	rules.strictOrder, rules.poolRemoved = strict, poolRemoved
+	// The settings of a managed pool must let it give what this reservation
+	// asks: switched on, and a price in force.
+	if poolErr == nil && !poolRemoved {
+		rules.gate, poolErr = r.poolGate(ctx, r.client, &ga, rules.facts.Level)
+		poolOn = poolOn && rules.gate.closed == ""
+	}
 	// The maximum of the namespace's level bounds an extension (decision
 	// 20); while it is not known an extension is held: DurationAllowed is
 	// Unknown without a level or maximum, and kept as it was while the
@@ -927,10 +933,13 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// Asked whatever else holds a renewal: a Lifetime does not ask for all of it
 	// (renewalBlocker), as when the maximum is not known.
 	if poolErr == nil && r.slots.manages(ga.Spec.Pool) && asksForLonger(&ga, maximum, maint) {
-		rules.longerHeld = r.longerHold(ctx, &ga)
+		rules.longerHeld = r.longerHold(ctx, &ga, rules)
 	}
 	renewable := allowed && rules.longerHeld == ""
-	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
+	var pending *time.Time
+	if !poolOn || !r.gaveUpStoredTime(orig, &ga, maximum, maint) {
+		pending = r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
+	}
 	r.tellHeldRenewal(&ga, pending, allowed, rules.longerHeld)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
@@ -948,6 +957,10 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		life, lifeErr = r.applyLifetime(ctx, &ga, blocked, rules, now)
 	}
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, mode, poolErr, &rules)
+	poolOn = poolOn && rules.gate.closed == "" // read again before a claim
+	if wait := rules.gate.wait(r.nodeTime()); wait > 0 && ga.Status.Phase != v1alpha1.PhaseFailed && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+		res.RequeueAfter = wait
+	}
 	r.startDuration(orig, &ga, maximum, maint)
 	r.closeLifetimeRequest(&ga, now)
 	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
@@ -974,7 +987,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if poolRemoved {
 		r.applyPoolRemoved(&ga, pending)
 	} else {
-		r.applyPoolState(&ga, poolOn, poolErr, pending)
+		r.applyPoolState(&ga, poolOn, rules.gate, poolErr, pending)
 	}
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
@@ -1428,8 +1441,16 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			return nil, false, 0, nil
 		}
 		if !poolOn {
-			r.setPending(ga, v1alpha1.ReasonPoolDisabled, poolOffMessage(ga.Spec.Pool))
+			r.setPending(ga, rules.gate.reason(), rules.gate.waits(ga.Spec.Pool))
 			return nil, false, 0, nil
+		}
+		if older, err := r.olderAtOpening(ctx, ga, rules.gate); err != nil {
+			return nil, false, 0, err
+		} else if older {
+			if !waitsForPrice(ga) { // one that waited keeps its place
+				r.slotHeld(ga, &slotWaitError{why: openingTurnText})
+			}
+			return nil, false, shortRequeue, nil
 		}
 		// A pool closed to the team is said so before anything is read of
 		// it (this reconcile's access, read once); the check under the lock
@@ -1592,6 +1613,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			f.PoolLevel = poolLevel
 			r.poolNotOpen(ga, access, f)
 			return nil, false, 0, nil
+		}
+		// Of a managed pool, its settings too: they are what opens it.
+		if turn.class != nil {
+			gate, err := r.lastGate(ctx, ga, rules.facts.Level)
+			if held, after := r.slotHeld(ga, err); held {
+				return nil, false, after, nil
+			}
+			if rules.gate = gate; gate.closed != "" {
+				r.setPending(ga, gate.reason(), gate.waits(ga.Spec.Pool))
+				return nil, false, 0, nil
+			}
 		}
 		// 2. The team's quota, against what the team holds in the pool: a
 		// refusal is final, never queued, unless the request is over only
@@ -2917,16 +2949,16 @@ func poolOffMessage(pool string) string {
 }
 
 // applyPoolState sets the PoolEnabled condition of an admitted assignment
-// from the pool's switch (applySwitch). An assignment that waits for the
+// from the pool's switch, of a managed pool from its gate (applySwitch). An assignment that waits for the
 // pool (no claim yet) is told it waits, as is one whose claim has no GPU yet;
 // a reserved one that it keeps running; a refused one that it holds none.
 // pending is the expiry of a renewal held back; the condition says
 // so while the pool is off. While the GPUPool cannot be read (readErr), the
 // condition is Unknown (PoolUnreadable) and the renewal is held.
-func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, on bool, readErr error, pending *time.Time) {
+func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, on bool, gate poolGate, readErr error, pending *time.Time) {
 	held := ""
 	if pending != nil {
-		held = fmt.Sprintf(" (spec.duration asks for an expiry at %s, applied once the pool is enabled again)", pending.UTC().Format(time.RFC3339))
+		held = fmt.Sprintf(" (spec.duration asks for an expiry at %s, applied %s)", pending.UTC().Format(time.RFC3339), gate.again())
 	}
 	if readErr != nil {
 		msg := fmt.Sprintf("whether pool %s is switched on is not known: %v", ga.Spec.Pool, readErr)
@@ -2936,12 +2968,12 @@ func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, o
 		setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionUnknown, v1alpha1.ReasonPoolUnreadable, msg)
 		return
 	}
-	off := fmt.Sprintf(v1alpha1.PoolDisabledMessage+": ", ga.Spec.Pool)
+	off := gate.says(ga.Spec.Pool) + ": "
 	switch {
 	case ga.Status.Phase == v1alpha1.PhaseFailed:
 		off += "this request was refused and holds no GPU"
-	case reservedReason(ga) == v1alpha1.ReasonPoolDisabled:
-		off = poolOffMessage(ga.Spec.Pool)
+	case reservedReason(ga) == gate.reason():
+		off = gate.waits(ga.Spec.Pool)
 	case !isReserved(ga):
 		off += "this request waits for its GPU; new reservations wait"
 	case reservation.LifetimeActive(ga):
@@ -2950,12 +2982,12 @@ func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, o
 		off += fmt.Sprintf("this reservation keeps running until it expires at %s; it cannot be renewed and new reservations wait", expiryText(ga))
 	}
 	if pending != nil {
-		off += "; renewal pending: pool disabled" + held
+		off += "; renewal pending: " + gate.pending() + held
 	}
 	r.applySwitch(ga, switchState{
 		condition: v1alpha1.ConditionPoolEnabled,
-		onReason:  v1alpha1.ReasonPoolEnabled, offReason: v1alpha1.ReasonPoolDisabled,
-		onEvent: eventPoolEnabled, offEvent: eventPoolDisabled,
+		onReason:  v1alpha1.ReasonPoolEnabled, offReason: gate.reason(),
+		onEvent: eventPoolEnabled, offEvent: gate.event(),
 		onMsg:  fmt.Sprintf("pool %s is enabled", ga.Spec.Pool),
 		offMsg: off,
 	}, on)

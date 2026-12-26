@@ -214,7 +214,7 @@ type capField struct{ Namespace, Value string }
 // teamPoolForm is one pool's form on a team's page.
 type teamPoolForm struct {
 	Pool, Title string
-	// Default is the pool's own default; PoolEnabled its switch; PoolQuota
+	// Default is the pool's own default; PoolEnabled that it is not switched off; PoolQuota
 	// the quota every team gets in it unless overridden, in words.
 	Default, PoolEnabled bool
 	PoolQuota            string
@@ -304,7 +304,7 @@ func (s *Server) handleAdminTeamPage(w http.ResponseWriter, r *http.Request) {
 		cp, _ := inv.catalog.Pool(st.Access.Pool)
 		pp, has := pol.Pools[st.Access.Pool]
 		f := teamPoolForm{
-			Pool: st.Access.Pool, Title: st.Title, Default: cp.Default, PoolEnabled: cp.Enabled,
+			Pool: st.Access.Pool, Title: st.Title, Default: cp.Default, PoolEnabled: !cp.SwitchedOff(),
 			PoolQuota: gbText(cp.TeamQuota), Open: openSwitch(cp.Default, pp.Access), Quota: gbField(pp.Quota),
 			Lifetime: gbField(pp.LifetimeLimit), PoolLifetime: lifetimeText(cp.LifetimeLimit),
 			HasEntry: has, Standing: st.cell(),

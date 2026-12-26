@@ -1709,7 +1709,7 @@ func TestPoolStateUnreadable(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Pool: "p"}}
 	setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionTrue, v1alpha1.ReasonPoolEnabled, "pool p is enabled")
 	pending := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	r.applyPoolState(ga, false, errors.New("connection refused"), &pending)
+	r.applyPoolState(ga, false, poolGate{}, errors.New("connection refused"), &pending)
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolEnabled)
 	if c == nil || c.Status != metav1.ConditionUnknown || c.Reason != v1alpha1.ReasonPoolUnreadable ||
 		!strings.Contains(c.Message, "connection refused") || !strings.Contains(c.Message, "renewal pending") ||

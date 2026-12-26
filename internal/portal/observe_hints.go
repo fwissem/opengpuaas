@@ -170,6 +170,8 @@ var problemHints = map[string]problemHint{
 		Fix: "Raise the namespace's access level, or open the pool to the team, on Teams and namespaces."},
 	v1alpha1.ReasonPoolDisabled: {Level: levelWarning,
 		Fix: "Switch the pool on again on Pools and cards when it may take requests."},
+	v1alpha1.ReasonNoPriceInForce: {Level: levelWarning,
+		Fix: "Set a price of the pool on Pools and cards. For free use, set the price 0."},
 	v1alpha1.ReasonPoolBeingRemoved: {Level: levelWarning,
 		Fix: "The pool goes once its reservations have ended. Ask users with a waiting request to delete it and choose another pool."},
 	v1alpha1.ReasonSwitchedOff: {Level: levelWarning,
@@ -275,6 +277,9 @@ var problemHints = map[string]problemHint{
 	v1alpha1.ReasonRenewalCapped:        notProblem,
 	v1alpha1.ReasonTeamMember:           notProblem,
 	v1alpha1.ReasonPoolEnabled:          notProblem,
+	v1alpha1.PoolReasonOpen:             notProblem,
+	v1alpha1.PoolReasonNobodyHasAccess:  notProblem, // of condition Open only
+	v1alpha1.PoolReasonNotReady:         notProblem,
 	v1alpha1.ReasonPoolOpen:             notProblem,
 	v1alpha1.ReasonWithinQuota:          notProblem,
 	v1alpha1.ReasonWithinMaximum:        notProblem,

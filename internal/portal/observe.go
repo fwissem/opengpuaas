@@ -398,7 +398,11 @@ func (s *Server) readFleet(ctx context.Context, inv *InventoryView) *fleet {
 		}
 		shown[pv.Name] = true
 		if cp, ok := inv.catalog.Pool(pv.Name); ok && !cp.Enabled {
-			f.note(pv.Name, title+" is switched off: its free slices take no new reservation.")
+			what := " is switched off"
+			if reason, _ := closedPool(cp); reason != v1alpha1.ReasonPoolDisabled {
+				what = " is closed (" + strings.ToLower(poolClosedWords[reason].user) + ")"
+			}
+			f.note(pv.Name, title+what+": its free slices take no new reservation.")
 		} else if pv.migMismatch != "" {
 			f.note(pv.Name, title+" is closed to new reservations: its driver is not in the MIG mode set for it.")
 		}

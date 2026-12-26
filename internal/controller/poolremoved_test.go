@@ -464,7 +464,7 @@ func TestPoolOffTexts(t *testing.T) {
 		if name == "told" {
 			continue // a pool being removed is never switched on again
 		}
-		(&GPUReservationReconciler{recorder: record.NewFakeRecorder(1)}).applyPoolState(ga, false, nil, nil)
+		(&GPUReservationReconciler{recorder: record.NewFakeRecorder(1)}).applyPoolState(ga, false, poolGate{}, nil, nil)
 		if got := poolEnabledMessage(ga); got != want[name] {
 			t.Errorf("%s: %q, want %q", name, got, want[name])
 		}

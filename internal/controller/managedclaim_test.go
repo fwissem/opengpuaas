@@ -424,7 +424,7 @@ func placingWorld(t *testing.T) *nodesWorld {
 	n.cfg.CardAttribute, n.cfg.TypeAttribute = "parentUUID", "type"
 	n.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: "t", teams.DefaultLevelKey: teams.DefaultLevels()[0]}}})
 	n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: resourcev1.DeviceClassSpec{Selectors: celSelectors(`device.driver == "` + slotModelPool + `"`)}},
-		&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: slotModelPool, Enabled: new(true), Default: new(true)}},
+		openSettings(slotModelPool),
 		&v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: "t"}, Spec: v1alpha1.GPUTeamSpec{Team: "t", Enabled: true,
 			Pools: []v1alpha1.TeamPool{{Pool: slotModelPool, Access: v1alpha1.PoolAccessOn}}}})
 	for _, node := range []string{"a", "b"} {
@@ -455,6 +455,11 @@ func (n *nodesWorld) place(t *testing.T, on bool) *resourcev1.ResourceClaim {
 	}
 	team := teamAccessState{status: metav1.ConditionTrue, current: "t"}
 	rules := n.poolRules(t.Context(), n.ga, &ns, team)
+	var err error
+	if rules.gate, err = n.poolGate(t.Context(), n.client, n.ga, ""); err != nil {
+		t.Fatal(err)
+	}
+	on = on && rules.gate.closed == ""
 	if _, _, _, err := n.ensureClaim(t.Context(), n.ga, false, team, on, v1alpha1.PoolModeSliced, nil, &rules); err != nil {
 		t.Fatal(err)
 	}

@@ -93,6 +93,12 @@ type SizesPublisher struct {
 	// preparing are the managed pools whose DeviceClass the operator is making,
 	// as the last pass saw them: absent, and the pool is not being removed.
 	preparing map[string]bool
+	// classes are what the GPUPoolClasses of the managed pools said in the last
+	// pass, and gpuTeams the teams, whose access opens a pool; teamsKnown false:
+	// they could not be read. For condition Open (openCondition).
+	classes    map[string]poolcatalog.ClassState
+	gpuTeams   []v1alpha1.GPUTeam
+	teamsKnown bool
 	// pricing is held for writing while the applied prices of a pool are
 	// dated and written, for reading while a billing record reads them from
 	// the API server (writePricedStatus, livePrices). unsettled, under it, is
@@ -193,7 +199,7 @@ type SizesPublisher struct {
 	migWritten    map[string]time.Time
 	stopStackPoll func()
 	// stopWake stops the one-shot refresh armed at the earliest future
-	// maintenance date (wakeAtMaintenance).
+	// date (wakeAtDates).
 	stopWake func()
 	// notify enqueues a maintenance webhook event, never waiting (the
 	// notifier's Enqueue, decision 87); nil: no webhook. notices turns the
@@ -221,16 +227,26 @@ type SizesPublisher struct {
 	pluginChecks map[string]pluginCheck
 }
 
-// wakeAtMaintenance arms one refresh just after the earliest future date of
+// wakeAtDates arms one refresh just after the earliest future date of
 // spec.maintenance, so that the free counts and status.maintenance follow
-// it then, not at the next resync.
-func (p *SizesPublisher) wakeAtMaintenance(gps []v1alpha1.GPUPool) {
+// it then, not at the next resync; or, if that is sooner, at which the price of a
+// managed pool begins or ends, for condition Open.
+func (p *SizesPublisher) wakeAtDates(gps []v1alpha1.GPUPool) {
 	if p.stopWake != nil {
 		p.stopWake()
 		p.stopWake = nil
 	}
 	now := p.now()
-	if next := earliestFutureMaintenance(gps, now); !next.IsZero() && p.armGrace != nil {
+	next := earliestFutureMaintenance(gps, now)
+	for i := range gps {
+		if gp := &gps[i]; slices.Contains(p.managed, gp.Name) {
+			at := poolcatalog.SettingsFacts(gp, poolcatalog.LeastHolding(gp.Spec.Mode), "", now).Price.Changes
+			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
+				next = at
+			}
+		}
+	}
+	if !next.IsZero() && p.armGrace != nil {
 		// At most one resync away: each publish arms it again, and a date
 		// centuries ahead (Sub saturates) must not wrap to a negative wait.
 		wait := next.Sub(now)
@@ -359,6 +375,18 @@ func (p *SizesPublisher) Watch(ctx context.Context, c cache.Cache) {
 				oc, ook := o.(*v1alpha1.GPUPoolClass)
 				nc, nok := n.(*v1alpha1.GPUPoolClass)
 				if !ook || !nok || poolClassChanged(oc, nc) {
+					p.Notify()
+				}
+			},
+			DeleteFunc: func(any) { p.Notify() },
+		}, cache.BlockUntilSynced(false))
+		// The access of the teams, which opens a pool too (condition Open).
+		p.watchInformer(ctx, c, &v1alpha1.GPUTeam{}, toolscache.ResourceEventHandlerFuncs{
+			AddFunc: func(any) { p.Notify() },
+			UpdateFunc: func(o, n any) {
+				ot, ook := o.(*v1alpha1.GPUTeam)
+				nt, nok := n.(*v1alpha1.GPUTeam)
+				if !ook || !nok || ot.Generation != nt.Generation {
 					p.Notify()
 				}
 			},
@@ -505,7 +533,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	}
 	p.flagUnpublishedNodes(ctx, sl, pools)
 	p.flagDevicePluginNodes(ctx, sl, pools)
-	p.wakeAtMaintenance(gpuPools.Items)
+	p.wakeAtDates(gpuPools.Items)
 	if p.started.IsZero() {
 		p.started = p.now()
 		p.stopGrace = p.armGrace(p.startupGrace, p.Notify)
@@ -561,7 +589,22 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	if listErr != nil {
 		return errors.Join(listed, fmt.Errorf("list GPUPools: %w", listErr))
 	}
-	return errors.Join(listed, p.syncGPUPools(ctx, gpuPools.Items, pools, protected))
+	teamsErr := p.readTeams(ctx)
+	return errors.Join(listed, teamsErr, p.syncGPUPools(ctx, gpuPools.Items, pools, protected))
+}
+
+// readTeams lists the GPUTeams for condition Open, when there is a managed pool.
+func (p *SizesPublisher) readTeams(ctx context.Context) error {
+	p.gpuTeams, p.teamsKnown = nil, false
+	if len(p.managed) == 0 {
+		return nil
+	}
+	var gts v1alpha1.GPUTeamList
+	if err := p.reader.List(ctx, &gts); err != nil {
+		return fmt.Errorf("list GPUTeams: %w", err)
+	}
+	p.gpuTeams, p.teamsKnown = gts.Items, true
+	return nil
 }
 
 // publishQueue is the sole writer of queue lengths. Use one snapshot of
@@ -693,18 +736,23 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	// The nodes outside OpenGPUaaS count in no pool's figures.
 	unmanaged := p.nodesOutside(ctx)
 	p.outsideCards = map[string][]inventory.Card{}
-	p.preparing = map[string]bool{}
+	p.preparing, p.classes = map[string]bool{}, map[string]poolcatalog.ClassState{}
 	drivers := map[string]bool{}
 	for _, name := range p.pools {
+		var nodes map[string]bool
+		managed := slices.Contains(p.managed, name)
+		if managed {
+			var err error
+			if nodes, p.classes[name], err = PoolState(ctx, p.reader, name); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
 		var class resourcev1.DeviceClass
 		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
 			if apierrors.IsNotFound(err) {
 				out[name] = nil
-				gone, err := managedGone(ctx, p.reader, p.managed, name)
-				if err != nil {
-					errs = append(errs, err)
-				}
-				p.preparing[name] = slices.Contains(p.managed, name) && !gone
+				p.preparing[name] = managed && !p.classes[name].Removed
 				continue
 			}
 			errs = append(errs, fmt.Errorf("get device class %s: %w", name, err))
@@ -714,14 +762,7 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 		opts.FullCardOnly = poolcatalog.CardSet(reserved[name])
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], p.now()
 		opts.UnmanagedNodes = unmanaged
-		if slices.Contains(p.managed, name) {
-			nodes, err := PoolNodes(ctx, p.reader, name)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			opts.Nodes = nodes
-		}
+		opts.Nodes = nodes
 		drivers[DriverName(&class)] = true
 		pool, err := inventory.Build(ctx, &class, DriverName(&class), sl.Items, claims.Items, opts)
 		if err != nil {

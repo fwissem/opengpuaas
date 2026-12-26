@@ -19,6 +19,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/poolguard"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
@@ -34,6 +35,7 @@ const (
 	// no node and no other pool.
 	poolChangingText  = "This pool is being changed by an administrator. Your request waits."
 	poolReviewText    = "An administrator must check this pool first. Your request waits."
+	openingTurnText   = "Requests that waited for the first price of this pool go first."
 	poolUncheckedText = "This pool cannot be checked right now. Your request waits."
 	// The operator is making the DeviceClass of the pool, or has not told this
 	// controller its cards: nobody has to do anything.
@@ -67,15 +69,24 @@ func acceptedNodes(class *v1alpha1.GPUPoolClass) (names []string, ok bool) {
 // was accepted or the pool has no GPUPoolClass. reader may be a cache: a claim
 // never follows from it (inForce).
 func PoolNodes(ctx context.Context, reader client.Reader, pool string) (map[string]bool, error) {
+	nodes, _, err := PoolState(ctx, reader, pool)
+	return nodes, err
+}
+
+// PoolState is PoolNodes with whether the pool goes, or is ready.
+func PoolState(ctx context.Context, reader client.Reader, pool string) (map[string]bool, pools.ClassState, error) {
 	var class v1alpha1.GPUPoolClass
-	if err := reader.Get(ctx, client.ObjectKey{Name: pool}, &class); err != nil && !apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
+	if err := reader.Get(ctx, client.ObjectKey{Name: pool}, &class); apierrors.IsNotFound(err) {
+		return map[string]bool{}, pools.ClassState{Removed: true}, nil
+	} else if err != nil {
+		return nil, pools.ClassState{}, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
 	}
 	names, ok := acceptedNodes(&class)
+	state := pools.ClassState{Removed: !class.DeletionTimestamp.IsZero(), Ready: ok && poolAccepted(&class)}
 	if !ok {
-		return map[string]bool{}, nil
+		return map[string]bool{}, state, nil
 	}
-	return nodeSet(names), nil
+	return nodeSet(names), state, nil
 }
 
 // poolAccepted tells whether the present version of the class was judged and
@@ -283,7 +294,7 @@ func poolRemovedHold(pool string) string { return "pool " + pool + " is being re
 // Under the pool's lock it reads the class and what vouches for it
 // (notVouched). The list is the accepted one also while an edit is
 // refused.
-func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation) string {
+func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation, rules poolRulesState) string {
 	pool := ga.Spec.Pool
 	if !r.slots.manages(pool) {
 		return ""
@@ -302,16 +313,24 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 	if why := r.slots.notVouched(ctx, class); why != "" {
 		return why
 	}
-	if ga.Status.Device == "" {
-		return "" // it holds no card yet: any node may still be its own
-	}
 	switch names, ok := acceptedNodes(class); {
+	case ga.Status.Device == "": // it holds no card yet: any node may still be its own
 	case !ok:
 		return poolReviewHold
 	case names != nil && ga.Status.Node == "":
 		return nodeUnknownHold
 	case names != nil && !slices.Contains(names, ga.Status.Node):
 		return nodeLeftHold
+	}
+	if rules.gate.closed != "" {
+		return "" // PoolEnabled says it
+	}
+	gate, err := r.lastGate(ctx, ga, rules.facts.Level)
+	switch {
+	case err != nil:
+		return poolUncheckedHold
+	case gate.closed != "":
+		return gate.holds(pool)
 	}
 	return ""
 }

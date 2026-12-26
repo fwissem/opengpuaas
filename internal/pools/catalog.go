@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -35,7 +37,13 @@ type Pool struct {
 	Cards int
 	// Managed tells that the pool has a GPUPoolClass.
 	Managed bool
+	// Enabled: it gives new GPUs, to the teams with access (ForTeam): it is
+	// switched on, and a managed pool has no Closed.
 	Enabled bool
+	// Closed is why a managed pool gives none (WhyClosed), and Price what the
+	// least it gives costs.
+	Closed []string
+	Price  billing.Priced
 	// Default opens the pool to every team that has not switched it off.
 	Default bool
 	// noSettings: a managed pool whose GPUPool is missing or names another
@@ -102,6 +110,11 @@ type CatalogOptions struct {
 	// Managed are those of the listed pools that have a GPUPoolClass
 	// (Config.ManagedPools): one whose settings are missing is closed.
 	Managed []string
+	// Classes are what their GPUPoolClasses say, and At the time their prices
+	// are asked for. Without them a managed pool is closed; only what reads
+	// Enabled or Closed needs them.
+	Classes map[string]ClassState
+	At      time.Time
 }
 
 // NewCatalog builds the catalog of the listed pools, in list order. objs are
@@ -120,6 +133,14 @@ func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inven
 		}
 		p := newPool(name, spec, managed, invs[name])
 		p.noSettings = noSettings
+		if managed {
+			var gp *v1alpha1.GPUPool
+			if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 && !noSettings {
+				gp = &objs[i]
+			}
+			p.Closed, p.Price = closed(gp, p.Mode, o.Classes[name], o.At)
+			p.Enabled = len(p.Closed) == 0
+		}
 		if o.NumberUntitled && spec.DisplayName == "" && p.Model == "" {
 			p.Title, p.Numbered = "GPU pool "+strconv.Itoa(n+1), true
 			p.short = p.Title

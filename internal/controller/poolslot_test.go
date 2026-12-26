@@ -599,11 +599,22 @@ func TestPoolSlotUnknownAnswer(t *testing.T) {
 }
 
 // useManagedPool replaces the suite's controller by one that manages the
-// pool, and puts the usual one back at the end. The settings of the pool are
-// open, as a pool made by hand has them. The administrator makes them when this
-// test is the first to use the pool: the controller would make them closed, and
-// the policy does not know the managed pools here.
+// pool, and puts the usual one back at the end. The pool is open to every team,
+// and free.
 func useManagedPool(t *testing.T, pool string) {
+	t.Helper()
+	manageUnpricedPool(t, pool)
+	setPricing(t, pool, v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "0", CostPerCardHour: "0"})
+	waitForPool(t, pool, "open", func(p *v1alpha1.GPUPool) bool {
+		return meta.IsStatusConditionTrue(p.Status.Conditions, v1alpha1.PoolConditionOpen)
+	})
+}
+
+// manageUnpricedPool is useManagedPool without the price, so the pool is closed.
+// The administrator makes the settings when this test is the first to use the
+// pool: the controller would make them closed to all, and the policy does not know
+// the managed pools here.
+func manageUnpricedPool(t *testing.T, pool string) {
 	t.Helper()
 	newManagedClass(t, pool)
 	settings := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(true)}}

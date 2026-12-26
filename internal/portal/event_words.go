@@ -65,6 +65,8 @@ var eventSentences = map[string]string{
 	"PoolEnabled":            "Pool switched on",
 	"PoolDisabled":           "Pool switched off",
 	"PoolBeingRemoved":       "Pool being removed",
+	"NoPriceInForce":         "The pool has no price in force",
+	"CurrencyUnread":         "The currency of the pool's price is not known yet",
 	"SwitchedOff":            "Pool switched off for the team",
 	"NotGranted":             "Pool not granted to the team",
 	"NoLevel":                "The namespace has no access level",

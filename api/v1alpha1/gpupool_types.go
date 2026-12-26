@@ -89,6 +89,10 @@ const (
 	// pool's cards unhealthy (status.unhealthyCards); the message names at
 	// most five cards and their reasons.
 	PoolConditionCardsHealthy = "CardsHealthy"
+	// PoolConditionOpen tells whether a pool with a GPUPoolClass gives new
+	// GPUs, and else every reason why not. It informs; the controller decides
+	// again at each request. A pool made by hand has none.
+	PoolConditionOpen = "Open"
 )
 
 // Condition reasons of a GPUPool.
@@ -109,6 +113,9 @@ const (
 	PoolReasonCurrencyUnread       = "CurrencyUnread"
 	PoolReasonCardsHealthy         = "Healthy"
 	PoolReasonCardsUnhealthy       = "Unhealthy"
+	PoolReasonOpen                 = "Open"
+	PoolReasonNobodyHasAccess      = "NobodyHasAccess"
+	PoolReasonNotReady             = "NotReady"
 )
 
 // PricingByClock are weights as applied by one clock; none is no price.

@@ -453,7 +453,7 @@ func TestWakeAtMaintenance(t *testing.T) {
 			var got time.Duration
 			p := &SizesPublisher{now: func() time.Time { return maintFrom }, resync: 10 * time.Minute,
 				armGrace: func(d time.Duration, _ func()) func() { got = d; return func() {} }}
-			p.wakeAtMaintenance(entry(tt.at))
+			p.wakeAtDates(entry(tt.at))
 			if got != tt.want {
 				t.Errorf("wake in %v, want %v", got, tt.want)
 			}

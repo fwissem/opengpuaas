@@ -204,7 +204,7 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 	case rules.poolRemoved:
 		return poolRemovedHold(pool)
 	case !poolOn:
-		return "pool " + pool + " is switched off"
+		return rules.gate.holds(pool)
 	case !rules.access.Open:
 		return notOpenRule(pool, rules.team, rules.access.Why)
 	case rules.cardMemoryUnknown:

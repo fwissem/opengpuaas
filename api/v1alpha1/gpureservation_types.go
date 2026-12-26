@@ -470,6 +470,13 @@ const (
 	// reserved assignment runs until it expires and cannot be renewed, and a
 	// pending one waits (condition Reserved) until the pool is switched on.
 	ReasonPoolDisabled = "PoolDisabled"
+	// ReasonNoPriceInForce means that a managed pool is closed because no price
+	// is in force for what the assignment asks (0, written, is one): it waits,
+	// or runs until it expires, as in a pool switched off.
+	ReasonNoPriceInForce = "NoPriceInForce"
+	// ReasonCurrencyUnread is ReasonNoPriceInForce while there is a price whose
+	// currency is not known yet.
+	ReasonCurrencyUnread = "CurrencyUnread"
 	// ReasonPoolBeingRemoved means the assignment's pool is being removed (its
 	// GPUPoolClass is deleted): a reserved assignment runs until it expires and
 	// cannot be renewed; a pending one never gets a GPU there, so its user

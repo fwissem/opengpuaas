@@ -99,11 +99,12 @@ const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 // reasonWord is the label of a closed GPU type on the form, in place of the
 // reason code of the condition.
 func reasonWord(reason string) string {
+	if w := poolClosedWords[reason].user; w != "" {
+		return w
+	}
 	switch reason {
 	case v1alpha1.ReasonTeamDisabled:
 		return "Team switched off"
-	case v1alpha1.ReasonPoolDisabled:
-		return "Switched off"
 	case v1alpha1.ReasonSwitchedOff:
 		return "Switched off for your team"
 	case v1alpha1.ReasonNoLevel:

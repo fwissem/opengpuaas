@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -17,6 +18,9 @@ const managedPool = "managed.example.com"
 
 // managedOptions are the settings most in favour of an open pool.
 var managedOptions = CatalogOptions{NewPoolsDefault: true, Levels: teams.Levels{"bronze", "gold"}, Managed: []string{managedPool}}
+
+// freeOfCharge is a price of 0 in force since year 1.
+var freeOfCharge = []v1alpha1.AppliedPriceWeight{{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: "0", CostPerCardHour: "0"}}}
 
 func managedAccess(t *testing.T, objs []v1alpha1.GPUPool, access v1alpha1.PoolAccess, rank int) (Pool, Access) {
 	t.Helper()
@@ -96,13 +100,15 @@ func TestManagedPoolSettingsAreRead(t *testing.T) {
 	q := resource.MustParse("40Gi")
 	gp := obj(managedPool, "Managed", true)
 	gp.Spec.TeamQuota, gp.Spec.LifetimeLimit, gp.Spec.Level, gp.Spec.Mode = &q, &q, "gold", v1alpha1.PoolModeWholeCard
-	unmanaged := managedOptions
+	gp.Status.AppliedPricing = freeOfCharge
+	unmanaged, ready := managedOptions, managedOptions
 	unmanaged.Managed = nil
+	ready.Classes, ready.At = map[string]ClassState{managedPool: {Ready: true}}, time.Now()
 	for _, def := range []bool{false, true} {
 		gp.Spec.Default = new(def)
-		got := NewCatalog([]string{managedPool}, []v1alpha1.GPUPool{gp}, nil, managedOptions)
+		got := NewCatalog([]string{managedPool}, []v1alpha1.GPUPool{gp}, nil, ready)
 		want := NewCatalog([]string{managedPool}, []v1alpha1.GPUPool{gp}, nil, unmanaged)
-		want.pools[0].Managed = true // the one difference
+		want.pools[0].Managed, want.pools[0].Price.Now = true, true // the one difference
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("default %v: managed %+v, want as unmanaged %+v", def, got, want)
 		}
@@ -119,19 +125,19 @@ func ruleOfToday(gp *v1alpha1.GPUPool, o CatalogOptions, access v1alpha1.PoolAcc
 	level := slices.Index(o.Levels, spec.Level)
 	switch {
 	case rank < 0:
-		return spec.SwitchedOn(true), false, v1alpha1.UsageAccessNoLevel
+		return spec.SwitchedOn(false), false, v1alpha1.UsageAccessNoLevel
 	case access == v1alpha1.PoolAccessOff:
-		return spec.SwitchedOn(true), false, v1alpha1.UsageAccessSwitchedOff
+		return spec.SwitchedOn(false), false, v1alpha1.UsageAccessSwitchedOff
 	case access == v1alpha1.PoolAccessOn:
-		return spec.SwitchedOn(true), true, v1alpha1.UsageAccessGranted
-	case spec.OpenToEveryTeam(true):
-		return spec.SwitchedOn(true), true, v1alpha1.UsageAccessDefault
+		return spec.SwitchedOn(false), true, v1alpha1.UsageAccessGranted
+	case spec.OpenToEveryTeam(false):
+		return spec.SwitchedOn(false), true, v1alpha1.UsageAccessDefault
 	case level >= 0 && rank >= level:
-		return spec.SwitchedOn(true), true, v1alpha1.UsageAccessLevel
+		return spec.SwitchedOn(false), true, v1alpha1.UsageAccessLevel
 	case level >= 0:
-		return spec.SwitchedOn(true), false, v1alpha1.UsageAccessBelowLevel
+		return spec.SwitchedOn(false), false, v1alpha1.UsageAccessBelowLevel
 	}
-	return spec.SwitchedOn(true), false, v1alpha1.UsageAccessNotGranted
+	return spec.SwitchedOn(false), false, v1alpha1.UsageAccessNotGranted
 }
 
 // TestUnmanagedPoolsUnchanged: a pool without a class gives what it gave
@@ -188,13 +194,13 @@ func TestSwitchesLeftOut(t *testing.T) {
 	for _, managed := range []bool{true, false} {
 		o := CatalogOptions{}
 		if managed {
-			o.Managed = []string{managedPool}
+			o = CatalogOptions{Managed: []string{managedPool}, Classes: map[string]ClassState{managedPool: {Ready: true}}, At: time.Now()}
 		}
 		for _, enabled := range []*bool{nil, new(false), new(true)} {
 			for _, everyTeam := range []*bool{nil, new(false), new(true)} {
 				read := func(v *bool) bool { return v == nil && !managed || v != nil && *v }
 				gp := obj(managedPool, "P", true)
-				gp.Spec.Enabled, gp.Spec.Default = enabled, everyTeam
+				gp.Spec.Enabled, gp.Spec.Default, gp.Status.AppliedPricing = enabled, everyTeam, freeOfCharge
 				p, _ := NewCatalog([]string{managedPool}, []v1alpha1.GPUPool{gp}, nil, o).Pool(managedPool)
 				name := fmt.Sprintf("managed %v, enabled %s, default %s", managed, says(enabled), says(everyTeam))
 				if p.Enabled != read(enabled) || p.Default != read(everyTeam) || p.Managed != managed {

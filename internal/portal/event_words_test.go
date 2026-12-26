@@ -42,7 +42,7 @@ func TestEventWordsCoverTheWritersReasons(t *testing.T) {
 	t.Parallel()
 	for _, reason := range []string{
 		"Reserved", "Rejected", "Expired", "Unschedulable", "Released", "ClaimInUse", "AllocationLost", "NameConflict",
-		"ClaimDeleted", "PodRejected", "NoCapacity", "PoolDisabled", "PoolEnabled", "PlacementFallback", "ClaimRecreated",
+		"ClaimDeleted", "PodRejected", "NoCapacity", "PoolDisabled", "PoolEnabled", "NoPriceInForce", "CurrencyUnread", "PlacementFallback", "ClaimRecreated",
 		"MarkingTooLarge", "PositionFallback", "RenewalHeld", "RenewalCapped", "Renewed", "Shortened", "LifetimeApproved",
 		"LifetimeActive", "AwaitingApproval", "ApprovalRefused", "OverLifetimeLimit", "DeletedAfterExpiry",
 		"DeletedAfterIdleRelease", "DeletedAfterRefusal", "PodStopped", "PodStopFailed", "ForcedStop", "PodsStopSoon",

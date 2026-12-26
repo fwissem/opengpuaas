@@ -99,7 +99,7 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 		case !pol.Enabled:
 			p.Reason, p.Message = v1alpha1.ReasonTeamDisabled, fmt.Sprintf(v1alpha1.TeamDisabledMessage, team)
 		case !pool.Enabled:
-			p.Reason, p.Message = v1alpha1.ReasonPoolDisabled, "switched off by an administrator."
+			p.Reason, p.Message = closedPool(pool)
 		case a.Why == v1alpha1.UsageAccessSwitchedOff:
 			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, "switched off for your team. Ask an administrator."
 		case a.Why == v1alpha1.UsageAccessNoLevel:
@@ -117,6 +117,37 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 		out = append(out, p)
 	}
 	return out
+}
+
+// poolClosedWords says why a pool gives nothing to any team, by the first of
+// pools.WhyClosed's reasons: to a user, and on the administrator's pages.
+var poolClosedWords = map[string]struct{ user, admin string }{
+	v1alpha1.ReasonPoolDisabled:     {"Switched off", "pool disabled"},
+	v1alpha1.ReasonPoolBeingRemoved: {"Being removed", "being removed"},
+	v1alpha1.ReasonNoPriceInForce:   {"No price yet", "closed: no price is in force"},
+	v1alpha1.ReasonCurrencyUnread:   {"Closed for now", "closed: the currency of its price is not known yet"},
+	v1alpha1.PoolReasonNotReady:     {"Not ready yet", "closed: its cards are not accepted yet"},
+}
+
+// closedPool is the reason why p gives nothing to any team, and the sentence
+// for a user, after the pool's name.
+func closedPool(p pools.Pool) (reason, message string) {
+	const ask = " Ask an administrator."
+	if !p.Managed {
+		return v1alpha1.ReasonPoolDisabled, "switched off by an administrator."
+	}
+	starts := cmp.Or(pools.PriceStartText(p.Price), ask)
+	switch reason = p.Closed[0]; reason {
+	case v1alpha1.ReasonPoolBeingRemoved:
+		return reason, "being removed. Choose another pool."
+	case v1alpha1.ReasonNoPriceInForce:
+		return reason, "no price yet." + starts
+	case v1alpha1.ReasonCurrencyUnread:
+		return reason, "the currency of its price is not known yet." + starts
+	case v1alpha1.PoolReasonNotReady:
+		return reason, "not ready yet." + ask
+	}
+	return reason, "not switched on." + ask
 }
 
 // poolMismatch is the MIGModeMismatch message of the listed pool, "" when
@@ -256,8 +287,8 @@ func (p poolStanding) accessText() string {
 	switch {
 	case p.Reason == v1alpha1.ReasonTeamDisabled:
 		return "team switched off"
-	case p.Reason == v1alpha1.ReasonPoolDisabled:
-		return "pool disabled"
+	case poolClosedWords[p.Reason].admin != "":
+		return poolClosedWords[p.Reason].admin
 	case p.Reason == v1alpha1.ReasonMIGModeMismatch:
 		return "closed: its driver does not match the cluster's MIG mode"
 	}
@@ -283,8 +314,8 @@ func (p poolStanding) accessText() string {
 // when it is open. The administrator pages keep accessText.
 func (p poolStanding) userAccessText() string {
 	switch {
-	case p.Reason == v1alpha1.ReasonPoolDisabled:
-		return "Switched off"
+	case poolClosedWords[p.Reason].user != "":
+		return poolClosedWords[p.Reason].user
 	case p.Reason == v1alpha1.ReasonMIGModeMismatch:
 		return "Closed for now"
 	case p.Reason == v1alpha1.ReasonTeamDisabled:

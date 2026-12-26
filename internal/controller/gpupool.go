@@ -407,6 +407,7 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 			twoLists(&want, st, obj)
 		}
 	}
+	p.setOpen(obj, &want, now)
 	err := p.writePoolStatus(ctx, obj, want)
 	if err != nil && !refused(err) && (!equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) ||
 		!equality.Semantic.DeepEqual(obj.Status.PricingByServerClock, want.PricingByServerClock)) {
@@ -416,6 +417,34 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 		return fmt.Errorf("%w: pool %s", errPricesWait, obj.Name)
 	}
 	return err
+}
+
+// setOpen sets condition Open of a managed pool, from the prices that want has;
+// as it was while the teams are not known. A pool made by hand has none.
+func (p *SizesPublisher) setOpen(obj *v1alpha1.GPUPool, want *v1alpha1.GPUPoolStatus, now time.Time) {
+	class, managed := p.classes[obj.Name]
+	if !managed {
+		return
+	}
+	stored := meta.FindStatusCondition(obj.Status.Conditions, v1alpha1.PoolConditionOpen)
+	if !p.teamsKnown {
+		if stored != nil {
+			want.Conditions = withCondition(obj.Status.Conditions, want.Conditions, *stored)
+		}
+		return
+	}
+	next := obj.DeepCopy()
+	next.Status = *want
+	var levels teams.Levels
+	if p.levels != nil {
+		levels = p.levels()
+	}
+	why, price := pools.PoolClosed(next, p.gpuTeams, class, levels, now)
+	c := poolCondition(v1alpha1.PoolConditionOpen, true, v1alpha1.PoolReasonOpen, "", "", obj.Generation)
+	if len(why) > 0 {
+		c = poolCondition(v1alpha1.PoolConditionOpen, false, "", why[0], pools.ClosedText(why, price), obj.Generation)
+	}
+	want.Conditions = withCondition(obj.Status.Conditions, want.Conditions, c)
 }
 
 // errPricesWait is a status that was written, with everything but changed
