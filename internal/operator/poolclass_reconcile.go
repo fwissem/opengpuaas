@@ -1,9 +1,7 @@
 package operator
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,7 +13,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -28,16 +25,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/poolguard"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
-
-// AnnotationUsedPoolNames, on the policy that guards the GPUPoolClasses and
-// the same on its binding, is the list of the pool names used so far. The two
-// are taken together, so that one lost with its object is not a name given
-// twice. Only cluster administrators and the operator may write either object.
-const AnnotationUsedPoolNames = "opengpuaas.io/used-pool-names"
 
 // ConditionPoolAccepted is the condition of a GPUPoolClass that says whether
 // its present spec is in force. It is not Ready: a pool in use whose cards are
@@ -165,25 +155,9 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 		in.Incomplete = true
 		return 0, errors.Join(protectErr, inputErr, err)
 	}
-	record := guard.record()
-	vouched := record != nil && guard.left(record)
-	if vouched {
-		// A class made since the record was written is not in it: while it is
-		// not settled that class is untrusted all the same, and recorded at the
-		// next look, before the record is settled.
-		in.Untrusted = record.UntrustedClasses(in.Classes)
-	} else {
-		in.Untrusted = map[types.UID]int64{}
-		for _, c := range in.Classes {
-			in.Untrusted[c.UID] = c.Generation
-		}
-	}
-	names := guard.usedPoolNames()
-	used := names.used
-	in.Used, in.UsedListFound = names.used, names.found
-	in.NoUsedList = !names.found && !names.garbled && !names.confirmed
-	in.UsedListGarbled = !names.found && names.garbled && !names.confirmed
-	if inputErr == nil && in.BeingPublished != "" && !names.found {
+	vouched := in.SetGuard(guard.policy, guard.binding)
+	used := in.Used
+	if inputErr == nil && in.BeingPublished != "" && !in.UsedListFound {
 		// The first list has the pools in use on it, and they are noted with
 		// their driver. A verdict before it would look like a list that was lost.
 		inputErr = errors.New(in.BeingPublished)
@@ -196,7 +170,7 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 		return 0, fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
 	}
 
-	judgement := JudgePoolClasses(in)
+	judgement := pools.JudgePoolClasses(in)
 	if judgement.NamesLost {
 		// Without any class there is no status that says so.
 		if !r.poolNamesLost {
@@ -227,12 +201,12 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 		for i := range in.Classes {
 			c := &in.Classes[i]
 			j := slices.IndexFunc(judgement.Verdicts, func(v PoolClassVerdict) bool { return v.Name == c.Name })
-			if j >= 0 && judgement.Verdicts[j].Accepted || j < 0 && poolOpen(c) {
+			if j >= 0 && judgement.Verdicts[j].Accepted || j < 0 && pools.PoolOpen(c) {
 				classes = append(classes, c)
 			}
 		}
 		in.Readiness, classNext, classErr = r.keepDeviceClasses(ctx, in, classes, in.BeingPublished)
-		judgement = JudgePoolClasses(in)
+		judgement = pools.JudgePoolClasses(in)
 	}
 
 	errs := []error{classErr}
@@ -264,7 +238,7 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 		// The operator may not watch policies, so it looks for the answer.
 		next = waitAssignment
 	}
-	if !record.Settled {
+	if record := guard.record(); !record.Settled {
 		next = min(next, max(time.Second, record.RepairedAt.Add(r.fenceSettle()).Sub(r.now())))
 	}
 	return next, nil
@@ -291,13 +265,13 @@ func needsPoolFinalizer(c *v1alpha1.GPUPoolClass, v PoolClassVerdict, used []Use
 // list that was lost.
 func (r *Reconciler) refusePoolClasses(ctx context.Context, look poolClassLook) error {
 	in := look.in
-	refused := RefusePoolClasses(in)
+	refused := pools.RefusePoolClasses(in)
 	// A pool that would only be refused after a write that failed was not looked at.
 	var open []*v1alpha1.GPUPoolClass
 	for i := range in.Classes {
 		c := &in.Classes[i]
 		_, seen := in.Readiness[c.UID]
-		if poolOpen(c) && !seen && !slices.ContainsFunc(refused, func(v PoolClassVerdict) bool { return v.Name == c.Name }) {
+		if pools.PoolOpen(c) && !seen && !slices.ContainsFunc(refused, func(v PoolClassVerdict) bool { return v.Name == c.Name }) {
 			open = append(open, c)
 		}
 	}
@@ -311,11 +285,11 @@ func (r *Reconciler) refusePoolClasses(ctx context.Context, look poolClassLook) 
 		errs = append(errs, err)
 		maps.Copy(ready, in.Readiness)
 		in.Readiness = ready
-		refused = RefusePoolClasses(in)
+		refused = pools.RefusePoolClasses(in)
 	}
 	for _, v := range refused {
 		c := classNamed(in.Classes, v.Name)
-		if !look.noted && !everJudged(*c) {
+		if !look.noted && !pools.EverJudged(*c) {
 			continue
 		}
 		if err := r.writePoolClassVerdict(ctx, c, v); client.IgnoreNotFound(err) != nil {
@@ -344,25 +318,17 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 	if err != nil {
 		return in, fmt.Errorf("read the OpenGPUaaS: %w", err)
 	}
-	in.NoInstall = cr == nil || !cr.DeletionTimestamp.IsZero() || cr.Status.AppliedSpec == nil
+	in.NoInstall = pools.NotInstalled(cr)
 	handMade, product, trusted, err := r.handMadePools(ctx, cr)
 	if err != nil {
 		return in, err
 	}
-	in.HandMade, in.InstallUntrusted, in.Listed = handMade, !trusted, listedClasses(cr)
+	in.HandMade, in.InstallUntrusted, in.Listed = handMade, !trusted, pools.ListedClasses(cr)
 	var deviceClasses resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &deviceClasses); err != nil {
 		return in, fmt.Errorf("list DeviceClasses: %w", err)
 	}
-	in.DeviceClasses = map[string]types.UID{}
-	var byHand []resourcev1.DeviceClass
-	for _, c := range deviceClasses.Items {
-		if slices.Contains(handMade, c.Name) {
-			byHand = append(byHand, c)
-		} else {
-			in.DeviceClasses[c.Name] = madeFor(&c)
-		}
-	}
+	byHand := in.SetDeviceClasses(deviceClasses.Items)
 	if len(in.Classes) == 0 {
 		// Only the names are noted. The cards decide nothing, and a list of all
 		// slices is large.
@@ -372,53 +338,7 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 	if err := r.Kube.List(ctx, &published); err != nil {
 		return in, fmt.Errorf("list ResourceSlices: %w", err)
 	}
-	models, err := inventory.NodeModels(ctx, byHand, published.Items, product)
-	var being *inventory.BeingPublishedError
-	if errors.As(err, &being) {
-		where := "node " + being.Node
-		if being.Node == "" {
-			where = "resource pool " + being.Pool
-		}
-		in.BeingPublished = "Driver " + being.Driver + " is still publishing the cards of " + where + "."
-		return in, nil
-	}
-	if err != nil {
-		return in, err
-	}
-	tried := map[[2]string]string{}
-	for _, m := range models {
-		key := [2]string{m.Driver, m.Model}
-		i := slices.IndexFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool { return c.Spec.Model == m.Model })
-		if _, done := tried[key]; !done && i >= 0 {
-			class, err := pools.ManagedPool{Name: in.Classes[i].Name, UID: in.Classes[i].UID, Driver: m.Driver, Attribute: product, Model: m.Model}.DeviceClass()
-			if err == nil {
-				err = inventory.TrySelector(ctx, class, published.Items, m.Driver)
-			}
-			if ctx.Err() != nil {
-				return in, ctx.Err() // cut short: no answer
-			}
-			if err != nil {
-				tried[key] = err.Error()
-			} else {
-				tried[key] = ""
-			}
-		}
-		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, Driver: m.Driver, HandMadePools: m.Classes, NoSelector: tried[key]})
-	}
-	return in, nil
-}
-
-// listedClasses are the DeviceClasses in the two lists of the install object,
-// those of the spec and those the application still runs with.
-func listedClasses(cr *v1alpha1.OpenGPUaaS) []string {
-	if cr == nil {
-		return nil
-	}
-	names := slices.Concat(cr.Spec.ProtectedDeviceClasses, cr.Spec.AcknowledgedDeviceClasses)
-	if last := cr.Status.AppliedSpec; last != nil {
-		names = slices.Concat(names, last.ProtectedDeviceClasses, last.AcknowledgedDeviceClasses)
-	}
-	return names
+	return in, in.SetCards(ctx, byHand, published.Items, product)
 }
 
 // handMadePools are the pools of the install object, those of the spec and
@@ -438,20 +358,7 @@ func (r *Reconciler) handMadePools(ctx context.Context, cr *v1alpha1.OpenGPUaaS)
 		_, untrusted := r.checkTrust(cr.DeepCopy(), record)
 		trusted = !untrusted
 	}
-	return handMadeNames(cr), productAttribute(cr), trusted, nil
-}
-
-// productAttribute is the device attribute that holds the card model, as the
-// application runs with it.
-func productAttribute(cr *v1alpha1.OpenGPUaaS) string {
-	if cr == nil {
-		return DefaultProductAttribute
-	}
-	applied := &cr.Spec
-	if cr.Status.AppliedSpec != nil {
-		applied = cr.Status.AppliedSpec
-	}
-	return cmp.Or(applied.Attributes.Product, DefaultProductAttribute)
+	return pools.HandMadeNames(cr), pools.ProductAttribute(cr), trusted, nil
 }
 
 // installObject reads the OpenGPUaaS from the API server; nil: there is none.
@@ -463,117 +370,12 @@ func (r *Reconciler) installObject(ctx context.Context) (*v1alpha1.OpenGPUaaS, e
 	return &cr, nil
 }
 
-// handMadeNames are the pools of the spec and of the spec last applied.
-func handMadeNames(cr *v1alpha1.OpenGPUaaS) []string {
-	if cr == nil {
-		return nil
-	}
-	if cr.Status.AppliedSpec == nil {
-		return sortedNames(cr.Spec.Pools)
-	}
-	return sortedNames(cr.Spec.Pools, cr.Status.AppliedSpec.Pools)
-}
-
-// usedPoolNames is what the policy and its binding say about the used names.
-type usedPoolNames struct {
-	// used is everything in either list.
-	used []UsedPoolName
-	// found: at least one list was understood; garbled: one was not.
-	found, garbled bool
-	// confirmed: a cluster administrator lets the operator start a new list.
-	confirmed bool
-}
-
-func (g poolClassGuard) usedPoolNames() usedPoolNames {
-	var n usedPoolNames
-	for _, u := range []*unstructured.Unstructured{g.policy, g.binding} {
-		if u == nil {
-			continue
-		}
-		if u == g.policy {
-			n.confirmed = u.GetAnnotations()[usedPoolNamesConfirmed] != ""
-		}
-		text, ok := u.GetAnnotations()[AnnotationUsedPoolNames]
-		if !ok {
-			continue
-		}
-		list, err := parseUsedPoolNames(text)
-		if err != nil {
-			n.garbled = true
-			continue
-		}
-		n.found = true
-		for _, name := range list {
-			n.used = joinUsedPoolName(n.used, name)
-		}
-	}
-	return n
-}
-
-// joinUsedPoolName adds an entry to the list. An entry is known by its name
-// and UID: a second one only fills in what the first does not say. Where the
-// two say different things, both stay, for the reader to see.
-func joinUsedPoolName(list []UsedPoolName, u UsedPoolName) []UsedPoolName {
-	agree := func(a, b string) bool { return a == "" || b == "" || a == b }
-	i := slices.IndexFunc(list, func(o UsedPoolName) bool {
-		return o.Name == u.Name && o.UID == u.UID && agree(o.Model, u.Model) && agree(o.Driver, u.Driver)
-	})
-	if i < 0 {
-		return append(list, u)
-	}
-	list[i].Model, list[i].Driver, list[i].Made = cmp.Or(list[i].Model, u.Model), cmp.Or(list[i].Driver, u.Driver), list[i].Made || u.Made
-	return list
-}
-
-// usedPoolName is a UsedPoolName in the annotation.
-type usedPoolName struct {
-	Name   string    `json:"name"`
-	UID    types.UID `json:"uid,omitempty"`
-	Model  string    `json:"model,omitempty"`
-	Driver string    `json:"driver,omitempty"`
-	Made   bool      `json:"made,omitempty"`
-}
-
-// parseUsedPoolNames reads the annotation, all or nothing: an entry left out
-// would be a name to give again.
-func parseUsedPoolNames(text string) ([]UsedPoolName, error) {
-	var list []usedPoolName
-	if err := poolguard.StrictJSON(text, &list); err != nil {
-		return nil, err
-	}
-	if list == nil {
-		return nil, errors.New("no list") // null; no names are an empty list
-	}
-	out := make([]UsedPoolName, 0, len(list))
-	for i, u := range list {
-		if u.Name == "" || len(u.Name) > 253 {
-			return nil, fmt.Errorf("entry %d has no name that a pool can have", i)
-		}
-		out = append(out, UsedPoolName(u))
-	}
-	return out, nil
-}
-
-// usedPoolNamesText is the annotation for these names, in one order, so that
-// the same names are the same text.
-func usedPoolNamesText(names []UsedPoolName) (string, error) {
-	list := make([]usedPoolName, 0, len(names))
-	for _, u := range names {
-		list = append(list, usedPoolName(u))
-	}
-	slices.SortFunc(list, func(a, b usedPoolName) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Driver, b.Driver))
-	})
-	text, err := json.Marshal(list)
-	return string(text), err
-}
-
 // writeUsedPoolNames writes the list on the policy and then on its binding,
 // where they have another. A confirmation goes in the same write as the
 // policy's list: it counts once, and one that was not needed counts for no
 // later loss.
 func (r *Reconciler) writeUsedPoolNames(ctx context.Context, g poolClassGuard, names []UsedPoolName) error {
-	text, err := usedPoolNamesText(names)
+	text, err := pools.UsedPoolNamesText(names)
 	if err != nil {
 		return err
 	}

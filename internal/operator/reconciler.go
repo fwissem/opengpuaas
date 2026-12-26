@@ -74,7 +74,7 @@ const ReasonPoolNamesUnknown = "PoolNamesUnknown"
 const (
 	// ReasonUnprotectedDeviceClasses: a DeviceClass outside the pools may
 	// select a pool driver's devices (pools.Bypassing).
-	ReasonUnprotectedDeviceClasses = "UnprotectedDeviceClasses"
+	ReasonUnprotectedDeviceClasses = pools.ReasonUnprotectedDeviceClasses
 	// ReasonPoolDriverUnknown: a pool's DeviceClass pins no driver, so the
 	// classes that bypass the pool cannot be found (pools.PoolDrivers).
 	ReasonPoolDriverUnknown = "PoolDriverUnknown"

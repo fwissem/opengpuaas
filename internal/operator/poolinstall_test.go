@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // poolsKube is a cluster with a full install and what the pools left in it.
@@ -397,7 +398,7 @@ func TestPoolsWaitForInstall(t *testing.T) {
 // usedNames are the names on the policy.
 func (g *poolRig) usedNames(t *testing.T) []string {
 	t.Helper()
-	list, err := parseUsedPoolNames(g.objs[vap+"/"+PoolClassProtectionPolicy].GetAnnotations()[AnnotationUsedPoolNames])
+	list, err := pools.ParseUsedPoolNames(g.objs[vap+"/"+PoolClassProtectionPolicy].GetAnnotations()[AnnotationUsedPoolNames])
 	if err != nil {
 		t.Fatal(err)
 	}

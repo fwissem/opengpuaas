@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 const (
@@ -777,7 +778,7 @@ func TestRemovePoolsNames(t *testing.T) {
 		}
 	}
 	g := newRemovalRig(t, "a")
-	text, err := usedPoolNamesText([]UsedPoolName{{Name: "a", UID: "uid-a"}, {Name: "a", UID: "uid-x"}})
+	text, err := pools.UsedPoolNamesText([]UsedPoolName{{Name: "a", UID: "uid-a"}, {Name: "a", UID: "uid-x"}})
 	if err != nil {
 		t.Fatal(err)
 	}

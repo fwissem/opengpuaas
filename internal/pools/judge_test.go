@@ -1,4 +1,4 @@
-package operator
+package pools
 
 import (
 	"fmt"
@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
 const (
@@ -111,7 +112,7 @@ func (w *poolWorld) write(j PoolClassJudgement, n int) {
 	for _, v := range j.Verdicts[:n-1] {
 		c := w.class(v.Name)
 		c.Status.Accepted, c.Status.ObservedGeneration = v.Nodes, c.Generation
-		verdict := metav1.Condition{Type: ConditionPoolAccepted, Status: metav1.ConditionFalse, Reason: v.Reason, Message: v.Message}
+		verdict := metav1.Condition{Type: poolguard.ConditionAccepted, Status: metav1.ConditionFalse, Reason: v.Reason, Message: v.Message}
 		if v.Accepted {
 			verdict.Status = metav1.ConditionTrue
 		}
@@ -621,7 +622,7 @@ func TestJudgePoolClassesLimits(t *testing.T) {
 			"pool-00": ReasonPoolAccepted + " n0", "pool-01": ReasonPoolAccepted + " n1", "pool-02": ReasonPoolNamesExhausted + " nothing",
 		}
 		checkOutcome(t, "one hand-made name and two new ones fit", outcome(w.judge()), want)
-		if len(w.in.Used) != maxUsedPoolNames {
+		if len(w.in.Used) != MaxUsedPoolNames {
 			t.Errorf("%d names", len(w.in.Used))
 		}
 		w.edit("pool-00", "n0", "n9")
@@ -1132,7 +1133,7 @@ func TestJudgePoolClassesRandomEdits(t *testing.T) {
 // of 256 nodes each. The operator judges again whenever a card changes.
 func BenchmarkJudgePoolClasses(b *testing.B) {
 	w := newPoolWorld()
-	for p := range maxPools {
+	for p := range MaxPools {
 		var nodes []string
 		for n := range 256 {
 			nodes = append(nodes, fmt.Sprintf("node-%03d-%02d", n, p))

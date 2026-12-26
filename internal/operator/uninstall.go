@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // errFinalizerRemoved ends the reconcile of a removed OpenGPUaaS: there
@@ -280,7 +281,7 @@ func (r *Reconciler) repairPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS
 	if carried := CarriedPolicySettings(live); carried != nil {
 		names = append(names, carried.ManagedPools...)
 	}
-	settings = withManaged(settings, handMadeNames(cr), names...)
+	settings = withManaged(settings, pools.HandMadeNames(cr), names...)
 	if want, err = Render(s.WithPolicySettings(settings)); err != nil {
 		return err
 	}
@@ -303,8 +304,8 @@ func (r *Reconciler) poolsLeft(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (st
 	if err != nil {
 		return "", err
 	}
-	rules := removalRules{names: guard.usedPoolNames(), handMade: handMadeNames(cr)}
-	if rules.names.garbled && !rules.names.found {
+	rules := removalRules{names: pools.ReadUsedPoolNames(guard.policy, guard.binding), handMade: pools.HandMadeNames(cr)}
+	if rules.names.Garbled && !rules.names.Found {
 		return "", errPoolNamesLost
 	}
 	inUse, removing := map[string]bool{}, map[string]bool{}
@@ -317,14 +318,14 @@ func (r *Reconciler) poolsLeft(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (st
 			removing[c.Name] = true
 		}
 	}
-	if !rules.names.found || len(managedNames(rules.names.used)) > 0 { // else no DeviceClass is the operator's
+	if !rules.names.Found || len(managedNames(rules.names.Used)) > 0 { // else no DeviceClass is the operator's
 		var deviceClasses resourcev1.DeviceClassList
 		err := r.Kube.List(ctx, &deviceClasses)
 		if err != nil && !meta.IsNoMatchError(err) {
 			return "", fmt.Errorf("list the DeviceClasses: %w", err)
 		}
 		for _, dc := range deviceClasses.Items {
-			if !rules.names.found && IsManaged(dc.Labels) && dc.Annotations[AnnotationPoolClassUID] != "" && !slices.Contains(rules.handMade, dc.Name) {
+			if !rules.names.Found && IsManaged(dc.Labels) && dc.Annotations[AnnotationPoolClassUID] != "" && !slices.Contains(rules.handMade, dc.Name) {
 				return "", errPoolNamesLost // it was made for a name on the list
 			}
 			if rules.ours(dc) && !inUse[dc.Name] {

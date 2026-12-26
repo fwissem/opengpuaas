@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // The name of a managed pool, of now or ever, is not taken for a pool made by
@@ -116,7 +117,7 @@ func TestUsedNameInSpecPools(t *testing.T) {
 			pool    string
 		}{{[]string{"mine"}, "new"}, {[]string{"mine"}, "byhand"}, {[]string{"gone"}, "gone"}, {nil, "new"}} {
 			g := namesRig(t, "gone")
-			text, err := usedPoolNamesText([]UsedPoolName{{Name: "gone", UID: "uid-gone"}, {Name: "byhand"}})
+			text, err := pools.UsedPoolNamesText([]UsedPoolName{{Name: "gone", UID: "uid-gone"}, {Name: "byhand"}})
 			if err != nil {
 				t.Fatal(err)
 			}

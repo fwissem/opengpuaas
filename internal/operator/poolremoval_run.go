@@ -130,7 +130,7 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 		}
 		if controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || look.deviceClass(c.Name) == DeviceClassOurs {
 			look.removing[c.Name] = c
-		} else if look.unread == "" && !look.rules.names.lost(look.rules.classes) {
+		} else if look.unread == "" && !look.rules.names.Lost(look.rules.classes) {
 			look.released[c.UID] = true
 		}
 	}
@@ -170,7 +170,7 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 	s.Finalizer = class != nil && controllerutil.ContainsFinalizer(class, PoolClassFinalizer)
 	var made types.UID // whose entry the DeviceClass needs to be deleted
 	if s.DeviceClass == DeviceClassOurs {
-		made = madeFor(&look.deviceClasses[slices.IndexFunc(look.deviceClasses, func(dc resourcev1.DeviceClass) bool { return dc.Name == name })])
+		made = pools.MadeFor(&look.deviceClasses[slices.IndexFunc(look.deviceClasses, func(dc resourcev1.DeviceClass) bool { return dc.Name == name })])
 	}
 	look.rules.say(&s, name, made)
 	var err error
@@ -254,7 +254,7 @@ func (r *Reconciler) setPoolFinalizer(ctx context.Context, c *v1alpha1.GPUPoolCl
 // readDenial), and what that is decided on.
 type removalRules struct {
 	guard    poolClassGuard
-	names    usedPoolNames
+	names    pools.UsedPoolNames
 	classes  []v1alpha1.GPUPoolClass
 	handMade []string
 	install  *v1alpha1.OpenGPUaaS
@@ -311,7 +311,7 @@ func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error)
 	if rules.guard, err = r.readPoolClassGuard(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	rules.names = rules.guard.usedPoolNames()
+	rules.names = pools.ReadUsedPoolNames(rules.guard.policy, rules.guard.binding)
 	var classes v1alpha1.GPUPoolClassList
 	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
 		errs = append(errs, err)
@@ -320,7 +320,7 @@ func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error)
 	if rules.install, err = r.installObject(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	rules.handMade = handMadeNames(rules.install)
+	rules.handMade = pools.HandMadeNames(rules.install)
 	return rules, errors.Join(errs...)
 }
 
@@ -356,7 +356,7 @@ func (u *removalRules) compare(images Images) error {
 // DeviceClass was made for; empty: there is none of ours, and so no entry is
 // needed to delete it.
 func (u *removalRules) say(s *RemovalState, name string, made types.UID) {
-	s.NamesLost = u.names.lost(u.classes)
+	s.NamesLost = u.names.Lost(u.classes)
 	s.HandMade = slices.Contains(u.handMade, name)
 	s.NotedTwice = notedOn(u.guard.policy, name) && notedOn(u.guard.binding, name)
 	var right func(string) bool
@@ -384,23 +384,14 @@ func (u *removalRules) say(s *RemovalState, name string, made types.UID) {
 	}
 }
 
-func (u *removalRules) closed() []string { return closedNames(u.names.used, u.classes, u.handMade) }
+func (u *removalRules) closed() []string { return closedNames(u.names.Used, u.classes, u.handMade) }
 
 // ours tells whether the operator made this DeviceClass for a managed pool:
 // its label, and the name together with the UID of the class on the list of
 // the used names. The name of a pool made by hand is never ours.
 func (u *removalRules) ours(dc resourcev1.DeviceClass) bool {
-	uid := madeFor(&dc)
-	return uid != "" && !slices.Contains(u.handMade, dc.Name) && noted(u.names.used, dc.Name, uid)
-}
-
-// madeFor is the UID of the GPUPoolClass that a DeviceClass with the operator's
-// label says it was made for; empty: none. Anybody could write both.
-func madeFor(dc *resourcev1.DeviceClass) types.UID {
-	if !IsManaged(dc.Labels) {
-		return ""
-	}
-	return types.UID(dc.Annotations[AnnotationPoolClassUID])
+	uid := pools.MadeFor(&dc)
+	return uid != "" && !slices.Contains(u.handMade, dc.Name) && pools.Noted(u.names.Used, dc.Name, uid)
 }
 
 // notedOn tells whether the object keeps the name as one of a managed pool.
@@ -408,7 +399,7 @@ func notedOn(object *unstructured.Unstructured, name string) bool {
 	if object == nil {
 		return false
 	}
-	list, err := parseUsedPoolNames(object.GetAnnotations()[AnnotationUsedPoolNames])
+	list, err := pools.ParseUsedPoolNames(object.GetAnnotations()[AnnotationUsedPoolNames])
 	return err == nil && slices.Contains(managedNames(list), name)
 }
 

@@ -1,4 +1,4 @@
-package operator
+package pools
 
 import (
 	"cmp"
@@ -14,17 +14,26 @@ import (
 	"github.com/fwissem/opengpuaas/internal/poolguard"
 )
 
-// maxUsedPoolNames bounds the list of the used names. When it is full no new
+// MaxUsedPoolNames bounds the list of the used names. When it is full no new
 // pool is accepted: its name could not be kept from a later one.
-const maxUsedPoolNames = 256
+const MaxUsedPoolNames = 256
 
-// usedPoolNamesConfirmed is the annotation with which a cluster administrator
+// UsedPoolNamesConfirmed is the annotation with which a cluster administrator
 // lets the operator start a new list of used names after both were lost.
-const usedPoolNamesConfirmed = "opengpuaas.io/used-pool-names-confirmed"
+const UsedPoolNamesConfirmed = "opengpuaas.io/used-pool-names-confirmed"
+
+// MaxPools is the most pools there can be, made by hand and managed together.
+const MaxPools = 32
+
+// PoolClassFinalizer holds a GPUPoolClass being deleted until the operator
+// has removed what it made for the pool. Only the operator may add it or take
+// it off.
+const PoolClassFinalizer = "opengpuaas.io/pool"
 
 // Reasons of the verdict on a GPUPoolClass.
 const (
 	ReasonPoolAccepted          = "Accepted"
+	ReasonPoolPreparing         = "Preparing"
 	ReasonPoolBeingRemoved      = "BeingRemoved"
 	ReasonPoolUnprotectedWrite  = poolguard.ReasonWrittenUnprotected
 	ReasonPoolModelChanged      = "ModelChanged"
@@ -262,7 +271,7 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 // withNodesNotVouched is the verdict, or, when the pool keeps nodes that may be
 // a stranger's, the one that says so.
 func (p *judgedPool) withNodesNotVouched(v PoolClassVerdict) PoolClassVerdict {
-	if v.Accepted || p.nodes == nil || !nodesNotVouched(p.class) {
+	if v.Accepted || p.nodes == nil || !NodesNotVouched(p.class) {
 		return v
 	}
 	switch v.Reason {
@@ -274,22 +283,22 @@ func (p *judgedPool) withNodesNotVouched(v PoolClassVerdict) PoolClassVerdict {
 	return v
 }
 
-// everJudged tells whether the class has an answer of the operator, or its
+// EverJudged tells whether the class has an answer of the operator, or its
 // finalizer, which comes just before the first answer and after the name was
 // noted. That one is safe to trust: the policy lets nobody but the operator put
 // it on, and it gives no node, so one forged without the policy costs at most a
 // confirmation and a name.
-func everJudged(c v1alpha1.GPUPoolClass) bool {
+func EverJudged(c v1alpha1.GPUPoolClass) bool {
 	s := &c.Status
 	return s.ObservedGeneration != 0 || len(s.Conditions) > 0 || s.Accepted != nil || controllerutil.ContainsFinalizer(&c, PoolClassFinalizer)
 }
 
-// nodesNotVouched tells whether the nodes in the status may be a stranger's.
+// NodesNotVouched tells whether the nodes in the status may be a stranger's.
 // The review of a class vouches for its spec only, so this lasts until a spec
 // is accepted: the last verdict says so, or somebody took it away, since the
 // operator writes the nodes and a verdict together.
-func nodesNotVouched(c *v1alpha1.GPUPoolClass) bool {
-	last := meta.FindStatusCondition(c.Status.Conditions, ConditionPoolAccepted)
+func NodesNotVouched(c *v1alpha1.GPUPoolClass) bool {
+	last := meta.FindStatusCondition(c.Status.Conditions, poolguard.ConditionAccepted)
 	return last == nil || last.Reason == ReasonPoolUnprotectedWrite || last.Reason == ReasonPoolNamesLost
 }
 
@@ -345,7 +354,7 @@ func RefusePoolClasses(in PoolClassInput) []PoolClassVerdict {
 		}
 		if !proven {
 			ready, seen := in.Readiness[p.class.UID]
-			if !seen || ready.Ready || ready.Unsure || !poolOpen(p.class) {
+			if !seen || ready.Ready || ready.Unsure || !PoolOpen(p.class) {
 				continue
 			}
 			v = PoolClassVerdict{Name: p.class.Name, Reason: ready.Reason, Message: ready.Message, Nodes: p.nodes}
@@ -353,6 +362,11 @@ func RefusePoolClasses(in PoolClassInput) []PoolClassVerdict {
 		out = append(out, v)
 	}
 	return out
+}
+
+// PoolOpen: the last verdict is Accepted, whatever spec it was about.
+func PoolOpen(c *v1alpha1.GPUPoolClass) bool {
+	return meta.IsStatusConditionTrue(c.Status.Conditions, poolguard.ConditionAccepted)
 }
 
 type poolJudge struct {
@@ -404,7 +418,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// start the new list.
 	// A DeviceClass made for a pool class that is gone proves a list too.
 	orphans := j.orphans()
-	j.namesLost = in.UsedListGarbled || in.NoUsedList && (len(orphans) > 0 || slices.ContainsFunc(in.Classes, everJudged))
+	j.namesLost = in.UsedListGarbled || in.NoUsedList && (len(orphans) > 0 || slices.ContainsFunc(in.Classes, EverJudged))
 	if j.namesLost {
 		return j
 	}
@@ -497,7 +511,7 @@ func nodeChoice(all bool, nodes []string) *v1alpha1.PoolClassNodes {
 }
 
 // namesFull: no name can be noted any more.
-func (j *poolJudge) namesFull() bool { return len(j.in.Used)+len(j.notes) >= maxUsedPoolNames }
+func (j *poolJudge) namesFull() bool { return len(j.in.Used)+len(j.notes) >= MaxUsedPoolNames }
 
 // note adds a used name while there is room. Without room nothing is lost: no
 // pool is accepted any more, so no name is given again.
@@ -549,11 +563,11 @@ func (j *poolJudge) verdict(p *judgedPool) PoolClassVerdict {
 // with the name.
 func (j *poolJudge) foreignClass(name string) bool {
 	uid, exists := j.in.DeviceClasses[name]
-	return exists && (uid == "" || !noted(slices.Concat(j.in.Used, j.notes), name, uid))
+	return exists && (uid == "" || !Noted(slices.Concat(j.in.Used, j.notes), name, uid))
 }
 
-// noted: the name was given to the GPUPoolClass with this UID.
-func noted(used []UsedPoolName, name string, uid types.UID) bool {
+// Noted: the name was given to the GPUPoolClass with this UID.
+func Noted(used []UsedPoolName, name string, uid types.UID) bool {
 	return slices.ContainsFunc(used, func(u UsedPoolName) bool { return u.Name == name && u.UID == uid })
 }
 
@@ -564,8 +578,8 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	c := p.class
 	switch {
 	case j.namesLost:
-		return ReasonPoolNamesLost, "The list of the pool names used before is lost. Check the pools, then add the annotation " + usedPoolNamesConfirmed + " (a date or a name) " +
-			"to the ValidatingAdmissionPolicy " + PoolClassProtectionPolicy + ". Names of pools already removed will not be on the new list: do not use them again. " +
+		return ReasonPoolNamesLost, "The list of the pool names used before is lost. Check the pools, then add the annotation " + UsedPoolNamesConfirmed + " (a date or a name) " +
+			"to the ValidatingAdmissionPolicy " + poolguard.Policy + ". Names of pools already removed will not be on the new list: do not use them again. " +
 			"Until then new requests wait in every pool, and no reservation is made longer. What runs goes on."
 	case !c.DeletionTimestamp.IsZero():
 		return ReasonPoolBeingRemoved, cmp.Or(j.in.Removing[c.Name], "This pool is being removed. It takes no new requests.")
@@ -576,7 +590,7 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 			"Until then new requests in this pool wait, and no reservation is made longer. What runs goes on."
 	case j.namesContradict(p) != "":
 		return ReasonPoolNameUsedBefore, "The list of used pool names has this name " + j.namesContradict(p) + ". Take the wrong entry out of the annotation " + AnnotationUsedPoolNames +
-			" of the ValidatingAdmissionPolicy " + PoolClassProtectionPolicy + " and of its binding, both in one command, then look at both again: " +
+			" of the ValidatingAdmissionPolicy " + poolguard.Policy + " and of its binding, both in one command, then look at both again: " +
 			"the operator writes the entry back when only one is corrected. Change nothing else in this pool until then." + p.consequence()
 	case c.Spec.Model != p.model:
 		return ReasonPoolModelChanged, fmt.Sprintf("The card model of a pool cannot be changed. Set it back to %q, or make a new pool for the other model.", p.model) + p.consequence()
@@ -585,7 +599,7 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	case slices.Contains(j.in.HandMade, c.Name):
 		return ReasonPoolNameTaken, "The name " + c.Name + " belongs to a pool that was made by hand. " + chooseAnotherName
 	case j.foreignClass(c.Name):
-		return ReasonPoolNameTaken, foreignDeviceClass + p.consequence()
+		return ReasonPoolNameTaken, ForeignDeviceClass + p.consequence()
 	case p.nodes == nil && slices.Contains(j.in.Listed, c.Name):
 		// A pool in use keeps its name: the spec that lists it is refused.
 		return ReasonPoolNameTaken, "The name " + c.Name + " is on the list of the protected or the acknowledged DeviceClasses of the OpenGPUaaS. " +
@@ -598,9 +612,9 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		// The kind refuses it already.
 		return ReasonPoolNodesNotSaid, "Say which nodes: either allNodes: true, or nodes with at least one name." + p.consequence()
 	case p.nodes == nil && !p.noted && j.namesFull():
-		return ReasonPoolNamesExhausted, fmt.Sprintf("%d pool names were used on this cluster, and no more can be kept. No new pool can be made.", maxUsedPoolNames)
-	case p.nodes == nil && j.places(p) >= maxPools:
-		return ReasonPoolTooMany, fmt.Sprintf("There are already %d pools, the most there can be. Remove one first.", maxPools)
+		return ReasonPoolNamesExhausted, fmt.Sprintf("%d pool names were used on this cluster, and no more can be kept. No new pool can be made.", MaxUsedPoolNames)
+	case p.nodes == nil && j.places(p) >= MaxPools:
+		return ReasonPoolTooMany, fmt.Sprintf("There are already %d pools, the most there can be. Remove one first.", MaxPools)
 	}
 	if what, taken := j.takenByPool(p); taken {
 		return ReasonPoolNodeTaken, what + p.consequence()
@@ -655,7 +669,9 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	return ReasonPoolModelNotPublished, message
 }
 
-const foreignDeviceClass = "A DeviceClass with this name exists and was not made by OpenGPUaaS; a GPU driver or another product may own it. For a new pool choose another name; the name shown to users can stay the same. " +
+// ForeignDeviceClass is the text for a name that a DeviceClass of somebody else
+// has (ReasonPoolNameTaken).
+const ForeignDeviceClass = "A DeviceClass with this name exists and was not made by OpenGPUaaS; a GPU driver or another product may own it. For a new pool choose another name; the name shown to users can stay the same. " +
 	"Delete the DeviceClass only when you know that nothing uses it."
 
 const chooseAnotherName = "Choose another name; the name shown to users can stay the same."
@@ -684,7 +700,7 @@ func (j *poolJudge) places(but *judgedPool) int {
 		}
 	}
 	for name, uid := range j.in.DeviceClasses {
-		if uid != "" && noted(j.in.Used, name, uid) && !slices.ContainsFunc(j.pools, func(p *judgedPool) bool { return p.class.UID == uid }) {
+		if uid != "" && Noted(j.in.Used, name, uid) && !slices.ContainsFunc(j.pools, func(p *judgedPool) bool { return p.class.UID == uid }) {
 			n++
 		}
 	}

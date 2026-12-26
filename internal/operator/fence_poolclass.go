@@ -12,12 +12,11 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/poolguard"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
-// PoolClassFinalizer holds a GPUPoolClass being deleted until the operator
-// has removed what it made for the pool. Only the operator may add it or take
-// it off.
-const PoolClassFinalizer = "opengpuaas.io/pool"
+// PoolClassFinalizer is the operator's finalizer on a GPUPoolClass.
+const PoolClassFinalizer = pools.PoolClassFinalizer
 
 // PoolClassProtectionPolicy names the ValidatingAdmissionPolicy and binding
 // that guard the GPUPoolClasses. A GPUPoolClass decides which cards users can

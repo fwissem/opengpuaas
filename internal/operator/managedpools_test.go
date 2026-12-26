@@ -130,7 +130,7 @@ func (g *passRig) noteAll(list ...UsedPoolName) {
 			g.setVariable(policy, names, celList(managedNames(list)))
 		}
 	}
-	text, err := usedPoolNamesText(list)
+	text, err := pools.UsedPoolNamesText(list)
 	if err != nil {
 		g.t.Fatal(err)
 	}

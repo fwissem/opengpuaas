@@ -13,7 +13,6 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -66,7 +65,7 @@ func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, c
 	}
 	began := r.now()
 	rules, err := r.readClassRules(ctx)
-	if slices.ContainsFunc(classes, func(c *v1alpha1.GPUPoolClass) bool { return poolOpen(c) && rules.missing(c) != "" }) {
+	if slices.ContainsFunc(classes, func(c *v1alpha1.GPUPoolClass) bool { return pools.PoolOpen(c) && rules.missing(c) != "" }) {
 		// Put back at once, so that a pool in use is judged on what is there
 		// after it. For a pool that waits, the end of the look does it.
 		if err := r.putClassRulesBack(ctx, rules); err != nil {
@@ -93,11 +92,6 @@ func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, c
 		}
 	}
 	return ready, next, err
-}
-
-// poolOpen: the last verdict is Accepted, whatever spec it was about (ClassState.Edited).
-func poolOpen(c *v1alpha1.GPUPoolClass) bool {
-	return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted)
 }
 
 // keepDeviceClass decides the next step for one pool, and makes it.
@@ -171,7 +165,7 @@ func classWritten(ctx context.Context, err error, failed, pool string) time.Dura
 
 // noteMade notes with the used name that the DeviceClass of the pool was made.
 func (r *Reconciler) noteMade(ctx context.Context, rules *classRules, c *v1alpha1.GPUPoolClass) error {
-	used := slices.Clone(rules.names.used)
+	used := slices.Clone(rules.names.Used)
 	for i := range used {
 		if used[i].Name == c.Name && used[i].UID == c.UID {
 			used[i].Made = true
@@ -180,7 +174,7 @@ func (r *Reconciler) noteMade(ctx context.Context, rules *classRules, c *v1alpha
 	if err := r.writeUsedPoolNames(ctx, rules.guard, used); err != nil {
 		return err
 	}
-	rules.names.used = used
+	rules.names.Used = used
 	return nil
 }
 
@@ -416,8 +410,8 @@ func policyVariable(policy *unstructured.Unstructured, name string) map[string]a
 // pool is what the DeviceClass is made of: the driver and the model noted with
 // the name; without them when the entries disagree.
 func (c *classRules) pool(class *v1alpha1.GPUPoolClass) pools.ManagedPool {
-	p := usedPool(c.names.used, class.Name, class.UID)
-	p.Attribute = productAttribute(c.install)
+	p := usedPool(c.names.Used, class.Name, class.UID)
+	p.Attribute = pools.ProductAttribute(c.install)
 	return p
 }
 
@@ -444,10 +438,10 @@ func (c *classRules) state(look classLookInput, class *v1alpha1.GPUPoolClass) Cl
 	cr, pool := c.install, c.pool(class)
 	s := ClassState{
 		Began: look.began, Ended: look.ended, Unread: cmp.Or(c.unread, look.unread), CardsInDoubt: look.doubt,
-		Open: poolOpen(class), Edited: class.Status.ObservedGeneration != class.Generation,
+		Open: pools.PoolOpen(class), Edited: class.Status.ObservedGeneration != class.Generation,
 		Prepared:       class.Status.Accepted != nil && controllerutil.ContainsFinalizer(class, PoolClassFinalizer),
-		NoInstall:      cr == nil || !cr.DeletionTimestamp.IsZero() || cr.Status.AppliedSpec == nil,
-		InSpec:         slices.Contains(c.handMade, class.Name) || slices.Contains(listedClasses(cr), class.Name),
+		NoInstall:      pools.NotInstalled(cr),
+		InSpec:         slices.Contains(c.handMade, class.Name) || slices.Contains(pools.ListedClasses(cr), class.Name),
 		RolledOut:      cr != nil && slices.Contains(cr.Status.ObservedPools, class.Name),
 		NotInPlace:     c.missing(class),
 		SettingsListed: c.rolledOut(class.Name),
@@ -456,14 +450,14 @@ func (c *classRules) state(look classLookInput, class *v1alpha1.GPUPoolClass) Cl
 			return p.Driver == pool.Driver && p.Model == pool.Model
 		}),
 		NoSelector: noSelector(look.published, pool),
-		MadeBefore: slices.ContainsFunc(c.names.used, func(u UsedPoolName) bool { return u.Name == class.Name && u.UID == class.UID && u.Made }),
+		MadeBefore: slices.ContainsFunc(c.names.Used, func(u UsedPoolName) bool { return u.Name == class.Name && u.UID == class.UID && u.Made }),
 	}
 	if want, err := pool.DeviceClass(); err == nil {
 		s.Wanted = want
 	}
 	if i := slices.IndexFunc(c.deviceClasses, func(dc resourcev1.DeviceClass) bool { return dc.Name == class.Name }); i >= 0 {
 		s.Live, s.LiveUnread = &c.deviceClasses[i], c.baseUnread // whose it is needs the used names
-		s.Ours = c.ours(*s.Live) && madeFor(s.Live) == class.UID
+		s.Ours = c.ours(*s.Live) && pools.MadeFor(s.Live) == class.UID
 	}
 	s.LiveUnread = s.LiveUnread || c.classesUnread
 	var ids []string
@@ -502,12 +496,12 @@ func noSelector(published []PublishedCards, pool pools.ManagedPool) string {
 // bypass asks PoolBypass. A class counts as protected only when the policies
 // have it already.
 func (c *classRules) bypass(look classLookInput, driver string) string {
-	in := BypassInput{Driver: driver, Classes: c.deviceClasses, Pools: slices.Concat(c.handMade, managedNames(c.names.used)), Claims: look.claims}
+	in := pools.BypassInput{Driver: driver, Classes: c.deviceClasses, Pools: slices.Concat(c.handMade, managedNames(c.names.Used)), Claims: look.claims}
 	if cr := c.install; cr != nil {
 		in.Acknowledged = cr.Spec.AcknowledgedDeviceClasses
 		if carried := cr.Status.PolicySettings; carried != nil {
 			in.Protected = slices.DeleteFunc(slices.Clone(cr.Spec.ProtectedDeviceClasses), func(name string) bool { return !slices.Contains(carried.ProtectedDeviceClasses, name) })
 		}
 	}
-	return PoolBypass(in)
+	return pools.PoolBypass(in)
 }

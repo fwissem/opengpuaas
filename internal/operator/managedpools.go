@@ -53,7 +53,7 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 	}
 	var out []pools.ManagedPool
 	add := func(name string, uid types.UID) {
-		if uid == "" || !noted(used, name, uid) || slices.Contains(handMade, name) ||
+		if uid == "" || !pools.Noted(used, name, uid) || slices.Contains(handMade, name) ||
 			slices.ContainsFunc(out, func(p pools.ManagedPool) bool { return p.Name == name }) {
 			return
 		}
@@ -66,7 +66,7 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 		}
 	}
 	for i := range deviceClasses.Items {
-		add(deviceClasses.Items[i].Name, madeFor(&deviceClasses.Items[i]))
+		add(deviceClasses.Items[i].Name, pools.MadeFor(&deviceClasses.Items[i]))
 	}
 	slices.SortFunc(out, func(a, b pools.ManagedPool) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
@@ -79,8 +79,8 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 // an error, and no settings may be written.
 func (r *Reconciler) likelyManaged(ctx context.Context) ([]string, error) {
 	guard, err := r.readPoolClassGuard(ctx)
-	if names := guard.usedPoolNames(); err == nil && names.found {
-		return managedNames(names.used), nil
+	if names := pools.ReadUsedPoolNames(guard.policy, guard.binding); err == nil && names.Found {
+		return managedNames(names.Used), nil
 	}
 	var classes v1alpha1.GPUPoolClassList
 	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
@@ -97,7 +97,7 @@ func (r *Reconciler) likelyManaged(ctx context.Context) ([]string, error) {
 		}
 	}
 	for i := range deviceClasses.Items {
-		if madeFor(&deviceClasses.Items[i]) != "" {
+		if pools.MadeFor(&deviceClasses.Items[i]) != "" {
 			out = append(out, deviceClasses.Items[i].Name)
 		}
 	}
@@ -128,7 +128,7 @@ func neverManaged(cr *v1alpha1.OpenGPUaaS, live []*unstructured.Unstructured) bo
 	if cr.Status.PolicySettings == nil || len(cr.Status.PolicySettings.ManagedPools) > 0 {
 		return false
 	}
-	handMade := slices.Concat(handMadeNames(cr), cr.Status.PolicySettings.Pools) // also one being taken out
+	handMade := slices.Concat(pools.HandMadeNames(cr), cr.Status.PolicySettings.Pools) // also one being taken out
 	if slices.ContainsFunc(cr.Status.ObservedPools, func(name string) bool { return !slices.Contains(handMade, name) }) {
 		return false
 	}

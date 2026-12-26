@@ -201,7 +201,7 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 	f := DeviceClassFence{Names: managedNames(used), Removing: map[string]types.UID{}}
 	for i := range classes {
 		c := &classes[i]
-		if c.UID == "" || !controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || !noted(used, c.Name, c.UID) {
+		if c.UID == "" || !controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || !pools.Noted(used, c.Name, c.UID) {
 			continue
 		}
 		p := pools.ManagedPool{Name: c.Name, UID: c.UID, Attribute: attribute}
@@ -220,8 +220,8 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 	}
 	for i := range deviceClasses {
 		dc := &deviceClasses[i]
-		uid := madeFor(dc)
-		if uid == "" || !noted(used, dc.Name, uid) || slices.ContainsFunc(f.Pools, func(p pools.ManagedPool) bool { return p.Name == dc.Name }) {
+		uid := pools.MadeFor(dc)
+		if uid == "" || !pools.Noted(used, dc.Name, uid) || slices.ContainsFunc(f.Pools, func(p pools.ManagedPool) bool { return p.Name == dc.Name }) {
 			continue
 		}
 		f.Removing[dc.Name] = uid
@@ -265,7 +265,7 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 			handMade = cr.Status.AppliedSpec.Pools
 			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(handMade, u.Name) })
 		}
-		fence := deviceClassFence(used, classes, deviceClasses.Items, productAttribute(cr))
+		fence := deviceClassFence(used, classes, deviceClasses.Items, pools.ProductAttribute(cr))
 		policies, readErr := r.readNamePolicies(ctx)
 		notNew := func(name string) bool {
 			return name == "" || slices.Contains(fence.Names, name) || slices.Contains(handMade, name)
