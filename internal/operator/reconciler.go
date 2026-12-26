@@ -687,15 +687,16 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	}
 
 	desired := s.PolicySettings()
-	if managedErr != nil && st.PolicySettings == nil && (carriedLive == nil || carriedLive.ManagedPools == nil) {
-		// Nothing says which settings a policy put back now must protect.
-		if listErr != nil {
-			return ctrl.Result{}, listErr
-		}
-		return ctrl.Result{RequeueAfter: waitAssignment}, nil
-	}
 	if !poolsOK {
-		res, err := r.repairGated(ctx, cr, s, want, carriedLive, desired)
+		var likely []string
+		if managedErr != nil {
+			if likely, err = r.likelyManaged(ctx); err != nil {
+				// Nothing says for certain which settings a policy must protect.
+				return ctrl.Result{}, errors.Join(listErr, err)
+			}
+		}
+		kept := heldPolicySettings(carriedLive, st.PolicySettings, desired, likely...)
+		res, err := r.repairGated(ctx, cr, s, want, kept, desired)
 		if listErr != nil {
 			return ctrl.Result{}, errors.Join(err, listErr)
 		}
@@ -845,20 +846,21 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 // install), but for the protected classes, which are those of both lists,
 // carried first: a newly listed class only tightens the users' side
 // (decision 48), so it is applied at once, and one being removed stays; and
-// but for the managed pools, which are also those written last (recorded, nil:
-// none), without the names made by hand: a policy that was lost or changed keeps
-// protecting their settings while nobody can tell which there are.
-func heldPolicySettings(carried, recorded *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGPUaaSSettings {
+// but for the managed pools, which are also those of desired, those written last
+// (recorded, nil: none) and those there may be while they are not known (likely),
+// in both lists and without the names made by hand: a policy that was lost or
+// changed keeps protecting their settings, and a new pool is protected before
+// it is offered.
+func heldPolicySettings(carried, recorded *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings, likely ...string) v1alpha1.OpenGPUaaSSettings {
 	kept := desired
 	if carried != nil {
 		kept = WithFallbacks(*carried, desired)
 	}
 	if recorded != nil {
-		kept.ManagedPools = withMore(kept.ManagedPools, slices.DeleteFunc(slices.Clone(recorded.ManagedPools), func(name string) bool {
-			return slices.Contains(desired.Pools, name) && !slices.Contains(desired.ManagedPools, name)
-		}))
-		kept.Pools = withMore(kept.Pools, kept.ManagedPools)
+		likely = slices.Concat(recorded.ManagedPools, likely)
 	}
+	handMade := slices.DeleteFunc(slices.Clone(desired.Pools), func(name string) bool { return slices.Contains(desired.ManagedPools, name) })
+	kept = withManaged(kept, handMade, slices.Concat(desired.ManagedPools, likely)...)
 	for _, c := range desired.ProtectedDeviceClasses {
 		if !slices.Contains(kept.ProtectedDeviceClasses, c) {
 			kept.ProtectedDeviceClasses = append(kept.ProtectedDeviceClasses, c)
@@ -881,8 +883,8 @@ func heldPolicySettings(carried, recorded *v1alpha1.OpenGPUaaSSettings, desired 
 // (status.routeHost with RouteAdmitted true), since the Route is not
 // checked during the hold. The Deployments and the OAuthClient wait until
 // the DeviceClasses are fixed.
-func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) (ctrl.Result, error) {
-	applied, kept := want, heldPolicySettings(carried, cr.Status.PolicySettings, desired)
+func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, kept, desired v1alpha1.OpenGPUaaSSettings) (ctrl.Result, error) {
+	applied := want
 	if !SamePolicySettings(kept, desired) {
 		var err error
 		if applied, err = Render(s.WithPolicySettings(kept)); err != nil {

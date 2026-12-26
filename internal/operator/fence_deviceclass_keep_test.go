@@ -206,7 +206,6 @@ func TestFencePutBack(t *testing.T) {
 		{"no delete", spec(fenceKey, func(s map[string]any) { resourceRule(s)["operations"] = []any{"CREATE", "UPDATE"} }), []string{policy}},
 		{"no rule", spec(fenceKey, func(s map[string]any) { s["validations"] = s["validations"].([]any)[:1] }), []string{policy}},
 		{"the name taken out", variable(managedNamesList, "[]"), []string{policy}},
-		{"names nobody can read", variable(managedNamesList, "dyn(1)"), []string{policy}},
 		{"the pool taken out", variable("poolClasses", "{}"), []string{policy}},
 		{"the names' variable taken out", variable(managedNamesList, ""), []string{policy}},
 		{"its label gone", func(g *poolRig) {
@@ -366,6 +365,9 @@ func TestFenceFollows(t *testing.T) {
 	t.Parallel()
 	g := fenceRig(t)
 	uid := g.class("a").UID
+	for policy := range namePolicies {
+		g.with(policy)
+	}
 	g.setVariable(DeviceClassProtectionPolicy, managedNamesList, `["a", "vendor.example.com"]`)
 	g.look()
 	g.wantFence("another product's name", DeviceClassFence{Names: []string{"a"}, Pools: []pools.ManagedPool{g.poolA()}})

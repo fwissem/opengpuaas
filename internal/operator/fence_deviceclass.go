@@ -234,10 +234,11 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 //
 // The rules come from what the API server says now, read after the policy, and
 // the write holds only for the version read. If anything cannot be read,
-// nothing is written. A name of before stays while another list of the operator
-// has it (otherLists), as when the used names were lost and confirmed; one that
-// only the fence has came by hand, may be another product's, and goes. So does
-// the name of a pool made by hand. The policy is written in one step, never first without its condition,
+// nothing is written. A name of before stays, as when the used names were lost
+// and confirmed, and one that every other list has comes back; one that only the
+// fence has came by hand, may be another product's, and goes (oldFenceNames). So
+// does the name of a pool made by hand. With no name left a fence that is there
+// refuses nobody, and none is made. The policy is written in one step, never first without its condition,
 // and before its binding.
 func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 	return retryNamed(func() error {
@@ -272,28 +273,27 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(handMade, u.Name) })
 		}
 		fence := deviceClassFence(used, classes, deviceClasses.Items, productAttribute(cr))
+		policies, readErr := r.readNamePolicies(ctx)
+		notNew := func(name string) bool {
+			return name == "" || slices.Contains(fence.Names, name) || slices.Contains(handMade, name)
+		}
+		fence.Names = append(fence.Names, slices.DeleteFunc(liveManagedNames(policies), notNew)...)
 		if policy := live[vapGVK.Kind]; policy != nil {
-			names, _ := policyNames(policy, managedNamesList)
-			names = slices.DeleteFunc(names, func(name string) bool {
-				return name == "" || slices.Contains(fence.Names, name) || slices.Contains(handMade, name)
-			})
-			if len(names) > 0 {
-				others, err := r.otherLists(ctx)
-				if err != nil {
+			names, understood := policyNames(policy, managedNamesList)
+			if !understood {
+				return fmt.Errorf("the names in %s %s cannot be understood: delete it, and it is made again", vapGVK.Kind, DeviceClassProtectionPolicy)
+			}
+			if names = slices.DeleteFunc(names, notNew); len(names) > 0 {
+				if readErr != nil {
+					return readErr
+				}
+				if names, err = oldFenceNames(ctx, names, policies); err != nil {
 					return err
 				}
-				names = slices.DeleteFunc(names, func(name string) bool {
-					if slices.Contains(others, name) {
-						return false
-					}
-					ctrl.LoggerFrom(ctx).Info("a name that no other list has is taken out of the protection of the DeviceClasses", "name", name)
-					return true
-				})
+				fence.Names = append(fence.Names, names...)
 			}
-			fence.Names = sortedNames(fence.Names, names)
-		}
-		if len(fence.Names) == 0 {
-			return nil
+		} else if len(fence.Names) == 0 {
+			return readErr
 		}
 		wanted, err := DeviceClassProtection(r.identity(), fence)
 		if err != nil {
@@ -304,25 +304,36 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 				return fmt.Errorf("write %s %s: %w", want.GetKind(), want.GetName(), err)
 			}
 		}
-		return nil
+		return readErr
 	})
 }
 
-// otherLists are the names that the policies with a list of pool names have.
-func (r *Reconciler) otherLists(ctx context.Context) ([]string, error) {
-	var all []string
+// oldFenceNames are those of the names in the fence that stay: all of them,
+// but for one that no policy with a list of pool names has while every such list
+// is there. One that is missing is made again soon, and then tells; one that
+// cannot be understood is an error.
+func oldFenceNames(ctx context.Context, names []string, policies []*unstructured.Unstructured) ([]string, error) {
+	var others []string
+	complete := true
 	for policy, list := range namePolicies {
-		live, err := r.getPolicy(ctx, policy)
-		if apierrors.IsNotFound(err) {
+		i := slices.IndexFunc(policies, func(u *unstructured.Unstructured) bool { return u.GetName() == policy })
+		if i < 0 || errors.Is(setNames(policies[i].DeepCopy(), list, nil), errNoNameList) {
+			complete = false
 			continue
 		}
-		if err != nil {
-			return nil, err
+		held, understood := policyNames(policies[i], list)
+		if !understood {
+			return nil, fmt.Errorf("the names in %s %s cannot be understood", vapGVK.Kind, policy)
 		}
-		names, _ := policyNames(live, list)
-		all = append(all, names...)
+		others = append(others, held...)
 	}
-	return all, nil
+	return slices.DeleteFunc(names, func(name string) bool {
+		if !complete || slices.Contains(others, name) {
+			return false
+		}
+		ctrl.LoggerFrom(ctx).Info("a name that no other list has is taken out of the protection of the DeviceClasses", "name", name)
+		return true
+	}), nil
 }
 
 // fenceNulls are the fields that could narrow the policy or the binding and

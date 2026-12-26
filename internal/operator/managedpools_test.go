@@ -335,7 +335,11 @@ func TestManagedPoolLists(t *testing.T) {
 		"not accepted yet":     {[]UsedPoolName{good}, func(g *passRig) { g.alive("a", finalized) }, argA},
 		"an orphan":            {[]UsedPoolName{good}, func(g *passRig) { g.put(ourClass("a")) }, argA},
 		"with its DeviceClass": {[]UsedPoolName{good}, func(g *passRig) { g.alive("a", finalized); g.put(ourClass("a")) }, argA},
-		"no finalizer":         {[]UsedPoolName{good}, func(g *passRig) { g.alive("a", accepted) }, ""},
+		"no finalizer":         {[]UsedPoolName{good}, func(g *passRig) { g.alive("a") }, ""},
+		"its finalizer lost":   {[]UsedPoolName{good}, func(g *passRig) { g.alive("a", accepted) }, argA},
+		"released": {[]UsedPoolName{good}, func(g *passRig) {
+			g.alive("a", accepted, func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = ptr(metav1.NewTime(g.now)) })
+		}, ""},
 		"another finalizer": {[]UsedPoolName{good}, func(g *passRig) {
 			g.alive("a", func(c *v1alpha1.GPUPoolClass) { c.Finalizers = []string{"example.com/x"} })
 		}, ""},
@@ -428,7 +432,8 @@ func TestHandMadeNameNeverManaged(t *testing.T) {
 }
 
 // TestHeldInstallKeepsOpenPools: what holds the pools made by hand holds a new
-// managed pool too, and takes nothing from the open ones.
+// managed pool too, which is protected but not offered, and takes nothing from
+// the open ones.
 func TestHeldInstallKeepsOpenPools(t *testing.T) {
 	t.Parallel()
 	g := newPassRig(t, "a", "b")
@@ -445,7 +450,7 @@ func TestHeldInstallKeepsOpenPools(t *testing.T) {
 		g.alive("b", finalized)
 		g.passes("held")
 		g.wantArgs("held", "mine", "")
-		g.wantPolicies("held", []string{"mine"}, nil)
+		g.wantPolicies("held", []string{"mine", "b"}, []string{"b"}) // protected, not offered
 	})
 	for range 2 {
 		g.passes("held")
@@ -453,7 +458,7 @@ func TestHeldInstallKeepsOpenPools(t *testing.T) {
 			t.Errorf("PoolsAvailable %+v", c)
 		}
 		g.wantArgs("held", "mine,a", argA)
-		g.wantPolicies("held", []string{"mine", "a"}, []string{"a"})
+		g.wantPolicies("held", []string{"mine", "a", "b"}, []string{"a", "b"})
 	}
 	delete(g.objs, "DeviceClass/broad")
 	g.passes("free")
@@ -470,8 +475,8 @@ func TestHeldInstallKeepsOpenPools(t *testing.T) {
 	}
 }
 
-// TestManagedPoolsUnknown: a pass that does not know every managed pool keeps
-// what is there: it never writes a shorter list, and still repairs the rest.
+// TestManagedPoolsUnknown: a pass that does not know every managed pool offers
+// what is there, protects every one there may be, and still repairs the rest.
 func TestManagedPoolsUnknown(t *testing.T) {
 	t.Parallel()
 	garbled := "garbled"
@@ -509,7 +514,7 @@ func TestManagedPoolsUnknown(t *testing.T) {
 					t.Errorf("the pass says %v", err)
 				}
 				g.wantArgs(what, "mine,a", argA)
-				g.wantPolicies(what, []string{"mine", "a"}, []string{"a"})
+				g.wantPolicies(what, []string{"mine", "a", "b"}, []string{"a", "b"})
 			}
 			if g.objs[vapBinding+"/"+settingsPolicy] == nil {
 				t.Error("the rest is not repaired")
@@ -612,6 +617,17 @@ func TestNeverManaged(t *testing.T) {
 		"the settings had one": {func(g *passRig) {
 			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.PolicySettings.ManagedPools = []string{"a"} })
 		}, false},
+		"the settings policy has one": {func(g *passRig) { g.setVariable(settingsPolicy, "managedPools", `["a"]`) }, false},
+		"nobody understands its list": {func(g *passRig) { g.setVariable(settingsPolicy, "managedPools", "variables.x") }, false},
+		"the Deployments had one": {func(g *passRig) {
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.ObservedPools = []string{"mine", "a"} })
+		}, false},
+		"a pool made by hand is taken out": {func(g *passRig) {
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+				cr.Status.ObservedPools = []string{"mine", "old"}
+				cr.Status.PolicySettings.Pools = []string{"mine", "old"}
+			})
+		}, true},
 		"a new installation that wrote none": {func(g *passRig) {
 			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.PolicySettings = nil })
 		}, false},
@@ -803,7 +819,7 @@ func TestSettingsProtectionPutBack(t *testing.T) {
 		g.passes("installed")
 		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.PolicySettings = nil })
 		delete(g.objs, vap+"/"+settingsPolicy)
-		g.failOn("list GPUPoolClass")
+		g.failOn("list GPUPoolClass", "get "+vap+"/"+PoolClassProtectionPolicy)
 		if err := g.pass(); err == nil {
 			t.Error("no error")
 		}

@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -59,8 +60,9 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 		out = append(out, usedPool(used, name, uid))
 	}
 	for i := range classes {
-		if controllerutil.ContainsFinalizer(&classes[i], PoolClassFinalizer) {
-			add(classes[i].Name, classes[i].UID)
+		// One in use that lost its finalizer gets it back at the next look.
+		if c := &classes[i]; hasPoolFinalizer(c) || c.Status.Accepted != nil && c.DeletionTimestamp.IsZero() {
+			add(c.Name, c.UID)
 		}
 	}
 	for i := range deviceClasses.Items {
@@ -70,18 +72,70 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 	return out, nil
 }
 
+// likelyManaged are the names to protect as managed pools while managedPools
+// has an error: every used name, or, when those cannot be read, the names of
+// all classes and DeviceClasses that may be of a managed pool. Some may be gone:
+// a list then has a name too many until the pools are known. With neither, it has
+// an error, and no settings may be written.
+func (r *Reconciler) likelyManaged(ctx context.Context) ([]string, error) {
+	guard, err := r.readPoolClassGuard(ctx)
+	if names := guard.usedPoolNames(); err == nil && names.found {
+		return managedNames(names.used), nil
+	}
+	var classes v1alpha1.GPUPoolClassList
+	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
+		return nil, fmt.Errorf("list the GPUPoolClasses: %w", err)
+	}
+	var deviceClasses resourcev1.DeviceClassList
+	if err := r.Kube.List(ctx, &deviceClasses); err != nil {
+		return nil, fmt.Errorf("list the DeviceClasses: %w", err)
+	}
+	var out []string
+	for i := range classes.Items {
+		if c := &classes.Items[i]; hasPoolFinalizer(c) || c.Status.Accepted != nil {
+			out = append(out, c.Name)
+		}
+	}
+	for i := range deviceClasses.Items {
+		if madeFor(&deviceClasses.Items[i]) != "" {
+			out = append(out, deviceClasses.Items[i].Name)
+		}
+	}
+	return sortedNames(out), nil
+}
+
+func hasPoolFinalizer(c *v1alpha1.GPUPoolClass) bool {
+	return controllerutil.ContainsFinalizer(c, PoolClassFinalizer)
+}
+
+// withManaged is the settings with these names as managed pools, in both lists,
+// but for those of pools made by hand.
+func withManaged(p v1alpha1.OpenGPUaaSSettings, handMade []string, names ...string) v1alpha1.OpenGPUaaSSettings {
+	names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(handMade, name) })
+	p.ManagedPools = withMore(p.ManagedPools, names)
+	p.Pools = withMore(p.Pools, p.ManagedPools)
+	return p
+}
+
 // neverManaged tells whether the application never had a managed pool: every
-// policy that protects their names is there with none, and the settings written
-// last have none. The look at the classes writes the names before the pool may
-// be offered, and never takes one out. A policy that is missing, a list that
-// nobody understands, or a new installation that has written none, beside what
-// may be left of one before, tells nothing.
+// policy that protects their names or their settings is there with none, the
+// settings written last have none, and the Deployments were given none. The look
+// at the classes writes the names before the pool may be offered, and never takes
+// one out. A policy that is missing, a list that nobody understands, or a new
+// installation that has written none, beside what may be left of one before,
+// tells nothing.
 func neverManaged(cr *v1alpha1.OpenGPUaaS, live []*unstructured.Unstructured) bool {
 	if cr.Status.PolicySettings == nil || len(cr.Status.PolicySettings.ManagedPools) > 0 {
 		return false
 	}
-	for name, list := range namePolicies {
-		if list != managedNamesList {
+	handMade := slices.Concat(handMadeNames(cr), cr.Status.PolicySettings.Pools) // also one being taken out
+	if slices.ContainsFunc(cr.Status.ObservedPools, func(name string) bool { return !slices.Contains(handMade, name) }) {
+		return false
+	}
+	lists := maps.Clone(namePolicies)
+	lists["gpupool-write-protection"] = "managedPools"
+	for name, list := range lists {
+		if list == closedNamesList {
 			continue
 		}
 		i := slices.IndexFunc(live, func(u *unstructured.Unstructured) bool { return u.GetName() == name })

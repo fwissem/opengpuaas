@@ -178,6 +178,7 @@ func TestUsedNameInSpecPools(t *testing.T) {
 				g.with(policy) // and none has a managed name
 			}
 		}
+		g.store(vap+"/"+settingsPolicy, embeddedPolicy(t, settingsPolicy, nil))
 		g.before = func(request string) error {
 			if strings.Contains(request, PoolClassProtectionPolicy) || request == "list GPUPoolClass" {
 				t.Errorf("read: %s", request)

@@ -308,8 +308,11 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 // managed pool, with the access now. It reads the class and what vouches for it
 // (notVouched), the access and the settings from the API server. The list of
 // nodes is the accepted one also while an edit is refused. At another level than
-// rules has, which the caller's maximum is of, nothing is made longer.
+// rules has, which the caller's maximum is of, nothing is made longer. All of it
+// has one slotTimeout: others wait for the lock.
 func (r *GPUReservationReconciler) longerHoldLocked(ctx context.Context, ga *v1alpha1.GPUReservation, rules poolRulesState) (pools.Access, string) {
+	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
+	defer cancel()
 	hold := func(why string) (pools.Access, string) { return pools.Access{}, why }
 	pool := ga.Spec.Pool
 	class, err := r.slots.readLive(ctx, pool)

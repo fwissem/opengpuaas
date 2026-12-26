@@ -282,7 +282,7 @@ func (e lifetimeHeldError) Error() string { return "the Lifetime does not start:
 // activations recorded in the pool's queue, and is recorded there when it
 // fits. An activation counts until createdClaimTTL has passed, so a list
 // read before the lock cannot miss one. Under the lock only a managed pool
-// calls the API server, within slotTimeout for each read as a claim does: what
+// calls the API server, within one slotTimeout for all it reads: what
 // may make a reservation longer is asked again there, and the access with its
 // limit is the one of now (longerHoldLocked); a hold is a lifetimeHeldError. The
 // caller writes the status after it and forgets the activation when that write

@@ -355,7 +355,7 @@ func TestRemovePoolsDeviceClass(t *testing.T) {
 				delete(g.objs, "DeviceClass/a")
 				tc.with(g)
 			}
-			g.wantText(name, g.steps(time.Hour, "a"), "a DeviceClass of this name that the operator did not make")
+			g.wantText(name, g.steps(time.Hour, "a"), "an administrator deletes it only after a check that nothing uses it")
 			if g.objs["DeviceClass/a"] == nil || !g.there("a") {
 				t.Errorf("%s: something was removed", name)
 			}

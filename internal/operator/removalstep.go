@@ -139,7 +139,7 @@ func NextRemovalStep(s RemovalState, m RemovalMemory) (RemovalDecision, RemovalM
 	case s.DeviceClass == DeviceClassOurs && s.Finalizer:
 		return RemovalDecision{Step: RemovalDeleteClass}, m
 	case s.DeviceClass == DeviceClassForeign:
-		return removalWait("There is a DeviceClass of this name that the operator did not make: an administrator must delete it."), m
+		return removalWait("There is a DeviceClass of this name that the operator did not make; a GPU driver or another product may own it. The removal goes on when it is gone: an administrator deletes it only after a check that nothing uses it."), m
 	case s.DeviceClass != DeviceClassAbsent && s.DeviceClass != DeviceClassOurs:
 		return removalWait("The operator cannot read its DeviceClass and tries again."), m
 	}
