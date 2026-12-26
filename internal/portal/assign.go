@@ -1715,6 +1715,10 @@ func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth
 			"Reservation "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it ends at its expiry.")
 		return
 	}
+	if why := poolRemovedHold(ga); why != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "Reservation "+ga.Namespace+"/"+ga.Name+" cannot become a Lifetime: "+why+".")
+		return
+	}
 	// A gone slice made Lifetime would count for ever (O8).
 	if why := deviceGoneText(ga); why != "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "Reservation "+ga.Namespace+"/"+ga.Name+" cannot become a Lifetime: "+why)

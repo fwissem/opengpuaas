@@ -25,6 +25,8 @@ func TestEventWords(t *testing.T) {
 		{"AdminReclaimed", "Reclaimed by an administrator"},
 		// True for every wait, whole cards and strict order included (review of #245).
 		{"NoCapacity", "Waiting for a free GPU"},
+		// Not made again in a pool being removed.
+		{"ClaimDeleted", "The claim is being deleted"},
 		{"SomethingNew", "SomethingNew"},
 		{"", ""},
 	} {

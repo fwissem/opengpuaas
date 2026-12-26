@@ -26,7 +26,7 @@ var eventSentences = map[string]string{
 
 	// Claim and placement.
 	"ClaimInUse":        "The claim is still used by pods",
-	"ClaimDeleted":      "The claim is being deleted and will be created again",
+	"ClaimDeleted":      "The claim is being deleted",
 	"ClaimRecreated":    "The claim was created again",
 	"ClaimOrphaned":     "The claim lost its reservation",
 	"AllocationLost":    "The claim lost its card and is allocated again",

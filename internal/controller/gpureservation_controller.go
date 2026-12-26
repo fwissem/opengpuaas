@@ -1305,14 +1305,22 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	switch {
 	case !claim.DeletionTimestamp.IsZero():
 		// Someone deleted the claim. Drop our entry so it can go; it is
-		// recreated once it is gone.
+		// recreated once it is gone, but in a pool being removed.
 		if reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0 {
-			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventClaimDeleted, "claim %s is being deleted, it will be recreated", claim.Name)
+			next := "it will be recreated"
+			if rules.poolRemoved {
+				next = "this reservation gets no other GPU: its pool is being removed"
+			}
+			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventClaimDeleted, "claim %s is being deleted, %s", claim.Name, next)
 		}
 		if err := r.removeReservation(ctx, ga, claim); err != nil {
 			return ctrl.Result{}, err
 		}
-		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
+		if rules.poolRemoved {
+			r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
+		} else {
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
+		}
 		timer.at(shortRequeue)
 
 	case claim.Status.Allocation == nil:
@@ -1376,6 +1384,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		} else if err != nil {
 			return nil, false, 0, err
 		}
+		// Before the end and the team: neither can bring a GPU any more.
+		if poolErr == nil && rules.poolRemoved {
+			return nil, false, 0, r.requestRemoved(ctx, ga)
+		}
 		if expired {
 			// Do not take a device for an assignment that has already ended.
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a claim was created")
@@ -1397,10 +1409,6 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// GPUPool holds it too: PoolEnabled says so and the reconcile
 		// returns the read error.
 		if poolErr != nil {
-			return nil, false, 0, nil
-		}
-		if rules.poolRemoved {
-			r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
 			return nil, false, 0, nil
 		}
 		if !poolOn {
@@ -2168,21 +2176,33 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	return false, shortRequeue, r.recreateClaim(ctx, ga, claim, why)
 }
 
-// recreateClaim deletes a claim that is not allocated, and the allocation
-// pod waiting for it, so that the next reconcile makes the claim again under
-// the same name. The claim's UID and resourceVersion are preconditions: a
-// claim the scheduler allocated meanwhile is left alone and looked at again.
-func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, why string) error {
+// deleteUnallocated deletes a claim that was read without an allocation. Its
+// UID and resourceVersion are preconditions: a claim the scheduler allocated
+// meanwhile is left alone, and gone is false. deleted tells that this call
+// deleted it, not another one before.
+func (r *GPUReservationReconciler) deleteUnallocated(ctx context.Context, claim *resourcev1.ResourceClaim) (gone, deleted bool, err error) {
 	uid, rv := claim.UID, claim.ResourceVersion
-	err := r.client.Delete(ctx, claim, client.Preconditions{UID: &uid, ResourceVersion: &rv})
-	switch {
+	switch err := r.client.Delete(ctx, claim, client.Preconditions{UID: &uid, ResourceVersion: &rv}); {
 	case apierrors.IsConflict(err):
-		return nil
-	case err != nil && !apierrors.IsNotFound(err):
-		return fmt.Errorf("delete claim %s to make it again: %w", claim.Name, err)
+		return false, false, nil
+	case apierrors.IsNotFound(err):
+		return true, false, nil
+	case err != nil:
+		return false, false, fmt.Errorf("delete claim %s: %w", claim.Name, err)
+	}
+	return true, true, nil
+}
+
+// recreateClaim deletes a claim that is not allocated (deleteUnallocated), and
+// the allocation pod waiting for it, so that the next reconcile makes the claim
+// again under the same name.
+func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, why string) error {
+	gone, deleted, err := r.deleteUnallocated(ctx, claim)
+	if !gone || err != nil {
+		return err
 	}
 	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
-	if err == nil {
+	if deleted {
 		logf.FromContext(ctx).Info("claim deleted to be made again", "claim", claim.Name,
 			"namespace", claim.Namespace, "reason", why)
 		// Sent at once, only by the reconcile that deleted the claim: the
@@ -2856,8 +2876,9 @@ func poolOffMessage(pool string) string {
 
 // applyPoolState sets the PoolEnabled condition of an admitted assignment
 // from the pool's switch (applySwitch). An assignment that waits for the
-// pool (no claim yet) is told it waits; a reserved one that it keeps
-// running. pending is the expiry of a renewal held back; the condition says
+// pool (no claim yet) is told it waits, as is one whose claim has no GPU yet;
+// a reserved one that it keeps running; a refused one that it holds none.
+// pending is the expiry of a renewal held back; the condition says
 // so while the pool is off. While the GPUPool cannot be read (readErr), the
 // condition is Unknown (PoolUnreadable) and the renewal is held.
 func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, on bool, readErr error, pending *time.Time) {
@@ -2873,10 +2894,18 @@ func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, o
 		setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionUnknown, v1alpha1.ReasonPoolUnreadable, msg)
 		return
 	}
-	off := fmt.Sprintf(v1alpha1.PoolDisabledMessage+": this reservation keeps running until it expires at %s; "+
-		"it cannot be renewed and new reservations wait", ga.Spec.Pool, expiryText(ga))
-	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Reason == v1alpha1.ReasonPoolDisabled {
+	off := fmt.Sprintf(v1alpha1.PoolDisabledMessage+": ", ga.Spec.Pool)
+	switch {
+	case ga.Status.Phase == v1alpha1.PhaseFailed:
+		off += "this request was refused and holds no GPU"
+	case reservedReason(ga) == v1alpha1.ReasonPoolDisabled:
 		off = poolOffMessage(ga.Spec.Pool)
+	case !isReserved(ga):
+		off += "this request waits for its GPU; new reservations wait"
+	case reservation.LifetimeActive(ga):
+		off += "this reservation has no end date and keeps running; new reservations wait"
+	default:
+		off += fmt.Sprintf("this reservation keeps running until it expires at %s; it cannot be renewed and new reservations wait", expiryText(ga))
 	}
 	if pending != nil {
 		off += "; renewal pending: pool disabled" + held

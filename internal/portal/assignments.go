@@ -799,10 +799,10 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 		v.CanExtend = writable && v.AdminCanExtend
 	}
 	// Request Lifetime: a Timed reservation at a configured level, whose
-	// slice the driver still publishes (O8).
+	// slice the driver still publishes (O8) and whose pool stays.
 	v.CanLifetime = writable && !v.Deleting && !v.Expired && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) &&
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0 &&
-		deviceGoneText(a) == ""
+		deviceGoneText(a) == "" && poolRemovedHold(a) == ""
 	v.Usage = usageOf(a, &v, now)
 	if a.Spec.Memory != nil {
 		v.WholeCard = wholeCardOf(cat, a.Spec.Pool, *a.Spec.Memory)
@@ -1346,6 +1346,12 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 			v.Chip = "Lifetime approved: not active yet"
 			v.ChipNote = "Ends " + until + " for now: " + truncateMessage(c.Message)
 		}
+	}
+	if why := poolRemovedHold(a); why != "" && !v.Lifetime && v.Kind == string(v1alpha1.KindLifetime) {
+		if ap != nil {
+			v.Chip = "Lifetime approved: not possible"
+		}
+		v.ChipNote = "Ends " + until + ": it cannot become a Lifetime, " + why + "."
 	}
 }
 

@@ -530,7 +530,7 @@ func MetricNames() []string {
 		metricBillingSplitsExhausted,
 		metricRequestsRejectedByPool, metricRequestsWaited, metricRequestsWaiting, metricPoolInUsePeak, metricPoolFullSeconds,
 		metricWaitingListLength, metricWaitingListOldest,
-		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts, metricRequestsHeld, metricPoolRequestsHeld,
+		metricUsageHistoryWrites, metricUsageHistoryBytes, metricReconcileConflicts, metricRequestsHeld, metricPoolRequestsHeld, metricPoolBeingRemoved,
 		metricPolicyParamsPresent, metricUnmanagedNodesReadFailures,
 		notify.MetricDeliveries, notify.MetricConfigured, notify.MetricQueueLength,
 	}

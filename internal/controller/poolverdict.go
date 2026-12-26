@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -149,7 +150,8 @@ func (s *poolSlots) trusted(ctx context.Context, class *v1alpha1.GPUPoolClass) e
 // While a later edit is refused or not judged no claim can be made, so the
 // claim stays, but for one that names a node taken out of the pool: that one
 // goes, and its request waits. An allocated claim stays, and so does any when
-// the accepted list may be a stranger's (notVouched).
+// the accepted list may be a stranger's (notVouched). In a pool being removed
+// every claim without a GPU goes, for good (dropClaim).
 //
 // again is true when the reconcile must stop and come back after the time.
 // Else nodes is the list to judge the claim by, as inventory.Options takes it:
@@ -165,7 +167,8 @@ func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &copied); client.IgnoreNotFound(err) != nil {
 		return nil, false, 0, fmt.Errorf("get GPUPoolClass %s: %w", pool, err)
 	}
-	if names, ok := acceptedNodes(&copied); ok && nodesHash(names) == claimNodesHash(claim) {
+	// A pool being removed is asked about whatever its list says.
+	if names, ok := acceptedNodes(&copied); ok && copied.DeletionTimestamp.IsZero() && nodesHash(names) == claimNodesHash(claim) {
 		return nodeSet(names), false, 0, nil
 	}
 	q := r.queues.pool(pool)
@@ -180,10 +183,10 @@ func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha
 	if now == nil || err != nil {
 		return nil, true, shortRequeue, err
 	}
-	own := storedNodes(now)
 	if removed {
-		return nodeSet(own), false, 0, nil // the claim waits as before
+		return nil, true, shortRequeue, r.dropClaim(ctx, ga, claim, &q.slot)
 	}
+	own := storedNodes(now)
 	names, ok := acceptedNodes(class)
 	switch {
 	case ok && nodesHash(names) == nodesHash(own):
@@ -192,6 +195,46 @@ func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha
 		return nodeSet(own), false, noCapacityRequeue, nil
 	}
 	return nil, true, shortRequeue, r.recreateClaim(ctx, ga, claim, "the nodes of the pool changed")
+}
+
+// dropClaim deletes the claim of a request that has no GPU yet, in a pool being
+// removed: it would hold the pool, and nobody can get a new GPU there. A claim
+// allocated at that moment is spared (deleteUnallocated) and runs to its end.
+// The slot is settled first: it may stand for this very claim, whose answer
+// came late, and once the claim is gone nothing tells that it had come. The
+// caller holds the pool's lock.
+func (r *GPUReservationReconciler) dropClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, st *slotState) error {
+	pool := claimClass(claim)
+	_, err := r.slots.enter(ctx, st, pool)
+	var wait *slotWaitError
+	if err == nil || !errors.Is(err, errPoolRemoved) && !errors.As(err, &wait) {
+		return err // nil: another class has the name by now
+	}
+	gone, deleted, err := r.deleteUnallocated(ctx, claim)
+	if !gone || err != nil {
+		return err
+	}
+	if deleted {
+		// Sent at once, once, as in recreateClaim.
+		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimDeleted, "claim %s is deleted: it has no GPU, and pool %s is being removed", claim.Name, pool)
+	}
+	return r.requestRemoved(ctx, ga)
+}
+
+// requestRemoved tells a request that has no claim, in a pool being removed, to
+// choose another pool. A refused one keeps its refusal. The allocation pod of a
+// claim deleted here goes too, also after a stop between the two.
+func (r *GPUReservationReconciler) requestRemoved(ctx context.Context, ga *v1alpha1.GPUReservation) error {
+	if ga.Status.Phase != v1alpha1.PhaseFailed && reservedReason(ga) == v1alpha1.ReasonPoolBeingRemoved {
+		return nil
+	}
+	if _, err := r.removeAllocationPod(ctx, ga); err != nil {
+		return err
+	}
+	if ga.Status.Phase != v1alpha1.PhaseFailed {
+		r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
+	}
+	return nil
 }
 
 // namesRemoved tells whether a claim for the nodes was, nil for every node,
@@ -219,6 +262,9 @@ func (s *poolSlots) notVouched(ctx context.Context, class *v1alpha1.GPUPoolClass
 	return ""
 }
 
+// poolRemovedHold is why nothing in a pool being removed is made longer.
+func poolRemovedHold(pool string) string { return "pool " + pool + " is being removed" }
+
 // longerHold says why a reservation in a managed pool may not be made longer
 // now, "" when it may. It is asked only when something would make it longer.
 // Under the pool's lock it reads the class and what vouches for it
@@ -235,7 +281,7 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 	class, err := r.slots.readLive(ctx, pool)
 	switch {
 	case errors.Is(err, errPoolRemoved):
-		return "pool " + pool + " is being removed"
+		return poolRemovedHold(pool)
 	case err != nil:
 		logf.FromContext(ctx).Error(err, "the reservation is not made longer; trying again")
 		return poolUncheckedHold
