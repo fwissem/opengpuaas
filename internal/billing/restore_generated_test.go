@@ -212,7 +212,8 @@ func comparedPools(t *testing.T, first, every int, pairs bool) []generated {
 }
 
 // generatedHolds are the reservations that each pool is billed for: they had no price
-// from the backup, at 08:00, to 11:00. Of the cards of level gold one of two is paused.
+// from the backup, at 08:00, to 11:00. Of the cards of level gold one of two is paused;
+// their team has 12.5 % off, and that of the last one everything.
 func generatedHolds(pool string) []Record {
 	hold := func(name string, cards int32) Record {
 		return unpricedRecord(name+"-"+pool, pool, cards, unpricedPart("07:00", "11:00"))
@@ -220,14 +221,23 @@ func generatedHolds(pool string) []Record {
 	gold := []Record{hold("gold-slice", 0), hold("gold-cards", 2)}
 	gold[0].Intervals[0].Level, gold[1].Intervals[0].Level = "gold", "gold"
 	gold[1].Intervals[0].PausedCards, gold[1].Memory = 1, 40<<30
-	return append(gold, hold("slice", 0), hold("card", 1))
+	free := hold("free-card", 1)
+	for percent, iv := range map[string]*Interval{"12.5": &gold[1].Intervals[0], "100": &free.Intervals[0]} {
+		off, err := ParsePercent(percent)
+		if err != nil {
+			panic(err)
+		}
+		iv.Weights.setDiscount(Weights{Discount: &off, DiscountFrom: restoreTime("05:00")})
+	}
+	return append(gold, hold("slice", 0), hold("card", 1), free)
 }
 
 // hourAt is what an hour of rec costs on pool at the time at, by the billing code, and
 // in which currency; nil: it has no price.
 func hourAt(pool *v1alpha1.GPUPool, rec Record, at time.Time) (*big.Rat, string) {
 	iv := rec.Intervals[0]
-	iv.Weights, _ = PoolTariff(pool).forHolding(rec).At(at, iv.Attrs)
+	w, _ := PoolTariff(pool).forHolding(rec).At(at, iv.Attrs)
+	iv.Weights.setPrice(w)
 	return cost(rec.billed(iv), iv, 3600), iv.Weights.Currency
 }
 
@@ -276,7 +286,7 @@ func TestUnpricedBillsWhatTheProductCharged(t *testing.T) {
 
 var (
 	listedHold = regexp.MustCompile(`^(?:BY HAND |NOT CHARGED) +ns/([^,]+), team`)
-	listedLine = regexp.MustCompile(`^(BY HAND |NOT CHARGED) +ns/[^,]+, team [^:]+: (\S+) to (\S+), (\S+) hours[,:] (?:(?:memory (\S+)Gi|(\d+) whole cards), saved price (\S+) a [^,]+(?:, x (\S+) for level gold)?, in (.+))?`)
+	listedLine = regexp.MustCompile(`^(BY HAND |NOT CHARGED) +ns/[^,]+, team [^:]+: (\S+) to (\S+), (\S+) hours[,:] (?:(?:memory (\S+)Gi|(\d+) whole cards), saved price (\S+) a [^,]+(?:, x (\S+) for level gold)?(?:, (\S+) % off)?, in (.+))?`)
 )
 
 // gapMoments are one in each quarter of an hour of the gap.
@@ -324,7 +334,14 @@ func wrongHours(pool *v1alpha1.GPUPool, rec Record, lines []string) string {
 				}
 				amount.Mul(amount, factor)
 			}
-			got = append(got, new(big.Rat).Mul(amount, size).FloatString(6)+" an hour in "+m[9])
+			if m[9] != "" {
+				off, ok := new(big.Rat).SetString(m[9])
+				if !ok {
+					return "it cannot be read: " + line
+				}
+				amount.Mul(amount, off.Quo(off.Sub(big.NewRat(100, 1), off), big.NewRat(100, 1)))
+			}
+			got = append(got, new(big.Rat).Mul(amount, size).FloatString(6)+" an hour in "+m[10])
 		}
 		if text := strings.Join(got, " and "); text != want {
 			differs := fmt.Sprintf("it says %q, the product charged %q", text, want)

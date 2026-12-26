@@ -133,7 +133,7 @@ func (s restoredRecords) restoreOpen(t *testing.T, name string, backup time.Time
 			if !slices.ContainsFunc(now.Spec.Intervals, func(n v1alpha1.UsageInterval) bool {
 				return n.Start.Equal(&iv.Start) && n.Team == iv.Team && n.Organisation == iv.Organisation && n.Level == iv.Level &&
 					n.Kind == iv.Kind && n.CostPerGBHour == iv.CostPerGBHour && n.CostPerCardHour == iv.CostPerCardHour &&
-					n.Currency == iv.Currency && n.LevelFactor == iv.LevelFactor && n.PausedCards == iv.PausedCards && (n.Undated || !iv.Undated) &&
+					n.Currency == iv.Currency && n.LevelFactor == iv.LevelFactor && n.DiscountPercent == iv.DiscountPercent && n.PausedCards == iv.PausedCards && (n.Undated || !iv.Undated) &&
 					(iv.End == nil || n.End.Equal(iv.End) && n.ClaimCreated.Equal(iv.ClaimCreated) && n.Undated == iv.Undated && n.WrongEnd == iv.WrongEnd)
 			}) {
 				return restoreByHand
@@ -265,7 +265,7 @@ func keepRecord(t *testing.T, store billing.Store, r billing.Record) billing.Rec
 // markedRecord stores a record with every finding of the clock guard
 // (decision 103) from start on: a part charged; after a gap of 90 seconds,
 // whose hours are nobody's, the next part of the same hold, with a price in a
-// currency and a factor; an undated hold;
+// currency, a factor and a discount; an undated hold;
 // and one with a wrong end, whose finding is kept. As the controller does,
 // it writes the record open, then ended: the time of that second write is
 // what a restore loses.
@@ -278,6 +278,8 @@ func markedRecord(t *testing.T, store billing.Store, start time.Time) billing.Re
 	next.Weights.Currency = "EUR"
 	factor, _ := billing.ParseFactor("1.5")
 	next.Weights.Factor = &factor
+	percent, _ := billing.ParsePercent("12.5")
+	next.Weights.Discount, next.Weights.DiscountFrom = &percent, start
 	undated := billedInterval("blue", start.Add(6*h), start.Add(8*h), v1alpha1.UsageCloseAllocationLost)
 	undated.Undated = true
 	wrong := billedInterval("blue", start.Add(9*h), start.Add(9*h), v1alpha1.UsageCloseReleased)

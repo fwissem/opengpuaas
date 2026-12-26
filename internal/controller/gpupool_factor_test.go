@@ -91,4 +91,7 @@ func TestPublisherKnowsTheLevels(t *testing.T) {
 	if p.levels == nil || !slices.Equal(p.levels(), teams.Levels{"gold"}) {
 		t.Error("the publisher does not read the configured levels")
 	}
+	if tp.prices != p {
+		t.Error("the team publisher does not share the lock of the prices")
+	}
 }

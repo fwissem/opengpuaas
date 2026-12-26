@@ -336,7 +336,10 @@ type priceWorld struct {
 	answers []bool   // by hour: the store takes a write
 	nsKnown []bool   // by hour: the namespace is read
 	levels  []string // by hour, the end included: the level of the namespace
-	end     int
+	teams   []string // by hour, the end included: its team
+	// discounts are those of each team, in time order.
+	discounts map[string][]v1alpha1.AppliedTeamDiscount
+	end       int
 }
 
 func (w priceWorld) hour(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
@@ -354,10 +357,22 @@ func randomPriceWorld(rng *rand.Rand) priceWorld {
 		w.prices = append(w.prices, p)
 		at += 1 + rng.IntN(7)
 	}
-	for level := rng.IntN(3); len(w.levels) <= w.end; {
-		w.levels = append(w.levels, []string{"default", "gold", ""}[level])
-		if rng.IntN(8) == 0 {
-			level = rng.IntN(3)
+	labels := func(names ...string) (byHour []string) {
+		for now := rng.IntN(len(names)); len(byHour) <= w.end; {
+			byHour = append(byHour, names[now])
+			if rng.IntN(8) == 0 {
+				now = rng.IntN(len(names))
+			}
+		}
+		return byHour
+	}
+	w.levels, w.teams = labels("default", "gold", ""), labels("red", "blue", "green")
+	w.discounts = map[string][]v1alpha1.AppliedTeamDiscount{}
+	for _, team := range []string{"red", "blue"} {
+		at := -4 + rng.IntN(8)
+		for range rng.IntN(5) {
+			w.discounts[team] = append(w.discounts[team], off([]string{"0", "12.5", "50", "100"}[rng.IntN(4)], w.hour(at)))
+			at += 1 + rng.IntN(7)
 		}
 	}
 	for range w.end {
@@ -377,6 +392,10 @@ func (w priceWorld) observe(now int, pending []Hold) Observation {
 	o := Observation{Now: w.hour(now), AttrsKnown: now == w.end || w.nsKnown[now], Tariff: NewTariff(w.prices), PendingCloses: pending}
 	if o.Attrs = (Attrs{Kind: v1alpha1.KindTimed}); o.AttrsKnown {
 		o.Attrs = levelAttrs(w.levels[now])
+		o.Attrs.Team = w.teams[now]
+	}
+	for _, team := range []string{"red", "blue", "green"} {
+		o.Tariff.SetDiscounts(team, time.Time{}, w.discounts[team])
 	}
 	for _, h := range w.holds {
 		if h[0] <= now {
@@ -467,10 +486,17 @@ func (w priceWorld) cost() (sums map[string]*big.Rat, unpriced time.Duration) {
 				unpriced += time.Hour
 				continue
 			}
+			left := big.NewRat(1, 1)
+			for _, d := range w.discounts[w.teams[w.seen(h[0], x)]] { // in time order
+				if !d.EffectiveFrom.After(w.hour(x)) {
+					percent, _ := new(big.Rat).SetString(d.Percent)
+					left.Sub(big.NewRat(1, 1), percent.Mul(percent, big.NewRat(1, 100)))
+				}
+			}
 			if sums[currency] == nil {
 				sums[currency] = new(big.Rat)
 			}
-			sums[currency].Add(sums[currency], amount.Mul(amount, big.NewRat(20, 1)))
+			sums[currency].Add(sums[currency], amount.Mul(amount.Mul(amount, left), big.NewRat(20, 1)))
 		}
 	}
 	return sums, unpriced

@@ -314,10 +314,12 @@ var problemHints = map[string]problemHint{
 	"DeletedAfterRefusal":                  notProblem,
 
 	// Conditions of a team; Teams and namespaces shows them.
-	v1alpha1.ReasonNoNamespaces:         notProblem,
-	v1alpha1.ReasonDuplicateTeam:        notProblem,
-	v1alpha1.ReasonTooManyNamespaces:    notProblem,
-	v1alpha1.ReasonTooManyOrganisations: notProblem,
+	v1alpha1.ReasonNoNamespaces:           notProblem,
+	v1alpha1.ReasonDuplicateTeam:          notProblem,
+	v1alpha1.ReasonTooManyNamespaces:      notProblem,
+	v1alpha1.ReasonTooManyOrganisations:   notProblem,
+	v1alpha1.ReasonDiscountsApplied:       notProblem,
+	v1alpha1.ReasonAppliedDiscountChanged: notProblem,
 }
 
 // hintFor is the hint of a reason with its sentence: the History's when the

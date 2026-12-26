@@ -344,6 +344,11 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.GPUTeam{},
 			handler.EnqueueRequestsFromMapFunc(r.assignmentsOfTeam),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// A new applied discount splits the billing records of the
+		// reservations in the team's namespaces.
+		Watches(&v1alpha1.GPUTeam{},
+			handler.EnqueueRequestsFromMapFunc(r.assignmentsBilledTo),
+			builder.WithPredicates(discountsChangedPredicate())).
 		WatchesRawSource(source.Channel(tp.keysChanged, handler.EnqueueRequestsFromMapFunc(r.allAssignments))).
 		// A reservation whose usage is due for a write (the usage poller).
 		WatchesRawSource(source.Channel(r.usageChanged, &handler.EnqueueRequestForObject{})).
@@ -400,7 +405,7 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		store := &billing.CRStore{Reader: r.apiReader, Writer: r.client, Namespace: ns}
 		ledger := &billing.Ledger{}
 		r.billing.Store(&billingBackend{store: countedStore{Store: store}, ledger: ledger})
-		p.lastPrice = ledger.LastPrice
+		p.lastPrice = lastTaken(ledger)
 		initBillingMetrics()
 		// The billing figures, read from the leader's ledger at scrape time.
 		billingMetrics.setSource(&billingSource{

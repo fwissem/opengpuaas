@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -27,7 +28,7 @@ import (
 // lost is in service again only when it charges what it charged, in the same
 // currency. They run the page's own commands with bash; restoreCluster is their
 // oc, and after each write of a pool the controller's applyPricing looks at it,
-// as the publisher does.
+// as the publisher does, and applyDiscounts at a team.
 
 // restoreCluster is what the API server has, and the state of the controller.
 type restoreCluster struct {
@@ -38,7 +39,8 @@ type restoreCluster struct {
 	FailAt   int                       // the write of a pool that fails, counted down; 0: none
 	Clash    bool                      // somebody else writes a pool before the next write of the script
 	Pools    map[string]map[string]any // as the API server has them
-	Teams    map[string]any
+	Teams    map[string]map[string]any
+	Records  []v1alpha1.GPUUsageRecord
 }
 
 // stored is c as an API server gives it back: only what JSON says.
@@ -79,6 +81,23 @@ func (c restoreCluster) control(name string) error {
 		return err
 	}
 	c.Pools[name]["status"] = status
+	return nil
+}
+
+// controlTeam is one pass of the controller over the team name.
+func (c restoreCluster) controlTeam(name string) error {
+	b, err := json.Marshal(c.Teams[name])
+	if err != nil || c.Down {
+		return err
+	}
+	var gt v1alpha1.GPUTeam
+	if err := json.Unmarshal(b, &gt); err != nil {
+		return err
+	}
+	st := gt.Status
+	applyDiscounts(&gt, &st, c.Now)
+	c.Teams[name] = newTeamObject(name, string(gt.UID), gt.Spec)
+	c.Teams[name]["status"] = newTeamObject("", "", st)["spec"] // as JSON has it
 	return nil
 }
 
@@ -166,10 +185,24 @@ func (c *restoreCluster) oc(args []string, in []byte, out io.Writer) error {
 			items = append(items, c.Pools[name])
 		}
 		o = map[string]any{"items": items}
+	case call == "get gputeams.opengpuaas.io":
+		items := []any{}
+		for _, name := range sortedKeys(c.Teams) {
+			items = append(items, c.Teams[name])
+		}
+		o = map[string]any{"items": items}
+	case call == "get gpuusagerecords.opengpuaas.io":
+		b, err := json.Marshal(map[string]any{"items": c.Records})
+		if err != nil {
+			return err
+		}
+		if err := json.Unmarshal(b, &o); err != nil {
+			return err
+		}
 	case call == "get gpureservations.opengpuaas.io -A":
 		o = map[string]any{"items": []any{}}
 	case strings.HasPrefix(call, "get gputeams.opengpuaas.io "):
-		if o = c.Teams[words[2]]; o == nil {
+		if o = c.Teams[words[2]]; c.Teams[words[2]] == nil {
 			return nil // --ignore-not-found
 		}
 	case strings.HasPrefix(call, "get gpupools.opengpuaas.io "):
@@ -183,8 +216,9 @@ func (c *restoreCluster) oc(args []string, in []byte, out io.Writer) error {
 			return err
 		}
 		if words[1] != "--dry-run=client" {
-			c.Teams[fmt.Sprint(field(o, "metadata.name"))] = o
-			return nil
+			name := fmt.Sprint(field(o, "metadata.name"))
+			c.Teams[name] = newTeamObject(name, "new-"+name, field(o, "spec"))
+			return c.controlTeam(name)
 		}
 	default:
 		return fmt.Errorf("unexpected call: %q", args)
@@ -276,7 +310,7 @@ type lostPools struct {
 func newLostPools(t *testing.T, currency string, prices map[string][]v1alpha1.PriceWeight) *lostPools {
 	t.Helper()
 	l := &lostPools{T: t, dir: t.TempDir(), charged: map[string]*v1alpha1.GPUPool{}}
-	l.c = restoreCluster{Now: poolTime("08:00"), Currency: currency, Pools: map[string]map[string]any{}, Teams: map[string]any{}}
+	l.c = restoreCluster{Now: poolTime("08:00"), Currency: currency, Pools: map[string]map[string]any{}, Teams: map[string]map[string]any{"red": newTeamObject("red", "old-red", v1alpha1.GPUTeamSpec{Team: "red"})}}
 	for name, p := range prices {
 		l.c.Pools[name] = newPoolObject("old-"+name, v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, DisplayName: "Pool & <" + name + ">", Pricing: p})
 		l.control(name)
@@ -303,6 +337,19 @@ func newPoolObject(uid string, spec v1alpha1.GPUPoolSpec) map[string]any {
 		panic(err)
 	}
 	return map[string]any{"metadata": map[string]any{"name": spec.DeviceClassName, "uid": uid, "generation": float64(1), "resourceVersion": "1"}, "spec": s}
+}
+
+// newTeamObject is a team as an API server gives it back.
+func newTeamObject(name, uid string, spec any) map[string]any {
+	b, err := json.Marshal(map[string]any{"metadata": map[string]any{"name": name, "uid": uid}, "spec": spec})
+	if err != nil {
+		panic(err)
+	}
+	var o map[string]any
+	if err := json.Unmarshal(b, &o); err != nil {
+		panic(err)
+	}
+	return o
 }
 
 func (l *lostPools) pool(name string) *v1alpha1.GPUPool {
@@ -337,8 +384,23 @@ func (l *lostPools) asMade(name string) {
 	field(l.c.Pools[name], "metadata").(map[string]any)["generation"] = 1 //nolint:errcheck,forcetypeassert // written by this test
 }
 
-// backup saves the pools with the page's own command, then they are lost at
-// 11:00, and made again by the controller: open, and without a price.
+// team gives the team red these discounts, as an edit now does; uid is that of
+// the object, a new one when it is not the one that is there.
+func (l *lostPools) team(uid string, discounts ...v1alpha1.TeamDiscount) {
+	l.Helper()
+	o := newTeamObject("red", uid, v1alpha1.GPUTeamSpec{Team: "red", Discounts: discounts})
+	if field(l.c.Teams["red"], "metadata.uid") == uid {
+		o["status"] = l.c.Teams["red"]["status"]
+	}
+	l.c.Teams["red"] = o
+	if err := l.c.controlTeam("red"); err != nil {
+		l.Fatal(err)
+	}
+}
+
+// backup saves the pools and the teams with the page's own commands, then they
+// are lost at 11:00, and the pools made again by the controller: open, and
+// without a price.
 func (l *lostPools) backup() {
 	l.Helper()
 	for name := range l.c.Pools {
@@ -346,13 +408,12 @@ func (l *lostPools) backup() {
 	}
 	page := pagescript.Page(l.T)
 	i := strings.Index(page, "oc get gpupools.opengpuaas.io -o jsonpath=")
-	save, _, found := strings.Cut(page[max(i, 0):], " > pools.txt")
+	save, _, found := strings.Cut(page[max(i, 0):], " > teams.txt")
 	if i < 0 || !found {
-		l.Fatal("the page does not save the pools")
+		l.Fatal("the page does not save the pools and the teams")
 	}
-	l.file("save.sh", save+" > pools.txt\n")
+	l.file("save.sh", save+" > teams.txt\n")
 	l.file("backup-time.txt", l.c.Now.Format(time.RFC3339))
-	l.file("teams.txt", "red\t{\"pools\":[]}\n")
 	l.file("sleep", "#!/bin/bash\n")
 	l.file("restore-pools.sh", pagescript.Script(l.T, "restore-pools.sh"))
 	if out, failed := l.bash("save.sh"); failed {
@@ -362,6 +423,7 @@ func (l *lostPools) backup() {
 	for name := range l.c.Pools {
 		l.c.Pools[name] = newPoolObject("new-"+name, v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true})
 	}
+	clear(l.c.Teams)
 }
 
 func (l *lostPools) file(name, body string) {
@@ -1341,4 +1403,207 @@ func TestRestorePoolsRefusals(t *testing.T) {
 	if out, open := l.restore(); len(open) != 1 {
 		t.Errorf("with the date in UTC it stays closed:\n%s", out)
 	}
+}
+
+// off is a discount from a date.
+func off(from time.Time, percent string) v1alpha1.TeamDiscount {
+	return v1alpha1.TeamDiscount{From: metav1.NewTime(from), Percent: percent}
+}
+
+// TestRestorePoolsTeamDiscounts: a team that was lost, or made again, has less
+// off for a while, or something else. The script says so for each period since
+// the backup, since the hours have a price and no other list has them.
+func TestRestorePoolsTeamDiscounts(t *testing.T) {
+	t.Parallel()
+	const check = "CHECK      team red did not have the discounts of the backup. All it had off since the backup:\n"
+	period := func(from, to, had, saved string) string {
+		return "             " + poolTime(from).Format(time.RFC3339) + " to " + poolTime(to).Format(time.RFC3339) + ": " + had + "; at the backup " + saved + "\n"
+	}
+	now := func(had, saved string) string {
+		return "             from now on: " + had + "; at the backup " + saved + "\n"
+	}
+	half := poolTime("11:30")
+	again := func(discounts ...v1alpha1.TeamDiscount) func(l *lostPools) {
+		return func(l *lostPools) { l.team("new-red", discounts...) }
+	}
+	for _, tt := range []struct {
+		name  string
+		saved []v1alpha1.TeamDiscount
+		after func(l *lostPools) // from the loss, 11:00, to the restore, 12:00
+		says  string             // of the team
+		want  string             // of CHECK
+	}{
+		{"none", nil, nil, "added      team red", ""},
+		{"nothing off is no discount", []v1alpha1.TeamDiscount{off(autumn, "0")}, nil, "added      team red", ""},
+		{"one, lost", []v1alpha1.TeamDiscount{off(autumn, "12.5")}, nil, "added      team red",
+			period("10:00", "12:00", "nothing off", "12.5 % off") + now("12.5 % off", "the same")},
+		{"all of it, lost", []v1alpha1.TeamDiscount{off(autumn, "100")}, nil, "added      team red",
+			period("10:00", "12:00", "nothing off", "100 % off") + now("100 % off", "the same")},
+		{"one to come, lost", []v1alpha1.TeamDiscount{off(january, "20")}, nil, "added      team red", ""},
+		{"one that began since, lost", []v1alpha1.TeamDiscount{off(summer, "10"), off(half, "20"), off(january, "0")}, nil, "added      team red",
+			period("10:00", "11:30", "nothing off", "10 % off") + period("11:30", "12:00", "nothing off", "20 % off") +
+				now("20 % off, 0 % off from 2027-01-01T00:00:00Z", "the same")},
+		{"made again as it was", []v1alpha1.TeamDiscount{off(autumn, "12.5")}, again(off(autumn, "12.5")), "same       team red",
+			period("10:00", "11:00", "nothing off", "12.5 % off") + period("11:00", "12:00", "12.5 % off", "the same") + now("12.5 % off", "the same")},
+		{"made again with another", []v1alpha1.TeamDiscount{off(autumn, "12.5")}, again(off(autumn, "5")), "DIFFERENT  team red: kept",
+			period("10:00", "11:00", "nothing off", "12.5 % off") + period("11:00", "12:00", "5 % off", "12.5 % off") + now("5 % off", "12.5 % off")},
+		{"made again without", []v1alpha1.TeamDiscount{off(autumn, "12.5")}, again(), "DIFFERENT  team red: kept",
+			period("10:00", "12:00", "nothing off", "12.5 % off") + now("nothing off", "12.5 % off")},
+		{"made again with one that it did not have", nil, again(off(autumn, "5")), "DIFFERENT  team red: kept",
+			period("10:00", "11:00", "nothing off", "the same") + period("11:00", "12:00", "5 % off", "nothing off") + now("5 % off", "nothing off")},
+		{"made again, one to come is missing", []v1alpha1.TeamDiscount{off(january, "20")}, again(), "DIFFERENT  team red: kept",
+			period("10:00", "12:00", "nothing off", "the same") + now("nothing off", "nothing off, 20 % off from 2027-01-01T00:00:00Z")},
+		{"made again, written another way", []v1alpha1.TeamDiscount{off(autumn, "12.5")}, again(off(autumn, "12.50")), "DIFFERENT  team red: kept",
+			period("10:00", "11:00", "nothing off", "12.5 % off") + period("11:00", "12:00", "12.5 % off", "the same") + now("12.5 % off", "the same")},
+		{"never lost, changed since", []v1alpha1.TeamDiscount{off(autumn, "12.5")}, func(l *lostPools) { l.team("old-red", off(autumn, "12.5"), off(half, "50")) },
+			"DIFFERENT  team red: kept", ""},
+		{"made again, by two clocks", []v1alpha1.TeamDiscount{off(autumn, "12.5")}, func(l *lostPools) {
+			l.team("new-red")
+			l.c.Teams["red"]["status"] = v1alpha1.GPUTeamStatus{DiscountsByServerClock: &v1alpha1.DiscountsByClock{Applied: []v1alpha1.AppliedTeamDiscount{
+				{TeamDiscount: off(autumn, "12.5"), EffectiveFrom: metav1.NewTime(half)}}}}
+		}, "DIFFERENT  team red: kept",
+			period("10:00", "11:30", "nothing off", "12.5 % off") + period("11:30", "12:00", "12.5 % off", "the same") + now("12.5 % off", "the same")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			l := newLostPools(t, "", onePool())
+			l.team("old-red", tt.saved...)
+			l.backup()
+			if tt.after != nil {
+				tt.after(l)
+			}
+			l.c.Now = poolTime("12:00")
+			out, open := l.restore()
+			_, got, _ := strings.Cut(out, check)
+			got, _, _ = strings.Cut(got, "enabled=")
+			if len(open) != 1 || got != tt.want || strings.Contains(out, "CHECK") != (tt.want != "") {
+				t.Errorf("CHECK names\n%swant\n%sthe script says:\n%s", got, tt.want, out)
+			}
+			l.says(out, tt.says)
+		})
+	}
+}
+
+// TestRestorePoolsFactorAndDiscount: a pool billed at another factor and a team
+// without its discount: each has its own list, and neither hides the other.
+func TestRestorePoolsFactorAndDiscount(t *testing.T) {
+	t.Parallel()
+	l := newLostPools(t, "EUR", onePool(withFactors(gbPrice(autumn, "2"), "gold=1.5")))
+	l.team("old-red", off(autumn, "12.5"))
+	l.backup()
+	l.edit("gpu", withFactors(gbPrice(autumn, "2"), "gold=3"))
+	l.asMade("gpu")
+	l.c.Now = poolTime("12:00")
+	out, open := l.restore()
+	if len(open) != 1 {
+		t.Errorf("open: %v, want the pool", open)
+	}
+	l.says(out, wrongPeriods+strings.NewReplacer("EUR; at", "EUR, x 3 for level gold; at", "EUR\n", "EUR, x 1.5 for level gold\n").Replace(period("11:00", "12:00", "2", "EUR", "2", "EUR")),
+		"All it had off since the backup:\n             2026-12-20T10:00:00Z to 2026-12-20T12:00:00Z: nothing off; at the backup 12.5 % off\n             from now on: 12.5 % off; at the backup the same\n")
+}
+
+// TestRestorePoolsUnpricedDiscount: a pool and its team are lost together. The
+// record has no discount for the hours without a price, so the line of
+// unpriced.sh has none: the right bill takes the one that CHECK has "at the
+// backup", and the guide says so.
+func TestRestorePoolsUnpricedDiscount(t *testing.T) {
+	t.Parallel()
+	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
+	l.team("old-red", off(autumn, "12.5"))
+	l.backup()
+	l.c.Now = poolTime("12:00")
+	end := metav1.NewTime(l.c.Now)
+	l.c.Records = []v1alpha1.GPUUsageRecord{{Spec: v1alpha1.GPUUsageRecordSpec{
+		Reservation: v1alpha1.UsageReservationRef{Namespace: "ns", Name: "r"}, Pool: "gpu", Memory: resource.MustParse("20Gi"),
+		Intervals: []v1alpha1.UsageInterval{{Start: metav1.NewTime(poolTime("11:00")), End: &end, Team: "red"}},
+	}}}
+	out, open := l.restore()
+	if len(open) != 1 {
+		t.Errorf("open: %v, want the pool", open)
+	}
+	l.says(out, "2026-12-20T10:00:00Z to 2026-12-20T12:00:00Z: nothing off; at the backup 12.5 % off")
+	l.file("unpriced.sh", pagescript.Script(t, "unpriced.sh"))
+	out, _ = l.bash("unpriced.sh")
+	if want := "BY HAND  ns/r, team red: 2026-12-20T11:00:00Z to 2026-12-20T12:00:00Z, 1.0000 hours, memory 20Gi, saved price 2 a GB-hour, in EUR\nDONE\n"; out != want {
+		t.Errorf("unpriced.sh says:\n%s\nwant:\n%s", out, want)
+	}
+	if rule := `bill the hours of that period with the discount "at the backup", whatever the line shows`; !strings.Contains(pagescript.Page(t), rule) {
+		t.Errorf("the guide does not say: %s", rule)
+	}
+}
+
+// TestRestorePoolsTeamStopped: a team whose settings alone would give it another
+// discount than it had is not added, and one whose discounts the controller does
+// not take over is not passed over: the pools stay closed until that is settled.
+func TestRestorePoolsTeamStopped(t *testing.T) {
+	t.Parallel()
+	const notAdded = "STOPPED    team red is not added: with its settings in teams.txt it would not have what it had off"
+	for _, tt := range []struct {
+		name        string
+		saved, then []v1alpha1.TeamDiscount // then: an edit at 09:00
+		old, right  string                  // what the administrator changes in teams.txt
+	}{
+		{"an edit that was ignored", []v1alpha1.TeamDiscount{off(autumn, "10")}, []v1alpha1.TeamDiscount{off(autumn, "20")}, `"percent":"20"`, `"percent":"10"`},
+		{"an older date, added later", []v1alpha1.TeamDiscount{off(autumn, "20")}, []v1alpha1.TeamDiscount{off(summer, "5"), off(autumn, "20")},
+			`,{"from":"` + autumn.Format(time.RFC3339) + `","percent":"20"}`, ""},
+		{"a removal that was ignored", []v1alpha1.TeamDiscount{off(autumn, "10")}, nil, `"team":"red"`,
+			`"team":"red","discounts":[{"from":"` + autumn.Format(time.RFC3339) + `","percent":"10"}]`},
+		{"a date with a time zone", []v1alpha1.TeamDiscount{off(autumn, "10")}, []v1alpha1.TeamDiscount{off(autumn, "10")}, "", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			l := newLostPools(t, "", onePool())
+			l.team("old-red", tt.saved...)
+			l.c.Now = poolTime("09:00")
+			l.team("old-red", tt.then...)
+			l.c.Now = poolTime("10:00")
+			l.backup()
+			change := func(old, right string) {
+				t.Helper()
+				b, err := os.ReadFile(filepath.Join(l.dir, "teams.txt"))
+				spec, status, _ := strings.Cut(string(b), "\t{\"appliedDiscounts\"")
+				if err != nil || !strings.Contains(spec, old) {
+					t.Fatalf("%v, teams.txt has no %s:\n%s", err, old, b)
+				}
+				l.file("teams.txt", strings.Replace(spec, old, right, 1)+"\t{\"appliedDiscounts\""+status)
+			}
+			want := notAdded
+			if tt.old == "" {
+				tt.old, tt.right = autumn.In(time.FixedZone("", 7200)).Format(time.RFC3339), autumn.Format(time.RFC3339)
+				change(tt.right, tt.old)
+				want = "STOPPED    team red is not added: write these dates of teams.txt in UTC, as 2026-12-31T00:00:00Z, and run it again: " + tt.old
+			}
+			out, open := l.restore()
+			if len(open) != 0 || len(l.c.Teams) != 0 {
+				t.Errorf("open: %v, teams: %v:\n%s", open, l.c.Teams, out)
+			}
+			l.says(out, want)
+			change(tt.old, tt.right)
+			if out, open = l.restore(); len(open) != 1 || len(l.c.Teams) != 1 {
+				t.Errorf("with the settings corrected, open: %v, teams: %v:\n%s", open, l.c.Teams, out)
+			}
+			l.says(out, "added      team red", "from now on: ", "; at the backup the same")
+		})
+	}
+	t.Run("the controller does not run", func(t *testing.T) {
+		t.Parallel()
+		l := newLostPools(t, "", onePool())
+		l.team("old-red", off(autumn, "12.5"))
+		l.backup()
+		l.c.Down = true
+		out, open := l.restore()
+		if len(open) != 0 {
+			t.Errorf("open: %v", open)
+		}
+		l.says(out, "STOPPED    team red: the controller does not take over its discounts")
+		l.c.Down, l.c.Now = false, poolTime("11:20")
+		if err := l.c.controlTeam("red"); err != nil {
+			t.Fatal(err)
+		}
+		l.c.Now = poolTime("12:00")
+		if out, open = l.restore(); len(open) != 1 {
+			t.Errorf("open: %v, want the pool", open)
+		}
+		l.says(out, "2026-12-20T10:00:00Z to 2026-12-20T11:20:00Z: nothing off; at the backup 12.5 % off")
+	})
 }

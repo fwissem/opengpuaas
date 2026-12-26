@@ -962,6 +962,9 @@ func (c *poolView) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 	if pool, ok := obj.(*v1alpha1.GPUPool); ok && c.get != nil {
 		return c.get(pool)
 	}
+	if _, ok := obj.(*v1alpha1.GPUTeam); ok && c.Client == nil { // no team has a GPUTeam
+		return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("gputeams").GroupResource(), key.Name)
+	}
 	return c.Client.Get(ctx, key, obj, opts...)
 }
 

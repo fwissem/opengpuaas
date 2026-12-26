@@ -105,6 +105,7 @@ func clone(r Record) Record {
 	for i := range r.Intervals {
 		w := &r.Intervals[i].Weights
 		w.PerGBHour, w.PerCardHour, w.Factor = clonePtr(w.PerGBHour), clonePtr(w.PerCardHour), clonePtr(w.Factor)
+		w.Discount = clonePtr(w.Discount)
 	}
 	return r
 }

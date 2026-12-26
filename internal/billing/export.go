@@ -24,10 +24,11 @@ import (
 // currencies is one row for each, and its other figures are on the first
 // only, so that every column can be added up.
 //
-// An administrator's interval has the list price and, in a last column, the
-// factor of its level: all new columns come together, as soon as one is
-// needed. A user's has what an hour costs him, all included, and no column
-// tells that something is.
+// An administrator's interval has the list price and, in the last columns,
+// the factor of its level and what its team has off: all new columns come
+// together, as soon as one is needed. A user's has what an hour costs him,
+// all included, since the last change of it, and no column tells what is
+// included.
 type Export struct {
 	Month            Month
 	GeneratedAt      time.Time // JSON only
@@ -65,7 +66,8 @@ func (e Export) WriteLinesJSON(w io.Writer, lines []Line) error {
 // forRows is e with the columns that rows need.
 func (e Export) forRows(rows []Row) Export {
 	e.Currency = e.Currency || slices.ContainsFunc(rows, func(r Row) bool {
-		return r.Weights.Currency != "" || e.Admin && r.Weights.Factor != nil
+		w := r.Weights
+		return w.Currency != "" || e.Admin && (w.Factor != nil || !w.DiscountFrom.IsZero())
 	})
 	return e
 }
@@ -145,11 +147,20 @@ func (e Export) rowCells(r Row) []cell {
 	w := r.Weights
 	perGB, perCard := weightCell(w.PerGBHour), weightCell(w.PerCardHour)
 	last := e.money(w.Currency, r.Amount)
-	if e.Admin && e.Currency {
-		last = append(last, cell{"level_factor", weightCell(w.Factor), numberCell})
-	}
-	if !e.Admin {
+	from := w.From
+	switch {
+	case !e.Admin:
 		perGB, perCard = w.effectiveCell(w.PerGBHour), w.effectiveCell(w.PerCardHour)
+		if !from.IsZero() { // of a price: hours without one have no date either
+			from = later(from, w.DiscountFrom)
+		}
+	case e.Currency:
+		var percent string
+		if w.Discount != nil {
+			percent = w.Discount.String()
+		}
+		last = append(last, cell{"level_factor", weightCell(w.Factor), numberCell}, cell{"discount_percent", percent, numberCell},
+			cell{"discount_from", rfc3339(w.DiscountFrom), timeCell})
 	}
 	return e.withoutOrganisation(append([]cell{
 		{"month", e.Month.String(), textCell},
@@ -171,7 +182,7 @@ func (e Export) rowCells(r Row) []cell {
 		{"card_hours", decimal(l.CardHours()), numberCell},
 		{"cost_per_gb_hour", perGB, numberCell},
 		{"cost_per_card_hour", perCard, numberCell},
-		{"price_from", rfc3339(w.From), timeCell},
+		{"price_from", rfc3339(from), timeCell},
 		{"cost_units", decimal(r.Cost), numberCell},
 		{"used_gpu_hours", decimal(usedHours), numberCell},
 		{"close_reason", string(r.CloseReason), textCell},

@@ -289,6 +289,9 @@ func (w Weights) effective(list *big.Rat) *big.Rat {
 	if w.Factor != nil {
 		list.Mul(list, w.Factor.rat())
 	}
+	if w.Discount != nil {
+		list.Mul(list, w.Discount.left())
+	}
 	return list
 }
 

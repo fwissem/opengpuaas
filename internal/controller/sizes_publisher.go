@@ -21,6 +21,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/notify"
 	poolcatalog "github.com/fwissem/opengpuaas/internal/pools"
@@ -92,11 +93,13 @@ type SizesPublisher struct {
 	// by pool the version on which a write of prices without an answer may
 	// still land. took and lastPrice are when the latest price that a billing
 	// record of the pool took came into force: read by this process, and in
-	// the ledger (nil: no billing).
+	// the ledger (nil: no billing). All of it serves the discounts of the
+	// teams too, by teamPriceKey (writeTeamStatus, readDiscounts).
 	pricing   sync.RWMutex
 	unsettled map[string]string
 	took      pricesTaken
-	lastPrice func(pool string) time.Time
+	discounts billing.SeenDiscounts // of the teams (readDiscounts)
+	lastPrice func(key string) time.Time
 	// currency gives the currency a price seen now gets (the TeamPublisher's);
 	// known false: not read yet, and a new price
 	// is marked so (applyPricing). Nil: cost units.
@@ -260,7 +263,8 @@ func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPu
 }
 
 // newSizesPublisher is the publisher of r's pools, with what it takes from the
-// settings and, for the prices, from the API server.
+// settings and, for the prices, from the API server. The team publisher shares
+// its lock on the prices.
 func (r *GPUReservationReconciler) newSizesPublisher(c cache.Cache) *SizesPublisher {
 	p, tp := NewSizesPublisher(c, r.client, r.cfg), r.teamPublisher
 	p.newPoolsDefault = tp.NewPoolsDefault
@@ -271,6 +275,7 @@ func (r *GPUReservationReconciler) newSizesPublisher(c cache.Cache) *SizesPublis
 	}
 	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
 	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
+	tp.prices = p
 	return p
 }
 

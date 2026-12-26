@@ -48,7 +48,7 @@ var policySettings = map[string][]string{
 	"gpureservation-ended-claim":          nil,
 	"gpunodelayout-write-protection":      {"controllerServiceAccount"},
 	"gpupool-write-protection":            {"controllerServiceAccount", "pools", "portalServiceAccount"},
-	"gputeam-write-protection":            {"portalServiceAccount"},
+	"gputeam-write-protection":            {"portalServiceAccount", "controllerServiceAccount"},
 	"gpuusagerecord-write-protection":     {"controllerServiceAccount", "applicationNamespace"},
 	"gpuusagehistory-write-protection":    {"controllerServiceAccount", "applicationNamespace"},
 	"controller-restrictions-pods":        {"controllerServiceAccount", "teamLabel", "allocationPodImage", "allocationPodTolerationKeys"},

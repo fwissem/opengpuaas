@@ -238,7 +238,7 @@ func TestFactorColumns(t *testing.T) {
 	if !slices.Equal(user, old) {
 		t.Errorf("a user's columns %v, want those of a site without factors", user)
 	}
-	if !slices.Equal(admin, append(slices.Clone(old), "currency", "amount", "level_factor")) {
+	if !slices.Equal(admin, append(slices.Clone(old), "currency", "amount", "level_factor", "discount_percent", "discount_from")) {
 		t.Errorf("an administrator's columns %v", admin)
 	}
 	for i, want := range []struct{ gb, card, list, factor, cost string }{

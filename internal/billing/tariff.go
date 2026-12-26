@@ -1,17 +1,26 @@
 package billing
 
 import (
+	"errors"
 	"slices"
 	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // Tariff is what the hours of a pool cost over time: its prices as the
 // controller applied them, the superseded ones included, oldest first and to
-// the second. The zero value has no price: every hour is unpriced.
+// the second, and what teams have off them. The zero value has no price and
+// no discount: every hour is unpriced.
 type Tariff struct {
 	prices []tariffPrice
+	// discounts are those of the teams read (SetDiscounts). Nil: no team is
+	// asked for, and none has one.
+	discounts map[string][]discount
 	// byServer are the prices by the second of two clocks that differed when
 	// they were changed: one of the two is right, so an hour costs the lower
 	// (forHolding). Nil: there is one list.
@@ -41,6 +50,21 @@ func (p tariffPrice) of(level string) Weights {
 	return w
 }
 
+// discount is what a team has off from From.
+type discount struct {
+	From    time.Time
+	Percent Percent
+}
+
+// weights are d as an interval keeps it: 0 % is nothing off, since From.
+func (d discount) weights() Weights {
+	w := Weights{DiscountFrom: d.From}
+	if d.Percent != 0 {
+		w.Discount = &d.Percent
+	}
+	return w
+}
+
 // NewTariff is the tariff of a pool's status.appliedPricing. Of two prices
 // effective in the same second the later in the list counts.
 func NewTariff(applied []v1alpha1.AppliedPriceWeight) *Tariff {
@@ -62,6 +86,125 @@ func NewTariff(applied []v1alpha1.AppliedPriceWeight) *Tariff {
 	return t
 }
 
+// SetDiscounts gives t the discounts of a team, from the
+// status.appliedDiscounts of its GPUTeams: none when it has no GPUTeam. With
+// several the smallest percent counts. since is when that set of GPUTeams was
+// first known, zero when only one is possible: a date before it counts from
+// then, since nothing says what the team had off until then.
+func (t *Tariff) SetDiscounts(team string, since time.Time, applied ...[]v1alpha1.AppliedTeamDiscount) {
+	if t.discounts == nil {
+		t.discounts = map[string][]discount{}
+	}
+	since = toSecond(since)
+	lists := make([][]discount, 0, len(applied))
+	var dates []time.Time
+	if !since.IsZero() {
+		dates = append(dates, since)
+	}
+	for _, l := range applied {
+		var ds []discount
+		for _, a := range l {
+			p, err := ParsePercent(a.Percent)
+			if err != nil {
+				continue // the CRD's pattern keeps such a value out
+			}
+			ds = append(ds, discount{From: toSecond(a.EffectiveFrom.Time), Percent: p})
+			if from := ds[len(ds)-1].From; from.After(since) {
+				dates = append(dates, from)
+			}
+		}
+		slices.SortStableFunc(ds, func(a, b discount) int { return a.From.Compare(b.From) })
+		lists = append(lists, ds)
+	}
+	slices.SortFunc(dates, time.Time.Compare)
+	merged := []discount{}
+	for _, at := range slices.CompactFunc(dates, time.Time.Equal) {
+		least := Percent(wholePercent)
+		for _, ds := range lists {
+			d, _ := discountAt(ds, at)
+			least = min(least, d.Percent)
+		}
+		merged = append(merged, discount{From: at, Percent: least})
+	}
+	t.discounts[team] = merged
+}
+
+// ErrTeamUnjudged is a set of GPUTeams of one team that the controller has
+// not published yet: which of them counts since when is not known.
+var ErrTeamUnjudged = errors.New("which GPUTeams name the team is not published yet")
+
+// OneGPUTeam tells whether at most one GPUTeam can name team: the CRD makes
+// the object of a team whose value is a valid name carry that name.
+func OneGPUTeam(team string) bool { return len(validation.IsDNS1123Label(team)) == 0 }
+
+// SetTeam is SetDiscounts from the GPUTeams that name team, none or more.
+// Where several are possible they count from the time of their condition
+// Unique, which has to fit them (ErrTeamUnjudged).
+func (t *Tariff) SetTeam(team string, gts []v1alpha1.GPUTeam) error {
+	var since time.Time
+	lists := make([][]v1alpha1.AppliedTeamDiscount, 0, len(gts))
+	for i := range gts {
+		if !OneGPUTeam(team) {
+			c := meta.FindStatusCondition(gts[i].Status.Conditions, v1alpha1.GPUTeamUnique)
+			if c == nil || (c.Status == metav1.ConditionTrue) != (len(gts) == 1) {
+				return ErrTeamUnjudged
+			}
+			since = later(since, c.LastTransitionTime.Time)
+		}
+		lists = append(lists, largerDiscounts(&gts[i]))
+	}
+	t.SetDiscounts(team, since, lists...)
+	return nil
+}
+
+// largerDiscounts are the discounts of a GPUTeam: while its lists by two clocks
+// are not the same, from each date of either the larger one, since one of the
+// two clocks is right.
+func largerDiscounts(gt *v1alpha1.GPUTeam) []v1alpha1.AppliedTeamDiscount {
+	node := gt.Status.AppliedDiscounts
+	if gt.Status.DiscountsByServerClock == nil {
+		return node
+	}
+	server := gt.Status.DiscountsByServerClock.Applied
+	inForce := func(list []v1alpha1.AppliedTeamDiscount, at metav1.Time) (in v1alpha1.AppliedTeamDiscount, off Percent) {
+		for _, a := range list { // in time order
+			if !at.Before(&a.EffectiveFrom) {
+				in = a
+				off, _ = ParsePercent(a.Percent)
+			}
+		}
+		return in, off
+	}
+	var out []v1alpha1.AppliedTeamDiscount
+	for _, a := range slices.Concat(node, server) {
+		one, off := inForce(node, a.EffectiveFrom)
+		if other, more := inForce(server, a.EffectiveFrom); more > off || one.Percent == "" {
+			one = other
+		}
+		one.EffectiveFrom = a.EffectiveFrom
+		out = append(out, one)
+	}
+	return out
+}
+
+// knows tells whether t has the discounts of team: set, or none asked for.
+func (t *Tariff) knows(team string) bool {
+	_, ok := t.discounts[team]
+	return ok || t.discounts == nil || team == ""
+}
+
+// discountAt is the one of ds, in time order, in force at the instant at,
+// zero when none is, and when the next one takes effect (zero: never).
+func discountAt(ds []discount, at time.Time) (d discount, next time.Time) {
+	for _, x := range ds {
+		if x.From.After(at) {
+			return d, x.From
+		}
+		d = x
+	}
+	return d, time.Time{}
+}
+
 // PoolTariff is the tariff of a pool, by both clocks.
 func PoolTariff(pool *v1alpha1.GPUPool) *Tariff {
 	t := NewTariff(pool.Status.AppliedPricing)
@@ -79,7 +222,7 @@ func PoolTariff(pool *v1alpha1.GPUPool) *Tariff {
 // before the hours stay unpriced. With keep, for that choice, a level that keeps the
 // price before keeps its date too.
 func (t *Tariff) settled(r Record, levels map[string]bool, keep bool) *Tariff {
-	one := &Tariff{prices: make([]tariffPrice, 0, len(t.prices))}
+	one := &Tariff{prices: make([]tariffPrice, 0, len(t.prices)), discounts: t.discounts}
 	var before tariffPrice
 	for _, p := range t.prices {
 		if p.unread {
@@ -131,7 +274,7 @@ func (t *Tariff) forHolding(r Record) *Tariff {
 	}
 	byServer.nameLevels(levels)
 	t, byServer = t.settled(r, levels, true), byServer.settled(r, levels, true)
-	one := &Tariff{}
+	one := &Tariff{discounts: t.discounts}
 	var dates []time.Time
 	for _, p := range slices.Concat(t.prices, byServer.prices) {
 		dates = append(dates, p.From)
@@ -179,8 +322,8 @@ func (t *Tariff) InForce(at time.Time) time.Time {
 }
 
 // At is the price in force at the instant at for an interval with the
-// attributes a (none: unpriced) and when the next one takes effect (zero:
-// none is known).
+// attributes a (none: unpriced), less what its team has off, and when the
+// next price or discount takes effect (zero: none is known).
 func (t *Tariff) At(at time.Time, a Attrs) (w Weights, next time.Time) {
 	for _, p := range t.prices {
 		if p.From.After(at) {
@@ -194,23 +337,59 @@ func (t *Tariff) At(at time.Time, a Attrs) (w Weights, next time.Time) {
 			next = n
 		}
 	}
+	d, then := discountAt(t.discounts[a.Team], at)
+	if !d.From.IsZero() {
+		w.setDiscount(d.weights())
+	}
+	if next.IsZero() || !then.IsZero() && then.Before(next) {
+		next = then
+	}
 	return w, next
 }
 
-// changesAfter are the prices that took effect after the one of an interval
+// priceChanges are the prices that took effect after the one of an interval
 // with the attributes a and before to, in time order, as changes of it. The
 // price it has is never looked up again at its start: that would price again
 // hours already counted. Each takes the factor of the level the interval has
 // by then.
-func (t *Tariff) changesAfter(a Attrs, to time.Time) []change {
+func (t *Tariff) priceChanges(a Attrs, to time.Time) []change {
 	var changes []change
 	for _, p := range t.prices {
 		if p.From.After(a.Weights.From) && p.From.Before(to) {
 			changes = append(changes, change{at: p.From, reason: v1alpha1.UsageClosePriceChanged,
-				apply: func(a *Attrs) { a.Weights = p.of(a.Level) }})
+				apply: always(func(a *Attrs) { a.Weights.setPrice(p.of(a.Level)) })})
 		}
 	}
 	return changes
+}
+
+// discountChanges are the discounts of the team of a, as priceChanges. They
+// close an interval for PriceChanged: another reason would tell a user that
+// a discount exists. One that leaves the percent as it is changes nothing,
+// and neither does one of a team the interval has left by then. One dated in
+// the very second of the discount the interval has counts: that of a GPUTeam
+// made again in the second it was seen gone, or dated there because the clock
+// was set back (takenAt of the publisher).
+func (t *Tariff) discountChanges(a Attrs, to time.Time) []change {
+	var changes []change
+	team := a.Team
+	for _, d := range t.discounts[team] {
+		if !d.From.Before(a.Weights.DiscountFrom) && d.From.Before(to) {
+			changes = append(changes, change{at: d.From, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) bool {
+				w := d.weights()
+				if a.Team != team || samePercent(a.Weights.Discount, w.Discount) {
+					return false
+				}
+				a.Weights.setDiscount(w)
+				return true
+			}})
+		}
+	}
+	return changes
+}
+
+func samePercent(a, b *Percent) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // parsedWeight is a weight of the CRD's pattern, nil when absent.

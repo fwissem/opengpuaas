@@ -271,6 +271,7 @@ func parityEntries() map[string][]parityEntry {
 // writes, each with its reason.
 var onlyWithoutThePortal = map[string]string{
 	"GPUPool spec.deviceClassName": "set when the pool is created, by the controller or a cluster administrator, and never changed",
+	"GPUTeam spec.discounts":       "a cluster administrator sets the discounts of a team with oc or from Git: the portal has no page for them yet",
 }
 
 // parityPath is route for the reservation team-b/one.
@@ -583,7 +584,9 @@ func TestParityGapsAreTheRules(t *testing.T) {
 		"gpupool-write-protection": {
 			`!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`,
 			"!variables.isController || ", "!variables.isPortal || "},
-		"gputeam-write-protection": {"!variables.isPortal || "},
+		"gputeam-write-protection": {
+			`!variables.isStatus || request.userInfo.username == variables.controllerServiceAccount || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`,
+			"!variables.isPortal || "},
 		// A ServiceAccount may not set the node's label.
 		"managed-label-protection": {"!variables.isNode", "!variables.isServiceAccount || request.userInfo.username in variables.allowedServiceAccounts"},
 	} {
