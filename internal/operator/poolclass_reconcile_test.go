@@ -179,6 +179,9 @@ func (a *poolAPI) merge(verb, key string, obj client.Object, patch client.Patch)
 	if !reflect.DeepEqual(live.Object, u.Object) {
 		a.writes = append(a.writes, verb+" "+key)
 		a.store(key, u)
+		if len(live.GetFinalizers()) > 0 && len(u.GetFinalizers()) == 0 && u.GetDeletionTimestamp() != nil {
+			delete(a.objs, key)
+		}
 	}
 	if out, ok := obj.(*unstructured.Unstructured); ok {
 		u.DeepCopyInto(out)
@@ -229,8 +232,23 @@ func (k poolKube) Create(_ context.Context, obj client.Object) error {
 	return nil
 }
 func (k poolKube) TryCreate(context.Context, client.Object) error { return nil }
-func (k poolKube) Delete(context.Context, client.Object, ...client.DeleteOption) error {
-	return errors.New("the judge deletes nothing")
+func (k poolKube) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	key := kindOf(obj) + "/" + obj.GetName()
+	if err := k.request("delete", key); err != nil {
+		return err
+	}
+	live := k.objs[key]
+	if live == nil {
+		return nil
+	}
+	var o client.DeleteOptions
+	o.ApplyOptions(opts)
+	if p := o.Preconditions; p == nil || p.UID == nil || *p.UID != live.GetUID() || p.ResourceVersion == nil || *p.ResourceVersion != live.GetResourceVersion() {
+		return apierrors.NewConflict(schema.GroupResource{Resource: kindOf(obj)}, obj.GetName(), errors.New("not the object that was read"))
+	}
+	k.writes = append(k.writes, "delete "+key)
+	delete(k.objs, key)
+	return nil
 }
 func (k poolKube) Patch(_ context.Context, obj client.Object, patch client.Patch) error {
 	return k.merge("patch", kindOf(obj)+"/"+obj.GetName(), obj, patch)

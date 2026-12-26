@@ -8,13 +8,16 @@ import (
 	"maps"
 	"slices"
 
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // This file is the removal of a managed pool. A delete only marks the
@@ -104,7 +107,7 @@ func (r *Reconciler) readUsedPoolNames(ctx context.Context) ([]UsedPoolName, []v
 		return nil, nil, fmt.Errorf("%w: %w", errPoolNames, err)
 	}
 	var classes v1alpha1.GPUPoolClassList
-	if err := r.Kube.List(ctx, &classes); err != nil {
+	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
 		return nil, nil, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, err)
 	}
 	names := guard.usedPoolNames()
@@ -174,6 +177,7 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 			if err := r.Kube.Create(ctx, u); err != nil {
 				return err // it is there already: once more, from the live one
 			}
+			r.sawNames(ctx, u.GetName(), sortedNames(names[list]), nil, true)
 			// What was created is applied at once, so that apply owns it.
 			return errNamesAgain
 		}
@@ -188,8 +192,45 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 			return err
 		}
 		u.SetResourceVersion(live.GetResourceVersion())
-		return r.Kube.Apply(ctx, u)
+		if err := r.Kube.Apply(ctx, u); err != nil {
+			return err
+		}
+		if namesErr == nil {
+			r.sawNames(ctx, u.GetName(), sortedNames(old, names[list]), old, false)
+		}
+		return nil
 	})
+}
+
+// sawNames remembers the names a policy now holds, and says so when some of
+// them had been taken out: one this process saw there before, or, at the first
+// look after a start, any that was missing, as after an older operator, which
+// renders these policies without them. What was let in meanwhile stays, so the
+// claims outside a reservation are counted for the administrator.
+func (r *Reconciler) sawNames(ctx context.Context, policy string, now, before []string, made bool) {
+	seen, looked := r.namesSeen[policy]
+	if r.namesSeen == nil {
+		r.namesSeen = map[string][]string{}
+	}
+	r.namesSeen[policy] = now
+	back := slices.DeleteFunc(slices.Clone(now), func(name string) bool {
+		return slices.Contains(before, name) || looked && !slices.Contains(seen, name)
+	})
+	if len(back) == 0 || !looked && made {
+		return // nothing was taken out, or the policy is new
+	}
+	log := ctrl.LoggerFrom(ctx).WithValues("policy", policy)
+	var reservations v1alpha1.GPUReservationList
+	var claims resourcev1.ResourceClaimList
+	countErr := errors.Join(r.listServed(ctx, &reservations, "GPUReservation"), r.Kube.List(ctx, &claims))
+	for _, name := range back {
+		if countErr != nil {
+			log.Error(countErr, "a pool name was missing in the policy and is back; the claims outside a reservation could not be counted", "pool", name)
+			continue
+		}
+		count, _ := pools.CountRemoval(name, reservations.Items, claims.Items) // it refuses an empty name only
+		log.Info("a pool name was missing in the policy and is back", "pool", name, "claimsOutsideReservations", count.OutsideClaims)
+	}
 }
 
 // writePoolNames writes the names into the policies that are there, each time
@@ -224,6 +265,7 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 			old, understood := policyNames(live, list)
 			want := sortedNames(old, names[list])
 			if understood && len(want) == len(old) {
+				r.sawNames(ctx, live.GetName(), want, old, false)
 				continue
 			}
 			if err := setNames(live, list, want); errors.Is(err, errNoNameList) {
@@ -242,7 +284,9 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 			}
 			if err != nil {
 				errs = append(errs, fmt.Errorf("write the pool names into %s: %w", live.GetName(), err))
+				continue
 			}
+			r.sawNames(ctx, live.GetName(), want, old, false)
 		}
 		return errors.Join(errs...)
 	})

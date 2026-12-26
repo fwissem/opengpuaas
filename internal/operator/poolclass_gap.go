@@ -148,7 +148,7 @@ func (r *Reconciler) recordPoolClassGap(ctx context.Context, want []*unstructure
 	// after its due time has every generation written before then.
 	now := r.now()
 	var classes v1alpha1.GPUPoolClassList
-	if err := r.Kube.List(ctx, &classes); err != nil {
+	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
 		return fmt.Errorf("list the GPUPoolClasses: %w", err)
 	}
 	seen := next

@@ -204,7 +204,7 @@ func classNamed(classes []v1alpha1.GPUPoolClass, name string) *v1alpha1.GPUPoolC
 // classes, unless they could not be read.
 func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err error) {
 	var classes v1alpha1.GPUPoolClassList
-	if err := r.Kube.List(ctx, &classes); err != nil {
+	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
 		return in, fmt.Errorf("list the GPUPoolClasses: %w", err)
 	}
 	in.Classes = classes.Items

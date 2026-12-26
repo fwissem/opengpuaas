@@ -149,6 +149,13 @@ type Reconciler struct {
 	// openShiftAIRemoved is set once the objects of the OpenShift AI option,
 	// off, were looked for and removed in this process.
 	openShiftAIRemoved bool
+	// removals and removalSaid are what is remembered of the pools being
+	// removed, and what was last logged of each, by name.
+	removals    map[string]RemovalMemory
+	removalSaid map[string]string
+	// namesSeen are the pool names this process knows to be in each policy
+	// that holds a list of them.
+	namesSeen map[string][]string
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool

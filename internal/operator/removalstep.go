@@ -159,7 +159,7 @@ func NextRemovalStep(s RemovalState, m RemovalMemory) (RemovalDecision, RemovalM
 }
 
 func removalWait(why string) RemovalDecision {
-	return RemovalDecision{Step: RemovalWait, Text: "This pool is being removed. " + why, Next: removalLook}
+	return RemovalDecision{Step: RemovalWait, Text: strings.TrimSpace("This pool is being removed. " + why), Next: removalLook}
 }
 
 // removalCountText is what holds a pool, in numbers and without names.
