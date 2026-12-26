@@ -1254,7 +1254,7 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 			p.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
 				NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "k", Operator: corev1.NodeSelectorOpExists}}}},
 			}}}
-		}, "affinity"},
+		}, affinityDenial},
 		{"host aliases", func(p *corev1.Pod) {
 			p.Spec.HostAliases = []corev1.HostAlias{{IP: "10.0.0.1", Hostnames: []string{"api"}}}
 		}, "hostAliases"},
@@ -1323,6 +1323,17 @@ func TestPolicyControllerPodCreate(t *testing.T) {
 			pod := conformingPod(t, on)
 			tc.mutate(pod)
 			wantDenied(t, tc.name, controller.Create(testCtx(t), pod, client.DryRunAll), tc.want)
+		})
+	}
+	// An API server's own validation refuses some of the wrong shapes too: the
+	// right ones must pass, the wrong ones must not.
+	for name, s := range affinityShapes() {
+		t.Run("affinity: "+name, func(t *testing.T) {
+			pod := conformingPod(t, on)
+			pod.Spec.Affinity = s.affinity
+			if err := controller.Create(testCtx(t), pod, client.DryRunAll); (err == nil) != s.admitted || err != nil && !apierrors.IsForbidden(err) && !apierrors.IsInvalid(err) {
+				t.Errorf("%v, want admitted %t", err, s.admitted)
+			}
 		})
 	}
 }
@@ -3578,7 +3589,7 @@ func TestViewAndAdminRoles(t *testing.T) {
 // gpupool-write-protection.
 const (
 	gpupoolStatusDenial = "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
-	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, OpenShift AI, owner or finalizer"
+	gpupoolCreateDenial = "the GPU portal controller may create a GPUPool only for a pool it offers, switched on (a managed pool: switched off), without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, OpenShift AI, owner or finalizer"
 )
 
 // TestPolicyGPUPoolWrites: admission reads GPUPool.status (sizes) and

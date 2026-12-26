@@ -87,7 +87,7 @@ type countedKind struct {
 // and teams (the limits).
 var countedKinds = []countedKind{
 	{resourcev1.SchemeGroupVersion.WithKind("ResourceClaim"), func() client.ObjectList { return &resourcev1.ResourceClaimList{} },
-		[]client.ListOption{client.MatchingLabels{LabelPartOf: PartOfValue}}}, // the copy holds no other
+		[]client.ListOption{client.MatchingLabels{LabelPartOf: PartOfValue}}}, // the others are not ours
 	{v1alpha1.GroupVersion.WithKind("GPUReservation"), func() client.ObjectList { return &v1alpha1.GPUReservationList{} }, nil},
 	{corev1.SchemeGroupVersion.WithKind("Namespace"), func() client.ObjectList { return &corev1.NamespaceList{} }, nil},
 	{v1alpha1.GroupVersion.WithKind("GPUPool"), func() client.ObjectList { return &v1alpha1.GPUPoolList{} }, nil},
@@ -308,8 +308,8 @@ func (r *GPUReservationReconciler) readLive() {
 }
 
 // liveReads is a client that reads what a reservation is judged by from the
-// API server: the countedKinds and the devices. Everything else it reads from
-// the copy.
+// API server: the countedKinds, the devices, and the class of a managed pool.
+// Everything else it reads from the copy.
 type liveReads struct {
 	client.Client
 	live client.Reader
@@ -317,7 +317,7 @@ type liveReads struct {
 
 func (l liveReads) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	switch obj.(type) {
-	case *resourcev1.ResourceClaim, *v1alpha1.GPUReservation, *corev1.Namespace, *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
+	case *resourcev1.ResourceClaim, *v1alpha1.GPUReservation, *corev1.Namespace, *v1alpha1.GPUPool, *v1alpha1.GPUTeam, *v1alpha1.GPUPoolClass:
 		return l.live.Get(ctx, key, obj, opts...)
 	}
 	return l.Client.Get(ctx, key, obj, opts...)
@@ -452,7 +452,7 @@ func (f *freshCopy) look(ctx context.Context) (behind string, err error) {
 			}
 		}
 		list := k.list()
-		if err := f.copied.List(ctx, list, client.UnsafeDisableDeepCopy); err != nil {
+		if err := f.copied.List(ctx, list, append([]client.ListOption{client.UnsafeDisableDeepCopy}, k.opts...)...); err != nil {
 			return "", fmt.Errorf("list %s in the copy: %w", k.kind.Kind, err)
 		}
 		copied := map[types.UID]metav1.Object{}

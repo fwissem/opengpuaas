@@ -191,12 +191,16 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 	switch {
 	case !team.renewable():
 		return "the namespace's team access is not granted (" + team.reason + ")"
+	case rules.poolRemoved:
+		return "pool " + pool + " is being removed"
 	case !poolOn:
 		return "pool " + pool + " is switched off"
 	case !rules.access.Open:
 		return notOpenRule(pool, rules.team, rules.access.Why)
 	case rules.cardMemoryUnknown:
 		return "the card memory of pool " + pool + " is not known"
+	case rules.longerHeld != "":
+		return rules.longerHeld
 	case !rules.renewable():
 		return fmt.Sprintf("team %s is over its limit in pool %s (%s)", rules.team, pool, rules.over)
 	}

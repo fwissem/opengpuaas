@@ -74,6 +74,8 @@ type poolQueue struct {
 	// turns are the turns members of the pool's waiting list had on their
 	// own reconcile and did not take (missedOwnTurn, olderFitting).
 	turns map[types.UID]missedTurn
+	// slot is what this controller knows of the slot of a managed pool.
+	slot slotState
 }
 
 type createdClaim struct {
@@ -111,7 +113,12 @@ func (q *poolQueues) pool(name string) *poolQueue {
 // pool to the creation of its claim, whatever --serialize-per-pool says: the
 // quota of a team in the pool is decided under it. The zero value does
 // nothing.
-type queueTurn struct{ q *poolQueue }
+type queueTurn struct {
+	q *poolQueue
+	// class is the GPUPoolClass of a managed pool, as enter read it; nil for
+	// any other pool.
+	class *v1alpha1.GPUPoolClass
+}
 
 // claimCreated records the assignment's new claim as held, and in flight,
 // until the cache shows it.
@@ -372,11 +379,12 @@ func queueRequeue(d queueDecision) time.Duration {
 // caller holds the turn until its claim is created, or it gives up, and then
 // gives it back with done. Lock order: poolQueues.mu (map access only,
 // released at once), then the pool's mu; nothing under it calls the API
-// server but the claim's Create and, when that create finds the name taken,
-// one apiReader.Get of the claim. The lock cannot outlive the reconcile:
+// server but the claim's Create, when that create finds the name taken one
+// apiReader.Get of the claim, and in a managed pool the reads and writes of the
+// slot (poolSlots). The lock cannot outlive the reconcile:
 // ensureClaim defers done right after enterPool, so it runs on every return
 // and on a panic too (the controller recovers panics, RecoverPanic is set),
-// and both API calls carry the reconcile's context, bounded by
+// and these calls carry the reconcile's context, bounded by
 // reconcileTimeout.
 //
 // cardMemory is the pool's card memory as the reconcile's inventory read it
@@ -388,12 +396,20 @@ func (r *GPUReservationReconciler) enterPool(ctx context.Context, ga *v1alpha1.G
 	}
 	q := r.queues.pool(pool)
 	q.mu.Lock()
+	class, err := r.slots.enter(ctx, &q.slot, pool)
+	if err == nil && class != nil {
+		err = r.slots.checkInForce(ctx, class)
+	}
+	if err != nil {
+		q.mu.Unlock()
+		return queueTurn{}, queueView{}, err
+	}
 	v, err := r.readQueue(ctx, ga, pool, cardMemory, q, r.queueLimit(time.Now()))
 	if err != nil {
 		q.mu.Unlock()
 		return queueTurn{}, queueView{}, err
 	}
-	return queueTurn{q: q}, v, nil
+	return queueTurn{q: q, class: class}, v, nil
 }
 
 // takeTurn applies the queue to an assignment that holds the pool's turn

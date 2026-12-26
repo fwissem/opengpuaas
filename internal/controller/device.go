@@ -70,8 +70,9 @@ func (r *GPUReservationReconciler) deviceInfo(ctx context.Context, slices []reso
 // starts with the pool's current short name (readableCurrent): only a changed
 // device or display name recomputes it, and a card renumbered by a new card
 // shows after the next such change. When the device cannot be named now (the
-// class or the device left the slices, or a build failed) prev is kept: the
-// name is display data and never blocks a reservation.
+// class or the device left the slices, its node left the pool, or a build
+// failed) prev is kept: the name is display data and never blocks a
+// reservation.
 // devices lists every device of a reservation of whole cards (nil: res
 // alone), named together.
 func (r *GPUReservationReconciler) readableDevice(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string,
@@ -113,7 +114,15 @@ func (r *GPUReservationReconciler) deviceName(ctx context.Context, slices []reso
 		return "", client.IgnoreNotFound(err)
 	}
 	// Claims only change the free counts, which a name does not use.
-	inv, err := inventory.Build(ctx, &class, DriverName(&class), slices, nil, r.inventoryOptions())
+	opts := r.inventoryOptions()
+	if r.slots.manages(pool) {
+		nodes, err := PoolNodes(ctx, r.client, pool)
+		if err != nil {
+			return "", err
+		}
+		opts.Nodes = nodes
+	}
+	inv, err := inventory.Build(ctx, &class, DriverName(&class), slices, nil, opts)
 	if err != nil {
 		return "", fmt.Errorf("build the inventory of pool %s: %w", pool, err)
 	}

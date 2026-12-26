@@ -168,6 +168,8 @@ var problemHints = map[string]problemHint{
 		Fix: "Raise the namespace's access level, or open the pool to the team, on Teams and namespaces."},
 	v1alpha1.ReasonPoolDisabled: {Level: levelWarning,
 		Fix: "Switch the pool on again on Pools and cards when it may take requests."},
+	v1alpha1.ReasonPoolBeingRemoved: {Level: levelWarning,
+		Fix: "The pool goes once its reservations have ended. Ask users with a waiting request to delete it and choose another pool."},
 	v1alpha1.ReasonSwitchedOff: {Level: levelWarning,
 		Fix: "Open the pool to the team on Teams and namespaces if it needs it."},
 	v1alpha1.ReasonNotGranted: {Level: levelWarning,

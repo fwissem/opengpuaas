@@ -67,6 +67,10 @@ type invReader struct {
 	// a list of node metadata returns; nodesErr fails that list only.
 	unmanaged []string
 	nodesErr  error
+	// poolClasses are the GPUPoolClasses by name; poolClassErr fails their
+	// reads only.
+	poolClasses  map[string]*v1alpha1.GPUPoolClass
+	poolClassErr error
 }
 
 func (f *invReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
@@ -77,6 +81,15 @@ func (f *invReader) Get(_ context.Context, key client.ObjectKey, obj client.Obje
 		c, ok := f.classes[key.Name]
 		if !ok {
 			return apierrors.NewNotFound(schema.GroupResource{Group: "resource.k8s.io", Resource: "deviceclasses"}, key.Name)
+		}
+		*o = *c.DeepCopy()
+	case *v1alpha1.GPUPoolClass:
+		if f.poolClassErr != nil {
+			return f.poolClassErr
+		}
+		c, ok := f.poolClasses[key.Name]
+		if !ok {
+			return apierrors.NewNotFound(schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpupoolclasses"}, key.Name)
 		}
 		*o = *c.DeepCopy()
 	case *corev1.ConfigMap:
