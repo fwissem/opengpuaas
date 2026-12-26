@@ -538,7 +538,7 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		return ReasonPoolNodesNotSaid, "Say which nodes: either allNodes: true, or nodes with at least one name." + p.consequence()
 	case p.nodes == nil && !p.noted && j.namesFull():
 		return ReasonPoolNamesExhausted, fmt.Sprintf("%d pool names were used on this cluster, and no more can be kept. No new pool can be made.", maxUsedPoolNames)
-	case p.nodes == nil && j.places() >= maxPools:
+	case p.nodes == nil && j.places(p) >= maxPools:
 		return ReasonPoolTooMany, fmt.Sprintf("There are already %d pools, the most there can be. Remove one first.", maxPools)
 	}
 	if what, taken := j.takenByPool(p); taken {
@@ -591,7 +591,8 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	return ReasonPoolModelNotPublished, message
 }
 
-const foreignDeviceClass = "A DeviceClass with this name exists and was not made by OpenGPUaaS. An administrator must delete it."
+const foreignDeviceClass = "A DeviceClass with this name exists and was not made by OpenGPUaaS; a GPU driver or another product may own it. For a new pool choose another name; the name shown to users can stay the same. " +
+	"Delete the DeviceClass only when you know that nothing uses it."
 
 const chooseAnotherName = "Choose another name; the name shown to users can stay the same."
 
@@ -607,13 +608,14 @@ func (p *judgedPool) consequence() string {
 		"What runs goes on, and a request already being placed can still get its GPU on the pool's present nodes."
 }
 
-// places counts the pools of both kinds; one that is refused takes no place,
-// one being deleted keeps its own until it is released, and one whose class is
-// gone keeps it as long as its DeviceClass is there.
-func (j *poolJudge) places() int {
+// places counts the pools of both kinds but this one; one that is refused takes
+// no place, one that has the operator's finalizer has its place before its first
+// verdict, one being deleted keeps its own until it is released, and one whose
+// class is gone keeps it as long as its DeviceClass is there.
+func (j *poolJudge) places(but *judgedPool) int {
 	n := len(j.in.HandMade)
 	for _, p := range j.pools {
-		if p.nodes != nil {
+		if p != but && (p.nodes != nil || p.noted && controllerutil.ContainsFinalizer(p.class, PoolClassFinalizer)) {
 			n++
 		}
 	}

@@ -2,6 +2,7 @@ package operator
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -185,9 +186,74 @@ func TestUsedNameInSpecPools(t *testing.T) {
 			return nil
 		}
 		cr := spec([]string{"mine", "other"}, "mine")
+		cr.Status.PolicySettings = &v1alpha1.OpenGPUaaSSettings{} // it was installed
 		_ = install(g, cr)
 		if c := valid(cr); c.Status != metav1.ConditionTrue {
 			t.Errorf("SpecValid is %s: %s", c.Status, c.Message)
 		}
 	})
+}
+
+// The most pools counts both kinds when a pool made by hand is added too: also
+// a managed one before its first verdict, and one of which only the DeviceClass
+// is left. What was applied stays.
+func TestMostPoolsCountsManaged(t *testing.T) {
+	t.Parallel()
+	hand := func(n int) []string {
+		var names []string
+		for i := range n {
+			names = append(names, fmt.Sprintf("hand-%02d", i))
+		}
+		return names
+	}
+	run := func(t *testing.T, before, now []string, change func(*removalRig)) (*v1alpha1.OpenGPUaaS, metav1.Condition) {
+		t.Helper()
+		g := newRemovalRig(t)
+		g.note("first", "orphan", "gone")
+		g.alive("first", finalized)
+		g.deviceClass("orphan", "uid-orphan")
+		if change != nil {
+			change(g)
+		}
+		cr := g.cr()
+		cr.Spec.Route.Host = "" // it needs the ingress domain
+		cr.Spec.Pools = now
+		cr.Status.AppliedSpec.Pools = before
+		_, _ = g.r.install(g.ctx, cr)
+		return cr, *meta.FindStatusCondition(cr.Status.Conditions, ConditionSpecValid)
+	}
+	cr, c := run(t, hand(30), hand(31), nil)
+	const want = "There would be 33 pools, and 32 is the most there can be: 2 of them have a GPUPoolClass. Remove a pool first, or add fewer."
+	if c.Status != metav1.ConditionFalse || c.Reason != ReasonInvalidSpec || c.Message != want {
+		t.Errorf("one too many: %+v", c)
+	}
+	if !slices.Equal(cr.Status.AppliedSpec.Pools, hand(30)) {
+		t.Errorf("applied %q", cr.Status.AppliedSpec.Pools)
+	}
+	for what, tc := range map[string]struct {
+		before, now []string
+		change      func(*removalRig)
+	}{
+		"the last place":      {hand(29), hand(30), nil},
+		"one for another":     {hand(30), append(hand(29), "new"), nil},
+		"nothing added":       {hand(31), hand(31), nil},
+		"the pools went away": {hand(30), hand(32), func(g *removalRig) { delete(g.objs, "GPUPoolClass/first"); delete(g.objs, "DeviceClass/orphan") }},
+	} {
+		if cr, c := run(t, tc.before, tc.now, tc.change); c.Status != metav1.ConditionTrue || !slices.Equal(cr.Status.AppliedSpec.Pools, tc.now) {
+			t.Errorf("%s: %+v", what, c)
+		}
+	}
+	// Too many already: nobody loses a pool, and another change of the spec passes.
+	g := newRemovalRig(t)
+	g.note("first")
+	g.alive("first", finalized)
+	over := g.cr()
+	over.Spec.Pools, over.Status.AppliedSpec.Pools = hand(32), hand(32)
+	over.Spec.ProtectedDeviceClasses = append(over.Spec.ProtectedDeviceClasses, "vendor.example.com")
+	if reason, message, err := g.r.refuseManagedNames(g.ctx, over); reason != "" || err != nil {
+		t.Errorf("another change: %s %s, %v", reason, message, err)
+	}
+	if _, c := run(t, hand(29), hand(30), func(g *removalRig) { g.failOn("list DeviceClass") }); c.Reason != ReasonPoolNamesUnknown {
+		t.Errorf("the DeviceClasses are not known: %+v", c)
+	}
 }

@@ -71,12 +71,23 @@ var namePolicies = map[string]string{
 	"gpureservation-static-policy":        closedNamesList,
 }
 
-// liveManagedNames are the managed names that these policies protect now.
+// liveManagedNames are the managed names that every policy for them protects
+// now. A name that only some have may have come there by hand.
 func liveManagedNames(policies []*unstructured.Unstructured) []string {
 	var names []string
-	for _, policy := range policies {
-		held, _ := policyNames(policy, managedNamesList)
-		names = append(names, held...)
+	first := true
+	for name, list := range namePolicies {
+		if list != managedNamesList {
+			continue
+		}
+		var held []string
+		if i := slices.IndexFunc(policies, func(u *unstructured.Unstructured) bool { return u.GetName() == name }); i >= 0 {
+			held, _ = policyNames(policies[i], list)
+		}
+		if first {
+			names, first = held, false
+		}
+		names = slices.DeleteFunc(names, func(n string) bool { return !slices.Contains(held, n) })
 	}
 	return names
 }
@@ -146,7 +157,9 @@ func (r *Reconciler) readUsedPoolNames(ctx context.Context) ([]UsedPoolName, []v
 // acknowledged DeviceClass, that has the name of a managed pool, of now or
 // ever; "": it is not refused. A name of the last applied spec is no new one.
 // The policies refuse such a name for good, so the pool would give nobody a
-// GPU; and a class of the other lists is a driver's, never a pool.
+// GPU; and a class of the other lists is a driver's, never a pool. Nor may a new
+// pool made by hand bring all pools, the managed ones too, over the most there
+// can be (poolJudge.places is the same count for a new managed one).
 func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (reason, message string, err error) {
 	last := cr.Status.AppliedSpec
 	if last == nil {
@@ -160,7 +173,11 @@ func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGP
 	if len(newPools)+len(listed) == 0 {
 		return "", "", nil
 	}
-	used, _, err := r.readUsedPoolNames(ctx)
+	used, classes, err := r.readUsedPoolNames(ctx)
+	var current []pools.ManagedPool
+	if err == nil && len(newPools) > 0 {
+		current, err = r.managedNow(ctx, used, classes, cr.Spec.Pools)
+	}
 	if err != nil {
 		what := "pool"
 		if len(newPools) == 0 {
@@ -173,6 +190,9 @@ func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGP
 		if slices.Contains(managed, p) {
 			return ReasonInvalidSpec, "The name " + p + " belonged to a managed pool and cannot be used again. Choose another name.", nil
 		}
+	}
+	if n := len(cr.Spec.Pools) + len(current); len(newPools) > 0 && n > maxPools {
+		return ReasonInvalidSpec, fmt.Sprintf("There would be %d pools, and %d is the most there can be: %d of them have a GPUPoolClass. Remove a pool first, or add fewer.", n, maxPools, len(current)), nil
 	}
 	for _, c := range listed {
 		if slices.Contains(managed, c) {

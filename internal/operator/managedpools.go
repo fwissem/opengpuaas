@@ -37,6 +37,12 @@ func (r *Reconciler) managedPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 	if err != nil {
 		return nil, err
 	}
+	return r.managedNow(ctx, used, classes, handMade)
+}
+
+// managedNow are the managed pools of managedPools, by the used names and the
+// classes read just before.
+func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classes []v1alpha1.GPUPoolClass, handMade []string) ([]pools.ManagedPool, error) {
 	if len(managedNames(used)) == 0 {
 		return nil, nil
 	}
@@ -67,10 +73,11 @@ func (r *Reconciler) managedPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 // neverManaged tells whether the application never had a managed pool: every
 // policy that protects their names is there with none, and the settings written
 // last have none. The look at the classes writes the names before the pool may
-// be offered, and never takes one out. A policy that is missing, or a list that
-// nobody understands, tells nothing.
+// be offered, and never takes one out. A policy that is missing, a list that
+// nobody understands, or a new installation that has written none, beside what
+// may be left of one before, tells nothing.
 func neverManaged(cr *v1alpha1.OpenGPUaaS, live []*unstructured.Unstructured) bool {
-	if cr.Status.PolicySettings != nil && len(cr.Status.PolicySettings.ManagedPools) > 0 {
+	if cr.Status.PolicySettings == nil || len(cr.Status.PolicySettings.ManagedPools) > 0 {
 		return false
 	}
 	for name, list := range namePolicies {

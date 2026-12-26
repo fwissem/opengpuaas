@@ -115,6 +115,21 @@ func TestNextRemovalStep(t *testing.T) {
 			step:   RemovalDeleteClass, want: RemovalMemory{Denial: "one", Since: at(0)},
 		},
 		{
+			name: "ours, with no finalizer that remembers the pool: it stays until the end", state: emptyPool(100), memory: waitedLongEnough,
+			change: func(s *RemovalState) { s.DeviceClass = DeviceClassOurs; s.Finalizer = false },
+			step:   RemovalWait, text: "Nothing uses it any more", next: 30 * time.Second, want: waitedLongEnough,
+		},
+		{
+			name: "the same at the end: read once more first", state: emptyPool(1000), memory: waitedLongEnough,
+			change: func(s *RemovalState) { s.DeviceClass = DeviceClassOurs; s.Finalizer = false },
+			step:   RemovalConfirm, want: waitedLongEnough,
+		},
+		{
+			name: "the same, confirmed: delete it", state: emptyPool(1000), memory: waitedLongEnough,
+			change: func(s *RemovalState) { s.DeviceClass = DeviceClassOurs; s.Finalizer = false; s.Confirmed = true },
+			step:   RemovalDeleteClass, want: waitedLongEnough,
+		},
+		{
 			name: "somebody else's: left alone and named", state: emptyPool(1000), memory: waitedLongEnough,
 			change: func(s *RemovalState) { s.DeviceClass = DeviceClassForeign },
 			step:   RemovalWait, text: "a DeviceClass of this name that the operator did not make", next: 30 * time.Second,
@@ -213,6 +228,7 @@ type removalWorld struct {
 	claims     int
 	arriving   []time.Time // when an admitted claim is stored
 	calm       bool        // no more disturbance
+	finalizer  bool        // of ours, on the class
 }
 
 // pass lets time go by, with what may happen in it.
@@ -260,7 +276,7 @@ func (w *removalWorld) pass(d time.Duration) {
 // while it goes on changing.
 func (w *removalWorld) look() RemovalState {
 	pause := func() { w.pass(time.Duration(w.rng.IntN(3)) * time.Second) }
-	s := RemovalState{Began: w.now, NotedTwice: true, Finalizer: true}
+	s := RemovalState{Began: w.now, NotedTwice: true, Finalizer: w.finalizer}
 	w.lookAtDenial(&s)
 	pause()
 	s.Count.OutsideClaims = w.claims
@@ -286,11 +302,12 @@ func (w *removalWorld) lookAtDenial(s *RemovalState) {
 
 // Whatever is lost, restarted, unreadable or late, a pool is never released
 // while a claim is left or can still arrive, nor before the two times; and
-// once nothing disturbs it any more, it is released.
+// once nothing disturbs it any more, it is released. Without our finalizer the
+// same holds for the delete of its DeviceClass, which is then the last trace.
 func TestRemovalSequences(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(2000) {
-		w := &removalWorld{rng: rand.New(rand.NewPCG(seed, 4)), now: removalStart, deviceOurs: true, claims: int(seed % 3)}
+		w := &removalWorld{rng: rand.New(rand.NewPCG(seed, 4)), now: removalStart, deviceOurs: true, claims: int(seed % 3), finalizer: seed%2 == 0}
 		var memory RemovalMemory
 		var lastSeen time.Time // the last look that saw a claim or the DeviceClass
 		disturbed := time.Duration(w.rng.IntN(40)) * time.Minute
@@ -311,7 +328,7 @@ func TestRemovalSequences(t *testing.T) {
 				memory = RemovalMemory{} // a restart
 			}
 			state := w.look()
-			if state.Unread == "" && (state.Count.Held() || state.DeviceClass != DeviceClassAbsent) {
+			if state.Unread == "" && (state.Count.Held() || w.finalizer && state.DeviceClass != DeviceClassAbsent) {
 				lastSeen = state.Began
 			}
 			decision, next := NextRemovalStep(state, memory)
@@ -322,23 +339,9 @@ func TestRemovalSequences(t *testing.T) {
 				w.lookAtDenial(&state)
 				decision, memory = NextRemovalStep(state, memory)
 			}
-			switch decision.Step {
-			case RemovalClose:
-				w.listed = true
-				w.version++
-				w.inPlace = w.now
-				w.pass(time.Second)
-			case RemovalDeleteClass:
-				w.deviceOurs = false
-				w.pass(time.Second)
-			case RemovalWait:
-				if decision.Text == "" || decision.Next <= 0 || decision.Next > removalLook {
-					fail("a wait without a reason or an end: %+v", decision)
-				}
-				w.pass(decision.Next)
-			case RemovalRelease:
+			final := func() {
 				if w.claims > 0 || len(w.arriving) > 0 {
-					fail("released with %d claims left and %d arriving", w.claims, len(w.arriving))
+					fail("%s with %d claims left and %d arriving", decision.Step, w.claims, len(w.arriving))
 				}
 				if d := state.Began.Sub(w.inPlace); d < 190*time.Second {
 					fail("the final count came %s after the denial", d)
@@ -346,6 +349,29 @@ func TestRemovalSequences(t *testing.T) {
 				if d := state.Began.Sub(lastSeen); d < 120*time.Second {
 					fail("the final count came %s after something was seen", d)
 				}
+			}
+			switch decision.Step {
+			case RemovalClose:
+				w.listed = true
+				w.version++
+				w.inPlace = w.now
+				w.pass(time.Second)
+			case RemovalDeleteClass:
+				if !w.finalizer {
+					final()
+				}
+				w.deviceOurs = false
+				w.pass(time.Second)
+			case RemovalWait:
+				if decision.Text == "" || decision.Next <= 0 || decision.Next > removalLook {
+					fail("a wait without a reason or an end: %+v", decision)
+				}
+				w.pass(decision.Next)
+			case RemovalRelease, RemovalDone:
+				if (decision.Step == RemovalRelease) != w.finalizer {
+					fail("unexpected step %s", decision.Step)
+				}
+				final()
 				done = true
 			default:
 				fail("unexpected step %s", decision.Step)

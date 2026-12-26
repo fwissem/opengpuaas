@@ -159,7 +159,7 @@ func TestNextClassStep(t *testing.T) {
 		{
 			name: "somebody else's", state: newPool(t, 500), memory: waited, change: func(s *ClassState) { s.Live = wantedClass(t); s.Confirmed = true },
 			step: ClassWait, reason: ReasonPoolNameTaken, next: 30 * time.Second, want: waited,
-			text: "A DeviceClass with this name exists and was not made by OpenGPUaaS. An administrator must delete it.",
+			text: foreignDeviceClass,
 		},
 		{
 			name: "made and equal: the pool may open", state: newPool(t, 500), memory: waited, change: func(s *ClassState) { s.Live, s.Ours = wantedClass(t), true },
@@ -221,7 +221,7 @@ func TestNextClassStep(t *testing.T) {
 		{
 			name: "open and somebody else's: closed", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.Ours = false },
 			step: ClassClose, reason: ReasonPoolNameTaken, want: waited,
-			text: "A DeviceClass with this name exists and was not made by OpenGPUaaS. An administrator must delete it.",
+			text: foreignDeviceClass,
 		},
 		{
 			name: "open and its own name not protected: closed", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.NotInPlace = "the fence does not name it" },

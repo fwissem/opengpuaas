@@ -318,22 +318,8 @@ func TestRemovePoolsDeviceClass(t *testing.T) {
 			t.Fatal("removed while a claim uses it")
 		}
 		delete(g.objs, "ResourceClaim/outside")
-		g.steps(0, "a")
-		if g.objs["DeviceClass/a"] != nil {
-			t.Fatal("not removed")
-		}
-		if len(g.r.removals) != 1 {
-			t.Fatal("the second count of the orphan is forgotten")
-		}
-		// Made again by a late pass, during the final wait.
-		g.later(time.Minute)
-		g.deviceClass("a", "uid-a")
-		g.steps(time.Minute, "a")
-		if g.objs["DeviceClass/a"] != nil || len(g.r.removals) != 1 {
-			t.Error("a DeviceClass that came back is not removed, or the wait ended with it")
-		}
 		g.steps(10*time.Minute, "a")
-		if len(g.r.removals) != 0 {
+		if g.objs["DeviceClass/a"] != nil || len(g.r.removals) != 0 {
 			t.Error("the removal does not end")
 		}
 	})
@@ -554,7 +540,7 @@ func TestRemovePoolsConfirms(t *testing.T) {
 			reads, m := 0, g.r.removals["a"]
 			due := !m.Since.IsZero() && g.now.Sub(m.Since) >= removalDenied
 			g.before = func(request string) error {
-				if due && request == "get "+vap+"/"+claimPolicy {
+				if due && request == "get "+vap+"/"+PoolClassProtectionPolicy {
 					if reads++; reads == 2 {
 						g.later(25 * time.Second) // a slow count
 						at = g.now
@@ -892,5 +878,127 @@ func TestRemovePoolsRandom(t *testing.T) {
 		if g.there("a") {
 			t.Errorf("seed %d: never released", seed)
 		}
+	}
+}
+
+// A DeviceClass whose class is gone, or has no finalizer of ours, is all that
+// tells of the pool, so it goes last: after both times under whole rules, those
+// for the users' claims too, an empty count and the confirmation. A stop at any
+// moment then forgets nothing.
+func TestOrphanGoesLast(t *testing.T) {
+	t.Parallel()
+	orphan := func(t *testing.T) *removalRig {
+		g := newRemovalRig(t, "a")
+		delete(g.objs, "GPUPoolClass/a")
+		g.deviceClass("a", "uid-a")
+		return g
+	}
+	there := func(g *removalRig) bool { return g.objs["DeviceClass/a"] != nil }
+	for policy := range namePolicies {
+		for what, breakIt := range map[string]func(g *removalRig){
+			"no policy":  func(g *removalRig) { delete(g.objs, vap+"/"+policy) },
+			"no binding": func(g *removalRig) { delete(g.objs, vapBinding+"/"+policy) },
+			"a narrower binding": func(g *removalRig) {
+				g.changeSpec(vapBinding+"/"+policy, func(s map[string]any) {
+					s["matchResources"] = map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]any{"a": "b"}}}
+				})
+			},
+			"a condition": func(g *removalRig) {
+				g.changeSpec(vap+"/"+policy, func(s map[string]any) {
+					s["matchConditions"] = []any{map[string]any{"name": "x", "expression": "false"}}
+				})
+			},
+		} {
+			g := orphan(t)
+			breakIt(g)
+			g.steps(20*time.Minute, "a")
+			if !there(g) {
+				t.Errorf("%s, %s: deleted", policy, what)
+			}
+			for _, kind := range []string{vap, vapBinding} {
+				delete(g.objs, kind+"/"+policy)
+			}
+			g.policiesBack()
+			g.steps(removalDenied-20*time.Second, "a")
+			if !there(g) {
+				t.Errorf("%s, %s: deleted before the whole time after it was put back", policy, what)
+			}
+			if g.steps(2*time.Minute, "a"); there(g) || len(g.r.removals) != 0 {
+				t.Errorf("%s, %s: it does not go on: there %v, %v", policy, what, there(g), g.r.removals)
+			}
+		}
+	}
+
+	t.Run("a late claim", func(t *testing.T) {
+		g := orphan(t)
+		g.steps(removalDenied-20*time.Second, "a")
+		g.claim("a", "late")
+		g.steps(time.Hour, "a")
+		if !there(g) {
+			t.Fatal("deleted under a claim")
+		}
+		delete(g.objs, "ResourceClaim/late")
+		g.steps(removalLearn-20*time.Second, "a")
+		if !there(g) {
+			t.Error("the time before the claim went counts")
+		}
+		if g.steps(time.Minute, "a"); there(g) {
+			t.Error("not deleted")
+		}
+	})
+	t.Run("one copy of its name is lost at the end", func(t *testing.T) {
+		g := orphan(t)
+		g.steps(removalDenied-20*time.Second, "a")
+		g.annotate(vapBinding, AnnotationUsedPoolNames, ptr("[]"))
+		if g.steps(10*time.Minute, "a"); !there(g) {
+			t.Error("deleted")
+		}
+	})
+	t.Run("a stop just before and just after the delete", func(t *testing.T) {
+		g := orphan(t)
+		g.steps(removalDenied-20*time.Second, "a")
+		g.restart()
+		g.steps(removalDenied-20*time.Second, "a")
+		if !there(g) {
+			t.Fatal("deleted by a process that did not wait")
+		}
+		for i := 0; there(g) && i < 50; i++ {
+			out, err := g.step()
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.later(max(out.next, time.Second))
+		}
+		g.restart()
+		if out, err := g.step(); err != nil || out.next != 0 || there(g) {
+			t.Errorf("something is left: %+v, %v, there %v", out, err, there(g))
+		}
+	})
+}
+
+// The DeviceClass of a pool whose class has our finalizer goes first: then a
+// claim admitted before the names were closed finds no card, and the class holds
+// the removal until that claim is gone, also over a restart.
+func TestLateClaimAtARemoval(t *testing.T) {
+	t.Parallel()
+	g := newRemovalRig(t, "a")
+	g.deviceClass("a", "uid-a")
+	g.steps(30*time.Second, "a")
+	if g.objs["DeviceClass/a"] != nil {
+		t.Fatal("the DeviceClass is still there for a late claim")
+	}
+	g.claim("a", "late")
+	g.restart()
+	g.wantText("after a restart", g.steps(time.Hour, "a"), "1 claim outside a reservation")
+	if !g.there("a") {
+		t.Fatal("released with a claim left")
+	}
+	delete(g.objs, "ResourceClaim/late")
+	g.steps(removalLearn-20*time.Second, "a")
+	if !g.there("a") {
+		t.Error("released before the final count")
+	}
+	if g.steps(time.Minute, "a"); g.there("a") {
+		t.Error("it does not go on")
 	}
 }

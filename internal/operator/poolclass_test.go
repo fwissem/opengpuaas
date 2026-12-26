@@ -596,6 +596,15 @@ func TestJudgePoolClassesLimits(t *testing.T) {
 			checkOutcome(t, name, outcome(w.judge()), tc.want)
 		}
 	})
+	t.Run("a pool with the finalizer has its place before its first verdict", func(t *testing.T) {
+		w := crowd(31, 2)
+		c := w.class("pool-01")
+		c.Finalizers = []string{PoolClassFinalizer}
+		w.in.Used = append(w.in.Used, UsedPoolName{Name: "pool-01", UID: c.UID, Model: cardA})
+		checkOutcome(t, "", outcome(w.judge()), map[string]string{
+			"pool-00": ReasonPoolTooMany + " nothing", "pool-01": ReasonPoolAccepted + " n1",
+		})
+	})
 	t.Run("a refused pool takes no place", func(t *testing.T) {
 		w := crowd(31, 2)
 		w.in.DeviceClasses = map[string]types.UID{"pool-00": ""}

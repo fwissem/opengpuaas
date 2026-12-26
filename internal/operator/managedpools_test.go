@@ -612,6 +612,9 @@ func TestNeverManaged(t *testing.T) {
 		"the settings had one": {func(g *passRig) {
 			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.PolicySettings.ManagedPools = []string{"a"} })
 		}, false},
+		"a new installation that wrote none": {func(g *passRig) {
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.PolicySettings = nil })
+		}, false},
 		"a closed name, not managed": {func(g *passRig) { g.setVariable(claimPolicy, closedNamesList, `["a"]`) }, true},
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -725,4 +728,102 @@ type installStatus struct {
 func (s installStatus) Update(context.Context, client.Object, ...client.SubResourceUpdateOption) error {
 	*s.installs++
 	return nil
+}
+
+// TestSettingsProtectionPutBack: the policy that keeps the settings of the
+// managed pools is lost or emptied while the pools are not known, or the
+// DeviceClasses hold the install. Put back, it protects every pool of the live
+// lists and of those written last, and no pool made by hand.
+func TestSettingsProtectionPutBack(t *testing.T) {
+	t.Parallel()
+	garbled := "garbled"
+	unknown := map[string]func(*passRig){
+		"the classes":    func(g *passRig) { g.failOn("list GPUPoolClass") },
+		"the used names": func(g *passRig) { g.failOn("get " + vap + "/" + PoolClassProtectionPolicy) },
+		"the list lost": func(g *passRig) {
+			g.annotate(vap, AnnotationUsedPoolNames, &garbled)
+			g.annotate(vapBinding, AnnotationUsedPoolNames, &garbled)
+		},
+		"held": func(g *passRig) { g.put(labelledClass("bypass", "true", nil)) },
+	}
+	lost := map[string]func(*passRig){
+		"policy gone":  func(g *passRig) { delete(g.objs, vap+"/"+settingsPolicy) },
+		"list emptied": func(g *passRig) { g.setVariable(settingsPolicy, "managedPools", "[]") },
+		"list garbled": func(g *passRig) { g.setVariable(settingsPolicy, "managedPools", "dyn(1)") },
+		"every policy gone": func(g *passRig) {
+			for key := range g.objs {
+				if strings.HasPrefix(key, vap+"/") && key != vap+"/"+PoolClassProtectionPolicy {
+					delete(g.objs, key)
+				}
+			}
+		},
+	}
+	for why, unknown := range unknown {
+		for what, lose := range lost {
+			t.Run(why+", "+what, func(t *testing.T) {
+				g := newPassRig(t, "a")
+				g.alive("a", finalized, accepted)
+				g.passes("installed")
+				lose(g)
+				unknown(g)
+				for range 2 {
+					_ = g.pass()
+					g.wantPolicies(what, []string{"mine", "a"}, []string{"a"})
+					if st := g.cr().Status.PolicySettings; st == nil || !slices.Equal(st.ManagedPools, []string{"a"}) || !slices.Equal(st.Pools, []string{"mine", "a"}) {
+						t.Errorf("recorded %+v", st)
+					}
+					g.restart()
+					g.r.Kube = g.kube
+				}
+			})
+		}
+	}
+	t.Run("the record names it in both lists", func(t *testing.T) {
+		last := &v1alpha1.OpenGPUaaSSettings{Pools: []string{"mine", "a"}, ManagedPools: []string{"a"}}
+		kept := heldPolicySettings(nil, last, v1alpha1.OpenGPUaaSSettings{Pools: []string{"mine"}})
+		if !slices.Equal(kept.Pools, last.Pools) || !slices.Equal(kept.ManagedPools, last.ManagedPools) {
+			t.Errorf("%+v", kept)
+		}
+	})
+	t.Run("a name made by hand", func(t *testing.T) {
+		g := newPassRig(t, "a")
+		g.alive("a", finalized, accepted)
+		g.passes("installed")
+		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+			cr.Status.PolicySettings.ManagedPools = []string{"a", "mine"}
+		})
+		delete(g.objs, vap+"/"+settingsPolicy)
+		g.failOn("list GPUPoolClass")
+		_ = g.pass()
+		g.wantPolicies("put back", []string{"mine", "a"}, []string{"a"})
+	})
+	t.Run("nothing says which", func(t *testing.T) {
+		g := newPassRig(t, "a")
+		g.alive("a", finalized, accepted)
+		g.passes("installed")
+		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.PolicySettings = nil })
+		delete(g.objs, vap+"/"+settingsPolicy)
+		g.failOn("list GPUPoolClass")
+		if err := g.pass(); err == nil {
+			t.Error("no error")
+		}
+		if g.objs[vap+"/"+settingsPolicy] != nil {
+			t.Error("a policy that protects no pool was written")
+		}
+	})
+	t.Run("a new installation beside pools of before", func(t *testing.T) {
+		g := newPassRig(t, "a")
+		g.alive("a", finalized, accepted)
+		g.passes("installed")
+		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status = v1alpha1.OpenGPUaaSStatus{} })
+		for policy, list := range namePolicies {
+			if list == managedNamesList {
+				g.setVariable(policy, list, "[]")
+			}
+		}
+		g.setVariable(settingsPolicy, "managedPools", "[]")
+		g.passes("installed again")
+		g.wantPolicies("installed again", []string{"mine", "a"}, []string{"a"})
+		g.wantArgs("installed again", "mine,a", argA)
+	})
 }

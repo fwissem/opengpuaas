@@ -234,8 +234,10 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 //
 // The rules come from what the API server says now, read after the policy, and
 // the write holds only for the version read. If anything cannot be read,
-// nothing is written. No name is taken out: one of a pool long gone may be only
-// here. The policy is written in one step, never first without its condition,
+// nothing is written. A name of before stays while another list of the operator
+// has it (otherLists), as when the used names were lost and confirmed; one that
+// only the fence has came by hand, may be another product's, and goes. So does
+// the name of a pool made by hand. The policy is written in one step, never first without its condition,
 // and before its binding.
 func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 	return retryNamed(func() error {
@@ -263,14 +265,32 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 		if err := r.Kube.List(ctx, &deviceClasses); err != nil {
 			return fmt.Errorf("list DeviceClasses: %w", err)
 		}
+		var handMade []string
 		if cr != nil && cr.Status.AppliedSpec != nil {
 			// The class of a pool made by hand stays its administrators'.
-			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(cr.Status.AppliedSpec.Pools, u.Name) })
+			handMade = cr.Status.AppliedSpec.Pools
+			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(handMade, u.Name) })
 		}
 		fence := deviceClassFence(used, classes, deviceClasses.Items, productAttribute(cr))
 		if policy := live[vapGVK.Kind]; policy != nil {
 			names, _ := policyNames(policy, managedNamesList)
-			fence.Names = slices.DeleteFunc(sortedNames(fence.Names, names), func(name string) bool { return name == "" })
+			names = slices.DeleteFunc(names, func(name string) bool {
+				return name == "" || slices.Contains(fence.Names, name) || slices.Contains(handMade, name)
+			})
+			if len(names) > 0 {
+				others, err := r.otherLists(ctx)
+				if err != nil {
+					return err
+				}
+				names = slices.DeleteFunc(names, func(name string) bool {
+					if slices.Contains(others, name) {
+						return false
+					}
+					ctrl.LoggerFrom(ctx).Info("a name that no other list has is taken out of the protection of the DeviceClasses", "name", name)
+					return true
+				})
+			}
+			fence.Names = sortedNames(fence.Names, names)
 		}
 		if len(fence.Names) == 0 {
 			return nil
@@ -286,6 +306,23 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// otherLists are the names that the policies with a list of pool names have.
+func (r *Reconciler) otherLists(ctx context.Context) ([]string, error) {
+	var all []string
+	for policy, list := range namePolicies {
+		live, err := r.getPolicy(ctx, policy)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		names, _ := policyNames(live, list)
+		all = append(all, names...)
+	}
+	return all, nil
 }
 
 // fenceNulls are the fields that could narrow the policy or the binding and
@@ -313,7 +350,7 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 	for k, v := range want.GetLabels() {
 		labelled = labelled && labels[k] == v
 	}
-	if labelled && sameRule(want, live) {
+	if labelled && sameRule(want, live, "") {
 		return nil
 	}
 	spec, _, err := unstructured.NestedMap(want.Object, "spec")
