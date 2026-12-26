@@ -1322,7 +1322,9 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			return ctrl.Result{}, err
 		}
 		if rules.poolRemoved {
-			r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
+			if err := r.requestRemoved(ctx, ga); err != nil {
+				return ctrl.Result{}, err
+			}
 		} else {
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
 		}
@@ -1391,6 +1393,15 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// Before the end and the team: neither can bring a GPU any more.
 		if poolErr == nil && rules.poolRemoved {
+			// A claim that runs may be missing in the copy only: go on with
+			// the one the API server has, as after a create that finds it.
+			if isReserved(ga) {
+				if err := r.apiReader.Get(ctx, key, claim); client.IgnoreNotFound(err) != nil {
+					return nil, false, 0, fmt.Errorf("get claim %s: %w", key, err)
+				} else if err == nil && metav1.IsControlledBy(claim, ga) {
+					return claim, false, 0, nil
+				}
+			}
 			return nil, false, 0, r.requestRemoved(ctx, ga)
 		}
 		if expired {

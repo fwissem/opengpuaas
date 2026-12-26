@@ -1628,7 +1628,10 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 			effect = "The stored time is withdrawn: reservation " + ga.Namespace + "/" + ga.Name + " still ends " + until.UTC().Format(timeFormat) + "."
 		}
 		undo := "It can be undone until the grace period after its end is over: set a longer duration."
-		if left || timeStored(ga) {
+		switch {
+		case poolRemovedHold(ga) != "":
+			undo = "It cannot be undone: the pool is being removed."
+		case left || timeStored(ga):
 			undo = "It cannot be undone while the GPU's node is not in the pool: no time can be added."
 		}
 		undo += " After its end its pods are stopped on the date the reservation then shows, at the latest when the grace period is over, and then its device is freed; neither can be undone."

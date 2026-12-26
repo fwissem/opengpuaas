@@ -283,8 +283,8 @@ var problemHints = map[string]problemHint{
 	"PlacementFallback":                 notProblem,
 	"PositionFallback":                  notProblem,
 	"ClaimRecreated":                    notProblem,
-	"ClaimDeleted":                      notProblem, // made again by the controller
-	"AllocationLost":                    notProblem, // the same
+	"ClaimDeleted":                      notProblem, // made again by the controller, but in a pool being removed
+	"AllocationLost":                    notProblem, // allocated again by the controller
 	"StaleConsumerPruned":               notProblem,
 	// Told by the card, with its cause.
 	v1alpha1.EventCardUnhealthy: notProblem,
