@@ -303,7 +303,7 @@ func setup(cfg *rest.Config) error {
 		OperatorUID:       string(own.UID),
 		// The API server of envtest enforces a policy within the
 		// eventually() below; the tests wait for it explicitly.
-		FenceSettle: time.Millisecond,
+		FenceSettle: time.Millisecond, ClientSettle: time.Millisecond,
 	}
 	// What cmd/operator does before it starts the manager: no
 	// OpenGPUaaS exists yet, so nothing is untrusted once settled.

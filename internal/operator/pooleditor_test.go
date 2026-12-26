@@ -3,6 +3,7 @@ package operator
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -283,7 +284,8 @@ func newLoginRig(t *testing.T) *loginRig {
 	g.portal(true, true)
 	g.checked()
 	g.look() // seen in force for the first time
-	g.later(DefaultFenceSettle)
+	g.wantAsk("the client is seen for the first time", false, "GuardSettling")
+	g.later(DefaultClientSettle)
 	return g
 }
 
@@ -400,7 +402,118 @@ func TestLoginAsksForPoolScope(t *testing.T) {
 	g.later(DefaultFenceSettle)
 	g.wantAsk("the role is bound", false, "RoleBound", "late", "oc delete clusterrolebinding")
 	delete(g.objs, "ClusterRoleBinding/late")
-	g.wantAsk("the binding is deleted", true, "Asked")
+	g.wantAsk("the binding is deleted", false, "ClientSettling")
+	g.later(DefaultClientSettle)
+	g.wantAsk("a while later", true, "Asked")
+}
+
+// TestLoginDoesNotSwing: a client that fails now and then takes the scope back
+// once. It returns only after the proxy has rolled out without it and the client
+// was good for the whole DefaultClientSettle. Each roll-out is a generation.
+func TestLoginDoesNotSwing(t *testing.T) {
+	t.Parallel()
+	const key = "Deployment/" + ProxyDeployment
+	g := newLoginRig(t)
+	rolling := false
+	pass := func(when string, clientOK, want bool, reason string) time.Duration {
+		t.Helper()
+		ask, again, err := g.r.askPoolScope(t.Context(), &g.cr, "opengpuaas", clientOK)
+		if err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		if c := meta.FindStatusCondition(g.cr.Status.Conditions, ConditionPoolLogin); ask != want || c.Reason != reason {
+			t.Errorf("%s: ask %v, %s: %s, want %v, %s", when, ask, c.Reason, c.Message, want, reason)
+		}
+		if ask != g.asking {
+			g.proxy(proxyScope(ask))
+		}
+		u := g.objs[key].DeepCopy()
+		observed := u.GetGeneration()
+		if rolling {
+			observed--
+		}
+		if err := unstructured.SetNestedField(u.Object, observed, "status", "observedGeneration"); err != nil {
+			t.Fatal(err)
+		}
+		g.store(key, u)
+		return again
+	}
+	generation := func() int64 { return g.objs[key].GetGeneration() }
+
+	pass("the first time", true, true, "RollingOut")
+	pass("rolled out", true, true, "Asked")
+	first := generation()
+
+	rolling = true
+	pass("the client fails", false, false, "ClientNotReady")
+	for range 5 {
+		g.later(DefaultClientSettle)
+		pass("good again, the proxy rolls out", true, false, "ClientSettling")
+		pass("fails again", false, false, "ClientNotReady")
+	}
+	pass("good", true, false, "ClientSettling")
+	g.later(DefaultClientSettle)
+	if again := pass("long enough, the proxy still rolls out", true, false, "ProxyRollingOut"); again != waitRollout {
+		t.Errorf("again in %s", again)
+	}
+	rolling = false
+	pass("fails with the proxy rolled out", false, false, "ClientNotReady")
+	for range 5 {
+		pass("good for the first time", true, false, "ClientSettling")
+		g.later(DefaultClientSettle - time.Second)
+		if again := pass("a second is missing", true, false, "ClientSettling"); again != time.Second {
+			t.Errorf("again in %s", again)
+		}
+		pass("fails", false, false, "ClientNotReady")
+		g.later(time.Second)
+	}
+	if again := pass("good for the first time", true, false, "ClientSettling"); again != waitAssignment {
+		t.Errorf("again in %s, want looks in between", again)
+	}
+	g.later(DefaultClientSettle - time.Second)
+	g.r.clientGood = time.Time{} // a restart
+	pass("after a restart", true, false, "ClientSettling")
+	g.later(time.Second)
+	pass("the time before the restart does not count", true, false, "ClientSettling")
+	if got := generation(); got != first+1 {
+		t.Errorf("generations %d and %d, want one roll-out back", first, got)
+	}
+	g.later(DefaultClientSettle)
+	pass("good for long enough", true, true, "RollingOut")
+	pass("rolled out", true, true, "Asked")
+	if got := generation(); got != first+2 {
+		t.Errorf("generations %d and %d, want one roll-out back and one forth", first, got)
+	}
+}
+
+// TestBindingsTextFits: a condition longer than its limit would make the API
+// server refuse the whole status, and a command must not look complete when
+// names are missing.
+func TestBindingsTextFits(t *testing.T) {
+	t.Parallel()
+	const all = 5000
+	g := newLoginRig(t)
+	g.bind("aaa-"+strings.Repeat("x", 40000), auth.PoolEditorRole) // names have no limit of their own
+	for i := range all - 1 {
+		g.bind(fmt.Sprintf("bound-%04d-end", i), auth.PoolEditorRole)
+	}
+	g.r.reportPoolRole(t.Context(), &g.cr)
+	g.wantAsk("bound", false, "RoleBound")
+	for _, typ := range []string{ConditionPoolRoleUnbound, ConditionPoolLogin} {
+		msg := meta.FindStatusCondition(g.cr.Status.Conditions, typ).Message
+		named := len(regexp.MustCompile(`\bbound-[0-9]{4}-end\b`).FindAllString(msg, -1))
+		if len(msg) > 8000 || named < 100 || strings.Count(msg, "bound-") != named || strings.Contains(msg, "xx") {
+			t.Errorf("%s: %d bytes, %d whole names, %d begun", typ, len(msg), named, strings.Count(msg, "bound-"))
+		}
+		for _, says := range []string{fmt.Sprintf("%d ClusterRoleBinding", all), fmt.Sprintf("and %d more", all-named), "oc get clusterrolebindings"} {
+			if !strings.Contains(msg, says) {
+				t.Errorf("%s does not say %q", typ, says)
+			}
+		}
+		if strings.Contains(msg, "oc delete") {
+			t.Errorf("%s gives a command that leaves some out", typ)
+		}
+	}
 }
 
 // TestLoginNeedsEachPart: what is missing, changed or unreadable is not asked

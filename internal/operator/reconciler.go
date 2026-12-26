@@ -116,6 +116,12 @@ const (
 // cluster administrator's.
 const DefaultFenceSettle = 30 * time.Second
 
+// DefaultClientSettle is how long the OAuth client must be written and found
+// right, without a failure in between, before the login asks for the scope of
+// PoolEditorRole (askPoolScope). Each change of mind rolls the proxy out, so a
+// client that fails now and then must not turn it to and fro.
+const DefaultClientSettle = 10 * time.Minute
+
 var (
 	routeGVK   = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
 	ingressGVK = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Ingress"}
@@ -147,6 +153,8 @@ type Reconciler struct {
 	OperatorUID string
 	// FenceSettle overrides DefaultFenceSettle (tests).
 	FenceSettle time.Duration
+	// ClientSettle overrides DefaultClientSettle (tests).
+	ClientSettle time.Duration
 	// TypeCheckWait overrides DefaultTypeCheckWait (tests).
 	TypeCheckWait time.Duration
 	// SettleRetry overrides waitShort between SettleFence's retries (tests).
@@ -170,6 +178,9 @@ type Reconciler struct {
 	poolNamesLost bool
 	// guardSeen is since when the guard of the pool editor role is in force.
 	guardSeen guardSight
+	// clientGood is since when each look found the OAuth client written and
+	// right for the scope of that role; zero: not at the last one.
+	clientGood time.Time
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -187,6 +198,8 @@ func (r *Reconciler) fenceSettle() time.Duration {
 	}
 	return DefaultFenceSettle
 }
+
+func (r *Reconciler) clientSettle() time.Duration { return cmp.Or(r.ClientSettle, DefaultClientSettle) }
 
 // SetupWithManager registers the reconciler. The OpenGPUaaS is watched,
 // and the deletion of the parameter ConfigMap (the manager's cache must be

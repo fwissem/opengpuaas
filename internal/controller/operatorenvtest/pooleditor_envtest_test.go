@@ -402,14 +402,30 @@ func testPoolLogin(t *testing.T) {
 		`{"clusterRole":{"roleNames":["`+auth.PoolEditorRole+`"],"namespaces":["team-a"],"allowEscalation":false}}]}`))); err != nil {
 		t.Fatal(err)
 	}
-	kube := rec.Kube
+	kube, settle := rec.Kube, rec.ClientSettle
+	defer func() { rec.Kube, rec.ClientSettle = kube, settle }()
 	rec.Kube = failingClientKube{kube}
-	func() {
-		defer func() { rec.Kube = kube }()
+	until("ClientNotReady")
+	fallen := proxy("the client cannot be repaired", today)
+	// It fails now and then: one roll-out back, and none forth before that one
+	// is done and the client was right for long enough.
+	for range 3 {
+		rec.Kube = kube
+		until("ProxyRollingOut")
+		rec.Kube = failingClientKube{kube}
 		until("ClientNotReady")
-		proxy("the client cannot be repaired", today)
-	}()
+	}
+	rec.Kube, rec.ClientSettle = kube, time.Hour
+	markRolledOut(t)
+	until("ClientSettling")
+	if now := proxy("the client fails now and then", today); now != fallen {
+		t.Errorf("generations %d and %d, want one roll-out back", fallen, now)
+	}
+	rec.ClientSettle = settle
 	asked := activate("the client is repaired")
+	if asked != fallen+1 {
+		t.Errorf("generations %d and %d, want one roll-out forth", fallen, asked)
+	}
 
 	if err := admin.Delete(ctx, role); err != nil {
 		t.Fatal(err)

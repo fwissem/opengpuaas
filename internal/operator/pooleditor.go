@@ -130,8 +130,8 @@ func sameGuard(want, live *unstructured.Unstructured) bool {
 // not have. putFence writes no object that sameRule finds the same; the null of
 // a field that want never has makes it write.
 func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructured {
-	var clear func(want, live map[string]any)
-	clear = func(want, live map[string]any) {
+	var nullOthers func(want, live map[string]any)
+	nullOthers = func(want, live map[string]any) {
 		for k, v := range live {
 			w, wanted := want[k]
 			if !wanted {
@@ -141,14 +141,14 @@ func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructure
 			wm, ok := w.(map[string]any)
 			lm, isMap := v.(map[string]any)
 			if ok && isMap {
-				clear(wm, lm)
+				nullOthers(wm, lm)
 			}
 		}
 	}
 	out := want.DeepCopy()
 	spec, _ := out.Object["spec"].(map[string]any)
 	liveSpec, _ := live.Object["spec"].(map[string]any)
-	clear(spec, liveSpec)
+	nullOthers(spec, liveSpec)
 	never := "paramKind"
 	if want.GetKind() != vapGVK.Kind {
 		never = "paramRef"
@@ -213,6 +213,30 @@ func (r *Reconciler) boundToPoolRole(ctx context.Context) ([]string, error) {
 	return bound, nil
 }
 
+// maxBoundNames is how many bytes of names boundText gives. A condition takes
+// 32,768 characters, and a longer one makes the API server refuse the whole
+// status; the name of a ClusterRoleBinding has no limit of its own.
+const maxBoundNames = 4000
+
+// boundText says how many ClusterRoleBindings there are, names those that fit,
+// and gives the command that deletes them only when it names them all.
+func boundText(bound []string) string {
+	var named []string
+	size := 0
+	for _, name := range bound {
+		if size+len(name) <= maxBoundNames {
+			named = append(named, name)
+			size += len(name) + len(", ")
+		}
+	}
+	left := len(bound) - len(named)
+	if left == 0 {
+		return fmt.Sprintf("%d ClusterRoleBinding(s) to delete: oc delete clusterrolebinding %s", len(bound), strings.Join(named, " "))
+	}
+	return fmt.Sprintf("%d ClusterRoleBinding(s) to delete, too many to name here: %s. This lists them all: oc get clusterrolebindings | grep %s",
+		len(bound), strings.Join(append(named, fmt.Sprintf("and %d more", left)), ", "), auth.PoolEditorRole)
+}
+
 // reportPoolRole says in the status whether somebody is bound to the role. The
 // guard stops no binding made before it, while it was missing or not yet
 // enforced, or that it could not judge. It is only said: the binding is an
@@ -223,7 +247,7 @@ func (r *Reconciler) reportPoolRole(ctx context.Context, cr *v1alpha1.OpenGPUaaS
 	case err != nil:
 		setCondition(cr, ConditionPoolRoleUnbound, false, "Unreadable", fmt.Sprintf("cannot tell whether somebody is bound to the ClusterRole %s: the ClusterRoleBindings cannot be listed: %s", auth.PoolEditorRole, apierrors.ReasonForError(err)))
 	case len(bound) > 0:
-		setCondition(cr, ConditionPoolRoleUnbound, false, "RoleBound", fmt.Sprintf("whoever these ClusterRoleBindings name can change pools with a portal token. The ClusterRole %s must be bound to nobody: oc delete clusterrolebinding %s", auth.PoolEditorRole, strings.Join(bound, " ")))
+		setCondition(cr, ConditionPoolRoleUnbound, false, "RoleBound", fmt.Sprintf("whoever is bound to the ClusterRole %s can change pools with a portal token, so it must be bound to nobody. %s", auth.PoolEditorRole, boundText(bound)))
 	default:
 		setCondition(cr, ConditionPoolRoleUnbound, true, "Unbound", "no ClusterRoleBinding names the ClusterRole "+auth.PoolEditorRole)
 	}
@@ -282,7 +306,10 @@ func (r *Reconciler) seeGuard(ctx context.Context) (string, error) {
 // To ask for the first time also needs every replica of the portal to accept
 // them, the guard in force for fenceSettle, seen twice without a change, and
 // then no binding of the role in the cluster: in that order, as one made
-// between the two would be missed. Whether it is asked for already is read from
+// between the two would be missed. And the client must have been right for
+// clientSettle and the proxy rolled out as it is, so that a client that fails
+// now and then turns the proxy back once and not to and fro. This holds for a
+// new install too: after a start, nothing tells it from a return. Whether it is asked for already is read from
 // the proxy's Deployment, so it outlives this process. Later neither the guard
 // nor a binding takes it back: reportPoolRole tells of a binding.
 //
@@ -304,6 +331,8 @@ func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 		return no("Unreadable", waitAssignment, "cannot read %s: %s", what, apierrors.ReasonForError(err))
 	}
 
+	good := r.clientGood
+	r.clientGood = time.Time{} // unless the role and the client are right below
 	var role rbacv1.ClusterRole
 	if err := r.Kube.Get(ctx, client.ObjectKey{Name: auth.PoolEditorRole}, &role); apierrors.IsNotFound(err) {
 		return no("RoleMissing", 0, "the ClusterRole %s, which comes with the operator's package, is not there", auth.PoolEditorRole)
@@ -319,6 +348,9 @@ func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 		return unreadable("the OAuthClient "+OAuthClientName, err)
 	} else if err != nil || !clientPermitsPoolScope(oauthClient) {
 		return no("ClientNotReady", waitAssignment, "the OAuthClient %s does not permit the role %s in every namespace", OAuthClientName, auth.PoolEditorRole)
+	}
+	if r.clientGood = good; good.IsZero() {
+		r.clientGood = r.now()
 	}
 	if !hasArg(portal, alsoAcceptedArg) || (!asked && !DeploymentRolledOut(portal)) {
 		return no("PortalNotReady", waitRollout, "not every replica of the portal accepts a login with it yet")
@@ -340,7 +372,14 @@ func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 			return unreadable("the ClusterRoleBindings", err)
 		}
 		if len(bound) > 0 {
-			return no("RoleBound", 0, "the ClusterRole %s must be bound to nobody. Delete what binds it: oc delete clusterrolebinding %s", auth.PoolEditorRole, strings.Join(bound, " "))
+			return no("RoleBound", 0, "the ClusterRole %s must be bound to nobody. %s", auth.PoolEditorRole, boundText(bound))
+		}
+		// Last, as it only takes time: what somebody must do is said before.
+		if left := r.clientSettle() - r.now().Sub(r.clientGood); left > 0 {
+			return no("ClientSettling", min(max(left, time.Second), waitAssignment), "the OAuthClient %s must first be found right for %s without a failure; each failure and each start of the operator begins that time again", OAuthClientName, r.clientSettle())
+		}
+		if !DeploymentRolledOut(proxy) {
+			return no("ProxyRollingOut", waitRollout, "the proxy still rolls out with what it asked before")
 		}
 	}
 	if asked && DeploymentRolledOut(proxy) {
