@@ -316,6 +316,8 @@ func (r *Reconciler) seeGuard(ctx context.Context) (string, error) {
 // It returns when to look again, where only time is missing. The condition says
 // what is chosen, and is true once the proxy has rolled out with it.
 func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, ns string, clientWritten bool) (bool, time.Duration, error) {
+	good := r.clientGood
+	r.clientGood = time.Time{} // before anything can return; back below if the role and the client are right
 	proxy, portal := &appsv1.Deployment{}, &appsv1.Deployment{}
 	for name, d := range map[string]*appsv1.Deployment{ProxyDeployment: proxy, PortalDeployment: portal} {
 		if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, d); client.IgnoreNotFound(err) != nil {
@@ -331,8 +333,6 @@ func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 		return no("Unreadable", waitAssignment, "cannot read %s: %s", what, apierrors.ReasonForError(err))
 	}
 
-	good := r.clientGood
-	r.clientGood = time.Time{} // unless the role and the client are right below
 	var role rbacv1.ClusterRole
 	if err := r.Kube.Get(ctx, client.ObjectKey{Name: auth.PoolEditorRole}, &role); apierrors.IsNotFound(err) {
 		return no("RoleMissing", 0, "the ClusterRole %s, which comes with the operator's package, is not there", auth.PoolEditorRole)

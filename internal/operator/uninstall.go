@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -70,6 +71,7 @@ var UninstallSteps = [][]string{
 // trusted: the namespace is left in place.
 func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
+	r.clientGood = time.Time{} // the client goes; the next install has its own
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
 		return ctrl.Result{}, errFinalizerRemoved
 	}

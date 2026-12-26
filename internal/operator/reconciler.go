@@ -1429,6 +1429,7 @@ func (r *Reconciler) ingressController(ctx context.Context) func(string) (*unstr
 // running portal keeps the public URL it read at start; it is reached only
 // through the Route.
 func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.OpenGPUaaS, want Rendered, ns string) {
+	r.clientGood = time.Time{} // askPoolScope is not reached in this pass
 	var pub corev1.ConfigMap
 	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: PublicURLConfigMap}, &pub); err == nil && pub.Data["publicURL"] != "" {
 		if err := r.Kube.Apply(ctx, PublicURLConfig(ns, "")); err != nil {

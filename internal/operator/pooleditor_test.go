@@ -486,6 +486,78 @@ func TestLoginDoesNotSwing(t *testing.T) {
 	}
 }
 
+// TestClientFailureStartsTheTimeAgain: whatever else fails in the same pass, and
+// wherever the pass ends, the time before it does not count.
+func TestClientFailureStartsTheTimeAgain(t *testing.T) {
+	t.Parallel()
+	const role, oauthClient = "get ClusterRole/" + auth.PoolEditorRole, "get OAuthClient/" + OAuthClientName
+	ask := func(g *loginRig, clientOK bool) (bool, string) {
+		ask, _, err := g.r.askPoolScope(g.t.Context(), &g.cr, "opengpuaas", clientOK)
+		if err != nil {
+			return ask, "error"
+		}
+		return ask, meta.FindStatusCondition(g.cr.Status.Conditions, ConditionPoolLogin).Reason
+	}
+	look := func(clientOK bool, unreadable string) func(*loginRig) {
+		return func(g *loginRig) {
+			g.before = func(r string) error {
+				if r == unreadable {
+					return apierrors.NewServiceUnavailable("injected")
+				}
+				return nil
+			}
+			if got, reason := ask(g, clientOK); got {
+				g.t.Errorf("asked for: %s", reason)
+			}
+			g.before = nil
+		}
+	}
+	for name, failure := range map[string]func(*loginRig){
+		"client not written":                       look(false, ""),
+		"client not written, proxy unreadable":     look(false, "get Deployment/"+ProxyDeployment),
+		"client not written, portal unreadable":    look(false, "get Deployment/"+PortalDeployment),
+		"client not written, role unreadable":      look(false, role),
+		"role unreadable":                          look(true, role),
+		"client unreadable":                        look(true, oauthClient),
+		"the Route is not admitted":                func(g *loginRig) { g.r.withdrawRedirect(g.t.Context(), &g.cr, Rendered{}, "opengpuaas") },
+		"the install is removed, whatever is left": func(g *loginRig) { _, _ = g.r.uninstall(g.t.Context(), &g.cr) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newLoginRig(t)
+			g.later(-time.Minute) // the client was right for all but a minute
+			failure(g)
+			g.later(time.Minute)
+			if got, reason := ask(g, true); got || reason != "ClientSettling" {
+				t.Errorf("at the old deadline: ask %v, %s", got, reason)
+			}
+			g.later(DefaultClientSettle - time.Second)
+			if got, reason := ask(g, true); got || reason != "ClientSettling" {
+				t.Errorf("a second early: ask %v, %s", got, reason)
+			}
+			g.later(time.Second)
+			if got, reason := ask(g, true); !got {
+				t.Errorf("at the new deadline: %s", reason)
+			}
+		})
+	}
+	// A guard that is away says nothing about the client, and has its own time.
+	g := newLoginRig(t)
+	guard := g.objs[editorBindingKey]
+	delete(g.objs, editorBindingKey)
+	if got, reason := ask(g, true); got || reason != "GuardNotInForce" {
+		t.Errorf("no guard: ask %v, %s", got, reason)
+	}
+	g.objs[editorBindingKey] = guard
+	if got, reason := ask(g, true); got || reason != "GuardSettling" {
+		t.Errorf("the guard is back: ask %v, %s", got, reason)
+	}
+	g.later(DefaultFenceSettle)
+	if got, reason := ask(g, true); !got {
+		t.Errorf("the guard settled: %s", reason)
+	}
+}
+
 // TestBindingsTextFits: a condition longer than its limit would make the API
 // server refuse the whole status, and a command must not look complete when
 // names are missing.
