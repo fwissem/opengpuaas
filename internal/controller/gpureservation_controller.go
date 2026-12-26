@@ -962,7 +962,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 			res.RequeueAfter = wait
 		}
 	}
-	r.applyDurationAllowed(&ga, ns, settings, pending)
+	if !r.applyNodeLeft(orig, &ga, ns, pending, rules.longerHeld, poolErr) {
+		r.applyDurationAllowed(&ga, ns, settings, pending)
+	}
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
 		err = errors.Join(err, team.err)
@@ -2559,6 +2561,10 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 // eventRenewalHeld is the Warning event of a renewal that a gone slice or an
 // unhealthy card holds back.
 const eventRenewalHeld = "RenewalHeld"
+
+// eventStoredTimeGranted is the Normal event of more time that was stored
+// while the GPU's node was out of its pool, and is granted now.
+const eventStoredTimeGranted = "StoredTimeGranted"
 
 // tellHeldRenewal gives one Warning event per edit of the spec and cause for a renewal
 // (pending, as applyDuration returns it) that the team and the pool allow

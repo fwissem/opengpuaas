@@ -49,7 +49,7 @@ func TestEventWordsCoverTheWritersReasons(t *testing.T) {
 		"StaleConsumerPruned", "Reclaimed", "Queued", "IdleReleaseScheduled", "IdleReleaseCancelled", "IdleReleased",
 		"BillingSplitsExhausted", "BillingRecordOrphaned", "BillingHoldNotRecorded", "OldWholeCardKey", "DevicePluginGPUs",
 		"NoDevicesPublished", "NoDevicePublished", "ClaimOrphaned", "CardUnhealthy", "CardRecovered", "WithinMaximum",
-		"MaximumLowered", "PoolOpen", "TeamMember", "WithinQuota", "TeamDisabled", "NoTeamLabel", "TeamChanged",
+		"MaximumLowered", "NodeLeftPool", "StoredTimeGranted", "PoolOpen", "TeamMember", "WithinQuota", "TeamDisabled", "NoTeamLabel", "TeamChanged",
 		"SwitchedOff", "NotGranted", "NoLevel", "BelowLevel", "OverQuota", "OverNamespaceCap", "OverCreationLimit",
 		"OverStock", "OverWaitingLimit", "PoolNotOpen", "NamespaceResourceQuota", "QuotaHeldByUnpublished", "MIGModeMismatch",
 		reasonAdminDeleted, reasonAdminRenewed, reasonPortalRenewed, reasonPortalReleased, reasonAdminPoolSaved,

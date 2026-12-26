@@ -303,6 +303,40 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 	return ""
 }
 
+// applyNodeLeft keeps more time asked for (pending) on a node that left its
+// pool as stored and not granted: DurationAllowed is False (NodeLeftPool), the
+// generation settled before stays the settled one, so the time is granted when
+// nothing holds it, and it returns true. A hold for another reason, as a pool
+// that cannot be checked, does not end that. Once the time is granted,
+// withdrawn or held by the team alone, it returns the condition to True for
+// applyDurationAllowed to judge, and tells what orig did not have yet.
+func (r *GPUReservationReconciler) applyNodeLeft(orig, ga *v1alpha1.GPUReservation, ns *corev1.Namespace, pending *time.Time, hold string, poolErr error) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed)
+	left := c != nil && c.Reason == v1alpha1.ReasonNodeLeftPool
+	if poolErr != nil {
+		hold = poolUncheckedHold // longerHold was not asked
+	}
+	settled := durationSettledAt(ga)
+	set := func(status metav1.ConditionStatus, reason, msg string) {
+		setCondition(ga, v1alpha1.ConditionDurationAllowed, status, reason, msg)
+		meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed).ObservedGeneration = settled
+	}
+	if pending != nil && (hold == nodeLeftHold || left && hold != "") {
+		set(metav1.ConditionFalse, v1alpha1.ReasonNodeLeftPool,
+			"Stored, not granted: the GPU is on a node that is no longer in the pool. The end date stays "+expiryText(ga)+".")
+		return true
+	}
+	if !left || ns == nil {
+		return false
+	}
+	set(metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum, "no more time is stored")
+	if before := orig.Status.ExpiresAt; before != nil && ga.Status.ExpiresAt != nil && ga.Status.ExpiresAt.After(before.Time) {
+		r.recorder.Eventf(ga, corev1.EventTypeNormal, eventStoredTimeGranted,
+			"the GPU's node is in the pool again: the stored time is granted, it now ends at %s", expiryText(ga))
+	}
+	return false
+}
+
 // asksForLonger tells whether this reconcile would make the reservation longer
 // if nothing held it: an edit of the duration not settled yet that moves the
 // expiry, or an approved Lifetime.

@@ -148,6 +148,16 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 		})
 		return told, fmt.Sprintf("%d events, %v", len(list.Items), err)
 	})
+	// Stored, not granted; granted by itself while the node is in the pool.
+	waitForDurationAllowed(t, ga, metav1.ConditionFalse, v1alpha1.ReasonNodeLeftPool)
+	chooseClassNodes(t, testPoolB, testNode, second)
+	judgeClass(t, testPoolB)
+	running = waitForAssignment(t, ga, "the stored time granted", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt.After(running.Status.ExpiresAt.Time) && hasCondition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
+	})
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventStoredTimeGranted)
+	chooseClassNodes(t, testPoolB, second)
+	judgeClass(t, testPoolB)
 	if got := setDuration(30 * time.Minute); !got.Status.ExpiresAt.Before(running.Status.ExpiresAt) {
 		t.Errorf("not made shorter: ends at %s, was %s", got.Status.ExpiresAt, running.Status.ExpiresAt)
 	}

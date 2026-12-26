@@ -80,6 +80,8 @@ var eventSentences = map[string]string{
 	"QuotaHeldByUnpublished": "Limit held by reservations whose card is gone",
 	"WithinMaximum":          "Within the longest duration",
 	"MaximumLowered":         "Longer than the longest duration now allowed",
+	"NodeLeftPool":           "More time is stored, not granted: the GPU's node left the pool",
+	"StoredTimeGranted":      "The stored time was granted: the GPU's node is in the pool again",
 	"MIGModeMismatch":        "The pool's driver does not match the cluster's MIG mode",
 	"NameTaken":              "The name of its OpenShift AI hardware profile is already used",
 

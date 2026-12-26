@@ -1207,6 +1207,9 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, timed reservation.Timed
 	if reservation.LifetimeActive(ga) {
 		return ""
 	}
+	if timeStored(ga) {
+		return "More time is stored, not granted: the GPU is on a node that is no longer in the pool. The end date stays; the time is granted if the node comes back."
+	}
 	if ga.Spec.Duration != nil && timed.Maximum > 0 && ga.Spec.Duration.Duration > timed.Maximum {
 		return "Your level's maximum was lowered. It keeps its end date; you cannot add days."
 	}
@@ -1215,6 +1218,13 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, timed reservation.Timed
 		return "You cannot add days: " + strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
 	}
 	return ""
+}
+
+// timeStored tells that the controller holds more time than the end date
+// shows, because the GPU's node left the pool.
+func timeStored(ga *v1alpha1.GPUReservation) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonNodeLeftPool && ga.Status.ExpiresAt != nil
 }
 
 // requestAgainLink is the request form filled from a Failed reservation of a
