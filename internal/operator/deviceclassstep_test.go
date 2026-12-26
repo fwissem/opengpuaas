@@ -39,8 +39,8 @@ func newPool(t *testing.T, began int) ClassState {
 	}
 }
 
-// openPool is a look at a pool that is Accepted and has its DeviceClass.
-func openPool(t *testing.T, began int) ClassState {
+// openedPool is a look at a pool that is Accepted and has its DeviceClass.
+func openedPool(t *testing.T, began int) ClassState {
 	t.Helper()
 	s := newPool(t, began)
 	s.Open, s.MadeBefore, s.Live, s.Ours = true, true, wantedClass(t), true
@@ -175,23 +175,23 @@ func TestNextClassStep(t *testing.T) {
 			step:   ClassWait, reason: ReasonUnprotectedDeviceClasses, text: "The DeviceClass x.", next: 30 * time.Second, want: waited,
 		},
 		{
-			name: "changed, the pool is closed already and all points hold: read again", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Open = false },
+			name: "changed, the pool is closed already and all points hold: read again", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Open = false },
 			step: ClassConfirm, reason: ReasonPoolDeviceClassChanged, text: changed + "card class.", want: waited,
 		},
 		{
-			name: "changed, read again: delete", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Open, s.Confirmed = false, true },
+			name: "changed, read again: delete", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Open, s.Confirmed = false, true },
 			step: ClassDelete, reason: ReasonPoolDeviceClassChanged, text: changed + "card class.", want: waited,
 		},
 		{
-			name: "changed and no card published: it stays", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Open, s.Confirmed, s.Published = false, true, false },
+			name: "changed and no card published: it stays", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Open, s.Confirmed, s.Published = false, true, false },
 			step: ClassWait, reason: ReasonPoolDeviceClassChanged, text: "The cards of this pool are not published as productName = A100.", next: 30 * time.Second, want: waited,
 		},
 		{
-			name: "changed and the clock runs: it stays", state: openPool(t, 100), memory: waited, change: func(s *ClassState) { drift(s); s.Open, s.Confirmed = false, true },
+			name: "changed and the clock runs: it stays", state: openedPool(t, 100), memory: waited, change: func(s *ClassState) { drift(s); s.Open, s.Confirmed = false, true },
 			step: ClassWait, reason: ReasonPoolDeviceClassChanged, text: changed + "3 minutes of waiting.", next: 30 * time.Second, want: waited,
 		},
 		{
-			name: "being deleted and held", state: openPool(t, 500), memory: waited,
+			name: "being deleted and held", state: openedPool(t, 500), memory: waited,
 			change: func(s *ClassState) {
 				s.Open, s.Confirmed, s.Live.DeletionTimestamp, s.Live.Finalizers = false, true, new(metav1.Time{Time: second(400)}), []string{"example.com/hold"}
 			},
@@ -199,32 +199,32 @@ func TestNextClassStep(t *testing.T) {
 			text: "The DeviceClass of this pool is being deleted and is held by the finalizer example.com/hold. It is made again when it is gone.",
 		},
 		// An open pool.
-		{name: "open and equal", state: openPool(t, 500), memory: waited, step: ClassReady, want: waited},
-		{name: "open and equal after a restart: no clock is needed", state: openPool(t, 500), step: ClassReady, want: ClassMemory{Protection: "one", Since: second(502)}},
+		{name: "open and equal", state: openedPool(t, 500), memory: waited, step: ClassReady, want: waited},
+		{name: "open and equal after a restart: no clock is needed", state: openedPool(t, 500), step: ClassReady, want: ClassMemory{Protection: "one", Since: second(502)}},
 		{
-			name: "open, and the shared policies changed for another pool", state: openPool(t, 500), memory: waited,
+			name: "open, and the shared policies changed for another pool", state: openedPool(t, 500), memory: waited,
 			change: func(s *ClassState) { s.Protection, s.TypesUnchecked, s.RolledOut = "two", "the policy p", false },
 			step:   ClassReady,
 		},
 		{
-			name: "open, and a way around it appears: only told", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { s.Bypass = "The DeviceClass x." },
+			name: "open, and a way around it appears: only told", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.Bypass = "The DeviceClass x." },
 			step: ClassReady, reason: ReasonUnprotectedDeviceClasses, text: "The DeviceClass x.", want: waited,
 		},
 		{
-			name: "open and changed: closed first", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Confirmed = true },
+			name: "open and changed: closed first", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { drift(s); s.Confirmed = true },
 			step: ClassClose, reason: ReasonPoolDeviceClassChanged, text: changed + "card class.", want: waited,
 		},
 		{
-			name: "open and gone: closed first", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { s.Live, s.Ours, s.Confirmed = nil, false, true },
+			name: "open and gone: closed first", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.Live, s.Ours, s.Confirmed = nil, false, true },
 			step: ClassClose, reason: ReasonPoolPreparing, text: preparing + "card class.", want: waited,
 		},
 		{
-			name: "open and somebody else's: closed", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { s.Ours = false },
+			name: "open and somebody else's: closed", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.Ours = false },
 			step: ClassClose, reason: ReasonPoolNameTaken, want: waited,
 			text: "A DeviceClass with this name exists and was not made by OpenGPUaaS. An administrator must delete it.",
 		},
 		{
-			name: "open and its own name not protected: closed", state: openPool(t, 500), memory: waited, change: func(s *ClassState) { s.NotInPlace = "the fence does not name it" },
+			name: "open and its own name not protected: closed", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.NotInPlace = "the fence does not name it" },
 			step: ClassClose, reason: ReasonPoolPreparing, text: preparing + "protection (the fence does not name it).",
 		},
 		{
@@ -479,7 +479,7 @@ func TestSecondPoolLeavesTheFirstOpen(t *testing.T) {
 	t.Parallel()
 	var first, waiting ClassMemory
 	for i := range 40 {
-		state := openPool(t, i*30)
+		state := openedPool(t, i*30)
 		state.Protection = fmt.Sprint(i)
 		state.TypesUnchecked = "the policy p"
 		decision, next := NextClassStep(state, first)

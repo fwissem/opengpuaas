@@ -1115,7 +1115,7 @@ func TestAssignmentClaimSpecMismatch(t *testing.T) {
 	if err := controllerutil.SetControllerReference(ga, claim, k8sClient.Scheme()); err != nil {
 		t.Fatal(err)
 	}
-	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+	if err := claimWriter.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	// Already allocated for some pod: the controller must still not reserve it.
@@ -1143,7 +1143,7 @@ func TestAssignmentForeignClaim(t *testing.T) {
 	ga, joinTeam := admitLater(t, "foreign")
 	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Labels = nil
-	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+	if err := claimWriter.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	joinTeam()
@@ -1282,7 +1282,7 @@ func TestReservePatchRejectsStaleClaim(t *testing.T) {
 	ns := newNamespace(t, false)
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "patch", Namespace: ns, UID: "11111111-2222-3333-4444-555555555555"}}
 	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
-	if err := k8sClient.Create(ctx, claim); err != nil {
+	if err := claimWriter.Create(ctx, claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	allocate(t, ga, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", UID: "66666666-7777-8888-9999-000000000000"}})

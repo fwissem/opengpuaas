@@ -104,6 +104,8 @@ var (
 	// adminClient is envtest's admin user, a cluster admin that impersonates
 	// nobody.
 	adminClient client.Client
+	// claimWriter makes GPU claims and templates by hand (claimWriterIdentity).
+	claimWriter client.Client
 	// testReconciler is the reconciler under test, for the tests that
 	// switch --serialize-per-pool (setSerializePerPool) or
 	// --position-preference (setPositionPreference).
@@ -129,13 +131,18 @@ var (
 	// kubernetesIdentity stands for the control plane the envtest suite has
 	// not got: the scheduler, the kubelet and the kube-controller-manager. It
 	// carries the exact name of the resourceclaim controller, which the
-	// write-protection policies exempt for claims and pods, so a typo in that
-	// exemption fails the existing controller tests. system:masters gives it
-	// the rights RBAC would grant those components.
+	// write-protection policies exempt for pods, and for the update and
+	// deletion of claims, so a typo in that exemption fails the existing
+	// controller tests. It makes no GPU claim: claimWriter does. system:masters
+	// gives it the rights RBAC would grant those components.
 	kubernetesIdentity = rest.ImpersonationConfig{
 		UserName: "system:serviceaccount:kube-system:resource-claim-controller",
 		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:kube-system", "system:masters"},
 	}
+	// claimWriterIdentity makes the GPU claims and templates that a test needs
+	// and that no real identity but the controller may make. Only the suite's
+	// own copy of the two claim policies lets it through (installPolicies).
+	claimWriterIdentity = rest.ImpersonationConfig{UserName: "test-only:gpu-claim-writer", Groups: []string{"system:masters"}}
 	// nodeIdentity is a kubelet, which deletes terminated pods.
 	nodeIdentity = rest.ImpersonationConfig{
 		UserName: "system:node:envtest-node",
@@ -216,6 +223,12 @@ func run(m *testing.M) int {
 	// controller, which the policies exempt as kube-system identities.
 	// envtest's own admin is a cluster admin and is not exempt.
 	k8sClient, err = impersonatingClient(kubernetesIdentity)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "build client: %v\n", err)
+		return 1
+	}
+
+	claimWriter, err = impersonatingClient(claimWriterIdentity)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build client: %v\n", err)
 		return 1
@@ -659,7 +672,8 @@ const paramsDenial = "the GPU portal policy parameters may be changed only by wh
 // suite's test image, and the bindings of gpureservation-policy and
 // gpureservation-pool-policy are limited to namespaces labelled
 // policyTestLabel, that of gpureservation-ended-claim to namespaces labelled
-// endedClaimTestLabel. The pools of the policies and of the parameters are those
+// endedClaimTestLabel, and the two claim policies do not judge
+// claimWriterIdentity. The pools of the policies and of the parameters are those
 // of deploy/base, which the suite's controller uses too (testPools;
 // TestPolicyManifestsAgreeWithDeployment ties them to --pools).
 // It returns once every policy is enforced, and fails when one has
@@ -740,6 +754,12 @@ func installPolicies() error {
 					if err := setVariable(o, "protectedDeviceClasses", "["+strconv.Quote(testProtectedClass)+"]"); err != nil {
 						return err
 					}
+				}
+				switch o.Name {
+				case "gpu-claim-write-protection", "gpu-claim-template-write-protection":
+					o.Spec.MatchConditions = append(o.Spec.MatchConditions, admissionregistrationv1.MatchCondition{
+						Name: "not-the-suite", Expression: "request.userInfo.username != " + strconv.Quote(claimWriterIdentity.UserName),
+					})
 				}
 			}
 			// As the kustomization does for the controller's Role and binding.

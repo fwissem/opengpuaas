@@ -222,11 +222,11 @@ func setup(cfg *rest.Config) error {
 		// poolB from the pools).
 		poolClass(poolA),
 		poolClass(poolB),
-		// What OLM generates for an owned CRD and aggregates into the
+		// What OLM generates for the owned CRDs and aggregates into the
 		// cluster's admin role, bound cluster-wide.
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "opengpuaas.opengpuaas.io-v1alpha1-admin"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status"}, Verbs: []string{"*"}}},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status", "gpupoolclasses"}, Verbs: []string{"*"}}},
 		},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-cluster-wide-editor"},
@@ -383,7 +383,7 @@ type typeErrorKube struct {
 const (
 	typeErrorPolicy = "gpu-extended-resource-protection"
 	// typeErrorVariable is the index of its variable containers.
-	typeErrorVariable = 6
+	typeErrorVariable = 7
 )
 
 func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
@@ -741,6 +741,9 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
 		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
+		{"the names of managed pools stay in the policies", testPoolNamesStay},
+		{"the name of a managed pool is refused in spec.pools", testUsedNameRefused},
+		{"deletion refused while a managed pool exists", testPoolsHoldUninstall},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
 	}

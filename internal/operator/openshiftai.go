@@ -633,25 +633,15 @@ type Discovery interface {
 // needs no right, and lists the DataScienceClusters, which carry the
 // version.
 func (r *Reconciler) findOpenShiftAI(ctx context.Context) (found, reason, msg string, err error) {
-	served := func(gv, kind string) (bool, error) {
-		list, err := r.Discovery.ServerResourcesForGroupVersion(gv)
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		if err != nil {
-			return false, fmt.Errorf("ask for the kinds of %s: %w", gv, err)
-		}
-		return slices.ContainsFunc(list.APIResources, func(a metav1.APIResource) bool { return a.Kind == kind }), nil
-	}
-	notebooks, err := served("kubeflow.org/v1", "Notebook")
+	notebooks, err := r.serves("kubeflow.org/v1", "Notebook")
 	if err != nil {
 		return "", "", "", err
 	}
-	servers, err := served("serving.kserve.io/v1beta1", "InferenceService")
+	servers, err := r.serves("serving.kserve.io/v1beta1", "InferenceService")
 	if err != nil {
 		return "", "", "", err
 	}
-	profiles, err := served(hwprofile.GroupVersionKind.GroupVersion().String(), hwprofile.GroupVersionKind.Kind)
+	profiles, err := r.serves(hwprofile.GroupVersionKind.GroupVersion().String(), hwprofile.GroupVersionKind.Kind)
 	if err != nil {
 		return "", "", "", err
 	}
@@ -667,7 +657,7 @@ func (r *Reconciler) findOpenShiftAI(ctx context.Context) (found, reason, msg st
 	}
 	dsc := false
 	if gv.Version != "" {
-		if dsc, err = served(gv.String(), "DataScienceCluster"); err != nil {
+		if dsc, err = r.serves(gv.String(), "DataScienceCluster"); err != nil {
 			return "", "", "", err
 		}
 	}

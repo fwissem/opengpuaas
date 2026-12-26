@@ -53,7 +53,7 @@ func TestNodeModels(t *testing.T) {
 		{
 			name:   "one entry for each node and model, in order",
 			slices: []resourcev1.ResourceSlice{modelSlice("gpu", "n2", "n2", 1, "A"), modelSlice("gpu", "n1", "n1", 1, "B", "A", "A")},
-			want:   []NodeModel{{Model: "A", Node: "n1"}, {Model: "A", Node: "n2"}, {Model: "B", Node: "n1"}},
+			want:   []NodeModel{{Model: "A", Node: "n1", Driver: "gpu"}, {Model: "A", Node: "n2", Driver: "gpu"}, {Model: "B", Node: "n1", Driver: "gpu"}},
 		},
 		{
 			name: "a class that selects one card of the node has cards there",
@@ -64,17 +64,17 @@ func TestNodeModels(t *testing.T) {
 				classSelecting("fails-on-the-device", `device.attributes["gpu"].missing == 1`),
 			},
 			slices: []resourcev1.ResourceSlice{modelSlice("gpu", "n1", "n1", 1, "A", "A"), modelSlice("gpu", "n2", "n2", 1, "A")},
-			want:   []NodeModel{{Model: "A", Node: "n1", Classes: []string{"all", "second"}}, {Model: "A", Node: "n2", Classes: []string{"all"}}},
+			want:   []NodeModel{{Model: "A", Node: "n1", Driver: "gpu", Classes: []string{"all", "second"}}, {Model: "A", Node: "n2", Driver: "gpu", Classes: []string{"all"}}},
 		},
 		{
 			name:   "cards for several nodes, and one that names its own",
 			slices: []resourcev1.ResourceSlice{perDevice},
-			want:   []NodeModel{{Model: "A"}, {Model: "A", Node: "n7"}},
+			want:   []NodeModel{{Model: "A", Driver: "gpu"}, {Model: "A", Node: "n7", Driver: "gpu"}},
 		},
 		{
 			name:   "only the newest generation",
 			slices: []resourcev1.ResourceSlice{older, modelSlice("gpu", "n1", "n1", 1, "A")},
-			want:   []NodeModel{{Model: "A", Node: "n1"}},
+			want:   []NodeModel{{Model: "A", Node: "n1", Driver: "gpu"}},
 		},
 		{
 			name:    "a resource pool still being published",
@@ -84,12 +84,18 @@ func TestNodeModels(t *testing.T) {
 		{
 			name:   "a driver without card models does not count, complete or not",
 			slices: []resourcev1.ResourceSlice{modelSlice("nic", "n1", "n1", 2, ""), modelSlice("gpu", "n1", "n1", 1, "A", "")},
-			want:   []NodeModel{{Model: "A", Node: "n1"}},
+			want:   []NodeModel{{Model: "A", Node: "n1", Driver: "gpu"}},
 		},
 		{
 			name:   "two drivers with card models",
 			slices: []resourcev1.ResourceSlice{modelSlice("gpu", "n1", "n1", 1, "A"), modelSlice("other-gpu", "n2", "n2", 1, "B")},
-			want:   []NodeModel{{Model: "A", Node: "n1"}, {Model: "B", Node: "n2"}},
+			want:   []NodeModel{{Model: "A", Node: "n1", Driver: "gpu"}, {Model: "B", Node: "n2", Driver: "other-gpu"}},
+		},
+		{
+			name:    "two drivers for one model on one node, each with its own classes",
+			classes: []resourcev1.DeviceClass{classSelecting("one", `device.driver == "gpu"`)},
+			slices:  []resourcev1.ResourceSlice{modelSlice("other-gpu", "n1", "n1", 1, "A"), modelSlice("gpu", "n1", "n1", 1, "A")},
+			want:    []NodeModel{{Model: "A", Node: "n1", Driver: "gpu", Classes: []string{"one"}}, {Model: "A", Node: "n1", Driver: "other-gpu"}},
 		},
 		{
 			name:    "a selector that does not compile",
