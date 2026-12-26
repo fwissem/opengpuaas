@@ -654,6 +654,114 @@ func TestPoolWriteSentOnce(t *testing.T) {
 	}
 }
 
+// TestPoolWriteFollowsNoRedirect: an answer that sends the client elsewhere
+// is no reason to send the write again, nor to give the administrator's token
+// to another address.
+func TestPoolWriteFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		t.Errorf("%s reached the other address, with %q", r.Method, r.Header.Get("Authorization"))
+	}))
+	defer other.Close()
+	for _, code := range []int{301, 302, 303, 307, 308} {
+		var sent atomic.Int32
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			sent.Add(1)
+			http.Redirect(w, r, other.URL+r.URL.Path, code)
+		}))
+		c := UserPoolClassClient(&rest.Config{Host: api.URL})
+		for op, run := range map[string]func(*PoolClassWriter, ConfirmedPool) error{
+			"create": func(w *PoolClassWriter, _ ConfirmedPool) error {
+				return w.Create(t.Context(), classToken, pools.NewPoolClass("new.example.com", "NVIDIA L4", onAll), classNote)
+			},
+			"change": func(w *PoolClassWriter, seen ConfirmedPool) error {
+				return w.ChangeNodes(t.Context(), classToken, seen, onNodes("node-a"), classNote, fine)
+			},
+			"delete": func(w *PoolClassWriter, seen ConfirmedPool) error {
+				return w.Delete(t.Context(), classToken, seen, fine)
+			},
+		} {
+			sent.Store(0)
+			s := newClassStore(onAll)
+			err := run(NewPoolClassWriter(c, s, time.Now), s.seen())
+			if !errors.Is(err, ErrPoolNotConfirmed) || sent.Load() != 1 {
+				t.Errorf("%s, %d: %v after %d requests, want %v after one", op, code, err, sent.Load(), ErrPoolNotConfirmed)
+			}
+		}
+		api.Close()
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("%d requests to the other address", n)
+	}
+}
+
+// TestPoolGoneOnlyWhenSaid: only the API server's NotFound for this very pool
+// tells that it is gone. A 404 without that, of a proxy or of a server that
+// does not know the kind, says nothing about it.
+func TestPoolGoneOnlyWhenSaid(t *testing.T) {
+	t.Parallel()
+	notFound := func(name string) string {
+		status := apierrors.NewNotFound(classGR, name).Status()
+		status.APIVersion, status.Kind = "v1", "Status"
+		b, err := json.Marshal(status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for name, c := range map[string]struct {
+		contentType, body string
+		gone              bool
+	}{
+		"for this pool":      {"application/json", notFound(classPool), true},
+		"for another object": {"application/json", notFound("other.example.com"), false},
+		"plain":              {"text/plain", "404 page not found", false},
+		"a page of a proxy":  {"text/html", "<html>Not Found</html>", false},
+	} {
+		// The error as the client makes it of the answer.
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", c.contentType)
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, c.body)
+		}))
+		answer := UserPoolClassClient(&rest.Config{Host: api.URL}).Patch(t.Context(), classToken, classPool, []byte(`{}`))
+		api.Close()
+		if !apierrors.IsNotFound(answer) {
+			t.Fatalf("%s: %v is no 404", name, answer)
+		}
+		pick := func(ifGone, ifNot error) error {
+			if c.gone {
+				return ifGone
+			}
+			return ifNot
+		}
+
+		s := newClassStore(onAll)
+		s.lose, s.readErr, s.readsOK = io.ErrUnexpectedEOF, answer, 1
+		if err, want := s.writer().Delete(t.Context(), classToken, s.seen(), fine), pick(nil, ErrPoolNotConfirmed); !errors.Is(err, want) {
+			t.Errorf("%s, read back after a lost delete: %v, want %v", name, err, want)
+		}
+		s = newClassStore(onAll)
+		s.readErr = answer
+		if err, want := s.writer().Delete(t.Context(), classToken, s.seen(), fine), pick(ErrPoolGone, ErrPoolUnreadable); !errors.Is(err, want) || s.writes != 0 {
+			t.Errorf("%s, read before the write: %v after %d writes, want %v and none", name, err, s.writes, want)
+		}
+		// The write's own answer: only a pool that is gone is read again, and
+		// here it is still there each time.
+		s = newClassStore(onAll)
+		s.lose = answer
+		writes := 1
+		if c.gone {
+			writes = poolWriteTries
+		}
+		if err, want := s.writer().Delete(t.Context(), classToken, s.seen(), fine), pick(ErrPoolMoving, answer); !errors.Is(err, want) || s.writes != writes {
+			t.Errorf("%s, answer to the write: %v after %d writes, want %v after %d", name, err, s.writes, want, writes)
+		}
+	}
+}
+
 // overHTTP does in s what a request asks for.
 func overHTTP(ctx context.Context, s *classStore, method string, body []byte) error {
 	u := classUser{s}

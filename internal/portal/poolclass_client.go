@@ -95,15 +95,18 @@ func (c userPoolClasses) do(ctx context.Context, token string, request func(cont
 	return request(ctx, dc.Resource(poolClassResource))
 }
 
-// sentOnce takes Retry-After out of the answers. With it client-go sends a
-// write again by itself, up to ten times, also one that was done: the writer
-// must see the first answer.
+// sentOnce takes out of the answers what makes a client send a request again
+// by itself: Retry-After (client-go, up to ten times, also a write that was
+// done) and Location (net/http follows a redirect, on 307 and 308 with the
+// same write, and the administrator's token goes to the address it names).
+// The writer must see the first answer.
 type sentOnce struct{ next http.RoundTripper }
 
 func (o sentOnce) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp, err := o.next.RoundTrip(r)
 	if resp != nil {
 		resp.Header.Del("Retry-After")
+		resp.Header.Del("Location")
 	}
 	return resp, err
 }
@@ -217,7 +220,7 @@ func (w *PoolClassWriter) ChangeNodes(
 // holds the pool keeps it, being deleted.
 func (w *PoolClassWriter) Delete(ctx context.Context, token string, seen ConfirmedPool, check PoolCheck) error {
 	done := func(got *v1alpha1.GPUPoolClass, err error) bool {
-		return apierrors.IsNotFound(err) || err == nil && (got.UID != seen.UID || got.DeletionTimestamp != nil)
+		return poolGone(err, seen.Name) || err == nil && (got.UID != seen.UID || got.DeletionTimestamp != nil)
 	}
 	return w.write(ctx, seen, check, done, func(cur *v1alpha1.GPUPoolClass) error {
 		markWrite(ctx)
@@ -234,7 +237,7 @@ func (w *PoolClassWriter) write(
 	for range poolWriteTries {
 		cur, err := w.read(ctx, seen.Name)
 		switch {
-		case apierrors.IsNotFound(err):
+		case poolGone(err, seen.Name):
 			return ErrPoolGone
 		case err != nil:
 			return fmt.Errorf("%w: %s", ErrPoolUnreadable, readFailure(err))
@@ -251,7 +254,7 @@ func (w *PoolClassWriter) write(
 		}
 		err = send(cur)
 		switch {
-		case uidRefused(err) || apierrors.IsNotFound(err):
+		case uidRefused(err) || poolGone(err, seen.Name):
 			continue // the next read tells what moved
 		case !answerLost(err):
 			return err
@@ -314,6 +317,18 @@ func poolNodesPatch(cur *v1alpha1.GPUPoolClass, to v1alpha1.PoolClassNodes, entr
 		return nil, fmt.Errorf("%w: %w", errNotSent, err)
 	}
 	return b, nil
+}
+
+// poolGone tells whether err is the API server's word that there is no pool
+// name. client-go makes a NotFound of any 404, also of a proxy's or of a
+// server that does not know the kind: those say nothing about the pool.
+func poolGone(err error, name string) bool {
+	var st apierrors.APIStatus
+	if !apierrors.IsNotFound(err) || apierrors.IsUnexpectedServerError(err) || !errors.As(err, &st) {
+		return false
+	}
+	d := st.Status().Details
+	return d != nil && d.Group == poolClassResource.Group && d.Kind == poolClassResource.Resource && d.Name == name
 }
 
 // answerLost tells whether err leaves open what the API server did: no
