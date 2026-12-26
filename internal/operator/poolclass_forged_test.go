@@ -379,6 +379,30 @@ func gapNotSettledOver(t *testing.T, reason string) {
 	g.want("reviewed", "a", true, ReasonPoolAccepted)
 }
 
+// TestPoolClassGapSettledBesideARemoval: a class that is long in deletion says
+// "being removed", which is not one of the verdicts that name the gap. It is no
+// reason to keep the record of the gap open: until it is settled, every new
+// pool would need a review.
+func TestPoolClassGapSettledBesideARemoval(t *testing.T) {
+	g := newPoolRig(t)
+	g.add("leaving", cardA)
+	g.look()
+	g.change("leaving", func(c *v1alpha1.GPUPoolClass) {
+		c.Finalizers, c.DeletionTimestamp = []string{PoolClassFinalizer}, new(metav1.NewTime(g.now))
+	})
+	delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+	g.look()
+	g.want("after the gap", "leaving", false, ReasonPoolBeingRemoved)
+	g.later(time.Minute)
+	g.look()
+	if text, _ := g.annotation(vap, AnnotationPoolClassRecord); !strings.Contains(text, `"settled":true`) {
+		t.Errorf("record %s, want it settled beside a class in deletion", text)
+	}
+	g.add("new", cardB)
+	g.look()
+	g.want("made after the gap", "new", true, ReasonPoolAccepted)
+}
+
 // TestPoolClassForgedListAfterReview: the review of a class vouches for its
 // spec, not for the nodes a stranger put in its status. While the spec cannot
 // replace them the class stays "written while unprotected", so that the

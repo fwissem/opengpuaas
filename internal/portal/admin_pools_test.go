@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -1517,6 +1518,71 @@ func TestPricingOfWithoutAKnownCurrency(t *testing.T) {
 	p := pricingOf(pool, now)
 	if p.InForcePerGB != "1" || p.Rows[0].State != "Applied, in force" || p.Rows[1].State != "Applied" || p.Rows[1].Removable {
 		t.Errorf("%+v, want the price before in force and the edited one frozen", p)
+	}
+}
+
+// TestAdminPoolPricesNameTheirCurrency: an administrator who types a price sees
+// whether it is money, and each applied price has the currency it is billed in,
+// whatever the installation has now.
+func TestAdminPoolPricesNameTheirCurrency(t *testing.T) {
+	t.Parallel()
+	applied := func(day int, gb, currency string, unread bool) v1alpha1.AppliedPriceWeight {
+		at := metav1.NewTime(time.Date(2020, time.January, day, 0, 0, 0, 0, time.UTC))
+		return v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerGBHour: gb}, EffectiveFrom: at, Currency: currency, CurrencyUnread: unread}
+	}
+	const never, unread = "never money", "currency not known yet: costs an hour only where it is lower than the price before"
+	const second = "A second list of prices counts too"
+	for _, tt := range []struct {
+		name, setting string // "-": the parameters cannot be read
+		prices        []v1alpha1.AppliedPriceWeight
+		want, not     []string
+	}{
+		{"a site in euros", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "0.12", "EUR", false)},
+			[]string{"0.12 EUR per GB-hour", `<td class="num">0.12 EUR`, "Cost per GB-hour (EUR)", "New entries are in EUR"}, []string{never, "cost units", second}},
+		{"two clocks", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "0.12", "EUR", false)}, []string{second}, nil},
+		{"the first price waits for its currency", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "3", "", true)},
+			[]string{"currency not known yet: hours have no price until it is known"}, []string{unread, never}},
+		{"cost units", "", []v1alpha1.AppliedPriceWeight{applied(1, "0.12", "", false)},
+			[]string{"0.12 cost units per GB-hour", "Cost per GB-hour (cost units)", "New entries are in cost units, which are not money"}, []string{never, "EUR"}},
+		{"the currency changed since", "USD", []v1alpha1.AppliedPriceWeight{applied(1, "7", "", false), applied(2, "0.12", "EUR", false)},
+			[]string{"0.12 EUR per GB-hour", `<td class="num">7 cost units`, `<td class="num">0.12 EUR`, "Cost per GB-hour (USD)"}, []string{never}},
+		{"a price that waits for its currency", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "1", "EUR", false), applied(2, "3", "", true)},
+			[]string{"1 EUR per GB-hour", `<td class="num">3<`, unread}, []string{"3 EUR", "3 cost units", never}},
+		{"it was read later", "EUR", []v1alpha1.AppliedPriceWeight{applied(1, "3", "", true), applied(1, "3", "EUR", false)},
+			[]string{`<td class="num">3 EUR`}, []string{unread, never}},
+		{"a setting that is no currency", "euro", []v1alpha1.AppliedPriceWeight{applied(1, "0.12", "EUR", false)},
+			[]string{"0.12 EUR per GB-hour", "Cost per GB-hour (currency not known)", "The currency of this installation cannot be read now"}, []string{never, "cost units"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			s.kube.params.Data[billing.ParamCurrency] = tt.setting
+			pool := &s.kube.gpuPools[0]
+			pool.Spec.Pricing, pool.Status.AppliedPricing, pool.Status.PricingByServerClock = nil, tt.prices, nil
+			if tt.name == "two clocks" {
+				pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: tt.prices}
+			}
+			for _, a := range tt.prices {
+				if !slices.ContainsFunc(pool.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Equal(&a.From) }) {
+					pool.Spec.Pricing = append(pool.Spec.Pricing, a.PriceWeight)
+				}
+			}
+			_, body, found := strings.Cut(s.do("GET", "/admin/pools", "root").Body.String(), `id="pricing-`+pool.Name+`"`)
+			body, _, end := strings.Cut(body, "Add price entry")
+			if !found || !end {
+				t.Fatal("the page has no price block")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("the prices do not say %q:\n%s", want, body)
+				}
+			}
+			for _, not := range tt.not {
+				if strings.Contains(body, not) {
+					t.Errorf("the prices say %q:\n%s", not, body)
+				}
+			}
+		})
 	}
 }
 

@@ -317,3 +317,44 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 		})
 	}
 }
+
+// TestInventoryManagedPoolWithoutSettings: like the controller, the portal
+// takes a managed pool whose settings are missing or cannot be read as
+// switched off and not default. A pool made by hand is on without them.
+func TestInventoryManagedPoolWithoutSettings(t *testing.T) {
+	t.Parallel()
+	settings := gpuPool("pool-a", true, "20Gi")
+	settings.Spec.Default = true
+	for _, tt := range []struct {
+		name     string
+		managed  bool
+		settings []v1alpha1.GPUPool
+		err      error
+		open     bool
+	}{
+		{name: "managed, no settings", managed: true},
+		{name: "managed, settings unreadable", managed: true, settings: []v1alpha1.GPUPool{settings}, err: errors.New("forbidden")},
+		{name: "managed, settings open", managed: true, settings: []v1alpha1.GPUPool{settings}, open: true},
+		{name: "made by hand, no settings", open: true},
+		{name: "made by hand, settings unreadable", err: errors.New("forbidden"), open: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testConfig()
+			cfg.Pools = []string{"pool-a"}
+			if tt.managed {
+				cfg.ManagedPools = cfg.Pools
+			}
+			r := twoNodes("node-1")
+			r.gpuPools, r.poolsErr = tt.settings, tt.err
+			v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, ok := v.catalog.Pool("pool-a")
+			if !ok || p.Enabled != tt.open || p.Default != tt.open {
+				t.Errorf("listed %v, enabled %v, default %v; want listed, and both %v", ok, p.Enabled, p.Default, tt.open)
+			}
+		})
+	}
+}

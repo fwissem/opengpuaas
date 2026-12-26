@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -61,7 +62,12 @@ func Run(t *testing.T, dir string, answer OC, args ...string) (out string, faile
 	if err != nil {
 		t.Fatalf("bash is needed to run the page's script: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "oc"), []byte(oc), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+	// A process started by a parallel test meanwhile would have the file open for
+	// writing, and Linux does not run such a file ("Text file busy").
+	syscall.ForkLock.RLock()
+	err = os.WriteFile(filepath.Join(dir, "oc"), []byte(oc), 0o700) //nolint:gosec // an executable stub of the test
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
