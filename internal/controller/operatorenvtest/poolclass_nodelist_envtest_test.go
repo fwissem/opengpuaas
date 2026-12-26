@@ -22,7 +22,6 @@ import (
 // the longest list pass and refuses a node named twice in it, in plain words
 // and with the name.
 func TestPoolClassNodeTwice(t *testing.T) {
-	protectPoolClasses(t)
 	longest := make([]string, 256)
 	for i := range longest {
 		longest[i] = strings.Repeat("a", 250) + fmt.Sprintf("%03d", 255-i)
