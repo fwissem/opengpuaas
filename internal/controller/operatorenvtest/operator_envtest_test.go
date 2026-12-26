@@ -641,6 +641,8 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"attribute of 32 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 32)) }, false},
 		{"image with an upper-case registry host", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "Registry.Example.COM:5000/org/x" + digest }, false},
 		{"qualified attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "gpu.example.com/model_name" }, false},
+		{"no pool made by hand", func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{} }, false},
+		{"a pool with a capital letter", func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{"Pool"} }, true},
 		{"no position attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str("") }, false},
 		{"image by digest", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "registry.example.com/ns/x" + digest }, false},
 		{"level label is the team label", func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = "opengpuaas.io/team" }, true},
@@ -741,6 +743,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
 		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
+		{"the list of pools made by hand may be empty", testNoPoolMadeByHand},
 		{"the names of managed pools stay in the policies", testPoolNamesStay},
 		{"the name of a managed pool is refused in spec.pools", testUsedNameRefused},
 		{"deletion refused while a managed pool exists", testPoolsHoldUninstall},
@@ -1427,6 +1430,51 @@ func testPoolChange(t *testing.T) {
 	if !slices.Equal(st.MissingPools, []string{poolC}) {
 		t.Errorf("missing pools %v, want %s (no DeviceClass)", st.MissingPools, poolC)
 	}
+}
+
+// testNoPoolMadeByHand: the last pool is taken out and comes back. In between
+// the policies hold an empty list, which refuses in words and lets the claims
+// for other classes through.
+func testNoPoolMadeByHand(t *testing.T) {
+	const ns = "team-no-pool"
+	teamNamespace(t, ns)
+	before := getCR(t).Spec.Pools
+	policies := []string{"controller-restrictions-claims", "gpu-claim-write-protection", "gpu-claim-template-write-protection", "gpu-extended-resource-protection"}
+	change := func(pools []string) {
+		t.Helper()
+		review(t, func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = pools })
+		reconcile(t)
+		for _, name := range []string{operator.ControllerDeployment, operator.PortalDeployment} {
+			if got, there := deploymentArgs(t, name)["--pools"]; !there || got != strings.Join(pools, ",") {
+				t.Errorf("%s --pools=%s, want %q", name, got, pools)
+			}
+		}
+		markRolledOut(t)
+		reconcile(t)
+		for _, policy := range policies {
+			if got := policyLiteral(t, policy, "pools"); got != celList(pools...) {
+				t.Errorf("%s pools = %s, want %q", policy, got, pools)
+			}
+		}
+		if got, there := params(t)["pools"]; !there || got != strings.Join(pools, ",") {
+			t.Errorf("parameter pools = %s, want %q", got, pools)
+		}
+	}
+	change([]string{})
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue || !strings.HasPrefix(c.Message, "no pool is made by hand") {
+		t.Errorf("PoolsAvailable %+v", c)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v", c)
+	}
+	eventually(t, "a reservation is refused in words", func() error {
+		err := admin.Create(ctx, reservationIn(ns, "x", poolA), client.DryRunAll)
+		return refusedWith(err, "spec.pool "+poolA+" is not offered")
+	})
+	if err := admin.Create(ctx, claimFor(ns, "x", claimRequests(false, "nic.example.com")), client.DryRunAll); err != nil {
+		t.Errorf("a claim for another class: %v", err)
+	}
+	change(before)
 }
 
 func testDeleteRefused(t *testing.T) {

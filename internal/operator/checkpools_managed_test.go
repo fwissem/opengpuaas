@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +100,48 @@ func TestCheckPoolsManagedNames(t *testing.T) {
 	}
 	if _, _, ok := run(t, nil, []string{"hand"}, hand, made); ok {
 		t.Error("no policy: the class passed")
+	}
+}
+
+// Without a pool made by hand no DeviceClass can bypass one: nothing holds the
+// install, and nothing but the list changes in what is rendered.
+func TestNoPoolMadeByHand(t *testing.T) {
+	broad := deviceClass("broad", "")
+	vendor := deviceClass("gpu.example.com", `device.driver == "gpu.example.com"`)
+	cr := &v1alpha1.OpenGPUaaS{}
+	s := Settings{Pools: []string{}, ProtectedDeviceClasses: []string{"gpu.example.com"}, AcknowledgedDeviceClasses: []string{"harmless"}}
+	r := &Reconciler{Kube: &classKube{classes: []resourcev1.DeviceClass{broad, vendor, deviceClass("harmless", "")}}}
+	ok, err := r.checkPools(t.Context(), cr, s, &v1alpha1.OpenGPUaaSSettings{Pools: []string{"broad"}}, nil)
+	c := meta.FindStatusCondition(cr.Status.Conditions, ConditionPoolsAvailable)
+	if !ok || err != nil || c.Status != metav1.ConditionTrue || c.Message != "no pool is made by hand; protected: gpu.example.com" {
+		t.Errorf("ok %v, %v, %+v", ok, err, c)
+	}
+
+	spec := customSpec()
+	one, err := Render(FromSpec(spec, Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := spec.Pools
+	spec.Pools = []string{}
+	none, err := Render(FromSpec(spec, Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := func(r Rendered) string {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	inPolicy, err := json.Marshal(celList(list))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.NewReplacer(string(inPolicy), `"[]"`, `"--pools=`+strings.Join(list, ",")+`"`, `"--pools="`,
+		`"pools":"`+strings.Join(list, ",")+`"`, `"pools":""`).Replace(text(one))
+	if got := text(none); got != want || got == text(one) {
+		t.Errorf("rendered with no pool:\n%s\nwant\n%s", got, want)
 	}
 }

@@ -534,7 +534,7 @@ kind: OpenGPUaaS
 metadata:
   name: cluster              # the only name accepted
 spec:
-  pools:                     # your DeviceClass names, in order
+  pools:                     # your DeviceClass names, in order; [] when the operator manages every pool
     - gpu-a.example.com
     - gpu-b.example.com
   attributes:                # NVIDIA driver; the defaults suit the simulated driver

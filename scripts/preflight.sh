@@ -1887,6 +1887,15 @@ END {
   }
 }
 AWK
+# The managed pools, of now or ever (decision 121): their names are in the live
+# policy, not in the overlay, and it protects them. Kustomize has none.
+if mn_names="$(oc get validatingadmissionpolicy gpu-claim-write-protection --ignore-not-found -o 'jsonpath={.spec.variables[?(@.name=="managedNames")].expression}' 2>/dev/null)" &&
+  mn_names="$(printf '%s' "$mn_names" | tr -d ' \t\r\n')" && [ -z "$(printf '%s' "$mn_names" | sed 's/^\[\("[a-z0-9.,"-]*"\)\{0,1\}\]$//')" ]; then
+  mn_names="$(printf '%s' "$mn_names" | tr -d '[]"')"
+else
+  mn_names=""
+  warn "cannot read the names of the managed pools (managedNames of the live policy gpu-claim-write-protection): their DeviceClasses count as classes outside the pools, and claims for them are not listed"
+fi
 pc_pools=""
 pc_protected=""
 pc_drivers=""
@@ -1915,7 +1924,7 @@ else
   elif ! pc_list="$(oc get deviceclasses.resource.k8s.io -o 'jsonpath={range .items[*]}{"@@class "}{.metadata.name}{"\n"}{range .spec.selectors[*]}{"@@sel\n"}{.cel.expression}{"\n"}{end}{end}' 2>/dev/null)"; then
     fail "cannot list the DeviceClasses to check the classes outside the pools"
   else
-    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | LC_ALL=C awk -v pools="$pc_pools" -v protected="$pc_protected" -v ack="$pc_ack" "$pc_awk")"
+    pc_out="$(printf '%s\n' "$pc_list" | tr -d '\r' | LC_ALL=C awk -v pools="$pc_pools" -v protected="$pc_protected,$mn_names" -v ack="$pc_ack" "$pc_awk")"
     pc_missing="$(printf '%s\n' "$pc_out" | sed -n 's/^@@missing //p' | tr '\n' ' ' | sed 's/ $//')"
     pc_unknown="$(printf '%s\n' "$pc_out" | sed -n 's/^@@unknown //p' | tr '\n' ' ' | sed 's/ $//; s/ /, /g')"
     pc_drivers="$(printf '%s\n' "$pc_out" | sed -n 's/^@@drivers //p')"
@@ -1945,7 +1954,8 @@ else
 fi
 
 # 20. Existing ResourceClaimTemplates and ResourceClaims for the pools or the
-# protected classes (decision 48), a warning. The write protection refuses
+# protected classes (decision 48), or for a managed pool of now or ever
+# (mn_names), a warning. The write protection refuses
 # new ones, but a claim written before the install, or before its class was
 # listed, keeps or gets a GPU outside the portal. A template of that age gives
 # none (decision 118): the claim made from it is refused, and its pod stays
@@ -2016,7 +2026,7 @@ else
      ! ec_c="$(oc get resourceclaims.resource.k8s.io -A -o "jsonpath=$ec_claim" 2>/dev/null)"; then
     warn "cannot list the ResourceClaimTemplates and ResourceClaims of every namespace to find those for the pools or the protected classes"
   else
-    ec_all="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected" -v protected="$pc_protected" -v adminns="$ad_ns" "$ec_awk")"
+    ec_all="$(printf '%s\n%s\n%s\n' "$ec_gr" "$ec_t" "$ec_c" | tr -d '\r' | awk -v classes="$pc_pools,$pc_protected,$mn_names" -v protected="$pc_protected" -v adminns="$ad_ns" "$ec_awk")"
     ec_out="$(printf '%s\n' "$ec_all" | grep -v '^@@expected ' | tr '\n' ';' | sed 's/;*$//; s/;/; /g')"
     ec_exp="$(printf '%s\n' "$ec_all" | sed -n 's/^@@expected //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
     ec_exp="${ec_exp:+. Not counted, admin access to a protected class only, templates, and claims in the namespaces check 21 lists as labelled now (the DCGM exporter and validator of the GPU Operator): $ec_exp}"

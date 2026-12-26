@@ -386,9 +386,6 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 			add("route.host %q is not under the cluster ingress domain %s", s.RouteHost, ingressDomain)
 		}
 	}
-	if len(s.Pools) == 0 {
-		add("pools: at least one pool is required")
-	}
 	validateNameList(add, "pools", s.Pools, maxPools)
 	validateNameList(add, "acknowledgedDeviceClasses", s.AcknowledgedDeviceClasses, maxAcknowledgedClasses)
 	validateNameList(add, "protectedDeviceClasses", s.ProtectedDeviceClasses, maxAcknowledgedClasses)

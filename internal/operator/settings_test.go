@@ -28,11 +28,15 @@ func TestValidate(t *testing.T) {
 	if err := FromSpec(valid(), Images{}).Validate("opengpuaas-operator", domain); err != nil {
 		t.Fatalf("valid spec refused: %v", err)
 	}
+	none := valid()
+	none.Pools = []string{}
+	if err := FromSpec(none, Images{}).Validate("opengpuaas-operator", domain); err != nil {
+		t.Errorf("a spec without a pool made by hand is refused: %v", err)
+	}
 	cases := map[string]struct {
 		mutate func(*v1alpha1.OpenGPUaaSSpec)
 		want   string
 	}{
-		"no pool":            {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = nil }, "at least one pool"},
 		"duplicate pool":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{"a.example.com", "a.example.com"} }, "listed twice"},
 		"pool not subdomain": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{"GPU_A"} }, "not a DNS subdomain"},
 		"pool with quote":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{`a"] || true || ["b`} }, "not a DNS subdomain"},

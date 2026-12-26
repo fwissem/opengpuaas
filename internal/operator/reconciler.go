@@ -1561,7 +1561,12 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		return hold(ReasonPoolDriverUnknown, fmt.Sprintf("the driver of the pool DeviceClasses %s cannot be determined, so the classes that bypass their pools cannot be found: "+
 			"give each a selector device.driver == \"<driver>\"; nothing is applied until then", strings.Join(unknown, ", ")))
 	}
-	all := pools.Bypassing(classes.Items, poolNames, s.ProtectedDeviceClasses, drivers)
+	var all []pools.Bypass
+	found := "no pool is made by hand"
+	if len(poolNames) > 0 { // else there is none to bypass
+		all = pools.Bypassing(classes.Items, poolNames, s.ProtectedDeviceClasses, drivers)
+		found = "every pool has a DeviceClass"
+	}
 	ack := s.AcknowledgedDeviceClasses
 	bypass, acked, ignored := pools.Partition(all, ack)
 	// The exemptions in force, and those refused, stay visible.
@@ -1591,6 +1596,6 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+strings.Join(missing, ", ")+notes)
 		return true, nil
 	}
-	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass"+notes)
+	setCondition(cr, ConditionPoolsAvailable, true, "Found", found+notes)
 	return true, nil
 }

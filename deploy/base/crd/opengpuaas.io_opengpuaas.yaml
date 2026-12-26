@@ -628,14 +628,14 @@ spec:
                     type: string
                 type: object
               pools:
-                description: Pools are the DeviceClass names the controller offers,
-                  in order.
+                description: |-
+                  Pools are the DeviceClass names the controller offers, in order: the
+                  pools whose DeviceClass is made by hand. Write [] for none.
                 items:
                   maxLength: 253
                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                   type: string
                 maxItems: 32
-                minItems: 1
                 type: array
                 x-kubernetes-list-type: set
               protectedDeviceClasses:
@@ -1572,14 +1572,14 @@ spec:
                         type: string
                     type: object
                   pools:
-                    description: Pools are the DeviceClass names the controller offers,
-                      in order.
+                    description: |-
+                      Pools are the DeviceClass names the controller offers, in order: the
+                      pools whose DeviceClass is made by hand. Write [] for none.
                     items:
                       maxLength: 253
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                       type: string
                     maxItems: 32
-                    minItems: 1
                     type: array
                     x-kubernetes-list-type: set
                   protectedDeviceClasses:
