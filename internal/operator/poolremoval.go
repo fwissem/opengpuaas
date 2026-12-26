@@ -62,6 +62,11 @@ const (
 	closedNamesList  = "closedNames"
 )
 
+// notClosed is a list of poolNameLists that no policy has: the names that may
+// be of a pool that takes requests, a class that is not being deleted or a pool
+// made by hand. It is missing while that is not known.
+const notClosed = "notClosed"
+
 // namePolicies are the policies with a list of pool names, and which one.
 var namePolicies = map[string]string{
 	"gpu-claim-write-protection":          managedNamesList,
@@ -79,13 +84,19 @@ func liveManagedNames(policies []*unstructured.Unstructured) []string {
 
 // namesOfOthers are the names that a policy which is missing, or whose list
 // nobody understands, had for all that is known: those that every other policy
-// with this list has. A name is closed only if it was a managed pool's.
-func namesOfOthers(policies []*unstructured.Unstructured, policy string) []string {
+// with this list has. Only one other policy closes names, and it may be wrong:
+// a name is closed for it only if it was a managed pool's and no pool of that
+// name can take requests (known: lists of poolNameLists).
+func namesOfOthers(policies []*unstructured.Unstructured, policy string, known map[string][]string) []string {
 	list := namePolicies[policy]
 	names := commonNames(policies, list, policy)
 	if list == closedNamesList {
+		open, ok := known[notClosed]
+		if !ok {
+			return nil
+		}
 		managed := liveManagedNames(policies)
-		names = slices.DeleteFunc(names, func(name string) bool { return !slices.Contains(managed, name) })
+		names = slices.DeleteFunc(names, func(name string) bool { return !slices.Contains(managed, name) || slices.Contains(open, name) })
 	}
 	return names
 }
@@ -166,6 +177,13 @@ func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, er
 	lists := map[string][]string{managedNamesList: managedNames(used)}
 	if err == nil || classes != nil {
 		lists[closedNamesList] = closedNames(used, classes, handMade)
+		open := slices.Clone(handMade)
+		for _, c := range classes {
+			if c.DeletionTimestamp == nil {
+				open = append(open, c.Name)
+			}
+		}
+		lists[notClosed] = open
 	}
 	return lists, err
 }
@@ -254,8 +272,8 @@ func (n usedPoolNames) lost(classes []v1alpha1.GPUPoolClass) bool {
 // names are known it gets those that are, and the error says so: the caller
 // comes again. A policy that is there keeps its list then, and is repaired all
 // the same. One that is missing, or whose list nobody understands, also gets the
-// names that every other policy of its kind has: the used names may have been
-// lost once.
+// names that every other policy of its kind has (namesOfOthers): the used names
+// may have been lost once.
 func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unstructured) error {
 	return retryNamed(func() error {
 		live, err := r.getPolicy(ctx, rendered.GetName())
@@ -274,7 +292,7 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 		if !understood {
 			policies, err := r.readNamePolicies(ctx)
 			namesErr = errors.Join(namesErr, err)
-			old = namesOfOthers(policies, rendered.GetName())
+			old = namesOfOthers(policies, rendered.GetName(), names)
 		}
 		u := rendered.DeepCopy()
 		if live == nil {
@@ -376,7 +394,7 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 			if !understood && readErr != nil {
 				continue // another policy may know a name that this one had
 			}
-			want := sortedNames(old, names[list], namesOfOthers(policies, live.GetName()))
+			want := sortedNames(old, names[list], namesOfOthers(policies, live.GetName(), names))
 			if understood && slices.Equal(want, old) {
 				r.sawNames(ctx, live.GetName(), want, old, false)
 				continue

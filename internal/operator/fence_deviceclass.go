@@ -367,8 +367,8 @@ func sameGuard(want, live *unstructured.Unstructured) bool {
 // not have. The null of a field that want never has makes it another object than
 // the live one for sure.
 func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructured {
-	var clear func(want, live map[string]any)
-	clear = func(want, live map[string]any) {
+	var nullOthers func(want, live map[string]any)
+	nullOthers = func(want, live map[string]any) {
 		for k, v := range live {
 			w, wanted := want[k]
 			if !wanted {
@@ -378,14 +378,14 @@ func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructure
 			wm, ok := w.(map[string]any)
 			lm, isMap := v.(map[string]any)
 			if ok && isMap {
-				clear(wm, lm)
+				nullOthers(wm, lm)
 			}
 		}
 	}
 	out := want.DeepCopy()
 	spec, _ := out.Object["spec"].(map[string]any)
 	liveSpec, _ := live.Object["spec"].(map[string]any)
-	clear(spec, liveSpec)
+	nullOthers(spec, liveSpec)
 	never := "paramKind"
 	if want.GetKind() != vapGVK.Kind {
 		never = "paramRef"

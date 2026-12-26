@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -394,6 +395,84 @@ func TestNameListStates(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// TestClosureNotInferred: a name that one policy closes is closed in the other
+// too only when no pool of that name can be alive. The operator never opens one
+// again: where it stands, it stays.
+func TestClosureNotInferred(t *testing.T) {
+	t.Parallel()
+	pools := map[string]struct {
+		change func(*poolRig)
+		closed bool // the name may be closed in the other list too
+	}{
+		"alive": {func(*poolRig) {}, false},
+		"alive, but not as recorded": {func(g *poolRig) {
+			g.note("other")
+		}, false},
+		"made by hand": {func(g *poolRig) {
+			delete(g.objs, "GPUPoolClass/a")
+			g.note("other")
+			g.install("a")
+		}, false},
+		"not known": {func(g *poolRig) { g.failOn("list GPUPoolClass") }, false},
+		"being removed": {func(g *poolRig) {
+			g.change("a", func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = ptr(metav1.NewTime(g.now)) })
+		}, true},
+		"being removed, and no used name": {func(g *poolRig) {
+			g.change("a", func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = ptr(metav1.NewTime(g.now)) })
+			g.note("other")
+		}, true},
+		"gone, and no used name": {func(g *poolRig) {
+			delete(g.objs, "GPUPoolClass/a")
+			g.note("other")
+		}, true},
+	}
+	for policy, list := range namePolicies {
+		if list != closedNamesList {
+			continue
+		}
+		for state, change := range map[string]func(*poolRig){
+			"garbled":   func(g *poolRig) { g.setVariable(policy, list, "dyn(1)") },
+			"empty":     func(g *poolRig) { g.setVariable(policy, list, "[]") },
+			"no policy": func(g *poolRig) { delete(g.objs, vap+"/"+policy) },
+			"closed":    func(g *poolRig) { g.setVariable(policy, list, `["a"]`) },
+		} {
+			for pool, tc := range pools {
+				t.Run(policy+", "+state+", "+pool, func(t *testing.T) {
+					t.Parallel()
+					rig := func() *poolRig {
+						g := allLists(t)
+						g.setVariable(otherList(policy), list, `["a"]`)
+						change(g)
+						tc.change(g)
+						return g
+					}
+					check := func(when string, g *poolRig) {
+						g.t.Helper()
+						if g.objs[vap+"/"+policy] == nil || g.variable(policy, list) == "dyn(1)" {
+							if when == "applied" && state == "no policy" || state == "garbled" && pool != "not known" {
+								t.Errorf("%s: not repaired", when)
+							}
+							return
+						}
+						if got := slices.Contains(g.names(policy), "a"); got != (tc.closed && (state != "empty" || when != "applied" || pool == "being removed") || state == "closed") {
+							t.Errorf("%s: closed is %v", when, got)
+						}
+						if !slices.Contains(g.names(otherList(policy)), "a") {
+							t.Errorf("%s: the other policy opened it", when)
+						}
+					}
+					g := rig()
+					_ = g.r.applyNamed(t.Context(), embeddedPolicy(t, policy, nil))
+					check("applied", g)
+					g = rig()
+					_ = g.r.writePoolNames(t.Context())
+					check("the look", g)
+				})
+			}
 		}
 	}
 }
