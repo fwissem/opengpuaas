@@ -299,7 +299,7 @@ The controller's ServiceAccount token is the one credential that can free a devi
 | `--health-probe-bind-address` | `:8081` | `/healthz` and `/readyz`. |
 | `--leader-elect` | `false` (the base sets `true`) | Leader election, so one replica is active. |
 | `--leader-election-namespace` | empty (in-cluster namespace) | Namespace of the lease. |
-| `--pools` | none, required | DeviceClass names a reservation may name. |
+| `--pools` | none | DeviceClass names a reservation may name. Empty: a warning at the start, no pool is offered, and what is held is still released. |
 | `--product-attribute` | `productName` | Product-name device attribute. |
 | `--card-attribute` | `parentUUID` | Parent-card device attribute. |
 | `--type-attribute` | `type` | Device type attribute: `gpu` (whole card) or `mig` (slice). |
@@ -346,7 +346,7 @@ The controller's ServiceAccount token is the one credential that can free a devi
 | `--sar-cache-ttl` | `30s` (max 5m) | How long access answers and namespace lists are reused. |
 | `--namespace-concurrency` | `8` | Access reviews run at once. |
 | `--request-timeout` | `15s` | Limit of the API calls of one request. |
-| `--pools` | none, required | Same as the controller. |
+| `--pools` | none | Same as the controller. |
 | `--expiry-grace`, `--release-stop-delay` | `72h`, `15m` | Same as the controller; the Release page gives the stop date from `--release-stop-delay`. |
 | `--product-attribute`, `--card-attribute`, `--type-attribute`, `--parent-attribute`, `--driver-version-attribute`, `--cuda-version-attribute` | as the controller | Same as the controller. |
 | `--policy-params` | `opengpuaas/opengpuaas-policy-params` | Read (never written) for the new-pools default and each level's Timed default and maximum. |

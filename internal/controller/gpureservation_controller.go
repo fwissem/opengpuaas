@@ -1175,6 +1175,9 @@ func noLevelMessage(ns, level, key string, levels teams.Levels) string {
 
 // unknownPoolMessage says that pool is not offered and lists the pools that are.
 func unknownPoolMessage(pool string, pools []string) string {
+	if len(pools) == 0 {
+		return fmt.Sprintf("pool %s is not offered: there is no pool now", pool)
+	}
 	return fmt.Sprintf("pool %s is not offered; pools: %s", pool, strings.Join(pools, ", "))
 }
 
@@ -3040,9 +3043,11 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: claimName}
 	var claim resourcev1.ResourceClaim
 	err = r.client.Get(ctx, key, &claim)
-	if apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(err) || err == nil && !r.cfg.offersPool(claimClass(&claim)) {
 		// Make sure before letting the assignment go: a claim that lost its
-		// label is not in the cache but may still carry our reservation.
+		// label is not in the cache but may still carry our reservation. And
+		// the copy of a claim whose pool is no longer listed says neither who
+		// uses it nor what it holds (trimClaim).
 		err = r.apiReader.Get(ctx, key, &claim)
 	}
 	switch {

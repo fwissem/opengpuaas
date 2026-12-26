@@ -191,9 +191,11 @@ type assignPage struct {
 	// Namespaces are the writable namespaces offered.
 	Namespaces []string
 	Namespace  string
-	Pools      []PoolOption
-	Pool       string
-	PoolTitle  string
+	// NoPool: this installation has no pool at all (Config.Pools).
+	NoPool    bool
+	Pools     []PoolOption
+	Pool      string
+	PoolTitle string
 	// MaintenanceNote says how many cards of the pool are in maintenance and
 	// from when (Part B): the card is not known before placement.
 	MaintenanceNote string
@@ -355,7 +357,7 @@ type teamFacts struct {
 // namespaces to offer; in.namespace must be one of them to go further.
 func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in assignInput) (*assignPage, error) {
 	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size,
-		Days: in.days, Lifetime: in.lifetime}
+		Days: in.days, Lifetime: in.lifetime, NoPool: len(s.cfg.Pools) == 0}
 	if in.namespace == "" && len(namespaces) == 1 {
 		in.namespace = namespaces[0]
 	}
