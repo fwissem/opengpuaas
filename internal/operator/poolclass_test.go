@@ -294,7 +294,7 @@ func TestJudgePoolClassesNames(t *testing.T) {
 	})
 	t.Run("another DeviceClass has the name", func(t *testing.T) {
 		w := newPoolWorld()
-		w.in.ForeignClasses = []string{"a"}
+		w.in.DeviceClasses = map[string]types.UID{"a": ""}
 		w.create("a", cardA, every)
 		checkOutcome(t, "", outcome(w.judge()), map[string]string{"a": ReasonPoolNameTaken + " nothing"})
 	})
@@ -399,6 +399,7 @@ func TestJudgePoolClassesNames(t *testing.T) {
 			"without a model": {Name: "a", UID: "uid-1", Driver: "other"},
 		} {
 			w := newPoolWorld()
+			w.in.Published = driverCards("one/n1", "other/n1")
 			w.create("a", cardA, "n1")
 			w.in.Used = []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA, Driver: "one"}, second}
 			checkOutcome(t, what, outcome(w.judge()), map[string]string{"a": ReasonPoolAccepted + " n1"})
@@ -491,14 +492,14 @@ func TestJudgePoolClassesNames(t *testing.T) {
 			name      string
 			published []PublishedCards
 			nodes     []string
+			second    []PublishedCards // that comes while the pool is in use
 			want      string
 		}{
-			{"one driver", []PublishedCards{cards("d", "n1"), cards("d", "n2")}, []string{every}, "d"},
-			{"two drivers", []PublishedCards{cards("d", "n1"), cards("e", "n2")}, []string{every}, ""},
-			{"the other driver on a node of another pool", []PublishedCards{cards("d", "n1"), cards("e", "n2")}, []string{"n2"}, "e"},
-			{"the other driver for another model", []PublishedCards{cards("d", "n1"), {Model: cardB, Node: "n1", Driver: "e"}}, []string{"n1"}, "d"},
-			{"none on its nodes yet", []PublishedCards{cards("d", "n1")}, []string{"n2"}, ""},
-			{"cards published for several nodes", []PublishedCards{cards("d", "")}, []string{every}, "d"},
+			{"one driver", []PublishedCards{cards("d", "n1"), cards("d", "n2")}, []string{every}, nil, "d"},
+			{"the other driver for another model", []PublishedCards{cards("d", "n1"), {Model: cardB, Node: "n1", Driver: "e"}}, []string{"n1"}, nil, "d"},
+			{"none on its nodes yet", []PublishedCards{cards("d", "n1")}, []string{"n2"}, nil, "d"},
+			{"cards published for several nodes", []PublishedCards{cards("d", "")}, []string{every}, nil, "d"},
+			{"later the other driver on a node of another pool", []PublishedCards{cards("d", "n2")}, []string{"n2"}, []PublishedCards{cards("e", "n1")}, "d"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				w := newPoolWorld()
@@ -508,12 +509,24 @@ func TestJudgePoolClassesNames(t *testing.T) {
 				if j := w.judge(); !slices.Equal(j.Note, want) {
 					t.Errorf("accepted: notes %+v, want %+v", j.Note, want)
 				}
-				w.in.Used = nil
+				w.in.Used, w.in.Published = nil, slices.Concat(w.in.Published, tc.second)
 				if j := w.judge(); !slices.Equal(j.Note, want) {
 					t.Errorf("in use and noted again: notes %+v, want %+v", j.Note, want)
 				}
 			})
 		}
+	})
+	t.Run("in use and noted again, with two drivers on its nodes", func(t *testing.T) {
+		w := newPoolWorld()
+		w.in.Published = driverCards("d/n1")
+		w.create("a", cardA, "n1")
+		w.judge()
+		w.in.Used, w.in.Published = nil, driverCards("d/n1", "e/n1")
+		j := w.judge()
+		if want := []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA}}; !slices.Equal(j.Note, want) {
+			t.Errorf("notes %+v, want %+v", j.Note, want)
+		}
+		checkOutcome(t, "", outcome(j), map[string]string{"a": ReasonPoolAccepted + " n1"})
 	})
 	t.Run("without any class", func(t *testing.T) {
 		w := newPoolWorld()
@@ -562,7 +575,7 @@ func TestJudgePoolClassesLimits(t *testing.T) {
 	})
 	t.Run("a refused pool takes no place", func(t *testing.T) {
 		w := crowd(31, 2)
-		w.in.ForeignClasses = []string{"pool-00"}
+		w.in.DeviceClasses = map[string]types.UID{"pool-00": ""}
 		checkOutcome(t, "", outcome(w.judge()), map[string]string{
 			"pool-00": ReasonPoolNameTaken + " nothing", "pool-01": ReasonPoolAccepted + " n1",
 		})
@@ -795,7 +808,7 @@ func TestJudgePoolClassesFirstList(t *testing.T) {
 	}
 	t.Run("only refused pools, second look", func(t *testing.T) {
 		w := newPoolWorld()
-		w.in.NoUsedList, w.in.ForeignClasses = true, []string{"a"}
+		w.in.NoUsedList, w.in.DeviceClasses = true, map[string]types.UID{"a": ""}
 		w.create("a", cardA, every)
 		for _, look := range []string{"first", "second"} {
 			j := w.judge()

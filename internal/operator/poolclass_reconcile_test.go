@@ -46,9 +46,14 @@ type poolAPI struct {
 	writes []string
 	// before runs before each request; an error is the answer to it.
 	before func(request string) error
+	// noCards: the ResourceSlices cannot be read.
+	noCards bool
 }
 
 func (a *poolAPI) request(verb, key string) error {
+	if a.noCards && verb+" "+key == "list ResourceSlice" {
+		return apierrors.NewServiceUnavailable("injected")
+	}
 	if a.before == nil {
 		return nil
 	}
@@ -560,20 +565,6 @@ func TestPoolClassesUnreadable(t *testing.T) {
 			g.want("readable again", "a", true, ReasonPoolAccepted)
 		})
 	}
-	t.Run("slices still being published", func(t *testing.T) {
-		g := newPoolRig(t)
-		g.add("a", cardA)
-		g.look()
-		g.writes = nil
-		g.put(publishing("n1", 2, cardA))
-		g.add("b", cardB)
-		g.fails("half published")
-		g.wantNoWrite("half published")
-		g.want("half published", "a", true, ReasonPoolAccepted)
-		g.put(publishing("n1", 1, cardA, cardB))
-		g.look()
-		g.want("published", "b", true, ReasonPoolAccepted)
-	})
 }
 
 // TestPoolClassesNoteFirst: a list that cannot be written on both objects
@@ -717,7 +708,7 @@ func TestPoolClassesHandMade(t *testing.T) {
 	if m := g.class("a").Status.Conditions[0].Message; !strings.Contains(m, "node n1") || !strings.Contains(m, "pool hand") {
 		t.Errorf("message %q names neither the node nor the pool", m)
 	}
-	g.want("our own DeviceClass", "ours", true, ReasonPoolAccepted)
+	g.want("a DeviceClass with our label only", "ours", false, ReasonPoolNameTaken)
 
 	// Taken off the list in the spec, while the application still runs with it.
 	cr := &v1alpha1.OpenGPUaaS{}

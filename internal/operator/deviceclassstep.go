@@ -155,7 +155,7 @@ func NextClassStep(s ClassState, m ClassMemory) (ClassDecision, ClassMemory) {
 	switch {
 	case s.Live == nil:
 	case !s.Ours:
-		d.Reason, d.Text = ReasonPoolNameTaken, "A DeviceClass with this name exists and was not made by OpenGPUaaS. An administrator must delete it."
+		d.Reason, d.Text = ReasonPoolNameTaken, foreignDeviceClass
 		return closeFirst(s, d), m
 	case s.Live.DeletionTimestamp != nil:
 		d.Reason = ReasonPoolDeviceClassChanged

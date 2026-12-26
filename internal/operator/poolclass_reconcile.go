@@ -29,6 +29,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/poolguard"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // AnnotationUsedPoolNames, on the policy that guards the GPUPoolClasses and
@@ -141,6 +142,11 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 	in.Used, in.UsedListFound = names.used, names.found
 	in.NoUsedList = !names.found && !names.garbled && !names.confirmed
 	in.UsedListGarbled = !names.found && names.garbled && !names.confirmed
+	if inputErr == nil && in.BeingPublished != "" && !names.found {
+		// The first list has the pools in use on it, and they are noted with
+		// their driver. A verdict before it would look like a list that was lost.
+		inputErr = errors.New(in.BeingPublished)
+	}
 	if err := errors.Join(protectErr, inputErr); err != nil || !vouched {
 		if err == nil {
 			err = fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
@@ -170,6 +176,7 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 	}
 	r.poolNamesLost = judgement.NamesLost
 
+	var errs []error
 	for _, v := range judgement.Verdicts {
 		c := classNamed(in.Classes, v.Name)
 		var err error
@@ -184,8 +191,15 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("write GPUPoolClass %s: %w", v.Name, err)
+			errs = append(errs, fmt.Errorf("write GPUPoolClass %s: %w", v.Name, err))
+			if in.BeingPublished == "" {
+				break
+			}
+			// No node goes to another pool now, so no refusal waits for another.
 		}
+	}
+	if len(errs) > 0 {
+		return ctrl.Result{}, errors.Join(errs...)
 	}
 
 	next := resyncPeriod
@@ -253,18 +267,18 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 	if err != nil {
 		return in, err
 	}
-	in.HandMade, in.InstallUntrusted = handMade, !trusted
+	in.HandMade, in.InstallUntrusted, in.Listed = handMade, !trusted, listedClasses(cr)
 	var deviceClasses resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &deviceClasses); err != nil {
 		return in, fmt.Errorf("list DeviceClasses: %w", err)
 	}
+	in.DeviceClasses = map[string]types.UID{}
 	var byHand []resourcev1.DeviceClass
 	for _, c := range deviceClasses.Items {
-		switch {
-		case slices.Contains(handMade, c.Name):
+		if slices.Contains(handMade, c.Name) {
 			byHand = append(byHand, c)
-		case !IsManaged(c.Labels):
-			in.ForeignClasses = append(in.ForeignClasses, c.Name)
+		} else {
+			in.DeviceClasses[c.Name] = madeFor(&c)
 		}
 	}
 	if len(in.Classes) == 0 {
@@ -277,13 +291,52 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 		return in, fmt.Errorf("list ResourceSlices: %w", err)
 	}
 	models, err := inventory.NodeModels(ctx, byHand, published.Items, product)
+	var being *inventory.BeingPublishedError
+	if errors.As(err, &being) {
+		where := "node " + being.Node
+		if being.Node == "" {
+			where = "resource pool " + being.Pool
+		}
+		in.BeingPublished = "Driver " + being.Driver + " is still publishing the cards of " + where + "."
+		return in, nil
+	}
 	if err != nil {
 		return in, err
 	}
+	tried := map[[2]string]string{}
 	for _, m := range models {
-		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, Driver: m.Driver, HandMadePools: m.Classes})
+		key := [2]string{m.Driver, m.Model}
+		i := slices.IndexFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool { return c.Spec.Model == m.Model })
+		if _, done := tried[key]; !done && i >= 0 {
+			class, err := pools.ManagedPool{Name: in.Classes[i].Name, UID: in.Classes[i].UID, Driver: m.Driver, Attribute: product, Model: m.Model}.DeviceClass()
+			if err == nil {
+				err = inventory.TrySelector(ctx, class, published.Items, m.Driver)
+			}
+			if ctx.Err() != nil {
+				return in, ctx.Err() // cut short: no answer
+			}
+			if err != nil {
+				tried[key] = err.Error()
+			} else {
+				tried[key] = ""
+			}
+		}
+		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, Driver: m.Driver, HandMadePools: m.Classes, NoSelector: tried[key]})
 	}
 	return in, nil
+}
+
+// listedClasses are the DeviceClasses in the two lists of the install object,
+// those of the spec and those the application still runs with.
+func listedClasses(cr *v1alpha1.OpenGPUaaS) []string {
+	if cr == nil {
+		return nil
+	}
+	names := slices.Concat(cr.Spec.ProtectedDeviceClasses, cr.Spec.AcknowledgedDeviceClasses)
+	if last := cr.Status.AppliedSpec; last != nil {
+		names = slices.Concat(names, last.ProtectedDeviceClasses, last.AcknowledgedDeviceClasses)
+	}
+	return names
 }
 
 // handMadePools are the pools of the install object, those of the spec and
@@ -456,8 +509,11 @@ func (r *Reconciler) writeUsedPoolNames(ctx context.Context, g poolClassGuard, n
 func (r *Reconciler) writePoolClassVerdict(ctx context.Context, c *v1alpha1.GPUPoolClass, v PoolClassVerdict) error {
 	judged := c.DeepCopy()
 	status := metav1.ConditionFalse
-	if v.Accepted {
+	switch {
+	case v.Accepted:
 		status = metav1.ConditionTrue
+	case v.Unknown:
+		status = metav1.ConditionUnknown
 	}
 	c.Status.ObservedGeneration, c.Status.Accepted = c.Generation, v.Nodes
 	c.Status.Conditions = slices.DeleteFunc(c.Status.Conditions, func(o metav1.Condition) bool { return o.Type != ConditionPoolAccepted })

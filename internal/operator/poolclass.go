@@ -38,6 +38,11 @@ const (
 	ReasonPoolInstallUntrusted  = "InstallNotReviewed"
 	ReasonPoolWaitingForInstall = "WaitingForInstall"
 	ReasonPoolModelNotPublished = "ModelNotPublished"
+
+	ReasonPoolModelFromTwoDrivers = "ModelFromTwoDrivers"
+	ReasonPoolModelNotSelectable  = "ModelNotSelectable"
+	ReasonPoolDriverChanged       = "DriverChanged"
+	ReasonPoolCardsBeingPublished = "CardsBeingPublished"
 )
 
 // UsedPoolName is a pool name that is never given to another pool.
@@ -49,8 +54,8 @@ type UsedPoolName struct {
 	// Model is the card model that GPUPoolClass was accepted with; empty for
 	// a pool of the hand-made list.
 	Model string
-	// Driver is the DRA driver that published the cards of its nodes then;
-	// empty when none or more than one did, and for a hand-made pool.
+	// Driver is the DRA driver that published the cards then; empty when that
+	// was not one driver, and for a hand-made pool.
 	Driver string
 }
 
@@ -64,6 +69,18 @@ type PublishedCards struct {
 	// HandMadePools are the pools of the hand-made list whose DeviceClass
 	// selects at least one of these cards.
 	HandMadePools []string
+	// NoSelector says why no DeviceClass can select the cards of this driver
+	// and model safely; empty: one can, or no pool asks for the model.
+	NoSelector string
+}
+
+// PoolReadiness is what the DeviceClass of a pool adds to the verdict.
+type PoolReadiness struct {
+	// Ready: it is right, and so is the protection of its name.
+	Ready bool
+	// Reason and Message are for the administrator: why it is not ready, or a
+	// warning about a pool that is.
+	Reason, Message string
 }
 
 // PoolClassInput is all that the verdicts depend on, as the API server has it
@@ -75,9 +92,12 @@ type PoolClassInput struct {
 	// HandMade are the pools whose DeviceClass is made by hand
 	// (OpenGPUaaS spec.pools).
 	HandMade []string
-	// ForeignClasses are the other DeviceClasses that the operator did not
-	// make.
-	ForeignClasses []string
+	// DeviceClasses are all others, by name, with the UID of the GPUPoolClass
+	// that a DeviceClass with the operator's label was made for; empty: none.
+	DeviceClasses map[string]types.UID
+	// Listed are the DeviceClasses in the lists of protected and acknowledged
+	// ones of the OpenGPUaaS. No new pool gets such a name.
+	Listed []string
 	// Used are the names noted so far.
 	Used []UsedPoolName
 	// NoUsedList: Used exists nowhere, neither on the protection policy nor on
@@ -93,6 +113,13 @@ type PoolClassInput struct {
 	UsedListFound bool
 	// Published are the cards the GPU driver publishes.
 	Published []PublishedCards
+	// BeingPublished says which cards are still being published; empty: none.
+	// Published is then not complete, and proves nothing.
+	BeingPublished string
+	// Readiness has an entry for every pool, by the UID of its GPUPoolClass; a
+	// pool without one is not ready. nil: no DeviceClass is made yet, and
+	// readiness decides nothing.
+	Readiness map[types.UID]PoolReadiness
 	// Untrusted gives, for a GPUPoolClass that existed while its write
 	// protection was missing, the highest generation that may have been
 	// written then.
@@ -112,20 +139,29 @@ type PoolClassInput struct {
 	Released map[types.UID]bool
 }
 
-// driverOf is the driver that publishes the cards of the model on these nodes;
-// empty when there is none, or more than one.
-func (in PoolClassInput) driverOf(model string, nodes *v1alpha1.PoolClassNodes) string {
-	driver := ""
+// drivers are those that publish the model on these nodes, sorted; nil: on any.
+func (in PoolClassInput) drivers(model string, nodes *v1alpha1.PoolClassNodes) []string {
+	var out []string
 	for _, c := range in.Published {
-		if c.Model != model || c.Driver == driver || (!nodes.AllNodes && !hasNode(nodes, c.Node)) {
-			continue
+		if c.Model == model && !slices.Contains(out, c.Driver) && (nodes == nil || nodes.AllNodes || hasNode(nodes, c.Node)) {
+			out = append(out, c.Driver)
 		}
-		if driver != "" {
-			return ""
-		}
-		driver = c.Driver
 	}
-	return driver
+	slices.Sort(out)
+	return out
+}
+
+// driverOf is the driver of a pool that has none noted: the one on its nodes,
+// or, while they have no card, the one there is; empty: that is not one.
+func (in PoolClassInput) driverOf(model string, nodes *v1alpha1.PoolClassNodes) string {
+	found := in.drivers(model, nodes)
+	if len(found) == 0 {
+		found = in.drivers(model, nil)
+	}
+	if len(found) != 1 {
+		return ""
+	}
+	return found[0]
 }
 
 // PoolClassVerdict is what the operator writes in the status of one
@@ -135,6 +171,8 @@ type PoolClassVerdict struct {
 	// Accepted: the present spec is the one in force, so new requests may get
 	// a GPU on Nodes.
 	Accepted bool
+	// Unknown: a new pool cannot be judged now. Accepted is false.
+	Unknown bool
 	// Reason and Message are for the administrator. An accepted pool has
 	// another reason than ReasonPoolAccepted when no node publishes its model
 	// any more.
@@ -153,7 +191,8 @@ type PoolClassJudgement struct {
 	// next look would not see the loss, though nobody confirmed a new list.
 	// Else it writes the list before the first verdict, also when it is empty.
 	NamesLost bool
-	// Verdicts has one for every GPUPoolClass, in the order in which they are
+	// Verdicts has one for every GPUPoolClass, but for a pool in use that
+	// cannot be judged now (BeingPublished), in the order in which they are
 	// written: a pool that gives up a node comes before the one that gets it.
 	// So after any number of writes, no two pools have the same node. When a
 	// write fails, those behind it are not made; the classes are read and
@@ -179,7 +218,7 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 			break
 		}
 		if !p.noted {
-			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.class.Spec.Model, Driver: in.driverOf(p.class.Spec.Model, p.wants)})
+			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: p.driver})
 			p.noted = true
 		}
 		p.nodes = p.wants
@@ -193,7 +232,10 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	out := PoolClassJudgement{Note: j.notes, NamesLost: j.namesLost}
 	for _, p := range written {
 		v := j.verdict(p)
-		out.Verdicts = append(out.Verdicts, p.withNodesNotVouched(v))
+		if v.Reason == ReasonPoolCardsBeingPublished && p.nodes != nil {
+			continue // a pool in use keeps the verdict it has
+		}
+		out.Verdicts = append(out.Verdicts, v)
 	}
 	return out
 }
@@ -245,6 +287,9 @@ type judgedPool struct {
 	// models are the ones noted with it. More than one: the list contradicts
 	// itself, and model is then only a guess.
 	models []string
+	// driver is the one noted with it, or else the one that is to be; empty:
+	// not known, and then the cards of every driver count.
+	driver string
 }
 
 // inForce: the spec asks for nothing that the pool does not have already.
@@ -265,7 +310,7 @@ func RefusePoolClasses(in PoolClassInput) []PoolClassVerdict {
 			out = append(out, v)
 		case ReasonPoolNameUsedBefore:
 			if j.namesContradict(p) != "" {
-				out = append(out, p.withNodesNotVouched(v))
+				out = append(out, v)
 			}
 		}
 	}
@@ -289,9 +334,13 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		if a := c.Status.Accepted; a != nil && (a.AllNodes || len(a.Nodes) > 0) {
 			p.nodes = nodeChoice(a.AllNodes, a.Nodes)
 		}
+		var drivers []string
 		for _, u := range in.Used {
 			if u.Name == c.Name && u.UID == c.UID {
 				p.noted = true
+				if u.Driver != "" && !slices.Contains(drivers, u.Driver) {
+					drivers = append(drivers, u.Driver)
+				}
 				if u.Model != "" && !slices.Contains(p.models, u.Model) {
 					p.models = append(p.models, u.Model)
 				}
@@ -299,6 +348,12 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		}
 		if len(p.models) > 0 && !slices.Contains(p.models, p.model) {
 			p.model = p.models[0]
+		}
+		switch {
+		case !p.noted:
+			p.driver = in.driverOf(p.model, cmp.Or(p.nodes, p.wants))
+		case len(drivers) == 1:
+			p.driver = drivers[0]
 		}
 		j.pools = append(j.pools, p)
 	}
@@ -317,9 +372,12 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// status do not give a pool a name that was used before. A class with the
 	// operator's finalizer had its name noted too, also before it had nodes.
 	for _, p := range j.pools {
+		if in.BeingPublished != "" {
+			return j // the driver of a pool cannot be told, so nothing is noted
+		}
 		managed := p.nodes != nil || controllerutil.ContainsFinalizer(p.class, PoolClassFinalizer)
 		if managed && !p.noted && !j.usedBefore(p) && !(in.UsedListFound && j.untrusted(p.class)) {
-			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: in.driverOf(p.model, cmp.Or(p.nodes, p.wants))})
+			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: p.driver})
 			p.noted = true
 		}
 	}
@@ -404,15 +462,38 @@ func (j *poolJudge) nextAccepted() *judgedPool {
 func (j *poolJudge) verdict(p *judgedPool) PoolClassVerdict {
 	v := PoolClassVerdict{Name: p.class.Name, Nodes: p.nodes}
 	v.Reason, v.Message = j.objection(p)
-	switch v.Reason {
-	case "":
-		v.Accepted, v.Reason, v.Message = true, ReasonPoolAccepted, "The pool is accepted."
-	case ReasonPoolModelNotPublished:
-		// The cards of a pool in use may go for a while, as when the driver
-		// restarts. That takes nothing from the pool.
-		v.Accepted = p.inForce()
+	// The cards of a pool in use may go for a while, as when the driver
+	// restarts. That takes nothing from the pool, and gives it nothing.
+	away := v.Reason == ReasonPoolModelNotPublished && p.inForce()
+	if v.Reason != "" && !away {
+		v.Unknown = v.Reason == ReasonPoolCardsBeingPublished
+		return p.withNodesNotVouched(v)
+	}
+	ready := PoolReadiness{Ready: true}
+	if j.in.Readiness != nil {
+		ready = j.in.Readiness[p.class.UID]
+	}
+	v.Accepted = ready.Ready
+	switch {
+	case !ready.Ready:
+		v.Reason, v.Message = cmp.Or(ready.Reason, ReasonPoolPreparing), cmp.Or(ready.Message, "This pool is being prepared.")
+	case !away:
+		v.Reason, v.Message = cmp.Or(ready.Reason, ReasonPoolAccepted), cmp.Or(ready.Message, "The pool is accepted.")
 	}
 	return v
+}
+
+// foreignClass: the DeviceClass with the name of the pool was not made for a
+// managed pool: that takes the operator's label, and the UID that is noted
+// with the name.
+func (j *poolJudge) foreignClass(name string) bool {
+	uid, exists := j.in.DeviceClasses[name]
+	return exists && (uid == "" || !noted(slices.Concat(j.in.Used, j.notes), name, uid))
+}
+
+// noted: the name was given to the GPUPoolClass with this UID.
+func noted(used []UsedPoolName, name string, uid types.UID) bool {
+	return slices.ContainsFunc(used, func(u UsedPoolName) bool { return u.Name == name && u.UID == uid })
 }
 
 // objection is the first thing that speaks against the spec of the pool, as
@@ -442,10 +523,12 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		return ReasonPoolNameTaken, "The name " + c.Name + " is also on the list of the pools made by hand. Take it off that list." + p.consequence()
 	case slices.Contains(j.in.HandMade, c.Name):
 		return ReasonPoolNameTaken, "The name " + c.Name + " belongs to a pool that was made by hand. " + chooseAnotherName
-	case slices.Contains(j.in.ForeignClasses, c.Name) && p.nodes != nil:
-		return ReasonPoolNameTaken, "The DeviceClass " + c.Name + " was not made by OpenGPUaaS." + p.consequence()
-	case slices.Contains(j.in.ForeignClasses, c.Name):
-		return ReasonPoolNameTaken, "The name " + c.Name + " belongs to a DeviceClass that OpenGPUaaS did not make. " + chooseAnotherName
+	case j.foreignClass(c.Name):
+		return ReasonPoolNameTaken, foreignDeviceClass + p.consequence()
+	case p.nodes == nil && slices.Contains(j.in.Listed, c.Name):
+		// A pool in use keeps its name: the spec that lists it is refused.
+		return ReasonPoolNameTaken, "The name " + c.Name + " is on the list of the protected or the acknowledged DeviceClasses of the OpenGPUaaS. " +
+			"Take it off that list, or choose another name."
 	case j.usedBefore(p) && p.nodes != nil:
 		return ReasonPoolNameUsedBefore, "This name was used before. " + chooseAnotherName + p.consequence()
 	case j.usedBefore(p):
@@ -461,8 +544,27 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	if what, taken := j.takenByPool(p); taken {
 		return ReasonPoolNodeTaken, what + p.consequence()
 	}
+	if j.in.BeingPublished != "" {
+		return ReasonPoolCardsBeingPublished, j.in.BeingPublished + " The pool is judged when that is done."
+	}
 	if what, taken := j.takenByHand(p); taken {
 		return ReasonPoolCardsInHandMade, what + p.consequence()
+	}
+	publishers := j.in.drivers(p.model, nil)
+	published := p.driver == "" && len(publishers) > 0 || slices.Contains(publishers, p.driver)
+	switch {
+	case !p.noted && len(publishers) > 1:
+		return ReasonPoolModelFromTwoDrivers, "Two GPU drivers publish this card model. Remove one of them first."
+	case !published && len(publishers) > 0:
+		return ReasonPoolDriverChanged, fmt.Sprintf("The cards of this pool are now published by driver %s, not %s. The pool gives nothing new. "+
+			"Bring %s back, or remove the pool and make a new one.", publishers[0], p.driver, p.driver)
+	}
+	if !p.noted {
+		for _, c := range j.in.Published {
+			if c.Model == p.model && c.NoSelector != "" {
+				return ReasonPoolModelNotSelectable, "No DeviceClass can select these cards of driver " + c.Driver + " safely: " + c.NoSelector + "." + p.consequence()
+			}
+		}
 	}
 	if j.in.InstallUntrusted && !p.inForce() {
 		return ReasonPoolInstallUntrusted, "The OpenGPUaaS may have been written while its write protection was missing, so a pool made by hand may be missing in it. " +
@@ -474,7 +576,7 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 		}
 		return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. The pool starts by itself when it is installed."
 	}
-	if slices.ContainsFunc(j.in.Published, func(c PublishedCards) bool { return c.Model == p.model }) {
+	if published {
 		return "", ""
 	}
 	message = fmt.Sprintf("No node publishes cards of the model %q", p.model)
@@ -488,6 +590,8 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	}
 	return ReasonPoolModelNotPublished, message
 }
+
+const foreignDeviceClass = "A DeviceClass with this name exists and was not made by OpenGPUaaS. An administrator must delete it."
 
 const chooseAnotherName = "Choose another name; the name shown to users can stay the same."
 
@@ -568,7 +672,7 @@ func hasNode(c *v1alpha1.PoolClassNodes, node string) bool {
 func (j *poolJudge) takenByHand(p *judgedPool) (what string, taken bool) {
 	node, pool := "", ""
 	for _, c := range j.in.Published {
-		if c.Model != p.class.Spec.Model || len(c.HandMadePools) == 0 || (!p.wants.AllNodes && !hasNode(p.wants, c.Node)) {
+		if c.Model != p.model || (p.driver != "" && c.Driver != p.driver) || len(c.HandMadePools) == 0 || (!p.wants.AllNodes && !hasNode(p.wants, c.Node)) {
 			continue
 		}
 		if by := slices.Min(c.HandMadePools); !taken || cmp.Or(cmp.Compare(c.Node, node), cmp.Compare(by, pool)) < 0 {

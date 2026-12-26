@@ -346,9 +346,17 @@ func (u *removalRules) closed() []string { return closedNames(u.names.used, u.cl
 // its label, and the name together with the UID of the class on the list of
 // the used names. The name of a pool made by hand is never ours.
 func (u *removalRules) ours(dc resourcev1.DeviceClass) bool {
-	uid := types.UID(dc.Annotations[AnnotationPoolClassUID])
-	return IsManaged(dc.Labels) && uid != "" && !slices.Contains(u.handMade, dc.Name) &&
-		slices.ContainsFunc(u.names.used, func(n UsedPoolName) bool { return n.Name == dc.Name && n.UID == uid })
+	uid := madeFor(&dc)
+	return uid != "" && !slices.Contains(u.handMade, dc.Name) && noted(u.names.used, dc.Name, uid)
+}
+
+// madeFor is the UID of the GPUPoolClass that a DeviceClass with the operator's
+// label says it was made for; empty: none. Anybody could write both.
+func madeFor(dc *resourcev1.DeviceClass) types.UID {
+	if !IsManaged(dc.Labels) {
+		return ""
+	}
+	return types.UID(dc.Annotations[AnnotationPoolClassUID])
 }
 
 // notedOn tells whether the object keeps the name as one of a managed pool.
