@@ -354,8 +354,9 @@ func TestPoolClassWrittenUnprotected(t *testing.T) {
 	wantVerdict(t, "not confirmed", forged, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
 }
 
-// TestPoolClassForgedUnreadable: also while the cards cannot be read, a forged
-// verdict does not stay, nor a condition the operator does not know.
+// TestPoolClassForgedUnreadable: also while a driver has published only a part
+// of its cards, a forged verdict does not stay, nor a condition the operator
+// does not know.
 func TestPoolClassForgedUnreadable(t *testing.T) {
 	judgeRig(t)
 	const name = "unreadable.example.com"
@@ -381,10 +382,8 @@ func TestPoolClassForgedUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Delete(context.Background(), half) })
-	if _, err := rec.ReconcilePoolClasses(ctx); err == nil {
-		t.Error("judged with a resource pool half published")
-	}
-	wantVerdict(t, "unreadable", name, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
+	judge(t)
+	wantVerdict(t, "half published", name, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
 	if s := judged(t, name).Status; len(s.Conditions) != 1 || s.Accepted == nil || !s.Accepted.AllNodes {
 		t.Errorf("status %+v, want the one condition, and the nodes kept", s)
 	}
