@@ -29,6 +29,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -72,18 +73,6 @@ func proposePoolName(model, driver string) string {
 		return name
 	}
 	return label
-}
-
-// poolSelector is the CEL selector of the pool of a model: the driver and
-// the product name. The driver is a DNS subdomain and the model matches
-// safeModel, so neither needs escaping; the attribute name is a validated
-// C identifier, qualified or in the driver's domain.
-func poolSelector(driver, attribute, model string) string {
-	domain, id := driver, attribute
-	if d, a, ok := strings.Cut(attribute, "/"); ok {
-		domain, id = d, a
-	}
-	return fmt.Sprintf(`device.driver == "%s" && device.attributes["%s"].%s == "%s"`, driver, domain, id, model)
 }
 
 // The pools page creates nothing: a new pool must be protected from its
@@ -288,8 +277,9 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context, protected []string, p
 
 // poolManifest is the DeviceClass of the pool name for a model of driver.
 func poolManifest(name, driver, attribute, model string) string {
-	// The selector holds double quotes and no single quote (safeModel), so
-	// it is a YAML single-quoted scalar as it is.
+	// The driver is a DNS subdomain, the model matches safeModel and the
+	// attribute is a validated identifier, so nothing needs escaping, in the
+	// selector or in the YAML single-quoted scalar.
 	return `apiVersion: resource.k8s.io/v1
 kind: DeviceClass
 metadata:
@@ -300,7 +290,7 @@ metadata:
 spec:
   selectors:
     - cel:
-        expression: '` + poolSelector(driver, attribute, model) + `'
+        expression: '` + pools.ProductSelector(driver, attribute, model) + `'
 `
 }
 
