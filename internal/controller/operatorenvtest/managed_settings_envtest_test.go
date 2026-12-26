@@ -274,7 +274,7 @@ func TestManagedPoolSettingsByGit(t *testing.T) {
 		}
 		p, _ := pools.NewCatalog(names, list.Items, nil, pools.CatalogOptions{NewPoolsDefault: true, Managed: names}).Pool(name)
 		granted := teams.Policy{Enabled: true, Pools: map[string]teams.PoolPolicy{name: {Access: v1alpha1.PoolAccessOn}}}
-		return p.Enabled && pools.ForTeam(p, granted, pools.AnyLevel).Open
+		return !p.SwitchedOff() && pools.ForTeam(p, granted, pools.AnyLevel).Open
 	}
 	create := func(name string) error { return controller.Create(ctx, closedSettings(t, name)) }
 	for name, steps := range map[string]func() error{

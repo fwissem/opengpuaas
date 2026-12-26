@@ -471,13 +471,14 @@ func TestGPUPoolCRDValidation(t *testing.T) {
 		t.Error("an upper-case class name was accepted")
 	}
 
-	// enabled defaults to true; an explicit false stays false.
+	// enabled left out stays left out, so that it can be told from true; an
+	// explicit false stays false.
 	u, err := create("crd-default.example.com", map[string]any{"deviceClassName": "crd-default.example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := unstructured.NestedBool(u.Object, "spec", "enabled"); !got {
-		t.Errorf("enabled defaulted to %v, want true", got)
+	if got, found, _ := unstructured.NestedBool(u.Object, "spec", "enabled"); found {
+		t.Errorf("enabled left out became %v", got)
 	}
 	// A readable name may be as long as a pool name (253), not only a display name.
 	long := strings.Repeat("n", 200)

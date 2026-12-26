@@ -936,10 +936,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		rules.longerHeld = r.longerHold(ctx, &ga, rules)
 	}
 	renewable := allowed && rules.longerHeld == ""
-	var pending *time.Time
-	if !poolOn || !r.gaveUpStoredTime(orig, &ga, maximum, maint) {
-		pending = r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
-	}
+	pending := r.applyStoredDuration(orig, &ga, poolOn, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
 	r.tellHeldRenewal(&ga, pending, allowed, rules.longerHeld)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.

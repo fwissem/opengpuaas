@@ -366,30 +366,40 @@ func TestStoredTimeAfterTheEnd(t *testing.T) {
 			if got := n.endedWhileClosed(ga, now); got != tt.end {
 				t.Errorf("%v, want %v", got, tt.end)
 			}
-			// By the real clock: told once more time is given up, and only then.
-			rec := record.NewFakeRecorder(4)
-			n.recorder = rec
-			ga.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
-			ga.Status.ReservedAt = nil
-			ga.Status.ExpiresAt = &metav1.Time{Time: time.Now().Add(tt.expires)}
+			// By the real clock: the end date stays only then, and it is told once.
 			for _, asked := range []struct {
 				longer time.Duration
 				kind   v1alpha1.ReservationKind
-				told   int
-			}{{2 * time.Hour, v1alpha1.KindTimed, 1}, {2 * time.Hour, v1alpha1.KindLifetime, 0}, {time.Minute, v1alpha1.KindTimed, 0}} {
-				ga.Spec.Duration, ga.Spec.Kind = &metav1.Duration{Duration: asked.longer}, asked.kind
-				if got := n.gaveUpStoredTime(ga, ga, 24*time.Hour, nil); got != tt.end {
-					t.Errorf("%+v: given up %v, want %v", asked, got, tt.end)
+				closed bool
+				told   bool
+			}{
+				{longer: 2 * time.Hour, kind: v1alpha1.KindTimed, told: true},
+				{longer: 2 * time.Hour, kind: v1alpha1.KindLifetime},
+				{longer: time.Minute, kind: v1alpha1.KindTimed},
+				{longer: 2 * time.Hour, kind: v1alpha1.KindTimed, closed: true},
+			} {
+				rec := record.NewFakeRecorder(4)
+				n.recorder = rec
+				now := ga.DeepCopy()
+				ends := metav1.NewTime(time.Now().Add(tt.expires).Truncate(time.Second))
+				now.CreationTimestamp, now.Status.ReservedAt, now.Status.ExpiresAt = metav1.NewTime(time.Now().Add(-time.Hour)), nil, &ends
+				now.Spec.Duration, now.Spec.Kind = &metav1.Duration{Duration: asked.longer}, asked.kind
+				pending := n.applyStoredDuration(now.DeepCopy(), now, !asked.closed, 24*time.Hour, !asked.closed, nil)
+				if tt.end && !asked.closed && (pending != nil || !now.Status.ExpiresAt.Equal(&ends)) {
+					t.Errorf("%+v: ends %s, pending %v; want %s and nothing stored", asked, now.Status.ExpiresAt, pending, ends)
 				}
-				want := 0
-				if tt.end {
-					want = asked.told
+				if asked.closed && tt.settled != 3 && pending == nil {
+					t.Errorf("%+v: not stored while the pool is closed", asked)
 				}
-				if len(rec.Events) != want {
-					t.Errorf("%+v: %d events, want %d", asked, len(rec.Events), want)
+				if !tt.end && !asked.closed && asked.longer > time.Hour && tt.settled != 3 && !now.Status.ExpiresAt.After(ends.Time) {
+					t.Errorf("%+v: not made longer", asked)
 				}
+				told := false
 				for len(rec.Events) > 0 {
-					<-rec.Events
+					told = strings.Contains(<-rec.Events, "was open again") || told
+				}
+				if told != (tt.end && asked.told) {
+					t.Errorf("%+v: told %v", asked, told)
 				}
 			}
 		})

@@ -201,18 +201,19 @@ func (r *GPUReservationReconciler) olderAtOpening(ctx context.Context, ga *v1alp
 	}), nil
 }
 
-// gaveUpStoredTime tells whether the more time that ga asks for is given up,
-// since ga ended before its pool, open now, was open again (endedWhileClosed),
-// and says so once: the caller then leaves the end date, and the edit is settled.
-func (r *GPUReservationReconciler) gaveUpStoredTime(orig, ga *v1alpha1.GPUReservation, maximum time.Duration, m *cardMaintenance) bool {
-	if !r.endedWhileClosed(orig, time.Now()) {
-		return false
+// applyStoredDuration is applyDuration, unless ga ended before its pool, open
+// now (poolOn), was open again (endedWhileClosed): the more time it asks for is then
+// given up, which is said once, the end date stays and the edit is settled.
+func (r *GPUReservationReconciler) applyStoredDuration(orig, ga *v1alpha1.GPUReservation, poolOn bool, maximum time.Duration, renewable bool,
+	m *cardMaintenance) (pending *time.Time) {
+	if !poolOn || !r.endedWhileClosed(orig, time.Now()) {
+		return r.applyDuration(ga, maximum, renewable, m)
 	}
 	if ga.Spec.Kind != v1alpha1.KindLifetime && asksForLonger(ga, maximum, m) {
 		r.recorder.Eventf(ga, corev1.EventTypeWarning, eventRenewalHeld,
 			"the renewal is not applied: the reservation ended at %s, before pool %s was open again", expiryText(ga), ga.Spec.Pool)
 	}
-	return true
+	return nil
 }
 
 // endedWhileClosed tells whether something was asked for while the pool was closed,
