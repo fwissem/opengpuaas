@@ -103,7 +103,10 @@ func testPoolsHoldUninstall(t *testing.T) {
 		}
 		held("a policy is gone", "1 managed pool still exists")
 	}
-	createdPoolClass(t, late)
+	// Of another card model: nothing but the uninstall may be what holds it.
+	other := newPoolClass(late)
+	other.Spec.Model = "Another card"
+	installObjects(t, other)
 	judge(t)
 	wantVerdict(t, "being uninstalled", late, metav1.ConditionFalse, operator.ReasonPoolWaitingForInstall)
 	wantVerdict(t, "being uninstalled", inUse, metav1.ConditionTrue, operator.ReasonPoolAccepted)

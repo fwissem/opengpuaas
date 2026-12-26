@@ -47,8 +47,10 @@ const (
 var namesSpec = v1alpha1.OpenGPUaaSSpec{Pools: []string{poolA}}
 
 // installNamePolicies puts the five policies and their bindings in place, as
-// the operator renders them, without the rest of the application.
-func installNamePolicies(t *testing.T) {
+// the operator renders them, without the rest of the application. The claims of
+// the controller may name the offered pools too: a policy tells only its first
+// refusal, and that of a pool on no list would hide that of a closed name.
+func installNamePolicies(t *testing.T, offered ...string) {
 	t.Helper()
 	rendered, err := operator.Render(operator.FromSpec(namesSpec, rec.Images))
 	if err != nil {
@@ -57,6 +59,16 @@ func installNamePolicies(t *testing.T) {
 	installed := 0
 	for _, u := range rendered[operator.PartPolicies] {
 		if nameLists[u.GetName()] != "" {
+			if variables, found, _ := unstructured.NestedSlice(u.Object, "spec", "variables"); found && u.GetName() == "controller-restrictions-claims" {
+				for _, v := range variables {
+					if m := v.(map[string]any); m["name"] == "pools" {
+						m["expression"] = celList(append(offered, poolA)...)
+					}
+				}
+				if err := unstructured.SetNestedSlice(u.Object, variables, "spec", "variables"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			installObjects(t, u)
 			installed++
 		}
@@ -88,6 +100,21 @@ func claimRequests(alternatives bool, classes ...string) []resourcev1.DeviceRequ
 
 func claimFor(ns, name string, requests []resourcev1.DeviceRequest) *resourcev1.ResourceClaim {
 	return &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: requests}}}
+}
+
+// controllerClaim is a claim as the controller makes it for a reservation: whole,
+// or with the alternatives of a part of a card.
+func controllerClaim(ns, pool string, alternatives bool) *resourcev1.ResourceClaim {
+	selectors := []resourcev1.DeviceSelector{{CEL: &resourcev1.CELDeviceSelector{Expression: "true"}}}
+	request := resourcev1.DeviceRequest{Name: "gpu", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: pool, Selectors: selectors}}
+	if alternatives {
+		request = resourcev1.DeviceRequest{Name: "gpu", FirstAvailable: []resourcev1.DeviceSubRequest{
+			{Name: "preferred", DeviceClassName: pool, Selectors: selectors}, {Name: "any", DeviceClassName: pool, Selectors: selectors}}}
+	}
+	claim := claimFor(ns, "x", []resourcev1.DeviceRequest{request})
+	claim.Labels = map[string]string{controller.LabelPartOf: controller.PartOfValue}
+	claim.OwnerReferences = []metav1.OwnerReference{{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation", Name: "x", UID: "uid-x", Controller: new(true)}}
+	return claim
 }
 
 func templateFor(ns, name string, requests []resourcev1.DeviceRequest) *resourcev1.ResourceClaimTemplate {
@@ -124,8 +151,8 @@ func reservationIn(ns, name, pool string, change ...func(*v1alpha1.GPUReservatio
 // the API server then refuses what the design says and nothing else.
 func TestPoolNamesEnforced(t *testing.T) {
 	judgeRig(t)
-	installNamePolicies(t)
 	const pool, ns = "names.example.com", "pool-names"
+	installNamePolicies(t, pool)
 	teamNamespace(t, ns)
 	somebody, theController := asMaster(t, "somebody"), asMaster(t, controllerUser())
 
@@ -207,8 +234,10 @@ func TestPoolNamesEnforced(t *testing.T) {
 		}
 	}
 	users("the pool is alive")
-	if err := theController.Create(ctx, claimFor(ns, "x", claimRequests(false, pool)), client.DryRunAll); err != nil && strings.Contains(err.Error(), refusedClaim) {
-		t.Errorf("a claim of the controller for a pool that is alive: %v", err)
+	for _, alternatives := range []bool{false, true} {
+		if err := theController.Create(ctx, controllerClaim(ns, pool, alternatives), client.DryRunAll); err != nil {
+			t.Errorf("a claim of the controller for a pool that is alive, alternatives %t: %v", alternatives, err)
+		}
 	}
 
 	// Two reservations of the pool from before, one of them failed.
@@ -233,9 +262,9 @@ func TestPoolNamesEnforced(t *testing.T) {
 				t.Errorf("%s: %s: %s is %s", when, policy, list, got)
 			}
 		}
-		for what, requests := range map[string][]resourcev1.DeviceRequest{"exact": claimRequests(false, pool), "alternatives": claimRequests(true, pool, pool)} {
-			eventually(t, when+": the controller's claim, "+what, func() error {
-				return refusedWith(theController.Create(ctx, claimFor(ns, "x", requests), client.DryRunAll), refusedClaim)
+		for _, alternatives := range []bool{false, true} {
+			eventually(t, fmt.Sprintf("%s: the controller's claim, alternatives %t", when, alternatives), func() error {
+				return refusedWith(theController.Create(ctx, controllerClaim(ns, pool, alternatives), client.DryRunAll), refusedClaim)
 			})
 		}
 		eventually(t, when+": a new reservation", func() error {
@@ -311,12 +340,12 @@ func asJSON(t *testing.T, v any) string {
 // them by its cost limits.
 func TestPoolNamesFull(t *testing.T) {
 	judgeRig(t)
-	installNamePolicies(t)
 	const ns = "pool-names-full"
 	teamNamespace(t, ns)
 	long := func(i int) string {
 		return strings.Repeat(strings.Repeat("a", 62)+".", 3) + strings.Repeat("a", 60) + fmt.Sprintf("%04d", i)
 	}
+	installNamePolicies(t, long(255))
 	type entry struct {
 		Name string `json:"name"`
 		UID  string `json:"uid"`
@@ -342,7 +371,7 @@ func TestPoolNamesFull(t *testing.T) {
 	eventually(t, "the names are enforced", func() error {
 		return errors.Join(
 			refusedWith(somebody.Create(ctx, claimFor(ns, "x", claimRequests(false, long(255))), client.DryRunAll), refusedToUsers),
-			refusedWith(theController.Create(ctx, claimFor(ns, "x", claimRequests(false, long(255))), client.DryRunAll), refusedClaim),
+			refusedWith(theController.Create(ctx, controllerClaim(ns, long(255), true), client.DryRunAll), refusedClaim),
 			refusedWith(somebody.Create(ctx, reservationIn(ns, "x", long(255)), client.DryRunAll), refusedNew))
 	})
 	var requests []resourcev1.DeviceRequest
