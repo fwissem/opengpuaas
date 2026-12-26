@@ -43,12 +43,14 @@ const (
 	refusedLifetime = "cannot become a Lifetime"
 )
 
+// namesSpec is the application that installNamePolicies takes them from.
+var namesSpec = v1alpha1.OpenGPUaaSSpec{Pools: []string{poolA}}
+
 // installNamePolicies puts the five policies and their bindings in place, as
 // the operator renders them, without the rest of the application.
 func installNamePolicies(t *testing.T) {
 	t.Helper()
-	spec := v1alpha1.OpenGPUaaSSpec{Pools: []string{poolA}}
-	rendered, err := operator.Render(operator.FromSpec(spec, rec.Images))
+	rendered, err := operator.Render(operator.FromSpec(namesSpec, rec.Images))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +185,18 @@ func TestPoolNamesEnforced(t *testing.T) {
 				return nil
 			})
 		}
+		// What Kubernetes makes from a template older than the pool.
+		for _, account := range []string{"resource-claim-controller", "generic-garbage-collector", "namespace-controller"} {
+			own := asMaster(t, "system:serviceaccount:kube-system:"+account)
+			for what, requests := range map[string][]resourcev1.DeviceRequest{"exact": exact, "an alternative": either} {
+				if err := refusedWith(own.Create(ctx, claimFor(ns, "x", requests), client.DryRunAll), refusedToUsers); err != nil {
+					t.Errorf("%s: a claim of the %s, %s: %v", when, account, what, err)
+				}
+			}
+			if err := own.Create(ctx, claimFor(ns, "x", claimRequests(false, "other.example.com")), client.DryRunAll); err != nil {
+				t.Errorf("%s: a claim of the %s for another class: %v", when, account, err)
+			}
+		}
 		for what, obj := range map[string]client.Object{
 			"a claim": claimFor(ns, "x", claimRequests(false, "other.example.com")), "a template": templateFor(ns, "x", claimRequests(true, "other.example.com")),
 			"a pod": podAsking(ns, "x", "deviceclass.resource.kubernetes.io/other.example.com"),
@@ -207,11 +221,7 @@ func TestPoolNamesEnforced(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The delete: a finalizer of another tool keeps the class.
-	if err := mergePatch(admin, pool, `{"metadata":{"finalizers":["example.com/keep"]}}`); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mergePatch(admin, pool, `{"metadata":{"finalizers":null}}`) })
+	// The delete: the operator's finalizer keeps the class.
 	if err := admin.Delete(ctx, newPoolClass(pool)); err != nil {
 		t.Fatal(err)
 	}
@@ -272,12 +282,7 @@ func TestPoolNamesEnforced(t *testing.T) {
 		users(when)
 	}
 	closed("being deleted")
-	if err := mergePatch(admin, pool, `{"metadata":{"finalizers":null}}`); err != nil {
-		t.Fatal(err)
-	}
-	if exists(t, &v1alpha1.GPUPoolClass{}, client.ObjectKey{Name: pool}) {
-		t.Fatal("the class is still there")
-	}
+	letGo(t, pool)
 	closed("gone")
 	// Its claim can still be deleted by the controller, and its reservations.
 	claim := claimFor(ns, "old", claimRequests(false, pool))

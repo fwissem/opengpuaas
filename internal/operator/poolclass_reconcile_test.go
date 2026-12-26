@@ -482,9 +482,9 @@ func TestPoolClassesAccepted(t *testing.T) {
 	if c := g.class("a"); c.Status.Accepted == nil || !c.Status.Accepted.AllNodes {
 		t.Errorf("accepted nodes %+v, want every node", c.Status.Accepted)
 	}
-	want := []string{"patch " + vap + "/" + PoolClassProtectionPolicy, "patch " + vapBinding + "/" + PoolClassProtectionPolicy, "status GPUPoolClass/a"}
+	want := []string{"patch " + vap + "/" + PoolClassProtectionPolicy, "patch " + vapBinding + "/" + PoolClassProtectionPolicy, "patch GPUPoolClass/a", "status GPUPoolClass/a"}
 	if !slices.Equal(g.writes, append([]string{"apply " + vap + "/" + PoolClassProtectionPolicy, "apply " + vapBinding + "/" + PoolClassProtectionPolicy}, want...)) {
-		t.Errorf("written %q, want the list on both and then the verdict", g.writes)
+		t.Errorf("written %q, want the list on both, the finalizer and then the verdict", g.writes)
 	}
 	g.writes = nil
 	g.look()
@@ -1320,7 +1320,8 @@ func TestPoolClassPolicyStatusWrite(t *testing.T) {
 // TestPoolClassesWithinOneLook: what happens between two requests of one look
 // is not taken for what was there before.
 func TestPoolClassesWithinOneLook(t *testing.T) {
-	// at runs do before the n-th such request, and gives its answer.
+	// at runs do before the n-th such request, and gives its answer. The
+	// removals, which come first, make each of these requests once.
 	at := func(g *poolRig, n int, request string, do func() error) {
 		g.before = func(r string) error {
 			if r != request {
@@ -1337,8 +1338,8 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 		g := newPoolRig(t)
 		g.add("a", cardA)
 		done := false
-		// Before the repair, after it, and for the names.
-		at(g, 3, "get "+policy, func() error {
+		// For the removals, before the repair, after it, and for the names.
+		at(g, 4, "get "+policy, func() error {
 			done = true
 			u := g.objs[policy].DeepCopy()
 			u.Object["spec"].(map[string]any)["failurePolicy"] = "Ignore"
@@ -1355,7 +1356,7 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 	})
 	t.Run("a class appears before the record is settled", func(t *testing.T) {
 		g := bareRig(t)
-		at(g, 2, "list GPUPoolClass", func() error {
+		at(g, 3, "list GPUPoolClass", func() error {
 			g.add("slipped-in", cardA)
 			return nil
 		})
@@ -1370,7 +1371,7 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 		g := newPoolRig(t)
 		g.add("a", cardA)
 		g.look()
-		at(g, 1, "get "+policy, func() error { return apierrors.NewServiceUnavailable("injected") })
+		at(g, 2, "get "+policy, func() error { return apierrors.NewServiceUnavailable("injected") })
 		g.fails("the first read")
 		g.look()
 		g.want("next look", "a", true, ReasonPoolAccepted)
@@ -1379,7 +1380,7 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 		g := newPoolRig(t)
 		g.install("hand")
 		g.add("hand", cardA)
-		at(g, 2, "get OpenGPUaaS/cluster", func() error { return apierrors.NewServiceUnavailable("injected") })
+		at(g, 3, "get OpenGPUaaS/cluster", func() error { return apierrors.NewServiceUnavailable("injected") })
 		g.fails("the second read")
 		if c := g.class("hand"); len(c.Status.Conditions) > 0 {
 			t.Errorf("judged without the hand-made pools: %+v", c.Status)

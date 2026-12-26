@@ -47,8 +47,9 @@ func judgeRig(t *testing.T) {
 	t.Helper()
 	loseProtection(t)
 	publishCards(t)
+	restartOperator()
 	kube := rec.Kube
-	rec.Kube = installedKube{kube}
+	rec.Kube = installedKube{Kube: kube}
 	t.Cleanup(func() { rec.Kube = kube })
 	const writers = "envtest-judge-writers"
 	for _, obj := range []client.Object{
@@ -129,6 +130,25 @@ func settleJudge(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// restartOperator is a new process of the operator: it remembers no removal
+// that an earlier test began.
+func restartOperator() {
+	rec = &operator.Reconciler{Client: rec.Client, Discovery: rec.Discovery, Kube: rec.Kube, Images: rec.Images,
+		OperatorNamespace: rec.OperatorNamespace, OperatorUID: rec.OperatorUID, FenceSettle: rec.FenceSettle}
+}
+
+// letGo takes the operator's finalizer off a class being deleted, as the end
+// of its removal does, minutes later.
+func letGo(t *testing.T, name string) {
+	t.Helper()
+	if err := mergePatch(opClient, name, `{"metadata":{"finalizers":null}}`); err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, &v1alpha1.GPUPoolClass{}, client.ObjectKey{Name: name}) {
+		t.Fatalf("%s is still there", name)
+	}
 }
 
 func onPolicy(t *testing.T, annotation string) string {
@@ -295,6 +315,8 @@ func TestPoolClassJudged(t *testing.T) {
 		t.Fatal(err)
 	}
 	judge(t)
+	wantVerdict(t, "deleted", name, metav1.ConditionFalse, operator.ReasonPoolBeingRemoved)
+	letGo(t, name)
 	createdPoolClass(t, name)
 	judge(t)
 	wantVerdict(t, "made again", name, metav1.ConditionFalse, operator.ReasonPoolNameUsedBefore)
@@ -500,6 +522,7 @@ func TestPoolNamesOneGoodCopy(t *testing.T) {
 	if err := admin.Delete(ctx, newPoolClass(first)); err != nil {
 		t.Fatal(err)
 	}
+	letGo(t, first)
 	createdPoolClass(t, second)
 	stopping := *rec
 	stopping.Kube = bindingPatchFails{rec.Kube}
@@ -537,7 +560,7 @@ func TestPoolClassManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own.Client, own.Kube = mgr.GetClient(), installedKube{operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())}
+	own.Client, own.Kube = mgr.GetClient(), installedKube{Kube: operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())}
 	if err := own.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}

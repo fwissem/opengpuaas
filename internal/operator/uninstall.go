@@ -292,12 +292,16 @@ func (r *Reconciler) poolsLeft(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (st
 			removing[c.Name] = true
 		}
 	}
-	if len(managedNames(rules.names.used)) > 0 { // else no DeviceClass is the operator's
+	if !rules.names.found || len(managedNames(rules.names.used)) > 0 { // else no DeviceClass is the operator's
 		var deviceClasses resourcev1.DeviceClassList
-		if err := r.Kube.List(ctx, &deviceClasses); err != nil {
+		err := r.Kube.List(ctx, &deviceClasses)
+		if err != nil && !meta.IsNoMatchError(err) {
 			return "", fmt.Errorf("list the DeviceClasses: %w", err)
 		}
 		for _, dc := range deviceClasses.Items {
+			if !rules.names.found && IsManaged(dc.Labels) && dc.Annotations[AnnotationPoolClassUID] != "" && !slices.Contains(rules.handMade, dc.Name) {
+				return "", errPoolNamesLost // it was made for a name on the list
+			}
 			if rules.ours(dc) && !inUse[dc.Name] {
 				removing[dc.Name] = true
 			}

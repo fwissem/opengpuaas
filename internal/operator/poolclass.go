@@ -103,6 +103,11 @@ type PoolClassInput struct {
 	// NoInstall: there is no OpenGPUaaS, or it is being deleted. Its uninstall
 	// counts the pools, so none may be added.
 	NoInstall bool
+	// Removing says, for a pool being removed, what it still waits for.
+	Removing map[string]string
+	// Released are the classes being deleted that the operator holds no more:
+	// only another tool still does. Their nodes are free.
+	Released map[types.UID]bool
 }
 
 // driverOf is the driver that publishes the cards of the model on these nodes;
@@ -164,7 +169,8 @@ type PoolClassJudgement struct {
 // It ends, as a spec is accepted at most once.
 func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	j := newPoolJudge(in)
-	var written []*judgedPool
+	// What gives up its nodes is written before what may get them.
+	written := slices.DeleteFunc(slices.Clone(j.pools), func(p *judgedPool) bool { return !in.Released[p.class.UID] })
 	for {
 		p := j.nextAccepted()
 		if p == nil {
@@ -288,6 +294,11 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 			p.noted = true
 		}
 	}
+	for _, p := range j.pools {
+		if in.Released[p.class.UID] {
+			p.nodes = nil // its name stays used
+		}
+	}
 	// A name taken off the hand-made list later must not be given to a
 	// managed pool.
 	for _, name := range slices.Sorted(slices.Values(in.HandMade)) {
@@ -365,7 +376,7 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 			"to the ValidatingAdmissionPolicy " + PoolClassProtectionPolicy + ". Names of pools already removed will not be on the new list: do not use them again. " +
 			"Until then new requests wait in every pool, and no reservation is made longer. What runs goes on."
 	case !c.DeletionTimestamp.IsZero():
-		return ReasonPoolBeingRemoved, "This pool is being removed. It takes no new requests."
+		return ReasonPoolBeingRemoved, cmp.Or(j.in.Removing[c.Name], "This pool is being removed. It takes no new requests.")
 	case j.untrusted(c):
 		// Never advise to delete the pool or to change its nodes: its name
 		// could not be used again, and another pool could get the nodes.
@@ -439,7 +450,7 @@ func (p *judgedPool) consequence() string {
 }
 
 // places counts the pools of both kinds; one that is refused takes no place,
-// one being deleted keeps its own until it is gone.
+// one being deleted keeps its own until it is released.
 func (j *poolJudge) places() int {
 	n := len(j.in.HandMade)
 	for _, p := range j.pools {

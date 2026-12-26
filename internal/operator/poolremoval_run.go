@@ -35,6 +35,9 @@ const AnnotationPoolClassUID = "opengpuaas.io/pool-class-uid"
 type poolRemovals struct {
 	// texts say, for each class being removed, what it waits for.
 	texts map[string]string
+	// released are the classes being deleted that the operator does not hold,
+	// or no more: they have no finalizer and no DeviceClass of the operator.
+	released map[types.UID]bool
 	// next is the time to the next look; 0: nothing is being removed.
 	next time.Duration
 }
@@ -47,7 +50,7 @@ type poolRemovals struct {
 func (r *Reconciler) removePools(ctx context.Context) (poolRemovals, error) {
 	look, err := r.lookAtRemovals(ctx)
 	errs := []error{err}
-	out := poolRemovals{texts: map[string]string{}}
+	out := poolRemovals{texts: map[string]string{}, released: look.released}
 	for _, name := range slices.Sorted(maps.Keys(look.removing)) {
 		d, err := r.removePool(ctx, look, name)
 		if err != nil {
@@ -60,6 +63,9 @@ func (r *Reconciler) removePools(ctx context.Context) (poolRemovals, error) {
 		if err == nil && (d.Step == RemovalRelease || d.Step == RemovalDone) {
 			delete(r.removals, name)
 			delete(r.removalSaid, name)
+			if class := look.removing[name]; class != nil {
+				out.released[class.UID] = true
+			}
 			continue
 		}
 		if look.removing[name] != nil {
@@ -80,6 +86,7 @@ type removalReads struct {
 	rules  removalRules
 	// removing has the class of each pool being removed; nil: it is gone.
 	removing      map[string]*v1alpha1.GPUPoolClass
+	released      map[types.UID]bool
 	deviceClasses []resourcev1.DeviceClass
 	reservations  []v1alpha1.GPUReservation
 	claims        []resourcev1.ResourceClaim
@@ -91,7 +98,7 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 	if r.removals == nil {
 		r.removals, r.removalSaid = map[string]RemovalMemory{}, map[string]string{}
 	}
-	look := &removalReads{began: r.now(), removing: map[string]*v1alpha1.GPUPoolClass{}}
+	look := &removalReads{began: r.now(), removing: map[string]*v1alpha1.GPUPoolClass{}, released: map[types.UID]bool{}}
 	var errs []error
 	read := func(what string, err error) {
 		if err != nil {
@@ -124,6 +131,8 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 		}
 		if controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || look.deviceClass(c.Name) == DeviceClassOurs {
 			look.removing[c.Name] = c
+		} else if look.unread == "" && !look.rules.names.lost(look.rules.classes) {
+			look.released[c.UID] = true
 		}
 	}
 	for _, dc := range look.deviceClasses {

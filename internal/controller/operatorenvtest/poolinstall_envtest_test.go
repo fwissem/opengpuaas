@@ -20,7 +20,11 @@ import (
 // installedKube shows the operator an OpenGPUaaS without any pool made by hand
 // where there is none: no pool is accepted without one, and a real one would
 // put its own pools on the lists that these tests compare.
-type installedKube struct{ operator.Kube }
+type installedKube struct {
+	operator.Kube
+	// cr has the spec and the status of that OpenGPUaaS; nil: both empty.
+	cr *v1alpha1.OpenGPUaaS
+}
 
 func (k installedKube) Get(ctx context.Context, key client.ObjectKey, obj client.Object) error {
 	err := k.Kube.Get(ctx, key, obj)
@@ -28,8 +32,12 @@ func (k installedKube) Get(ctx context.Context, key client.ObjectKey, obj client
 	if !ok || !apierrors.IsNotFound(err) {
 		return err
 	}
-	*cr = v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: key.Name, UID: "envtest-installed", Generation: 1,
-		CreationTimestamp: metav1.NewTime(time.Now().Add(time.Hour))}} // made after every repair, so trusted
+	*cr = v1alpha1.OpenGPUaaS{}
+	if k.cr != nil {
+		*cr = *k.cr.DeepCopy()
+	}
+	cr.ObjectMeta = metav1.ObjectMeta{Name: key.Name, UID: "envtest-installed", Generation: 1,
+		CreationTimestamp: metav1.NewTime(time.Now().Add(time.Hour))} // made after every repair, so trusted
 	return nil
 }
 
@@ -107,6 +115,8 @@ func testPoolsHoldUninstall(t *testing.T) {
 	if err := admin.Delete(ctx, newPoolClass(inUse)); err != nil {
 		t.Fatal(err)
 	}
+	held("being deleted, held by the operator's finalizer", "1 managed pool is still being removed")
+	letGo(t, inUse)
 	held("its class is gone, its DeviceClass is not", "1 managed pool is still being removed")
 	if err := admin.Delete(ctx, orphan); err != nil {
 		t.Fatal(err)

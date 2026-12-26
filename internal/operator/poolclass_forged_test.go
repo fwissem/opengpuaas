@@ -254,7 +254,7 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 			c.Finalizers, c.DeletionTimestamp = []string{PoolClassFinalizer}, new(metav1.NewTime(g.now))
 		})
 		g.halfPublished()
-		g.fails("half published")
+		g.look() // the error is logged: the removal needs its next look soon
 		g.want("unreadable", "a", false, ReasonPoolBeingRemoved)
 	})
 	t.Run("the names lost", func(t *testing.T) {
@@ -479,10 +479,13 @@ func TestPoolClassesGapWithinLook(t *testing.T) {
 			g := newPoolRig(t)
 			g.add("a", cardA)
 			g.look()
-			done := false
+			lists := 0
 			g.before = func(r string) error {
-				if r == "list GPUPoolClass" && !done {
-					done = true
+				if r != "list GPUPoolClass" {
+					return nil
+				}
+				// The first list is for the removals, the second is judged.
+				if lists++; lists == 2 {
 					delete(g.objs, kind+"/"+PoolClassProtectionPolicy)
 					g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Spec.Reviewed = "a stranger" })
 				}

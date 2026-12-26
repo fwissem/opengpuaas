@@ -200,6 +200,37 @@ func TestUninstallCannotReadPools(t *testing.T) {
 			t.Errorf("the condition does not say what to do: %+v", c)
 		}
 	})
+	t.Run("no list of names at all", func(t *testing.T) {
+		rig := func() *uninstallRig {
+			g := newUninstallRig(t)
+			g.annotate(vap, AnnotationUsedPoolNames, nil)
+			g.annotate(vapBinding, AnnotationUsedPoolNames, nil)
+			return g
+		}
+		g := rig()
+		g.put(ourClass("a.example.com")) // proves that there was one
+		if _, err := g.r.uninstall(t.Context(), g.cr); !errors.Is(err, errPoolNamesLost) || len(g.kube.deleted) > 0 {
+			t.Errorf("with a DeviceClass of the operator: %v, removed %v", err, g.kube.deleted)
+		}
+		g = rig()
+		g.put(ourClass("a.example.com"))
+		g.cr.Spec.Pools = []string{"a.example.com"}
+		g.put(labelledClass("b.example.com", "true", ourClass("b.example.com").Labels))
+		g.proceeds("a pool made by hand, and one without the UID of a class")
+		g = rig()
+		g.failOn("list DeviceClass")
+		if _, err := g.r.uninstall(t.Context(), g.cr); err == nil || len(g.kube.deleted) > 0 {
+			t.Errorf("the DeviceClasses cannot be read: %v, removed %v", err, g.kube.deleted)
+		}
+		g = rig()
+		g.before = func(r string) error {
+			if r == "list DeviceClass" {
+				return &meta.NoKindMatchError{GroupKind: schema.GroupKind{Kind: "DeviceClass"}}
+			}
+			return nil
+		}
+		g.proceeds("a cluster without DeviceClasses")
+	})
 	t.Run("the kind is not served", func(t *testing.T) {
 		g := newUninstallRig(t)
 		g.r.Discovery = servedKinds{}
