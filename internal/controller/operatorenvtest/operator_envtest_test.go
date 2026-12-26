@@ -716,6 +716,36 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 	}
 }
 
+// operatorFences are the policies that stay with the operator after an
+// uninstall, each with its binding of the same name, sorted.
+var operatorFences = []string{operator.PoolClassProtectionPolicy, operator.DeviceClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy, operator.PoolEditorGuardPolicy}
+
+// clearInstall takes away what an install that stopped half-way leaves and
+// the later tests would meet: they share the API server.
+func clearInstall(t *testing.T) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if client.IgnoreNotFound(err) != nil {
+			t.Errorf("clear the failed install: %v", err)
+		}
+	}
+	for _, kind := range []string{"ValidatingAdmissionPolicyBinding", "ValidatingAdmissionPolicy", "MutatingWebhookConfiguration"} {
+		list := &unstructured.UnstructuredList{}
+		list.SetAPIVersion("admissionregistration.k8s.io/v1")
+		list.SetKind(kind + "List")
+		check(admin.List(ctx, list, client.MatchingLabels{operator.ManagedByLabel: operator.ManagedByValue}))
+		for i := range list.Items {
+			if !slices.Contains(operatorFences, list.Items[i].GetName()) {
+				check(admin.Delete(ctx, &list.Items[i]))
+			}
+		}
+	}
+	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: crKey.Name}}
+	check(admin.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":null}}`))))
+	check(admin.Delete(ctx, cr))
+}
+
 // TestOperatorLifecycle installs, reconfigures and removes the application
 // through the OpenGPUaaS, in that order.
 func TestOperatorLifecycle(t *testing.T) {
@@ -752,6 +782,11 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			clearInstall(t)
+		}
+	})
 	for _, s := range steps {
 		start := time.Now()
 		if !t.Run(s.name, s.fn) {
@@ -1183,11 +1218,11 @@ func testInstall(t *testing.T) {
 	// decision 90's gpu-stack-node-writes, managed-label-protection and
 	// managed-node-delete-protection, and chosen-node-claims of the managed
 	// pools), the write protection, decision 84's operator-restrictions-secrets, decision 110's
-	// gpupoolclass-write-protection and decision 101's
-	// operator-restrictions-webhook, there with the OpenShift AI option off
-	// too; one binding more, decision 79's gpureservation-policy-updates.
-	if len(vaps.Items) != 32 || len(bindings.Items) != 33 {
-		t.Errorf("%d policies and %d bindings, want 32 policies (28, the write protection, %s, %s and %s) and 33 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy, operator.WebhookRestrictionPolicy)
+	// gpupoolclass-write-protection, decision 123's pool-editor-binding-guard
+	// and decision 101's operator-restrictions-webhook, there with the
+	// OpenShift AI option off too; one binding more, decision 79's gpureservation-policy-updates.
+	if len(vaps.Items) != 33 || len(bindings.Items) != 34 {
+		t.Errorf("%d policies and %d bindings, want 33 policies (28, the write protection, %s, %s, %s and %s) and 34 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy, operator.PoolEditorGuardPolicy, operator.WebhookRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
@@ -1533,8 +1568,8 @@ func testDeleteInOrder(t *testing.T) {
 		left = append(left, b.Name)
 	}
 	slices.Sort(left)
-	if want := []string{operator.PoolClassProtectionPolicy, operator.DeviceClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy, operator.PoolEditorGuardPolicy}; !slices.Equal(left, want) {
-		t.Errorf("policy bindings left %v, want only %v", left, want)
+	if !slices.Equal(left, operatorFences) {
+		t.Errorf("policy bindings left %v, want only %v", left, operatorFences)
 	}
 	// testOpenShiftAI left the option on.
 	if exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName}) {
