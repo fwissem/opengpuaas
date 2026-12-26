@@ -293,10 +293,25 @@ spec:
         ((!has(object.spec.nodeName) || object.spec.nodeName == "") &&
          (!has(object.spec.priorityClassName) || object.spec.priorityClassName == "") &&
          (!has(object.spec.runtimeClassName) || object.spec.runtimeClassName == "") &&
-         !has(object.spec.affinity) &&
          (!has(object.spec.hostAliases) || size(object.spec.hostAliases) == 0) &&
          (!has(object.spec.schedulingGates) || size(object.spec.schedulingGates) == 0))
-      message: "a pod created by the GPU portal controller must not set nodeName, priorityClassName, runtimeClassName, affinity, hostAliases or schedulingGates"
+      message: "a pod created by the GPU portal controller must not set nodeName, priorityClassName, runtimeClassName, hostAliases or schedulingGates"
+      reason: Forbidden
+    # The one affinity: the nodes chosen for a managed pool (nodeAffinity in
+    # internal/controller/chosennodes.go). It can only take nodes away. That the
+    # nodes are the claim's own is chosen-node-claims' to judge.
+    - expression: >-
+        !variables.checkCreate || !has(object.spec.affinity) ||
+        (!has(object.spec.affinity.podAffinity) && !has(object.spec.affinity.podAntiAffinity) &&
+         has(object.spec.affinity.nodeAffinity) &&
+         !has(object.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution) &&
+         has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution) &&
+         size(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms) > 0 &&
+         object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.all(t,
+           !has(t.matchExpressions) && has(t.matchFields) && size(t.matchFields) == 1 &&
+           t.matchFields[0].key == "metadata.name" && t.matchFields[0].operator == "In" &&
+           has(t.matchFields[0].values) && size(t.matchFields[0].values) == 1))
+      message: "a pod created by the GPU portal controller may have no affinity but a required node affinity whose terms each name one node (matchFields metadata.name In [name])"
       reason: Forbidden
     # Only tolerations the platform injects, and those of the GPU nodes'
     # taints the controller is configured with. DefaultTolerationSeconds

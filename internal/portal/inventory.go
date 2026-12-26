@@ -236,12 +236,13 @@ type cardMember struct {
 // holds its device): the assignments are exactly the claims the controller
 // owns.
 type Inventory struct {
-	reader client.Reader
-	pools  []string
-	opts   inventory.Options
-	params types.NamespacedName
-	log    *slog.Logger
-	now    func() time.Time
+	reader  client.Reader
+	pools   []string
+	managed []string // those of pools with a GPUPoolClass
+	opts    inventory.Options
+	params  types.NamespacedName
+	log     *slog.Logger
+	now     func() time.Time
 	// timeout bounds one build, which is shared by the requests that wait
 	// for it and so does not depend on any one request's context.
 	timeout time.Duration
@@ -289,8 +290,9 @@ func NewInventory(reader client.Reader, cfg Config, log *slog.Logger, now func()
 		now = time.Now
 	}
 	return &Inventory{
-		reader: reader,
-		pools:  slices.Clone(cfg.Pools),
+		reader:  reader,
+		pools:   slices.Clone(cfg.Pools),
+		managed: slices.Clone(cfg.ManagedPools),
 		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
 			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
 			DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute},
@@ -416,7 +418,8 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 	}
 	// One list of GPUPool per build. Only the listed pools are looked up in
 	// it: a GPUPool alone offers nothing. Unreadable, every pool counts as
-	// switched on with no published sizes, as admission does without one.
+	// switched on with no published sizes, as admission does without one; a
+	// managed pool counts as switched off (pools.CatalogOptions.Managed).
 	var gpuPools v1alpha1.GPUPoolList
 	poolsKnown := true
 	if err := i.reader.List(ctx, &gpuPools); err != nil && !meta.IsNoMatchError(err) {
@@ -448,6 +451,15 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		// A card whose maintenance has started leaves the free counts.
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], now
 		opts.UnmanagedNodes = unmanaged
+		if slices.Contains(i.managed, name) {
+			nodes, err := controller.PoolNodes(ctx, i.reader, name)
+			if err != nil {
+				i.log.Warn("the nodes of a pool cannot be read; the pool is not shown", "pool", name, "error", err)
+				problems[name] = problemPoolClassUnreadable
+				continue
+			}
+			opts.Nodes = nodes
+		}
 		claims := i.claimsOf(name, driver, slicesList.Items, assignments.Items)
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {
@@ -458,7 +470,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		invs[name] = pool
 		view.allocated[name] = allocatedBy(claims)
 	}
-	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels, NumberUntitled: true})
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels, NumberUntitled: true, Managed: i.managed})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {
@@ -609,6 +621,8 @@ func poolView(cp pools.Pool) PoolView {
 const (
 	problemNoClass         = "The device class does not exist."
 	problemClassUnreadable = "The pool's device class cannot be evaluated."
+	// problemPoolClassUnreadable: of a managed pool.
+	problemPoolClassUnreadable = "The nodes of the pool (its GPUPoolClass) cannot be read."
 )
 
 // UserProblem is Problem in a user's words (F9 wording, F11 and F12): no
@@ -617,7 +631,7 @@ func (v PoolView) UserProblem() string {
 	switch v.Problem {
 	case problemNoClass:
 		return "This pool is not set up yet."
-	case problemClassUnreadable:
+	case problemClassUnreadable, problemPoolClassUnreadable:
 		return "This pool cannot be read now."
 	}
 	return v.Problem

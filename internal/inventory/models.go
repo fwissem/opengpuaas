@@ -1,0 +1,103 @@
+package inventory
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"slices"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	dracel "k8s.io/dynamic-resource-allocation/cel"
+	"k8s.io/utils/ptr"
+)
+
+// NodeModel says that a node publishes cards of a model.
+type NodeModel struct {
+	Model string
+	// Node is empty for cards published for several nodes.
+	Node string
+	// Classes are the DeviceClasses, of those asked about, that select at
+	// least one of these cards; sorted.
+	Classes []string
+}
+
+// NodeModels lists the card models that the nodes publish, sorted by model and
+// node, and which of the classes select cards of them. Every driver counts of
+// which a device carries the product attribute; the slices of any other are
+// not looked at. As in Build, only the newest generation of a resource pool
+// counts, one still being published is an error, and so is a class with a
+// selector that does not compile: what is missing is never read as absent.
+func NodeModels(ctx context.Context, classes []resourcev1.DeviceClass, all []resourcev1.ResourceSlice, productAttribute string) ([]NodeModel, error) {
+	compiled := make([][]dracel.CompilationResult, len(classes))
+	for i := range classes {
+		var err error
+		if compiled[i], err = compile(&classes[i]); err != nil {
+			return nil, err
+		}
+	}
+	drivers := map[string]bool{}
+	for i := range all {
+		s := &all[i].Spec
+		if slices.ContainsFunc(s.Devices, func(d resourcev1.Device) bool {
+			_, ok := attribute(d.Attributes, s.Driver, productAttribute)
+			return ok
+		}) {
+			drivers[s.Driver] = true
+		}
+	}
+	type key struct{ model, node string }
+	found := map[key]map[string]bool{}
+	for driver := range drivers {
+		current, err := newestSlices(all, driver)
+		if err != nil {
+			return nil, err
+		}
+		for _, s := range current {
+			for i := range s.Spec.Devices {
+				d := &s.Spec.Devices[i]
+				model, ok := attribute(d.Attributes, driver, productAttribute)
+				if !ok {
+					continue
+				}
+				k := key{model, cmp.Or(ptr.Deref(s.Spec.NodeName, ""), ptr.Deref(d.NodeName, ""))}
+				if found[k] == nil {
+					found[k] = map[string]bool{}
+				}
+				for c := range classes {
+					if name := classes[c].Name; !found[k][name] && matches(ctx, compiled[c], driver, d) {
+						found[k][name] = true
+					}
+				}
+			}
+		}
+	}
+	// A look that was cut short selects nothing: that is not an answer.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []NodeModel
+	for k, by := range found {
+		out = append(out, NodeModel{Model: k.model, Node: k.node, Classes: slices.Sorted(maps.Keys(by))})
+	}
+	slices.SortFunc(out, func(a, b NodeModel) int {
+		return cmp.Or(cmp.Compare(a.Model, b.Model), cmp.Compare(a.Node, b.Node))
+	})
+	return out, nil
+}
+
+// compile compiles the CEL selectors of a DeviceClass.
+func compile(class *resourcev1.DeviceClass) ([]dracel.CompilationResult, error) {
+	var compiled []dracel.CompilationResult
+	for i, sel := range class.Spec.Selectors {
+		if sel.CEL == nil {
+			continue
+		}
+		c := selectors.GetOrCompile(sel.CEL.Expression)
+		if c.Error != nil {
+			return nil, fmt.Errorf("device class %s, selector %d: %s", class.Name, i, c.Error.Error())
+		}
+		compiled = append(compiled, c)
+	}
+	return compiled, nil
+}

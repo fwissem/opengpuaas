@@ -58,7 +58,7 @@ func queueAssignment(name, pool string, sec int, phase v1alpha1.GPUReservationPh
 // it when reserved is true.
 func queueClaim(ga *v1alpha1.GPUReservation, reserved bool) *resourcev1.ResourceClaim {
 	c := &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{
-		Name: ClaimName(ga.Name), Namespace: ga.Namespace,
+		Name: ClaimName(ga.Name), Namespace: ga.Namespace, Labels: map[string]string{LabelPartOf: PartOfValue},
 		OwnerReferences: []metav1.OwnerReference{{
 			APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation", Name: ga.Name, UID: ga.UID, Controller: ptr.To(true),
 		}},

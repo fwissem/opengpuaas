@@ -110,6 +110,10 @@ type Config struct {
 	// Pools are the DeviceClasses the portal shows, as the controller's
 	// --pools: the allowlist of pools. Required and non-empty.
 	Pools []string
+	// ManagedPools are those of Pools that have a GPUPoolClass, as the
+	// controller's --managed-pools: their cards are those of the nodes the
+	// operator accepted. Needs get on gpupoolclasses.
+	ManagedPools []string
 	// ProductAttribute is the device attribute that holds the product name.
 	// Empty means controller.DefaultProductAttribute.
 	ProductAttribute string
@@ -279,6 +283,11 @@ func (c *Config) Validate() error {
 	}
 	if len(c.Pools) == 0 {
 		errs = append(errs, errors.New("at least one pool must be set (--pools)"))
+	}
+	for _, p := range c.ManagedPools {
+		if !slices.Contains(c.Pools, p) {
+			errs = append(errs, fmt.Errorf("managed pool %q is not one of the pools (--managed-pools, --pools)", p))
+		}
 	}
 	for i, p := range c.Pools {
 		if bad := validation.IsDNS1123Subdomain(p); len(bad) > 0 {

@@ -695,6 +695,7 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - allocation-pod-write-protection
+          - chosen-node-claims
           - claim-label-protection
           - controller-restrictions-assignments
           - controller-restrictions-claims
@@ -735,6 +736,7 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - allocation-pod-write-protection
+          - chosen-node-claims
           - claim-label-protection
           - controller-restrictions-assignments
           - controller-restrictions-claims
@@ -794,10 +796,32 @@ spec:
           - admissionregistration.k8s.io
           resourceNames:
           - operator-restrictions-secrets
+          resources:
+          - validatingadmissionpolicies
+          - validatingadmissionpolicybindings
+          verbs:
+          - patch
+        - apiGroups:
+          - admissionregistration.k8s.io
+          resourceNames:
           - gpupoolclass-write-protection
           resources:
           - validatingadmissionpolicies
           - validatingadmissionpolicybindings
+          verbs:
+          - get
+          - patch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpupoolclasses
+          verbs:
+          - list
+          - watch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpupoolclasses/status
           verbs:
           - patch
         - apiGroups:

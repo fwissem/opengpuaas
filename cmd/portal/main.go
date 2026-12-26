@@ -96,6 +96,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.DurationVar(&cfg.ExpiryGrace, "expiry-grace", cfg.ExpiryGrace, "The controller's --expiry-grace. Set it to the controller's value.")
 	fs.DurationVar(&cfg.ReleaseStopDelay, "release-stop-delay", cfg.ReleaseStopDelay, "The controller's --release-stop-delay, so that the Release page says when the controller stops the pods that still use a released reservation. Set it to the controller's value.")
 	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Required.")
+	managedPools := fs.String("managed-pools", "", "Comma-separated names, among --pools, of the pools that have a GPUPoolClass, the same as the controller's --managed-pools: their cards are those of the nodes accepted for the pool (needs get on gpupoolclasses). Empty: none.")
 	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
 	fs.StringVar(&cfg.TypeAttribute, "type-attribute", cfg.TypeAttribute, "Device attribute holding a device's type (gpu or mig), as the controller's --type-attribute. Empty: type.")
@@ -109,7 +110,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL where the same user guide is published, linked from the Help page (no user information). Empty: no link; the Help page shows the guide embedded in the portal (docs/user-guide.md).")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
-	cfg.Pools = controller.ParsePools(*pools)
+	cfg.Pools, cfg.ManagedPools = controller.ParsePools(*pools), controller.ParsePools(*managedPools)
 	if err == nil {
 		cfg.PolicyParams, err = controller.ParsePolicyParams(*policyParams)
 		if err != nil {
