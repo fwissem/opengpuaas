@@ -363,7 +363,18 @@ func (g *poolRig) review(name string) {
 	g.change(name, func(c *v1alpha1.GPUPoolClass) { c.Spec.Reviewed = fmt.Sprint(c.Generation) })
 }
 
+// want compares the verdict. This cluster has no installation behind it, so
+// no pool gets its DeviceClass: one that nothing else speaks against is being
+// prepared. TestSwitch and those after it are about the rest.
 func (g *poolRig) want(when, name string, accepted bool, reason string) {
+	g.t.Helper()
+	if accepted {
+		accepted, reason = false, ReasonPoolPreparing
+	}
+	g.wantVerdict(when, name, accepted, reason)
+}
+
+func (g *poolRig) wantVerdict(when, name string, accepted bool, reason string) {
 	g.t.Helper()
 	c := g.class(name)
 	cond := meta.FindStatusCondition(c.Status.Conditions, ConditionPoolAccepted)
@@ -1252,6 +1263,10 @@ func TestPoolClassesRequest(t *testing.T) {
 	if poolClassesRequest.Name == v1alpha1.OpenGPUaaSName {
 		t.Error("the request is the install's")
 	}
+	if res, err := g.r.ReconcilePoolClasses(t.Context()); err != nil || res.RequeueAfter != classLook {
+		t.Errorf("%+v, %v: want a look every %s while the pool is being prepared", res, err, classLook)
+	}
+	delete(g.objs, "GPUPoolClass/a")
 	if res, err := g.r.ReconcilePoolClasses(t.Context()); err != nil || res.RequeueAfter != resyncPeriod {
 		t.Errorf("%+v, %v: want a look every %s", res, err, resyncPeriod)
 	}

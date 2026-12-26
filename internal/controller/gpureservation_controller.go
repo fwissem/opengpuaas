@@ -1753,7 +1753,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			return nil, false, 0, err
 		}
-		err = r.client.Create(ctx, want)
+		limited, cancel := limitClaim(ctx, turn.class != nil)
+		err = r.client.Create(limited, want)
+		cancel()
 		r.slots.claimAnswered(ctx, turn.class, ga, err)
 		switch {
 		case err == nil:

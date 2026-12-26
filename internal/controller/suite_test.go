@@ -320,7 +320,7 @@ var testClient func(client.Client) client.Client
 // delay so the test does not wait two minutes.
 func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error) {
 	log.SetLogger(testLogger())
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+	mgr, err := ctrl.NewManager(SendClaimLimit(rest.CopyConfig(cfg)), ctrl.Options{
 		Scheme:                 scheme,
 		Cache:                  CacheOptions(policyParamsKey, testPools),
 		Client:                 ClientOptions(),

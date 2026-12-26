@@ -83,15 +83,16 @@ func lookAtPoolClasses(q poolClassesQueue) {
 	q.AddAfter(poolClassesRequest, poolClassesDelay) // no priorities at all
 }
 
-// ReconcilePoolClasses judges every GPUPoolClass (JudgePoolClasses) and writes
-// its status. It makes nothing else and gives nobody a GPU.
+// ReconcilePoolClasses judges every GPUPoolClass (JudgePoolClasses), makes and
+// keeps the DeviceClass of each managed pool (keepDeviceClasses), and writes
+// the status: Accepted is True only while that class is right.
 //
 // Everything is read from the API server. What cannot be read is never taken
 // for absent: then nothing is judged, and only what needs no more than the
 // classes and the policy is refused (refusePoolClasses). Each write is made on
 // the version read, in this order: the names now used, on the policy and then
-// on its binding; the verdicts, in the order of the judgement, each behind the
-// finalizer of its pool. What stands behind a failed write is not written.
+// on its binding; one step for the DeviceClasses; the verdicts, in the order of
+// the judgement, each behind the finalizer of its pool. What stands behind a failed write is not written.
 //
 // The pools being removed come first (removePools): what each still waits for
 // is part of its verdict. Whatever came of all that, the names of the managed
@@ -176,6 +177,13 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 	}
 	r.poolNamesLost = judgement.NamesLost
 
+	var classNext time.Duration
+	var classErr error
+	if !judgement.NamesLost {
+		in.Readiness, classNext, classErr = r.keepDeviceClasses(ctx, in, judgement)
+		judgement = JudgePoolClasses(in)
+	}
+
 	var errs []error
 	for _, v := range judgement.Verdicts {
 		c := classNamed(in.Classes, v.Name)
@@ -198,11 +206,14 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 			// No node goes to another pool now, so no refusal waits for another.
 		}
 	}
-	if len(errs) > 0 {
-		return ctrl.Result{}, errors.Join(errs...)
+	if err := errors.Join(append(errs, classErr)...); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	next := resyncPeriod
+	if classNext > 0 {
+		next = min(next, classNext)
+	}
 	if judgement.NamesLost {
 		// The operator may not watch policies, so it looks for the answer.
 		next = waitAssignment
@@ -439,7 +450,7 @@ func joinUsedPoolName(list []UsedPoolName, u UsedPoolName) []UsedPoolName {
 	if i < 0 {
 		return append(list, u)
 	}
-	list[i].Model, list[i].Driver = cmp.Or(list[i].Model, u.Model), cmp.Or(list[i].Driver, u.Driver)
+	list[i].Model, list[i].Driver, list[i].Made = cmp.Or(list[i].Model, u.Model), cmp.Or(list[i].Driver, u.Driver), list[i].Made || u.Made
 	return list
 }
 
@@ -449,6 +460,7 @@ type usedPoolName struct {
 	UID    types.UID `json:"uid,omitempty"`
 	Model  string    `json:"model,omitempty"`
 	Driver string    `json:"driver,omitempty"`
+	Made   bool      `json:"made,omitempty"`
 }
 
 // parseUsedPoolNames reads the annotation, all or nothing: an entry left out

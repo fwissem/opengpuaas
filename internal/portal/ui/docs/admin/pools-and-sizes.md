@@ -54,7 +54,7 @@ What happens meanwhile:
 **Rules to keep:**
 
 - `oc replace` with a file that lacks the finalizer `opengpuaas.io/pool` is refused. Use `oc apply` or `oc edit`.
-- Never delete the policy `gpupoolclass-write-protection`. It and its binding hold the names of all pools there ever were. If both are deleted and no `GPUPoolClass` is left, the list starts empty without a message, and an old name could be used again.
+- Never delete the policy `gpupoolclass-write-protection`. It and its binding hold the names of all pools there ever were. If both are deleted and no `GPUPoolClass` is left, nor a `DeviceClass` of such a pool, the list starts empty without a message, and an old name could be used again.
 - Once a pool with a `GPUPoolClass` has existed, never put back an operator older than 0.3, also after the last `GPUPoolClass` is gone: the retired names stay protected only by an operator that knows them.
 - A name that is wrongly in a list of closed or managed names is taken out by hand, by a cluster administrator, in the variable `closedNames` or `managedNames` of the policy. The operator never takes a name out; it puts one back only when the name belongs there.
 - Before the first install, take `metadata.finalizers` out of every `GPUPoolClass` file that comes from a backup or an export. With the finalizer the operator takes the list of used names for lost, and accepts no pool until you confirm a new list.
@@ -83,6 +83,8 @@ What happens meanwhile:
 ## The DeviceClass of a pool that has a GPUPoolClass
 
 The operator alone may make or delete the `DeviceClass` of such a pool. The policy `managed-deviceclass-protection` refuses everybody else, cluster administrators and Git tools too. It judges only the names of these pools, past ones included; every other `DeviceClass` is as free as before.
+
+A new pool is ready about five minutes after its `GPUPoolClass` was made. The condition `Accepted` of the class says what it waits for (`oc describe gpupoolclass <name>`). When something must be done by a person, it says so: a claim that already names the pool, or another `DeviceClass` that gives its cards without a reservation. If the `DeviceClass` is changed or deleted all the same, the pool takes no new request until the operator has made it again; what runs goes on.
 
 - **Never put this `DeviceClass` in Git.** Keep the `GPUPoolClass` there, and nothing else is needed. If a Git tool reports "This DeviceClass belongs to a pool that OpenGPUaaS manages", take the file of the `DeviceClass` out of Git.
 - To remove the pool, delete its `GPUPoolClass` (see above), never the `DeviceClass`.

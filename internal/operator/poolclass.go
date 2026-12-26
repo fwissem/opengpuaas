@@ -3,6 +3,7 @@ package operator
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -57,6 +58,10 @@ type UsedPoolName struct {
 	// Driver is the DRA driver that published the cards then; empty when that
 	// was not one driver, and for a hand-made pool.
 	Driver string
+	// Made: the operator made the DeviceClass of the pool once, and read it
+	// back. So one that is missing was deleted, and the claims of the pool's
+	// reservations may be there.
+	Made bool
 }
 
 // PublishedCards says that a node publishes cards of a model.
@@ -117,8 +122,9 @@ type PoolClassInput struct {
 	// Published is then not complete, and proves nothing.
 	BeingPublished string
 	// Readiness has an entry for every pool, by the UID of its GPUPoolClass; a
-	// pool without one is not ready. nil: no DeviceClass is made yet, and
-	// readiness decides nothing.
+	// pool without one is not ready. nil: the question is what speaks against
+	// a pool but for its DeviceClass, which must be known before that one is
+	// looked at (keepDeviceClasses). Such a verdict is never written.
 	Readiness map[types.UID]PoolReadiness
 	// Untrusted gives, for a GPUPoolClass that existed while its write
 	// protection was missing, the highest generation that may have been
@@ -363,7 +369,9 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// A first install has no list at all and no verdict yet. Else the write protection
 	// that held the list was gone, and a status may be forged: it must not
 	// start the new list.
-	j.namesLost = in.UsedListGarbled || in.NoUsedList && slices.ContainsFunc(in.Classes, everJudged)
+	// A DeviceClass made for a pool class that is gone proves a list too.
+	orphans := j.orphans()
+	j.namesLost = in.UsedListGarbled || in.NoUsedList && (len(orphans) > 0 || slices.ContainsFunc(in.Classes, everJudged))
 	if j.namesLost {
 		return j
 	}
@@ -381,6 +389,13 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 			p.noted = true
 		}
 	}
+	// A new list has the DeviceClasses that are left of pools whose class is
+	// gone: else nobody knows them, and an uninstall leaves them behind.
+	for _, u := range orphans {
+		if !in.UsedListFound && !slices.ContainsFunc(j.notes, func(n UsedPoolName) bool { return n.Name == u.Name }) {
+			j.note(u)
+		}
+	}
 	for _, p := range j.pools {
 		if in.Released[p.class.UID] {
 			p.nodes = nil // its name stays used
@@ -396,6 +411,19 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	return j
 }
 
+// orphans are the DeviceClasses with the operator's label and the UID of a
+// GPUPoolClass that is gone, as used names.
+func (j *poolJudge) orphans() []UsedPoolName {
+	var out []UsedPoolName
+	for _, name := range slices.Sorted(maps.Keys(j.in.DeviceClasses)) {
+		uid := j.in.DeviceClasses[name]
+		if uid != "" && !slices.ContainsFunc(j.pools, func(p *judgedPool) bool { return p.class.UID == uid }) {
+			out = append(out, UsedPoolName{Name: name, UID: uid})
+		}
+	}
+	return out
+}
+
 // untrusted: the present spec may have been written without the protection.
 func (j *poolJudge) untrusted(c *v1alpha1.GPUPoolClass) bool {
 	generation, was := j.in.Untrusted[c.UID]
@@ -404,7 +432,7 @@ func (j *poolJudge) untrusted(c *v1alpha1.GPUPoolClass) bool {
 
 // usedBefore: the name was given, and not to this pool.
 func (j *poolJudge) usedBefore(p *judgedPool) bool {
-	return !p.noted && slices.ContainsFunc(j.in.Used, func(u UsedPoolName) bool { return u.Name == p.class.Name })
+	return !p.noted && slices.ContainsFunc(slices.Concat(j.in.Used, j.notes), func(u UsedPoolName) bool { return u.Name == p.class.Name })
 }
 
 // namesContradict says how the list contradicts itself on the pool: its name is
