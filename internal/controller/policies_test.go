@@ -407,7 +407,7 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 		// Objects that exist already, made by an allowed writer.
 		claim, tmpl := plainClaim(ns, "existing"), plainTemplate(ns, "existing")
 		for _, obj := range []client.Object{claim, tmpl} {
-			if err := k8sClient.Create(ctx, obj); err != nil {
+			if err := claimWriter.Create(ctx, obj); err != nil {
 				t.Fatalf("create %T: %v", obj, err)
 			}
 			edited := obj.DeepCopyObject().(client.Object)
@@ -453,7 +453,7 @@ func TestPolicyUserCannotWriteGPUClaims(t *testing.T) {
 		lastOnPool.Spec.Devices.Requests[0].FirstAvailable[1].DeviceClassName = "other.example.com"
 		wantDenied(t, "three-alternative claim with only any on a pool, create in "+ns, alice.Create(ctx, lastOnPool), denyMessage)
 		existing := twoAlt("two-alt-existing")
-		if err := k8sClient.Create(ctx, existing); err != nil {
+		if err := claimWriter.Create(ctx, existing); err != nil {
 			t.Fatalf("create two-alternative claim: %v", err)
 		}
 		edited := existing.DeepCopy()
@@ -484,7 +484,7 @@ func TestPolicyExemptWriters(t *testing.T) {
 	pod := plainPod(ns, "alloc")
 	pod.Labels = map[string]string{LabelRole: RoleAllocation}
 	for _, obj := range []client.Object{claim, tmpl, pod} {
-		if err := k8sClient.Create(ctx, obj); err != nil {
+		if err := claimWriter.Create(ctx, obj); err != nil {
 			t.Fatalf("create %T: %v", obj, err)
 		}
 	}
@@ -517,12 +517,23 @@ func TestPolicyExemptWriters(t *testing.T) {
 		return p
 	}
 
-	// Claims and templates: every operation.
+	// Claims and templates that exist.
 	for _, user := range []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"),
 		kubeSystem("namespace-controller"), controllerSA} {
 		c := as(user)
 		wantAllowed(t, user+" deletes a GPU claim", c.Delete(ctx, claim, client.DryRunAll))
 		wantAllowed(t, user+" deletes a GPU claim template", c.Delete(ctx, tmpl, client.DryRunAll))
+	}
+	// But a claim or a template made by one of Kubernetes is judged like a
+	// user's: a template older than the pool gives no GPU.
+	for _, user := range []string{kubeSystem("resource-claim-controller"), kubeSystem("generic-garbage-collector"), kubeSystem("namespace-controller")} {
+		c := as(user)
+		wantAllowed(t, user+" updates a GPU claim", c.Update(ctx, editedClaim(), client.DryRunAll))
+		editedTmpl := tmpl.DeepCopy()
+		editedTmpl.Labels = map[string]string{"edited": "true"}
+		wantAllowed(t, user+" updates a GPU claim template", c.Update(ctx, editedTmpl, client.DryRunAll))
+		wantDenied(t, user+" creates a GPU claim", c.Create(ctx, plainClaim(ns, "from-template"), client.DryRunAll), denyMessage)
+		wantDenied(t, user+" creates a GPU claim template", c.Create(ctx, plainTemplate(ns, "from-template"), client.DryRunAll), denyMessage)
 	}
 	// The scheduler: claim UPDATE only (the finalizer). Creating a claim
 	// itself is the extended-resource path to a GPU.
@@ -1807,7 +1818,7 @@ func TestPolicyControllerClaimCreateDelete(t *testing.T) {
 	plain := plainClaim(on, "plain")
 	plainOff := plainClaim(off, "plain")
 	for _, c := range []*resourcev1.ResourceClaim{labelled, plain, labelledOff, plainOff} {
-		if err := k8sClient.Create(ctx, c); err != nil {
+		if err := claimWriter.Create(ctx, c); err != nil {
 			t.Fatalf("create claim %s/%s: %v", c.Namespace, c.Name, err)
 		}
 	}
@@ -2015,7 +2026,7 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+	if err := claimWriter.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	podUID := types.UID("22222222-0000-0000-0000-" + randomSuffix(t) + "0000")
@@ -2066,7 +2077,7 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 			c := buildClaim(g, testDeviceClass, testDriver, nil)
 			c.Labels = nil
 			owner(c, g)
-			if err := k8sClient.Create(testCtx(t), c); err != nil {
+			if err := claimWriter.Create(testCtx(t), c); err != nil {
 				t.Fatalf("create claim: %v", err)
 			}
 			allocate(t, g, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", UID: podUID}})
@@ -2199,7 +2210,7 @@ func TestPolicyControllerClaimStatus(t *testing.T) {
 		if err := controllerutil.SetControllerReference(other, unallocated, testScheme); err != nil {
 			t.Fatal(err)
 		}
-		if err := k8sClient.Create(testCtx(t), unallocated); err != nil {
+		if err := claimWriter.Create(testCtx(t), unallocated); err != nil {
 			t.Fatalf("create claim: %v", err)
 		}
 		alloc := resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{
@@ -2278,7 +2289,7 @@ func TestPolicyControllerReleaseWithoutTeam(t *testing.T) {
 	if err := controllerutil.SetControllerReference(ga, claim, testScheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+	if err := claimWriter.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	// Allocated and reserved for the assignment, as before the team label went.

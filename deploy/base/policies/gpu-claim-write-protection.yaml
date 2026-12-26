@@ -13,8 +13,12 @@
 # Allowed writers. The fixed Kubernetes identities are excluded by the match
 # condition (kube-controller-manager runs with use-service-account-credentials,
 # so each controller has its own ServiceAccount):
-#  - the resourceclaim controller (claims from templates, finalizer removal);
-#  - the garbage collector and the namespace controller (deletion);
+#  - the resourceclaim controller (finalizer removal), the garbage collector
+#    and the namespace controller (deletion), for UPDATE and DELETE only. A
+#    claim that one of them makes is judged like a user's: the resourceclaim
+#    controller makes the claims of pods that name a template, and a template
+#    older than the pool, or than this policy, would give a GPU without a
+#    reservation. The pod then waits, with the refusal in its events;
 #  - system:kube-scheduler, for UPDATE only: it adds the claim finalizer with a
 #    normal update. Its CREATE and DELETE are refused like a user's: with
 #    DRAExtendedResource the scheduler creates a claim itself for a pod that
@@ -50,11 +54,11 @@ spec:
   matchConditions:
     - name: not-a-kubernetes-writer
       expression: >-
-        !(request.userInfo.username in [
+        !((request.operation != "CREATE" && request.userInfo.username in [
             "system:serviceaccount:kube-system:resource-claim-controller",
             "system:serviceaccount:kube-system:generic-garbage-collector",
             "system:serviceaccount:kube-system:namespace-controller"
-          ] ||
+          ]) ||
           (request.userInfo.username == "system:kube-scheduler" && request.operation == "UPDATE"))
   variables:
     # Settings: overlays patch these variables.

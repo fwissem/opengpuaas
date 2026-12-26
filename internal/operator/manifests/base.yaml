@@ -5453,7 +5453,7 @@ spec:
   failurePolicy: Fail
   matchConditions:
   - expression: |-
-      !(request.userInfo.username in [
+      !(request.operation != "CREATE" && request.userInfo.username in [
 
         "system:serviceaccount:kube-system:resource-claim-controller",
         "system:serviceaccount:kube-system:generic-garbage-collector",
@@ -5542,12 +5542,12 @@ spec:
   failurePolicy: Fail
   matchConditions:
   - expression: |-
-      !(request.userInfo.username in [
+      !((request.operation != "CREATE" && request.userInfo.username in [
 
           "system:serviceaccount:kube-system:resource-claim-controller",
           "system:serviceaccount:kube-system:generic-garbage-collector",
           "system:serviceaccount:kube-system:namespace-controller"
-        ] ||
+        ]) ||
         (request.userInfo.username == "system:kube-scheduler" && request.operation == "UPDATE"))
     name: not-a-kubernetes-writer
   matchConstraints:

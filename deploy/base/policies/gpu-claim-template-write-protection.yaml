@@ -14,8 +14,9 @@
 # Allowed writers. The fixed Kubernetes identities are excluded by the match
 # condition (kube-controller-manager runs with use-service-account-credentials,
 # so each controller has its own ServiceAccount):
-#  - the resourceclaim controller (claims from templates, finalizer removal);
-#  - the garbage collector and the namespace controller (deletion);
+#  - the resourceclaim controller (finalizer removal), the garbage collector
+#    and the namespace controller (deletion), for UPDATE and DELETE only: a
+#    template that one of them makes is judged like a user's.
 #  (system:kube-scheduler never writes templates and is not exempt here.)
 # The controller's ServiceAccount, which an overlay may rename, is a variable
 # and is checked in the validation, since match conditions cannot read
@@ -46,7 +47,7 @@ spec:
   matchConditions:
     - name: not-a-kubernetes-writer
       expression: >-
-        !(request.userInfo.username in [
+        !(request.operation != "CREATE" && request.userInfo.username in [
           "system:serviceaccount:kube-system:resource-claim-controller",
           "system:serviceaccount:kube-system:generic-garbage-collector",
           "system:serviceaccount:kube-system:namespace-controller"
