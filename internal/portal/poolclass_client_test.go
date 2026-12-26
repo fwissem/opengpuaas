@@ -632,7 +632,7 @@ func TestPoolWriteSentOnce(t *testing.T) {
 				// A 503 can come after the write, a 429 is a refusal.
 				if sent.Add(1) == 1 && code == http.StatusServiceUnavailable {
 					body, _ := io.ReadAll(r.Body)
-					if err := overHTTP(s, r.Method, body); err != nil {
+					if err := overHTTP(r.Context(), s, r.Method, body); err != nil {
 						t.Errorf("%s: %v", op, err)
 					}
 				}
@@ -655,20 +655,20 @@ func TestPoolWriteSentOnce(t *testing.T) {
 }
 
 // overHTTP does in s what a request asks for.
-func overHTTP(s *classStore, method string, body []byte) error {
+func overHTTP(ctx context.Context, s *classStore, method string, body []byte) error {
 	u := classUser{s}
 	switch method {
 	case http.MethodPost:
 		pc := &v1alpha1.GPUPoolClass{}
-		return errors.Join(json.Unmarshal(body, pc), u.Create(context.Background(), classToken, pc))
+		return errors.Join(json.Unmarshal(body, pc), u.Create(ctx, classToken, pc))
 	case http.MethodPatch:
-		return u.Patch(context.Background(), classToken, classPool, body)
+		return u.Patch(ctx, classToken, classPool, body)
 	}
 	var opts metav1.DeleteOptions
 	if err := json.Unmarshal(body, &opts); err != nil {
 		return err
 	}
-	return u.Delete(context.Background(), classToken, classPool, *opts.Preconditions)
+	return u.Delete(ctx, classToken, classPool, *opts.Preconditions)
 }
 
 // TestUserPoolClassClient: what goes over the wire, with whose token and in
