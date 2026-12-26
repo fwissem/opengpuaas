@@ -62,7 +62,9 @@ func (g gitSync) apply(t *testing.T, args []string, files ...string) string {
 	}
 	run, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(run, g.kubectl, append([]string{"--kubeconfig", g.config, "--cache-dir", filepath.Join(g.home, "cache"), "apply", "-f", dir}, args...)...)
+	cmd := exec.CommandContext(run, g.kubectl, append([]string{"--kubeconfig", g.config, "--cache-dir", filepath.Join(g.home, "cache"), "apply", "-f", "."}, args...)...)
+	// Not as an argument: kubectl cuts a path at a comma, and the names of the subtests have some.
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "HOME="+g.home, "USERPROFILE="+g.home, "KUBECONFIG="+g.config)
 	out, err := cmd.CombinedOutput()
 	t.Logf("apply %v: %v\n%s", args, err, out)
