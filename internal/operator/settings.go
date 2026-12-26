@@ -287,8 +287,8 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.Reservations.CreationsPerHour != nil {
 		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
 	}
-	s.PauseWhileCardUnhealthy = spec.Billing.PauseWhileCardUnhealthy != nil && *spec.Billing.PauseWhileCardUnhealthy
-	s.DurationFrom = cmp.Or(spec.Reservations.DurationFrom, reservation.DurationFromCreation)
+	s.PauseWhileCardUnhealthy = spec.Billing.PauseWhileCardUnhealthy == nil || *spec.Billing.PauseWhileCardUnhealthy
+	s.DurationFrom = cmp.Or(spec.Reservations.DurationFrom, reservation.DurationFromReserved)
 	// Unset: the shorter of 10m and the smallest level maximum, as the
 	// controller and the policy read an absent key; Validate then checks
 	// only an explicit value against the maxima, by construction.

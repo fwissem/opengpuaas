@@ -1232,7 +1232,7 @@ func TestLevelMaximumLoweredKeepsExpiry(t *testing.T) {
 	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) { g.Spec.Duration = &metav1.Duration{Duration: 3 * time.Hour} }); err != nil {
 		t.Fatal(err)
 	}
-	shortened := reserved.CreationTimestamp.Add(3 * time.Hour)
+	shortened := heldDurationAnchor(t, reserved).Add(3 * time.Hour)
 	waitForAssignment(t, ga, "the shortening applied", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(shortened)
 	})
@@ -1268,7 +1268,7 @@ func TestExtensionHeldWhileMaximumUnknown(t *testing.T) {
 	if err := patchParams(testCtx(t), adminClient, map[string]any{key: initialParams[key]}); err != nil {
 		t.Fatal(err)
 	}
-	extended := reserved.CreationTimestamp.Add(2 * time.Hour)
+	extended := heldDurationAnchor(t, reserved).Add(2 * time.Hour)
 	waitForAssignment(t, ga, "the held extension applied", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(extended) &&
 			hasCondition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)

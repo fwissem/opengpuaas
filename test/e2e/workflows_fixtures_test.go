@@ -404,8 +404,9 @@ func getReservation(t *testing.T, fx workflowFixtures) *v1alpha1.GPUReservation 
 func notExtended(t *testing.T, fx workflowFixtures) {
 	t.Helper()
 	ga := getReservation(t, fx)
-	if ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Equal(ga.CreationTimestamp.Add(time.Hour)) {
-		t.Errorf("the end is %v, not creation + 1h: a refused request changed the reservation", ga.Status.ExpiresAt)
+	want := fx.durationAnchor.Add(time.Hour)
+	if ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Equal(want) {
+		t.Errorf("the end is %v, want %v: a refused request changed the reservation", ga.Status.ExpiresAt, want)
 	}
 }
 

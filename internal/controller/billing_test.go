@@ -755,7 +755,7 @@ func TestBillingRestart(t *testing.T) {
 	}
 	waitForAssignment(t, ga, "the extension applied by the new manager", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Status.ExpiresAt != nil &&
-			g.Status.ExpiresAt.Time.Equal(g.CreationTimestamp.Add(2*time.Hour))
+			g.Status.ExpiresAt.Time.Equal(heldDurationAnchor(t, ga).Add(2*time.Hour))
 	})
 	after, _, err := store.Get(testCtx(t), ga.UID)
 	if err != nil || !reflect.DeepEqual(after, before) {
