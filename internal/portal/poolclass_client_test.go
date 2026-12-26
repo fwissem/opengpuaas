@@ -1,0 +1,631 @@
+package portal
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+)
+
+const (
+	classPool  = "training.example.com"
+	classToken = "administrators-token"
+)
+
+var (
+	classGR   = schema.GroupResource{Group: v1alpha1.GroupVersion.Group, Resource: "gpupoolclasses"}
+	classNote = PoolNote{By: "root", What: "Nodes changed"}
+	onAll     = v1alpha1.PoolClassNodes{AllNodes: true}
+)
+
+func onNodes(names ...string) v1alpha1.PoolClassNodes { return v1alpha1.PoolClassNodes{Nodes: names} }
+
+// classStore is an API server with one GPUPoolClass at most, or none. It
+// keeps the rules a write relies on: a UID or resourceVersion that is not the
+// object's is a conflict, a change of the spec or a deletion raises the
+// generation, and an object that something holds stays, being deleted.
+// TestPoolClassWriter in operatorenvtest does the same with a real one.
+type classStore struct {
+	obj    *v1alpha1.GPUPoolClass
+	rv     int
+	held   bool
+	writes int
+	// before runs before each write, as another writer would.
+	before func(try int)
+	// lose is the answer given instead of the write's own; landed tells
+	// whether the write is done all the same. after runs once it was lost.
+	lose   error
+	landed bool
+	after  func()
+	// readErr is the answer to a read after the first readsOK ones.
+	readErr error
+	readsOK int
+	reads   int
+	// ctxErr is what the context of the last read said.
+	ctxErr error
+}
+
+func newClassStore(on v1alpha1.PoolClassNodes) *classStore {
+	s := &classStore{}
+	pc := pools.NewPoolClass(classPool, "NVIDIA L4", on)
+	pc.UID, pc.Generation = "uid-1", 1
+	s.put(pc)
+	return s
+}
+
+func (s *classStore) put(pc *v1alpha1.GPUPoolClass) {
+	s.rv++
+	pc.ResourceVersion = string(rune('a' + s.rv))
+	s.obj = pc
+}
+
+// status is a write that changes no decision, as the operator's report.
+func (s *classStore) status() { s.put(s.obj.DeepCopy()) }
+
+func (s *classStore) nodes(on v1alpha1.PoolClassNodes) {
+	pc := s.obj.DeepCopy()
+	pc.Spec.AllNodes, pc.Spec.Nodes = on.AllNodes, on.Nodes
+	pc.Generation++
+	s.put(pc)
+}
+
+func (s *classStore) deleting() {
+	pc := s.obj.DeepCopy()
+	pc.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
+	pc.Generation++
+	s.put(pc)
+}
+
+func (s *classStore) recreate() {
+	pc := s.obj.DeepCopy()
+	pc.UID, pc.Generation, pc.DeletionTimestamp = "uid-2", 1, nil
+	s.put(pc)
+}
+
+func (s *classStore) Get(ctx context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	s.reads++
+	s.ctxErr = ctx.Err()
+	if s.readErr != nil && s.reads > s.readsOK {
+		return s.readErr
+	}
+	if s.obj == nil || s.obj.Name != key.Name {
+		return apierrors.NewNotFound(classGR, key.Name)
+	}
+	s.obj.DeepCopyInto(obj.(*v1alpha1.GPUPoolClass))
+	return nil
+}
+
+func (s *classStore) List(context.Context, client.ObjectList, ...client.ListOption) error {
+	return errors.New("the portal's account may not list the classes")
+}
+
+// write runs do as an API server would, with the faults of the test.
+func (s *classStore) write(token string, do func() error) error {
+	if token != classToken {
+		return apierrors.NewUnauthorized("token")
+	}
+	s.writes++
+	if s.before != nil {
+		s.before(s.writes)
+	}
+	if s.lose == nil {
+		return do()
+	}
+	if s.landed {
+		if err := do(); err != nil {
+			return err
+		}
+	}
+	if s.after != nil {
+		s.after()
+	}
+	return s.lose
+}
+
+type classUser struct{ *classStore }
+
+func (u classUser) List(context.Context, string) ([]v1alpha1.GPUPoolClass, error) {
+	return []v1alpha1.GPUPoolClass{*u.obj}, nil
+}
+
+func (u classUser) Create(_ context.Context, token string, pc *v1alpha1.GPUPoolClass) error {
+	return u.write(token, func() error {
+		if u.obj != nil {
+			return apierrors.NewAlreadyExists(classGR, pc.Name)
+		}
+		pc = pc.DeepCopy()
+		pc.UID, pc.Generation = "uid-new", 1
+		u.put(pc)
+		return nil
+	})
+}
+
+func (u classUser) precondition(uid types.UID, rv string) error {
+	switch {
+	case u.obj == nil:
+		return apierrors.NewNotFound(classGR, classPool)
+	case uid != u.obj.UID || rv != u.obj.ResourceVersion:
+		return apierrors.NewConflict(classGR, classPool, errors.New("precondition"))
+	}
+	return nil
+}
+
+func (u classUser) Patch(_ context.Context, token, _ string, patch []byte) error {
+	return u.write(token, func() error {
+		var p struct {
+			Metadata struct {
+				UID             types.UID         `json:"uid"`
+				ResourceVersion string            `json:"resourceVersion"`
+				Annotations     map[string]string `json:"annotations"`
+			} `json:"metadata"`
+			Spec map[string]any `json:"spec"`
+		}
+		if err := json.Unmarshal(patch, &p); err != nil {
+			return err
+		}
+		if err := u.precondition(p.Metadata.UID, p.Metadata.ResourceVersion); err != nil {
+			return err
+		}
+		// A merge patch keeps what it does not name.
+		on := v1alpha1.PoolClassNodes{AllNodes: u.obj.Spec.AllNodes, Nodes: u.obj.Spec.Nodes}
+		if v, named := p.Spec["allNodes"]; named {
+			on.AllNodes, _ = v.(bool)
+		}
+		if v, named := p.Spec["nodes"]; named {
+			on.Nodes = nil
+			list, _ := v.([]any)
+			for _, n := range list {
+				on.Nodes = append(on.Nodes, n.(string))
+			}
+		}
+		if on.AllNodes == (len(on.Nodes) > 0) {
+			return apierrors.NewInvalid(schema.GroupKind{Group: classGR.Group, Kind: "GPUPoolClass"}, classPool, nil)
+		}
+		u.obj = u.obj.DeepCopy()
+		u.obj.Annotations = p.Metadata.Annotations
+		u.nodes(on)
+		return nil
+	})
+}
+
+func (u classUser) Delete(_ context.Context, token, _ string, pre metav1.Preconditions) error {
+	return u.write(token, func() error {
+		if pre.UID == nil || pre.ResourceVersion == nil {
+			return errors.New("a delete without its preconditions")
+		}
+		if err := u.precondition(*pre.UID, *pre.ResourceVersion); err != nil {
+			return err
+		}
+		if u.held {
+			u.deleting()
+			return nil
+		}
+		u.obj = nil
+		return nil
+	})
+}
+
+func (s *classStore) writer() *PoolClassWriter {
+	return NewPoolClassWriter(classUser{s}, s, func() time.Time { return time.Unix(1_800_000_000, 0) })
+}
+
+func (s *classStore) seen() ConfirmedPool {
+	return ConfirmedPool{Name: s.obj.Name, UID: s.obj.UID, Generation: s.obj.Generation}
+}
+
+func fine(context.Context, *v1alpha1.GPUPoolClass) error { return nil }
+
+func (s *classStore) onNow() v1alpha1.PoolClassNodes {
+	return v1alpha1.PoolClassNodes{AllNodes: s.obj.Spec.AllNodes, Nodes: s.obj.Spec.Nodes}
+}
+
+// lostAnswers are the answers that do not tell whether the write was done.
+var lostAnswers = map[string]error{
+	"time-out of the client": context.DeadlineExceeded,
+	"connection lost":        io.ErrUnexpectedEOF,
+	"500":                    apierrors.NewInternalError(errors.New("x")),
+	"503":                    apierrors.NewServiceUnavailable("x"),
+	"504":                    apierrors.NewTimeoutError("x", 1),
+	"408":                    &apierrors.StatusError{ErrStatus: metav1.Status{Code: http.StatusRequestTimeout}},
+}
+
+// clearAnswers are refusals: nothing was written, whatever a read says.
+var clearAnswers = map[string]error{
+	"401": apierrors.NewUnauthorized("x"),
+	"403": apierrors.NewForbidden(classGR, classPool, errors.New("x")),
+	"422": apierrors.NewInvalid(schema.GroupKind{}, classPool, nil),
+	"429": apierrors.NewTooManyRequests("x", 1),
+}
+
+func TestChangePoolNodes(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ from, to v1alpha1.PoolClassNodes }{
+		"every node to a list": {onAll, onNodes("node-a")},
+		"a list to every node": {onNodes("node-a", "node-b"), onAll},
+		"a shorter list":       {onNodes("node-a", "node-b"), onNodes("node-b")},
+	} {
+		s := newClassStore(c.from)
+		if err := s.writer().ChangeNodes(t.Context(), classToken, s.seen(), c.to, classNote, fine); err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if !pools.SameNodes(s.onNow(), c.to) || s.writes != 1 {
+			t.Errorf("%s: %+v after %d writes, want %+v after one", name, s.onNow(), s.writes, c.to)
+		}
+		trail := trailOf(s.obj)
+		want := trailEntry{At: "2027-01-15T08:00:00Z", By: "root", What: "Nodes changed", Generation: s.obj.Generation}
+		if len(trail) != 1 || trail[0] != want {
+			t.Errorf("%s: trail %+v, want %+v", name, trail, want)
+		}
+	}
+}
+
+// TestPoolWriteRetries: only a status that moved lets the write go on, three
+// times at most, and what the page showed is checked again each time.
+func TestPoolWriteRetries(t *testing.T) {
+	t.Parallel()
+	revoked := errors.New("right revoked")
+	for name, c := range map[string]struct {
+		before func(*classStore, int)
+		want   error
+		writes int
+	}{
+		"the status moved once":  {func(s *classStore, n int) { moved(s, n, 1) }, nil, 2},
+		"the status moved twice": {func(s *classStore, n int) { moved(s, n, 2) }, nil, 3},
+		"the status moves always": {func(s *classStore, n int) { moved(s, n, 99) },
+			ErrPoolMoving, 3},
+		"other nodes meanwhile":       {func(s *classStore, _ int) { s.nodes(onNodes("node-z")) }, ErrPoolChanged, 1},
+		"deleted and made again":      {func(s *classStore, _ int) { s.recreate() }, ErrPoolChanged, 1},
+		"being deleted meanwhile":     {func(s *classStore, _ int) { s.deleting() }, ErrPoolBeingDeleted, 1},
+		"gone meanwhile":              {func(s *classStore, _ int) { s.obj = nil }, ErrPoolGone, 1},
+		"right revoked, status moved": {func(s *classStore, _ int) { s.status() }, revoked, 1},
+	} {
+		for op, run := range map[string]func(*PoolClassWriter, ConfirmedPool, func(context.Context, *v1alpha1.GPUPoolClass) error) error{
+			"change": func(w *PoolClassWriter, seen ConfirmedPool, check func(context.Context, *v1alpha1.GPUPoolClass) error) error {
+				return w.ChangeNodes(t.Context(), classToken, seen, onNodes("node-a"), classNote, check)
+			},
+			"delete": func(w *PoolClassWriter, seen ConfirmedPool, check func(context.Context, *v1alpha1.GPUPoolClass) error) error {
+				return w.Delete(t.Context(), classToken, seen, check)
+			},
+		} {
+			s := newClassStore(onAll)
+			seen := s.seen()
+			s.before = func(n int) { c.before(s, n) }
+			checks := 0
+			check := func(_ context.Context, pc *v1alpha1.GPUPoolClass) error {
+				checks++
+				if pc.ResourceVersion != s.obj.ResourceVersion {
+					t.Errorf("%s, %s: checked an old copy", op, name)
+				}
+				if errors.Is(c.want, revoked) && checks > 1 {
+					return revoked
+				}
+				return nil
+			}
+			if err := run(s.writer(), seen, check); !errors.Is(err, c.want) {
+				t.Errorf("%s, %s: %v, want %v", op, name, err, c.want)
+			}
+			if s.writes != c.writes {
+				t.Errorf("%s, %s: %d writes, want %d", op, name, s.writes, c.writes)
+			}
+		}
+	}
+}
+
+func moved(s *classStore, try, times int) {
+	if try <= times {
+		s.status()
+	}
+}
+
+// TestPoolWriteOfAnOldPage: what the confirmation showed is compared before
+// the first write; nothing is sent.
+func TestPoolWriteOfAnOldPage(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		do   func(*classStore)
+		want error
+	}{
+		"other nodes":            {func(s *classStore) { s.nodes(onNodes("node-z")) }, ErrPoolChanged},
+		"deleted and made again": {(*classStore).recreate, ErrPoolChanged},
+		"being deleted":          {(*classStore).deleting, ErrPoolBeingDeleted},
+		"gone":                   {func(s *classStore) { s.obj = nil }, ErrPoolGone},
+		"cannot be read":         {func(s *classStore) { s.readErr = io.ErrUnexpectedEOF }, io.ErrUnexpectedEOF},
+	} {
+		s := newClassStore(onAll)
+		seen := s.seen()
+		c.do(s)
+		if err := s.writer().ChangeNodes(t.Context(), classToken, seen, onNodes("node-a"), classNote, fine); !errors.Is(err, c.want) {
+			t.Errorf("change, %s: %v, want %v", name, err, c.want)
+		}
+		if err := s.writer().Delete(t.Context(), classToken, seen, fine); !errors.Is(err, c.want) {
+			t.Errorf("delete, %s: %v, want %v", name, err, c.want)
+		}
+		if s.writes != 0 {
+			t.Errorf("%s: %d writes", name, s.writes)
+		}
+	}
+	s := newClassStore(onNodes("node-a", "node-b"))
+	if err := s.writer().ChangeNodes(t.Context(), classToken, s.seen(), onNodes("node-b", "node-a"), classNote, fine); !errors.Is(err, ErrPoolAsWanted) || s.writes != 0 {
+		t.Errorf("the same nodes: %v after %d writes, want %v and none", err, s.writes, ErrPoolAsWanted)
+	}
+}
+
+// TestPoolChangeAnswerLost: after an answer that says nothing the pool is
+// read again, and only the wanted state on the confirmed pool, written by this
+// request, is called done.
+func TestPoolChangeAnswerLost(t *testing.T) {
+	t.Parallel()
+	for answer, lost := range lostAnswers {
+		for name, c := range map[string]struct {
+			landed bool
+			after  func(*classStore)
+			want   error
+		}{
+			"done":                                  {true, nil, nil},
+			"not done":                              {false, nil, ErrPoolNotConfirmed},
+			"done, then the status moved":           {true, (*classStore).status, nil},
+			"done, then other nodes":                {true, func(s *classStore) { s.nodes(onNodes("node-z")) }, ErrPoolNotConfirmed},
+			"not done, the same nodes from another": {false, func(s *classStore) { s.nodes(onNodes("node-a")) }, ErrPoolNotConfirmed},
+			"done, then being deleted":              {true, (*classStore).deleting, ErrPoolNotConfirmed},
+			"done, then made again":                 {true, (*classStore).recreate, ErrPoolNotConfirmed},
+			"gone":                                  {true, func(s *classStore) { s.obj = nil }, ErrPoolNotConfirmed},
+			"the read fails too":                    {true, func(s *classStore) { s.readErr = io.ErrUnexpectedEOF }, ErrPoolNotConfirmed},
+		} {
+			s := newClassStore(onAll)
+			s.lose, s.landed = lost, c.landed
+			s.after = func() {
+				if c.after != nil {
+					c.after(s)
+				}
+			}
+			err := s.writer().ChangeNodes(t.Context(), classToken, s.seen(), onNodes("node-a"), classNote, fine)
+			if !errors.Is(err, c.want) {
+				t.Errorf("%s, %s: %v, want %v", answer, name, err, c.want)
+			}
+			if s.writes != 1 {
+				t.Errorf("%s, %s: written %d times", answer, name, s.writes)
+			}
+			if err != nil && !errors.Is(err, lost) {
+				t.Errorf("%s, %s: %v does not keep its cause for the log", answer, name, err)
+			}
+		}
+	}
+}
+
+func TestPoolDeleteAnswerLost(t *testing.T) {
+	t.Parallel()
+	for answer, lost := range lostAnswers {
+		for name, c := range map[string]struct {
+			landed, held bool
+			after        func(*classStore)
+			want         error
+		}{
+			"gone":                    {true, false, nil, nil},
+			"being deleted":           {true, true, nil, nil},
+			"gone, and made again":    {true, true, (*classStore).recreate, nil},
+			"not done":                {false, false, nil, ErrPoolNotConfirmed},
+			"not done, status moved":  {false, false, (*classStore).status, ErrPoolNotConfirmed},
+			"the read fails too":      {true, false, func(s *classStore) { s.readErr = io.ErrUnexpectedEOF }, ErrPoolNotConfirmed},
+			"the read is not allowed": {true, false, func(s *classStore) { s.readErr = clearAnswers["403"] }, ErrPoolNotConfirmed},
+		} {
+			s := newClassStore(onAll)
+			s.lose, s.landed, s.held = lost, c.landed, c.held
+			s.after = func() {
+				if c.after != nil {
+					c.after(s)
+				}
+			}
+			if err := s.writer().Delete(t.Context(), classToken, s.seen(), fine); !errors.Is(err, c.want) {
+				t.Errorf("%s, %s: %v, want %v", answer, name, err, c.want)
+			}
+			if s.writes != 1 {
+				t.Errorf("%s, %s: written %d times", answer, name, s.writes)
+			}
+		}
+	}
+}
+
+func TestCreatePool(t *testing.T) {
+	t.Parallel()
+	want := pools.NewPoolClass(classPool, "NVIDIA L4", onNodes("node-a"))
+	there := func(model string, on v1alpha1.PoolClassNodes) *classStore {
+		s := newClassStore(on)
+		s.obj.Spec.Model = model
+		return s
+	}
+	for name, c := range map[string]struct {
+		store  *classStore
+		lose   error
+		landed bool
+		after  func(*classStore)
+		want   error
+	}{
+		"new":                                {store: &classStore{}},
+		"the same pool from another":         {store: there("NVIDIA L4", onNodes("node-a")), want: ErrPoolAsWanted},
+		"another card model":                 {store: there("NVIDIA T4", onNodes("node-a")), want: ErrPoolExists},
+		"other nodes":                        {store: there("NVIDIA L4", onAll), want: ErrPoolExists},
+		"answer lost, done":                  {store: &classStore{}, lose: io.EOF, landed: true},
+		"answer lost, not done":              {store: &classStore{}, lose: io.EOF, want: ErrPoolNotConfirmed},
+		"answer lost, another's is there":    {store: there("NVIDIA L4", onNodes("node-a")), lose: io.EOF, want: ErrPoolNotConfirmed},
+		"answer lost, done, being deleted":   {store: &classStore{}, lose: io.EOF, landed: true, after: (*classStore).deleting, want: ErrPoolBeingDeleted},
+		"answer lost, done, then changed":    {store: &classStore{}, lose: io.EOF, landed: true, after: func(s *classStore) { s.nodes(onAll) }, want: ErrPoolNotConfirmed},
+		"answer lost, the read fails too":    {store: &classStore{readErr: io.EOF}, lose: io.EOF, landed: true, want: ErrPoolNotConfirmed},
+		"there already, the read fails":      {store: func() *classStore { s := there("NVIDIA L4", onAll); s.readErr = io.EOF; return s }(), want: ErrPoolExists},
+		"sent twice below us, ours is there": {store: &classStore{}, lose: apierrors.NewAlreadyExists(classGR, classPool), landed: true},
+	} {
+		s := c.store
+		s.lose, s.landed = c.lose, c.landed
+		s.after = func() {
+			if c.after != nil {
+				c.after(s)
+			}
+		}
+		if err := s.writer().Create(t.Context(), classToken, want, classNote); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
+		if s.writes != 1 {
+			t.Errorf("%s: written %d times", name, s.writes)
+		}
+	}
+	if len(want.Annotations) != 0 {
+		t.Error("the caller's object got the trail")
+	}
+	s := there("NVIDIA L4", onNodes("node-a"))
+	s.deleting()
+	if err := s.writer().Create(t.Context(), classToken, want, classNote); !errors.Is(err, ErrPoolExists) {
+		t.Errorf("a pool of the name is being deleted: %v, want %v", err, ErrPoolExists)
+	}
+}
+
+// TestPoolWriteRefused: a clear refusal is passed on and nothing is read back.
+func TestPoolWriteRefused(t *testing.T) {
+	t.Parallel()
+	for name, refusal := range clearAnswers {
+		s := newClassStore(onAll)
+		s.lose = refusal
+		seen := s.seen()
+		for op, err := range map[string]error{
+			"create": s.writer().Create(t.Context(), classToken, pools.NewPoolClass("new.example.com", "NVIDIA L4", onAll), classNote),
+			"change": s.writer().ChangeNodes(t.Context(), classToken, seen, onNodes("node-a"), classNote, fine),
+			"delete": s.writer().Delete(t.Context(), classToken, seen, fine),
+		} {
+			if !errors.Is(err, refusal) || errors.Is(err, ErrPoolNotConfirmed) {
+				t.Errorf("%s, %s: %v, want the refusal", op, name, err)
+			}
+		}
+		if s.reads != 2 || s.writes != 3 {
+			t.Errorf("%s: %d reads and %d writes, want one read before the change and the delete, and three writes", name, s.reads, s.writes)
+		}
+	}
+}
+
+// TestPoolReadBackOutlivesTheRequest: the time-out that lost the answer does
+// not end the read that tells what happened.
+func TestPoolReadBackOutlivesTheRequest(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(t.Context())
+	s := newClassStore(onAll)
+	s.lose, s.landed, s.after = context.Canceled, true, cancel
+	if err := s.writer().ChangeNodes(ctx, classToken, s.seen(), onNodes("node-a"), classNote, fine); err != nil || s.ctxErr != nil || s.reads != 2 {
+		t.Errorf("%v after %d reads, the last one's context: %v; want done after two", err, s.reads, s.ctxErr)
+	}
+}
+
+// TestPoolWritesMarkTheRequest: each write marks its request, as every write
+// of the portal does; a write that was not tried does not.
+func TestPoolWritesMarkTheRequest(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]func(context.Context, *PoolClassWriter, ConfirmedPool) error{
+		"create": func(ctx context.Context, w *PoolClassWriter, _ ConfirmedPool) error {
+			return w.Create(ctx, classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onAll), classNote)
+		},
+		"change": func(ctx context.Context, w *PoolClassWriter, seen ConfirmedPool) error {
+			return w.ChangeNodes(ctx, classToken, seen, onNodes("node-a"), classNote, fine)
+		},
+		"delete": func(ctx context.Context, w *PoolClassWriter, seen ConfirmedPool) error {
+			return w.Delete(ctx, classToken, seen, fine)
+		},
+	} {
+		s := newClassStore(onAll)
+		mark := &writeMark{}
+		s.before = func(int) {
+			if !mark.wrote.Load() {
+				t.Errorf("%s: not marked before the write", name)
+			}
+		}
+		_ = run(context.WithValue(t.Context(), writeMarkKey{}, mark), s.writer(), s.seen())
+		if s.writes == 0 {
+			t.Errorf("%s: no write", name)
+		}
+	}
+}
+
+// TestUserPoolClassClient: what goes over the wire, and with whose token. The
+// portal's own credentials never go with it.
+func TestUserPoolClassClient(t *testing.T) {
+	t.Parallel()
+	var got []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		got = append(got, strings.TrimSpace(r.Method+" "+r.URL.String()+" "+r.Header.Get("Content-Type")+" "+r.Header.Get("Authorization")+" "+string(body)))
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClassList","items":[{"metadata":{"name":"`+classPool+`","uid":"u"},"spec":{"model":"NVIDIA L4","nodes":["node-a"]}}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClass","metadata":{"name":"`+classPool+`"}}`)
+	}))
+	defer api.Close()
+	c := UserPoolClassClient(&rest.Config{Host: api.URL, BearerToken: "the-portals-own", Username: ""})
+
+	list, err := c.List(t.Context(), classToken)
+	if err != nil || len(list) != 1 || list[0].Name != classPool || !slices.Equal(list[0].Spec.Nodes, []string{"node-a"}) {
+		t.Errorf("list: %+v, %v", list, err)
+	}
+	uid, rv := types.UID("u"), "7"
+	if err := c.Create(t.Context(), classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onAll)); err != nil {
+		t.Errorf("create: %v", err)
+	}
+	if err := c.Patch(t.Context(), classToken, classPool, []byte(`{"spec":{}}`)); err != nil {
+		t.Errorf("patch: %v", err)
+	}
+	if err := c.Delete(t.Context(), classToken, classPool, metav1.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil {
+		t.Errorf("delete: %v", err)
+	}
+	const path = "/apis/opengpuaas.io/v1alpha1/gpupoolclasses"
+	const auth = " Bearer " + classToken
+	want := []string{
+		"GET " + path + " " + auth,
+		"POST " + path + "?fieldManager=" + eventComponent + " application/json" + auth +
+			` {"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClass","metadata":{"name":"` + classPool + `"},"spec":{"allNodes":true,"model":"NVIDIA L4"}}`,
+		"PATCH " + path + "/" + classPool + "?fieldManager=" + eventComponent + " application/merge-patch+json" + auth + ` {"spec":{}}`,
+		"DELETE " + path + "/" + classPool + " application/json" + auth +
+			` {"kind":"DeleteOptions","apiVersion":"v1","preconditions":{"uid":"u","resourceVersion":"7"}}`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("requests:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+// TestUserPoolClassClientWithoutToken: nothing is sent, and the writer says so
+// instead of "not confirmed".
+func TestUserPoolClassClientWithoutToken(t *testing.T) {
+	t.Parallel()
+	sent := 0
+	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent++ }))
+	defer api.Close()
+	c := UserPoolClassClient(&rest.Config{Host: api.URL})
+	s := newClassStore(onAll)
+	w := NewPoolClassWriter(c, s, time.Now)
+	_, listErr := c.List(t.Context(), "")
+	for name, err := range map[string]error{
+		"list":   listErr,
+		"create": w.Create(t.Context(), "", pools.NewPoolClass(classPool, "NVIDIA L4", onAll), classNote),
+		"change": w.ChangeNodes(t.Context(), "", s.seen(), onNodes("node-a"), classNote, fine),
+		"delete": w.Delete(t.Context(), "", s.seen(), fine),
+	} {
+		if err == nil || errors.Is(err, ErrPoolNotConfirmed) {
+			t.Errorf("%s: %v, want a plain refusal", name, err)
+		}
+	}
+	if sent != 0 {
+		t.Errorf("%d requests without a token", sent)
+	}
+}
