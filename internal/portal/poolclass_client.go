@@ -58,6 +58,8 @@ var (
 
 	// errNotSent: the request never left the portal.
 	errNotSent = errors.New("the request was not sent")
+	// errNotProven: a success that does not show that the write was done.
+	errNotProven = errors.New("the answer was a success without proof")
 )
 
 var poolClassResource = v1alpha1.GroupVersion.WithResource("gpupoolclasses")
@@ -118,16 +120,25 @@ func (c userPoolClasses) Create(ctx context.Context, token string, pc *v1alpha1.
 	}
 	delete(obj, "status")
 	return c.do(ctx, token, func(ctx context.Context, res dynamic.ResourceInterface) error {
-		_, err := res.Create(ctx, &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{FieldManager: eventComponent})
-		return err
+		got, err := res.Create(ctx, &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{FieldManager: eventComponent})
+		return written(got, pc.Name, err)
 	})
 }
 
 func (c userPoolClasses) Patch(ctx context.Context, token, name string, patch []byte) error {
 	return c.do(ctx, token, func(ctx context.Context, res dynamic.ResourceInterface) error {
-		_, err := res.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: eventComponent})
-		return err
+		got, err := res.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: eventComponent})
+		return written(got, name, err)
 	})
+}
+
+// written is err, or errNotProven when the answer to a create or a patch is
+// not the pool name: the API server returns the object it wrote.
+func written(got *unstructured.Unstructured, name string, err error) error {
+	if err == nil && (got.GroupVersionKind() != v1alpha1.GroupVersion.WithKind("GPUPoolClass") || got.GetName() != name) {
+		return errNotProven
+	}
+	return err
 }
 
 func (c userPoolClasses) Delete(ctx context.Context, token, name string, pre metav1.Preconditions) error {
@@ -189,6 +200,10 @@ func (w *PoolClassWriter) Create(ctx context.Context, token string, pc *v1alpha1
 		return nil
 	case exists && same && got.DeletionTimestamp == nil:
 		return ErrPoolAsWanted
+	case exists && readErr != nil && apierrors.IsUnexpectedServerError(err):
+		// A 409 of something else than the API server, which client-go calls
+		// AlreadyExists: as text, so that nobody else does.
+		return notConfirmed(errors.New(err.Error()), readErr)
 	case exists:
 		return ErrPoolExists
 	}
@@ -217,20 +232,24 @@ func (w *PoolClassWriter) ChangeNodes(
 }
 
 // Delete asks for the deletion of the pool seen. Done is asked: what still
-// holds the pool keeps it, being deleted.
+// holds the pool keeps it, being deleted. The client says nothing about the
+// body of a success, so the pool is read back after each one.
 func (w *PoolClassWriter) Delete(ctx context.Context, token string, seen ConfirmedPool, check PoolCheck) error {
 	done := func(got *v1alpha1.GPUPoolClass, err error) bool {
 		return poolGone(err, seen.Name) || err == nil && (got.UID != seen.UID || got.DeletionTimestamp != nil)
 	}
 	return w.write(ctx, seen, check, done, func(cur *v1alpha1.GPUPoolClass) error {
 		markWrite(ctx)
-		return w.user.Delete(ctx, token, seen.Name, metav1.Preconditions{UID: &cur.UID, ResourceVersion: &cur.ResourceVersion})
+		if err := w.user.Delete(ctx, token, seen.Name, metav1.Preconditions{UID: &cur.UID, ResourceVersion: &cur.ResourceVersion}); err != nil {
+			return err
+		}
+		return errNotProven
 	})
 }
 
 // write runs send on the pool seen, read fresh, and again when the object
-// moved meanwhile in nothing but its status. After a lost answer done judges
-// what is read back; the write is not sent again.
+// moved meanwhile in nothing but its status. After an answer that was lost or
+// proves nothing, done judges what is read back; the write is not sent again.
 func (w *PoolClassWriter) write(
 	ctx context.Context, seen ConfirmedPool, check PoolCheck, done func(*v1alpha1.GPUPoolClass, error) bool, send func(*v1alpha1.GPUPoolClass) error,
 ) error {

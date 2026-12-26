@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,9 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
@@ -442,6 +445,27 @@ func TestPoolDeleteAnswerLost(t *testing.T) {
 	}
 }
 
+// TestPoolDeleteReadBack: a delete that got a success is read back, and says
+// "done" only of a pool that is gone, being deleted, or made again.
+func TestPoolDeleteReadBack(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		held    bool
+		readErr error
+		want    error
+	}{
+		"gone":           {},
+		"being deleted":  {held: true},
+		"the read fails": {readErr: io.ErrUnexpectedEOF, want: ErrPoolNotConfirmed},
+	} {
+		s := newClassStore(onAll)
+		s.held, s.readErr, s.readsOK = c.held, c.readErr, 1
+		if err := s.writer().Delete(t.Context(), classToken, s.seen(), fine); !errors.Is(err, c.want) || s.reads != 2 || s.writes != 1 {
+			t.Errorf("%s: %v after %d reads and %d writes, want %v after two and one", name, err, s.reads, s.writes, c.want)
+		}
+	}
+}
+
 func TestCreatePool(t *testing.T) {
 	t.Parallel()
 	want := pools.NewPoolClass(classPool, "NVIDIA L4", onNodes("node-a"))
@@ -702,8 +726,8 @@ func TestPoolWriteFollowsNoRedirect(t *testing.T) {
 // does not know the kind, says nothing about it.
 func TestPoolGoneOnlyWhenSaid(t *testing.T) {
 	t.Parallel()
-	notFound := func(name string) string {
-		status := apierrors.NewNotFound(classGR, name).Status()
+	notFound := func(of schema.GroupResource, name string) string {
+		status := apierrors.NewNotFound(of, name).Status()
 		status.APIVersion, status.Kind = "v1", "Status"
 		b, err := json.Marshal(status)
 		if err != nil {
@@ -715,21 +739,25 @@ func TestPoolGoneOnlyWhenSaid(t *testing.T) {
 		contentType, body string
 		gone              bool
 	}{
-		"for this pool":      {"application/json", notFound(classPool), true},
-		"for another object": {"application/json", notFound("other.example.com"), false},
-		"plain":              {"text/plain", "404 page not found", false},
-		"a page of a proxy":  {"text/html", "<html>Not Found</html>", false},
+		"for this pool":     {"application/json", notFound(classGR, classPool), true},
+		"for another pool":  {"application/json", notFound(classGR, "other.example.com"), false},
+		"for another kind":  {"application/json", notFound(schema.GroupResource{Group: classGR.Group, Resource: "gpupools"}, classPool), false},
+		"for another group": {"application/json", notFound(schema.GroupResource{Group: "example.com", Resource: classGR.Resource}, classPool), false},
+		"plain":             {"text/plain", "404 page not found", false},
+		"a page of a proxy": {"text/html", "<html>Not Found</html>", false},
 	} {
-		// The error as the client makes it of the answer.
+		// The errors as the two clients make them of the answer: the one that
+		// reads puts the name it asked for into the error of a plain 404.
 		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", c.contentType)
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, c.body)
 		}))
 		answer := UserPoolClassClient(&rest.Config{Host: api.URL}).Patch(t.Context(), classToken, classPool, []byte(`{}`))
+		read := classReader(t, api.URL).Get(t.Context(), client.ObjectKey{Name: classPool}, &v1alpha1.GPUPoolClass{})
 		api.Close()
-		if !apierrors.IsNotFound(answer) {
-			t.Fatalf("%s: %v is no 404", name, answer)
+		if !apierrors.IsNotFound(answer) || !apierrors.IsNotFound(read) {
+			t.Fatalf("%s: %v and %v, want two of 404", name, answer, read)
 		}
 		pick := func(ifGone, ifNot error) error {
 			if c.gone {
@@ -739,12 +767,12 @@ func TestPoolGoneOnlyWhenSaid(t *testing.T) {
 		}
 
 		s := newClassStore(onAll)
-		s.lose, s.readErr, s.readsOK = io.ErrUnexpectedEOF, answer, 1
+		s.lose, s.readErr, s.readsOK = io.ErrUnexpectedEOF, read, 1
 		if err, want := s.writer().Delete(t.Context(), classToken, s.seen(), fine), pick(nil, ErrPoolNotConfirmed); !errors.Is(err, want) {
 			t.Errorf("%s, read back after a lost delete: %v, want %v", name, err, want)
 		}
 		s = newClassStore(onAll)
-		s.readErr = answer
+		s.readErr = read
 		if err, want := s.writer().Delete(t.Context(), classToken, s.seen(), fine), pick(ErrPoolGone, ErrPoolUnreadable); !errors.Is(err, want) || s.writes != 0 {
 			t.Errorf("%s, read before the write: %v after %d writes, want %v and none", name, err, s.writes, want)
 		}
@@ -758,6 +786,106 @@ func TestPoolGoneOnlyWhenSaid(t *testing.T) {
 		}
 		if err, want := s.writer().Delete(t.Context(), classToken, s.seen(), fine), pick(ErrPoolMoving, answer); !errors.Is(err, want) || s.writes != writes {
 			t.Errorf("%s, answer to the write: %v after %d writes, want %v after %d", name, err, s.writes, want, writes)
+		}
+	}
+}
+
+// classReader reads the classes as cmd/portal's own client does.
+func classReader(t *testing.T, url string) client.Reader {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	mapper := meta.NewDefaultRESTMapper(nil)
+	mapper.Add(v1alpha1.GroupVersion.WithKind("GPUPoolClass"), meta.RESTScopeRoot)
+	c, err := client.New(&rest.Config{Host: url}, client.Options{Scheme: scheme, Mapper: mapper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// TestPoolStrangeSuccess: a success that is not the API server's own answer to
+// this write proves nothing. What is read back tells whether it was done.
+func TestPoolStrangeSuccess(t *testing.T) {
+	t.Parallel()
+	const object = `{"apiVersion":"%s","kind":"%s","metadata":{"name":"%s"}}`
+	group := v1alpha1.GroupVersion.String()
+	for name, answer := range map[string]struct {
+		code int
+		body string
+	}{
+		"a failure":     {200, `{"apiVersion":"v1","kind":"Status","status":"Failure","reason":"Forbidden","code":403}`},
+		"a success":     {200, `{"apiVersion":"v1","kind":"Status","status":"Success"}`},
+		"another kind":  {200, fmt.Sprintf(object, group, "GPUPool", classPool)},
+		"another group": {200, fmt.Sprintf(object, "example.com/v1", "GPUPoolClass", classPool)},
+		"another pool":  {200, fmt.Sprintf(object, group, "GPUPoolClass", "other.example.com")},
+		"a page":        {200, "<html></html>"},
+		"nothing":       {200, ""},
+		"no content":    {204, ""},
+	} {
+		for _, landed := range []bool{false, true} {
+			for op, run := range map[string]func(*PoolClassWriter, ConfirmedPool) error{
+				"create": func(w *PoolClassWriter, _ ConfirmedPool) error {
+					return w.Create(t.Context(), classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onNodes("node-a")), classNote)
+				},
+				"change": func(w *PoolClassWriter, seen ConfirmedPool) error {
+					return w.ChangeNodes(t.Context(), classToken, seen, onNodes("node-a"), classNote, fine)
+				},
+				"delete": func(w *PoolClassWriter, seen ConfirmedPool) error {
+					return w.Delete(t.Context(), classToken, seen, fine)
+				},
+			} {
+				s := newClassStore(onAll)
+				seen := s.seen()
+				if op == "create" {
+					s.obj = nil
+				}
+				var sent atomic.Int32
+				api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					sent.Add(1)
+					if body, _ := io.ReadAll(r.Body); landed {
+						if err := overHTTP(r.Context(), s, r.Method, body); err != nil {
+							t.Errorf("%s: %v", op, err)
+						}
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(answer.code)
+					_, _ = io.WriteString(w, answer.body)
+				}))
+				err := run(NewPoolClassWriter(UserPoolClassClient(&rest.Config{Host: api.URL}), s, time.Now), seen)
+				api.Close()
+				var want error
+				if !landed {
+					want = ErrPoolNotConfirmed
+				}
+				if !errors.Is(err, want) || sent.Load() != 1 {
+					t.Errorf("%s, %s, done %t: %v after %d requests, want %v after one", op, name, landed, err, sent.Load(), want)
+				}
+			}
+		}
+	}
+}
+
+// TestCreatePoolPlainConflict: a 409 that is not the API server's word says
+// that the name is taken only when the pool is seen.
+func TestCreatePoolPlainConflict(t *testing.T) {
+	t.Parallel()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "conflict", http.StatusConflict) }))
+	defer api.Close()
+	for name, c := range map[string]struct {
+		store *classStore
+		want  error
+	}{
+		"the read fails": {&classStore{readErr: io.EOF}, ErrPoolNotConfirmed},
+		"no such pool":   {&classStore{}, ErrPoolNotConfirmed},
+		"another pool":   {newClassStore(onAll), ErrPoolExists},
+	} {
+		w := NewPoolClassWriter(UserPoolClassClient(&rest.Config{Host: api.URL}), c.store, time.Now)
+		err := w.Create(t.Context(), classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onNodes("node-a")), classNote)
+		if !errors.Is(err, c.want) || apierrors.IsAlreadyExists(err) {
+			t.Errorf("%s: %v, want %v and nothing that reads as the API server's own", name, err, c.want)
 		}
 	}
 }
