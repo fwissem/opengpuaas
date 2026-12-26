@@ -297,6 +297,77 @@ func TestClaimDeletedInAPoolBeingRemoved(t *testing.T) {
 	}
 }
 
+// TestPodOfAClaimSomebodyDeleted: somebody deletes the claim of a request that
+// waits in a pool being removed. Its allocation pod goes too.
+func TestPodOfAClaimSomebodyDeleted(t *testing.T) {
+	n := removedWorld(t)
+	c := n.stored(t)
+	c.DeletionTimestamp, c.Finalizers = &metav1.Time{Time: n.now}, []string{"resource.kubernetes.io/delete-protection"}
+	n.put(c)
+	n.cached(t)
+	look := func() {
+		t.Helper()
+		if _, err := n.reconcileActive(t.Context(), n.ga, teamAccessState{status: metav1.ConditionTrue}, false, v1alpha1.PoolModeSliced, nil, &poolRulesState{poolRemoved: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	look()
+	n.drop(c)
+	n.cached(t)
+	look()
+	if n.pod(t) != nil || reservedReason(n.ga) != v1alpha1.ReasonPoolBeingRemoved {
+		t.Errorf("pod there %t, reason %q; want no pod and the request told", n.pod(t) != nil, reservedReason(n.ga))
+	}
+}
+
+// TestRunningClaimMissingInTheCopy: in a pool being removed, a running
+// reservation whose claim only the controller's copy does not show goes on with
+// the claim the API server has; without an answer nothing is said.
+func TestRunningClaimMissingInTheCopy(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		fail, another bool
+		want          string // the reason of Reserved after the look
+	}{
+		{name: "it is there", want: v1alpha1.ReasonReserved},
+		{name: "no answer", fail: true, want: v1alpha1.ReasonReserved},
+		{name: "another has its name", another: true, want: v1alpha1.ReasonPoolBeingRemoved},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := removedWorld(t)
+			c := n.stored(t)
+			c.Status.Allocation = &resourcev1.AllocationResult{}
+			if tt.another {
+				c.UID, c.OwnerReferences = "another", nil
+			}
+			n.put(c)
+			n.cached(t)
+			if err := n.decide(t.Context()); err != nil { // started long ago, on a whole copy
+				t.Fatal(err)
+			}
+			n.copy.drop(c)
+			n.ga.Status.Phase, n.ga.Status.ClaimName, n.ga.Status.Device = v1alpha1.PhaseReserved, c.Name, "gpu-0"
+			setCondition(n.ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "x")
+			before := n.ga.Status.DeepCopy()
+			if tt.fail {
+				n.live.fail = func(o client.Object) error {
+					if _, ok := o.(*resourcev1.ResourceClaim); ok {
+						return errors.New("no answer")
+					}
+					return nil
+				}
+			}
+			claim, _, _, err := n.ensureClaim(t.Context(), n.ga, false, teamAccessState{status: metav1.ConditionTrue}, false, v1alpha1.PoolModeSliced, nil, &poolRulesState{poolRemoved: true})
+			if (err != nil) != tt.fail || (claim != nil) != (!tt.fail && !tt.another) || claim != nil && claim.Status.Allocation == nil {
+				t.Errorf("claim %v, error %v", claim, err)
+			}
+			if reservedReason(n.ga) != tt.want || !tt.another && !equality.Semantic.DeepEqual(before, &n.ga.Status) {
+				t.Errorf("status changed: reason %q, want %q, device %q", reservedReason(n.ga), tt.want, n.ga.Status.Device)
+			}
+		})
+	}
+}
+
 // patchedStatus accepts every patch of a status.
 type patchedStatus struct{ client.Client }
 

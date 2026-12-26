@@ -127,4 +127,20 @@ func TestMoreTimeOnANodeThatLeft(t *testing.T) {
 			t.Errorf("%d %s", rec.Code, textOf(rec.Body.String()))
 		}
 	})
+
+	// The pool is deleted afterwards: the time is never granted.
+	t.Run("stored in a pool being removed", func(t *testing.T) {
+		s, ga := world(t, "node-2", nil, chosen)
+		ga = held(s, ga)
+		ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionPoolEnabled, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonPoolBeingRemoved})
+		s.kube.put(ga)
+		if block := assignmentOf(t, namespacesBody(t, s), "team-b", "long"); !strings.Contains(block, "More time is stored, not granted") || strings.Contains(block, "comes back") {
+			t.Errorf("My reservations: %s", block)
+		}
+		form := renewForm(s.kube.get("team-b", "long"), "24h")
+		form.Del(fieldConfirm)
+		if body := textOf(s.adminPost(t, admin, "root", form, true).Body.String()); !strings.Contains(body, "It cannot be undone: the pool is being removed.") || strings.Contains(body, "while the GPU's node") {
+			t.Errorf("the confirmation: %s", body)
+		}
+	})
 }

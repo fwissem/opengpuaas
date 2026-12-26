@@ -1208,7 +1208,11 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, timed reservation.Timed
 		return ""
 	}
 	if timeStored(ga) {
-		return "More time is stored, not granted: the GPU is on a node that is no longer in the pool. The end date stays; the time is granted if the node comes back."
+		text := "More time is stored, not granted: the GPU is on a node that is no longer in the pool. The end date stays"
+		if poolRemovedHold(ga) != "" {
+			return text + "."
+		}
+		return text + "; the time is granted if the node comes back."
 	}
 	if ga.Spec.Duration != nil && timed.Maximum > 0 && ga.Spec.Duration.Duration > timed.Maximum {
 		return "Your level's maximum was lowered. It keeps its end date; you cannot add days."
