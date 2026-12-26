@@ -37,10 +37,10 @@ import (
 
 const (
 	// slotSettle is how long a slot is kept that its controller left without
-	// an answer, when no claim is found: the API server gives up a request
-	// after a minute (its --request-timeout), so the claim cannot arrive any
-	// more. It is counted from when this controller first saw the slot, never
-	// from a date another machine wrote.
+	// an answer, when no claim is found: the request carries its own limit
+	// (claimTimeout), counted from before the slot is written, so the claim
+	// cannot arrive any more. It is counted from when this controller first saw
+	// the slot, never from a date another machine wrote.
 	slotSettle = 90 * time.Second
 	// slotRequeue is when to look again at a pool whose slot is taken or
 	// whose claims this controller does not all see yet.

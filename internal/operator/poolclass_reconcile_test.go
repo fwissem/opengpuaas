@@ -60,6 +60,16 @@ func (a *poolAPI) request(verb, key string) error {
 	return a.before(verb + " " + key)
 }
 
+// send is a request that changes something: as in SendWriteLimit, the time is
+// looked at last.
+func (a *poolAPI) send(ctx context.Context, verb, key string) error {
+	if err := a.request(verb, key); err != nil {
+		return err
+	}
+	_, _, err := writeTimeLeft(ctx)
+	return err
+}
+
 func kindOf(obj any) string {
 	if u, ok := obj.(*unstructured.Unstructured); ok {
 		return u.GetKind()
@@ -169,8 +179,8 @@ func (a *poolAPI) apply(obj *unstructured.Unstructured) error {
 	return nil
 }
 
-func (a *poolAPI) merge(verb, key string, obj client.Object, patch client.Patch) error {
-	if err := a.request(verb, key); err != nil {
+func (a *poolAPI) merge(ctx context.Context, verb, key string, obj client.Object, patch client.Patch) error {
+	if err := a.send(ctx, verb, key); err != nil {
 		return err
 	}
 	live, ok := a.objs[key]
@@ -233,9 +243,9 @@ func (k poolKube) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 	return k.poolAPI.Get(ctx, key, obj)
 }
 func (k poolKube) Apply(_ context.Context, obj *unstructured.Unstructured) error { return k.apply(obj) }
-func (k poolKube) Create(_ context.Context, obj client.Object) error {
+func (k poolKube) Create(ctx context.Context, obj client.Object) error {
 	key := kindOf(obj) + "/" + obj.GetName()
-	if err := k.request("create", key); err != nil {
+	if err := k.send(ctx, "create", key); err != nil {
 		return err
 	}
 	if k.objs[key] != nil {
@@ -246,9 +256,9 @@ func (k poolKube) Create(_ context.Context, obj client.Object) error {
 	return nil
 }
 func (k poolKube) TryCreate(context.Context, client.Object) error { return nil }
-func (k poolKube) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
+func (k poolKube) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	key := kindOf(obj) + "/" + obj.GetName()
-	if err := k.request("delete", key); err != nil {
+	if err := k.send(ctx, "delete", key); err != nil {
 		return err
 	}
 	live := k.objs[key]
@@ -264,8 +274,8 @@ func (k poolKube) Delete(_ context.Context, obj client.Object, opts ...client.De
 	delete(k.objs, key)
 	return nil
 }
-func (k poolKube) Patch(_ context.Context, obj client.Object, patch client.Patch) error {
-	return k.merge("patch", kindOf(obj)+"/"+obj.GetName(), obj, patch)
+func (k poolKube) Patch(ctx context.Context, obj client.Object, patch client.Patch) error {
+	return k.merge(ctx, "patch", kindOf(obj)+"/"+obj.GetName(), obj, patch)
 }
 
 func (a *poolAPI) Status() client.SubResourceWriter { return poolStatus{api: a} }
@@ -275,16 +285,16 @@ type poolStatus struct {
 	api *poolAPI
 }
 
-func (s poolStatus) Update(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
-	if err := s.api.request("status", kindOf(obj)+"/"+obj.GetName()); err != nil {
+func (s poolStatus) Update(ctx context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+	if err := s.api.send(ctx, "status", kindOf(obj)+"/"+obj.GetName()); err != nil {
 		return err
 	}
 	s.api.put(obj)
 	return nil
 }
 
-func (s poolStatus) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
-	return s.api.merge("status", kindOf(obj)+"/"+obj.GetName(), obj, patch)
+func (s poolStatus) Patch(ctx context.Context, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
+	return s.api.merge(ctx, "status", kindOf(obj)+"/"+obj.GetName(), obj, patch)
 }
 
 // poolRig is an operator beside that API server, its protection in place and
@@ -371,7 +381,18 @@ func (g *poolRig) review(name string) {
 	g.change(name, func(c *v1alpha1.GPUPoolClass) { c.Spec.Reviewed = fmt.Sprint(c.Generation) })
 }
 
+// want compares the verdict. This cluster has no installation behind it, so
+// no pool gets its DeviceClass: one that nothing else speaks against is being
+// prepared. TestSwitch and those after it are about the rest.
 func (g *poolRig) want(when, name string, accepted bool, reason string) {
+	g.t.Helper()
+	if accepted {
+		accepted, reason = false, ReasonPoolPreparing
+	}
+	g.wantVerdict(when, name, accepted, reason)
+}
+
+func (g *poolRig) wantVerdict(when, name string, accepted bool, reason string) {
 	g.t.Helper()
 	c := g.class(name)
 	cond := meta.FindStatusCondition(c.Status.Conditions, ConditionPoolAccepted)
@@ -1095,7 +1116,11 @@ func TestPoolNamesLost(t *testing.T) {
 	if _, still := g.annotation(vap, usedPoolNamesConfirmed); still {
 		t.Error("the confirmation outlives the list it started")
 	}
-	g.want("no verdict yet", "a", false, ReasonPoolNamesLost)
+	// The new list is there, though not twice yet: what is proven is said.
+	g.want("written once", "a", false, ReasonPoolUnprotectedWrite)
+	if !reflect.DeepEqual(g.class("a").Status.Accepted, kept) {
+		t.Errorf("written once: accepted changed to %+v", g.class("a").Status.Accepted)
+	}
 	g.look()
 	g.wantNames("confirmed", "a", "hand")
 	g.want("confirmed, but written in the gap", "a", false, ReasonPoolUnprotectedWrite)
@@ -1260,6 +1285,10 @@ func TestPoolClassesRequest(t *testing.T) {
 	if poolClassesRequest.Name == v1alpha1.OpenGPUaaSName {
 		t.Error("the request is the install's")
 	}
+	if res, err := g.r.ReconcilePoolClasses(t.Context()); err != nil || res.RequeueAfter != classLook {
+		t.Errorf("%+v, %v: want a look every %s while the pool is being prepared", res, err, classLook)
+	}
+	delete(g.objs, "GPUPoolClass/a")
 	if res, err := g.r.ReconcilePoolClasses(t.Context()); err != nil || res.RequeueAfter != resyncPeriod {
 		t.Errorf("%+v, %v: want a look every %s", res, err, resyncPeriod)
 	}

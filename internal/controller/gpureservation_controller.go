@@ -1747,13 +1747,17 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// A managed pool: the slot is stored before the claim is made, and
 		// left when the answer is certain. Without a certain one it stays, until
 		// the next request in the pool, or tendSlots, settles it (enter).
-		if err := r.slots.takeSlot(ctx, turn.class, ga); err != nil {
+		limited, cancel := r.slots.limitClaim(ctx, turn.class)
+		defer cancel()
+		if err := r.slots.takeSlot(limited, turn.class, ga); err != nil {
 			if held, after := r.slotHeld(ga, err); held {
 				return nil, false, after, nil
 			}
 			return nil, false, 0, err
 		}
-		err = r.client.Create(ctx, want)
+		if _, err = limitedClaim(limited); err == nil {
+			err = r.client.Create(limited, want)
+		}
 		r.slots.claimAnswered(ctx, turn.class, ga, err)
 		switch {
 		case err == nil:

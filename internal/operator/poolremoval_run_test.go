@@ -95,7 +95,15 @@ func (g *removalRig) restart() {
 	g.r = &Reconciler{Client: old.Client, Kube: old.Kube, Discovery: old.Discovery, OperatorNamespace: old.OperatorNamespace, OperatorUID: old.OperatorUID, Now: old.Now}
 }
 
-func (g *removalRig) step() (poolRemovals, error) { return g.r.removePools(g.ctx) }
+// step is the removals of a look, and the protection of the DeviceClasses that
+// every look keeps at its end. Without the used names there is none to keep.
+func (g *removalRig) step() (poolRemovals, error) {
+	out, err := g.r.removePools(g.ctx)
+	if fenceErr := g.r.keepDeviceClassFence(g.ctx); err == nil && !errors.Is(fenceErr, errPoolNamesLost) {
+		err = fenceErr
+	}
+	return out, err
+}
 
 // steps goes on for this time, as the operator would, and says why it waits
 // for the pool then; "": the class is not there any more.
@@ -233,7 +241,7 @@ func TestRemovePoolsEmpty(t *testing.T) {
 	}
 	if want := []string{"patch " + vap + "/" + claimPolicy, "patch " + vap + "/gpu-claim-template-write-protection", "patch " + vap + "/" + userPolicy,
 		"patch " + vap + "/gpu-extended-resource-protection", "patch " + closingKey,
-		"create " + fenceKey, "create " + fenceBindingKey, "patch GPUPoolClass/a"}; !slices.Equal(g.own(), want) {
+		"create " + fenceKey, "create " + fenceBindingKey, "patch GPUPoolClass/a", "patch " + fenceKey}; !slices.Equal(g.own(), want) {
 		t.Errorf("written %q, want %q", g.own(), want)
 	}
 }
@@ -394,9 +402,73 @@ func TestRemovePoolsDeviceClass(t *testing.T) {
 		g.note("lives")
 		g.alive("lives", func(c *v1alpha1.GPUPoolClass) { c.Finalizers = []string{PoolClassFinalizer} })
 		g.deviceClass("lives", "uid-lives")
+		if err := g.r.keepDeviceClassFence(g.ctx); err != nil {
+			t.Fatal(err)
+		}
 		g.writes = nil
 		if out, err := g.step(); err != nil || out.next != 0 || len(g.writes) != 0 {
 			t.Errorf("looked at: %+v, %v, written %q", out, err, g.writes)
+		}
+	})
+	// Nothing is deleted while another could make the DeviceClass again.
+	for what, broken := range map[string]func(*removalRig){
+		"no protection":        func(g *removalRig) { delete(g.objs, fenceKey) },
+		"no binding of it":     func(g *removalRig) { delete(g.objs, fenceBindingKey) },
+		"a binding that warns": func(g *removalRig) { g.changeSpec(fenceBindingKey, warnOnly) },
+		"no entry of the pool": func(g *removalRig) { g.setVariable(DeviceClassProtectionPolicy, poolClassesVariable, "{}") },
+		"an entry of another": func(g *removalRig) {
+			g.setVariable(DeviceClassProtectionPolicy, poolClassesVariable, `{"a": {"uid": "other"}}`)
+		},
+		"its name is not there": func(g *removalRig) { g.setVariable(DeviceClassProtectionPolicy, managedNamesList, "[]") },
+	} {
+		for _, orphan := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, orphan %v", what, orphan), func(t *testing.T) {
+				t.Parallel()
+				g := newRemovalRig(t, "a")
+				g.deviceClass("a", "uid-a")
+				if orphan {
+					delete(g.objs, "GPUPoolClass/a")
+				}
+				if _, err := g.r.removePools(g.ctx); err != nil { // the name goes into the lists
+					t.Fatal(err)
+				}
+				for range 20 {
+					if err := g.r.keepDeviceClassFence(g.ctx); err != nil {
+						t.Fatal(err)
+					}
+					broken(g)
+					if _, err := g.r.removePools(g.ctx); err != nil {
+						t.Fatal(err)
+					}
+					g.later(removalLook)
+				}
+				if g.objs["DeviceClass/a"] == nil {
+					t.Fatal("deleted")
+				}
+				g.steps(10*time.Minute, "a")
+				if g.objs["DeviceClass/a"] != nil {
+					t.Error("not deleted when the protection is back")
+				}
+			})
+		}
+	}
+	t.Run("the last trace waits again after another protection", func(t *testing.T) {
+		g := newRemovalRig(t, "a")
+		g.deviceClass("a", "uid-a")
+		delete(g.objs, "GPUPoolClass/a")
+		for i := range 20 {
+			if i > 0 {
+				g.objs[fenceKey].SetUID(types.UID(fmt.Sprint("made again ", i)))
+			}
+			g.steps(0, "a")
+			g.later(removalLook)
+		}
+		if g.objs["DeviceClass/a"] == nil {
+			t.Fatal("deleted")
+		}
+		g.steps(10*time.Minute, "a")
+		if g.objs["DeviceClass/a"] != nil {
+			t.Error("not deleted after the whole time")
 		}
 	})
 	t.Run("changed since it was read", func(t *testing.T) {
@@ -530,6 +602,7 @@ func TestRemovePoolsConfirms(t *testing.T) {
 			u.SetResourceVersion("x")
 			g.objs[closingKey] = u
 		}, true},
+		"this process is stopped":           {func(g *removalRig) { g.later(classWriteLimit) }, false},
 		"one copy of the used name is lost": {func(g *removalRig) { g.annotate(vapBinding, AnnotationUsedPoolNames, ptr("[]")) }, false},
 	} {
 		g := newRemovalRig(t, "a")
@@ -542,7 +615,7 @@ func TestRemovePoolsConfirms(t *testing.T) {
 			g.before = func(request string) error {
 				if due && request == "get "+vap+"/"+PoolClassProtectionPolicy {
 					if reads++; reads == 2 {
-						g.later(25 * time.Second) // a slow count
+						g.later(10 * time.Second) // a slow count
 						at = g.now
 						tc.change(g)
 					}
@@ -574,6 +647,38 @@ func TestRemovePoolsConfirms(t *testing.T) {
 			if g.there("a") {
 				t.Errorf("%s: it does not go on", name)
 			}
+		}
+	}
+}
+
+// A process that is stopped after the names and the denial were confirmed, with
+// only the sending left, sends nothing.
+func TestRemovePoolsStoppedBeforeSending(t *testing.T) {
+	t.Parallel()
+	for request, left := range map[string]string{"patch GPUPoolClass/a": "GPUPoolClass/a", "delete DeviceClass/a": "DeviceClass/a"} {
+		g := newRemovalRig(t, "a")
+		if left == "DeviceClass/a" {
+			delete(g.objs, "GPUPoolClass/a")
+			g.deviceClass("a", "uid-a")
+		}
+		stopped := false
+		g.once(request, func() error { stopped = true; g.later(classWriteLimit); return nil })
+		for i := 0; i < 60 && !stopped; i++ {
+			out, err := g.step()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stopped && out.next != time.Second {
+				t.Errorf("%s: the next look in %s", request, out.next)
+			}
+			g.later(out.next)
+		}
+		if !stopped || g.objs[left] == nil {
+			t.Errorf("%s: asked %v, sent on a look that is %s old", request, stopped, classWriteLimit)
+		}
+		g.steps(removalDenied+time.Minute, "a")
+		if g.objs[left] != nil {
+			t.Errorf("%s: it does not go on", request)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -83,15 +84,17 @@ func lookAtPoolClasses(q poolClassesQueue) {
 	q.AddAfter(poolClassesRequest, poolClassesDelay) // no priorities at all
 }
 
-// ReconcilePoolClasses judges every GPUPoolClass (JudgePoolClasses) and writes
-// its status. It makes nothing else and gives nobody a GPU.
+// ReconcilePoolClasses judges every GPUPoolClass (JudgePoolClasses), makes and
+// keeps the DeviceClass of each managed pool (keepDeviceClasses), and writes
+// the status: Accepted is True only while that class is right.
 //
 // Everything is read from the API server. What cannot be read is never taken
-// for absent: then nothing is judged, and only what needs no more than the
-// classes and the policy is refused (refusePoolClasses). Each write is made on
-// the version read, in this order: the names now used, on the policy and then
-// on its binding; the verdicts, in the order of the judgement, each behind the
-// finalizer of its pool. What stands behind a failed write is not written.
+// for absent: then nothing is judged. Each write is made on the version read,
+// in this order: the names now used, on the policy and then on its binding; one
+// step for the DeviceClasses; the verdicts, in the order of the judgement, each
+// behind the finalizer of its pool. What stands behind a failed write is not
+// written. But whatever failed, and wherever the look ended, every refusal that
+// is proven by what was read is written then (refusePoolClasses).
 //
 // The pools being removed come first (removePools): what each still waits for
 // is part of its verdict. Whatever came of all that, the names of the managed
@@ -114,15 +117,53 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 	return res, nil
 }
 
+// errPoolClassChanged: a GPUPoolClass was changed or is gone since it was read.
+var errPoolClassChanged = errors.New("the GPUPoolClass was changed since it was read")
+
+func poolClassWriteError(name string, err error) error {
+	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+		err = fmt.Errorf("%w: %w", errPoolClassChanged, err)
+	}
+	return fmt.Errorf("write GPUPoolClass %s: %w", name, err)
+}
+
+// judgePoolClasses is one look. Every way out of applyPoolClasses that did not
+// write all verdicts has an error, and passes the refusals here.
 func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals) (ctrl.Result, error) {
+	var look poolClassLook
+	next, err := r.applyPoolClasses(ctx, removals, &look)
+	if err == nil {
+		return ctrl.Result{RequeueAfter: next}, nil
+	}
+	err = errors.Join(err, r.refusePoolClasses(ctx, look))
+	if errors.Is(err, errPoolClassChanged) {
+		ctrl.LoggerFrom(ctx).Info("a GPUPoolClass was changed while the operator looked; it looks again", "errors", err.Error())
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	return ctrl.Result{}, err
+}
+
+// poolClassLook is what a look knows when it ends: what was read, and the
+// classes as the writes so far left them.
+type poolClassLook struct {
+	in PoolClassInput
+	// noted: the names are written, or lost, so every class may have a verdict.
+	noted bool
+}
+
+// applyPoolClasses judges and writes, and says when to look again.
+func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals, look *poolClassLook) (time.Duration, error) {
 	protectErr := r.ProtectPoolClasses(ctx)
 	// The policy is read after the classes: gone or changed meanwhile, it tells
 	// that what was read may have been written without it.
 	in, inputErr := r.poolClassInput(ctx)
+	defer func() { look.in = in }()
 	in.Removing, in.Released = removals.texts, removals.released
 	guard, err := r.readPoolClassGuard(ctx)
 	if err != nil {
-		return ctrl.Result{}, errors.Join(protectErr, inputErr, err)
+		// Whom the names belong to and who wrote the status is not known then.
+		in.Incomplete = true
+		return 0, errors.Join(protectErr, inputErr, err)
 	}
 	record := guard.record()
 	vouched := record != nil && guard.left(record)
@@ -147,11 +188,12 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 		// their driver. A verdict before it would look like a list that was lost.
 		inputErr = errors.New(in.BeingPublished)
 	}
-	if err := errors.Join(protectErr, inputErr); err != nil || !vouched {
-		if err == nil {
-			err = fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
-		}
-		return ctrl.Result{}, errors.Join(err, r.refusePoolClasses(ctx, in))
+	in.Incomplete = inputErr != nil
+	if err := errors.Join(protectErr, inputErr); err != nil {
+		return 0, err
+	}
+	if !vouched {
+		return 0, fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
 	}
 
 	judgement := JudgePoolClasses(in)
@@ -171,12 +213,29 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 		}
 		used = slices.Concat(used, note)
 		if err := r.writeUsedPoolNames(ctx, guard, used); err != nil {
-			return ctrl.Result{}, err
+			return 0, err
 		}
+		in.Used, in.UsedListFound, in.NoUsedList, in.UsedListGarbled = used, true, false, false
 	}
-	r.poolNamesLost = judgement.NamesLost
+	r.poolNamesLost, look.noted = judgement.NamesLost, true
 
-	var errs []error
+	var classNext time.Duration
+	var classErr error
+	if !judgement.NamesLost {
+		// A pool in use that has no verdict: only its cards are in doubt.
+		var classes []*v1alpha1.GPUPoolClass
+		for i := range in.Classes {
+			c := &in.Classes[i]
+			j := slices.IndexFunc(judgement.Verdicts, func(v PoolClassVerdict) bool { return v.Name == c.Name })
+			if j >= 0 && judgement.Verdicts[j].Accepted || j < 0 && poolOpen(c) {
+				classes = append(classes, c)
+			}
+		}
+		in.Readiness, classNext, classErr = r.keepDeviceClasses(ctx, in, classes, in.BeingPublished)
+		judgement = JudgePoolClasses(in)
+	}
+
+	errs := []error{classErr}
 	for _, v := range judgement.Verdicts {
 		c := classNamed(in.Classes, v.Name)
 		var err error
@@ -186,23 +245,21 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 		if err == nil {
 			err = r.writePoolClassVerdict(ctx, c, v)
 		}
-		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-			// Changed or gone since it was read: look again.
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("write GPUPoolClass %s: %w", v.Name, err))
+			errs = append(errs, poolClassWriteError(v.Name, err))
 			if in.BeingPublished == "" {
-				break
+				break // the next one may get the nodes that this one gives up
 			}
-			// No node goes to another pool now, so no refusal waits for another.
 		}
 	}
-	if len(errs) > 0 {
-		return ctrl.Result{}, errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return 0, err
 	}
 
 	next := resyncPeriod
+	if classNext > 0 {
+		next = min(next, classNext)
+	}
 	if judgement.NamesLost {
 		// The operator may not watch policies, so it looks for the answer.
 		next = waitAssignment
@@ -210,7 +267,7 @@ func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals
 	if !record.Settled {
 		next = min(next, max(time.Second, record.RepairedAt.Add(r.fenceSettle()).Sub(r.now())))
 	}
-	return ctrl.Result{RequeueAfter: next}, nil
+	return next, nil
 }
 
 // needsPoolFinalizer tells whether the operator's finalizer is missing on a
@@ -222,22 +279,47 @@ func needsPoolFinalizer(c *v1alpha1.GPUPoolClass, v PoolClassVerdict, used []Use
 		slices.ContainsFunc(used, func(u UsedPoolName) bool { return u.Name == c.Name && u.UID == c.UID })
 }
 
-// refusePoolClasses takes Accepted off the classes that must not keep it, when
-// a look cannot judge: a stranger may have written it, and what cannot be read
-// may stay unreadable for days. The nodes stay. Another refusal there may be
-// a stranger's too, and is replaced (nodesNotVouched reads the last one). A
-// class with an empty status is left alone: a first verdict, written before
-// there is a list of names, would look like a list that was lost. No refusal
-// waits for another.
-func (r *Reconciler) refusePoolClasses(ctx context.Context, in PoolClassInput) error {
+// refusePoolClasses writes the refusals that are proven (RefusePoolClasses), in
+// a look that could not write all its verdicts: what failed may fail for days,
+// and must not keep another pool open. No refusal waits for another write, and
+// none gives a pool a node. Another refusal there may be a stranger's,
+// and is replaced (nodesNotVouched reads the last one). It makes and deletes no
+// DeviceClass, and accepts nothing.
+//
+// Before the names are noted, a class with an empty status is left alone: a
+// first verdict, written before there is a list of names, would look like a
+// list that was lost.
+func (r *Reconciler) refusePoolClasses(ctx context.Context, look poolClassLook) error {
+	in := look.in
+	refused := RefusePoolClasses(in)
+	// A pool that would only be refused after a write that failed was not looked at.
+	var open []*v1alpha1.GPUPoolClass
+	for i := range in.Classes {
+		c := &in.Classes[i]
+		_, seen := in.Readiness[c.UID]
+		if poolOpen(c) && !seen && !slices.ContainsFunc(refused, func(v PoolClassVerdict) bool { return v.Name == c.Name }) {
+			open = append(open, c)
+		}
+	}
 	var errs []error
-	for _, v := range RefusePoolClasses(in) {
+	if len(open) > 0 {
+		doubt := in.BeingPublished
+		if in.Incomplete {
+			doubt = "The operator cannot read which cards there are, and tries again."
+		}
+		ready, _, err := r.keepDeviceClasses(ctx, in, open, doubt)
+		errs = append(errs, err)
+		maps.Copy(ready, in.Readiness)
+		in.Readiness = ready
+		refused = RefusePoolClasses(in)
+	}
+	for _, v := range refused {
 		c := classNamed(in.Classes, v.Name)
-		if !everJudged(*c) {
+		if !look.noted && !everJudged(*c) {
 			continue
 		}
 		if err := r.writePoolClassVerdict(ctx, c, v); client.IgnoreNotFound(err) != nil {
-			errs = append(errs, fmt.Errorf("take Accepted off GPUPoolClass %s: %w", v.Name, err))
+			errs = append(errs, poolClassWriteError(v.Name, err))
 		}
 	}
 	return errors.Join(errs...)
@@ -439,7 +521,7 @@ func joinUsedPoolName(list []UsedPoolName, u UsedPoolName) []UsedPoolName {
 	if i < 0 {
 		return append(list, u)
 	}
-	list[i].Model, list[i].Driver = cmp.Or(list[i].Model, u.Model), cmp.Or(list[i].Driver, u.Driver)
+	list[i].Model, list[i].Driver, list[i].Made = cmp.Or(list[i].Model, u.Model), cmp.Or(list[i].Driver, u.Driver), list[i].Made || u.Made
 	return list
 }
 
@@ -449,6 +531,7 @@ type usedPoolName struct {
 	UID    types.UID `json:"uid,omitempty"`
 	Model  string    `json:"model,omitempty"`
 	Driver string    `json:"driver,omitempty"`
+	Made   bool      `json:"made,omitempty"`
 }
 
 // parseUsedPoolNames reads the annotation, all or nothing: an entry left out
@@ -513,8 +596,8 @@ func (r *Reconciler) writeUsedPoolNames(ctx context.Context, g poolClassGuard, n
 
 // writePoolClassVerdict writes the operator's part of the status of c, the
 // class as it was judged, in one patch on that version; nothing when it is
-// there already. The allocation is the controller's. The conditions are the
-// operator's alone, so one that it does not know was forged, and goes.
+// there already. After an error c is as it was. The allocation is the
+// controller's. The conditions are the operator's alone, so one that it does not know was forged, and goes.
 func (r *Reconciler) writePoolClassVerdict(ctx context.Context, c *v1alpha1.GPUPoolClass, v PoolClassVerdict) error {
 	judged := c.DeepCopy()
 	status := metav1.ConditionFalse
@@ -532,5 +615,9 @@ func (r *Reconciler) writePoolClassVerdict(ctx context.Context, c *v1alpha1.GPUP
 	if equality.Semantic.DeepEqual(judged.Status, c.Status) {
 		return nil
 	}
-	return r.Client.Status().Patch(ctx, c, client.MergeFromWithOptions(judged, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager))
+	err := r.Client.Status().Patch(ctx, c, client.MergeFromWithOptions(judged, client.MergeFromWithOptimisticLock{}), client.FieldOwner(FieldManager))
+	if err != nil {
+		*c = *judged
+	}
+	return err
 }

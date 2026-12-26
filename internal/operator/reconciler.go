@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -170,6 +171,9 @@ type Reconciler struct {
 	// removed, and what was last logged of each, by name.
 	removals    map[string]RemovalMemory
 	removalSaid map[string]string
+	// classMemory is since when the name of each managed pool is protected, by
+	// the UID of its GPUPoolClass.
+	classMemory map[types.UID]ClassMemory
 	// namesSeen are the pool names this process knows to be in each policy
 	// that holds a list of them.
 	namesSeen map[string][]string

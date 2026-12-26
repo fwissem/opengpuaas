@@ -71,7 +71,7 @@ func main() {
 		}
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	mgr, err := ctrl.NewManager(operator.SendWriteLimit(ctrl.GetConfigOrDie()), ctrl.Options{
 		Scheme: scheme,
 		// Of ConfigMaps, only the parameter ConfigMap, whose deletion the
 		// reconciler watches (decision 67).
