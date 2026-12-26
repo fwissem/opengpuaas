@@ -49,6 +49,13 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gputeams/status"]
     verbs: ["update", "patch"]
+  # Read the write protection of the GPUPoolClasses before a claim is made in a
+  # managed pool: without it, the operator's verdict there could be anybody's.
+  # By name only; no list, no watch, no write.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: ["gpupoolclass-write-protection"]
+    verbs: ["get"]
   # Create the claim that backs an assignment and delete it on release. The
   # claim spec is immutable, so no update or patch on the main resource.
   - apiGroups: ["resource.k8s.io"]

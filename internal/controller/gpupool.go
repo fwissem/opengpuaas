@@ -27,7 +27,8 @@ import (
 // missing ones and writes the status of all of them from the inventories it
 // has just built (Rule 2: the figures come only from inventory.Build). It
 // never writes a spec; a deleted object is recreated with the defaults, its
-// default taken from the newPoolsDefault setting.
+// default taken from the newPoolsDefault setting. That of a managed pool (one
+// with a GPUPoolClass) is created closed, whatever that setting says.
 
 // maxReadableLength bounds status.readableName and the info metric's name.
 const maxReadableLength = 128
@@ -259,19 +260,21 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 		}
 	}
 	stacks := p.switchGPUStacks(ctx, entries, stored, invs, gpuPods)
-	// The setting is read once per pass, and only when a pool is missing.
+	// The setting is read once per pass, and only when a pool that is not
+	// managed is missing.
 	var newDefault, known, read bool
 	for _, name := range p.pools {
 		obj := have[name]
 		if obj == nil {
-			if !read {
+			managed := slices.Contains(p.managed, name)
+			if !managed && !read {
 				read = true
 				newDefault, known = true, true
 				if p.newPoolsDefault != nil {
 					newDefault, known = p.newPoolsDefault(ctx)
 				}
 			}
-			if !known {
+			if !managed && !known {
 				// Created with a guessed default it would never be rewritten.
 				if !p.waitingLogged[name] {
 					if p.waitingLogged == nil {
@@ -286,6 +289,14 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			obj = &v1alpha1.GPUPool{
 				ObjectMeta: metav1.ObjectMeta{Name: name},
 				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: newDefault},
+			}
+			if managed {
+				spec, err := pools.EffectivePoolSpec(name, nil, pools.PoolSettingsManagedNew, false)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("settings of the new pool %s: %w", name, err))
+					continue
+				}
+				obj.Spec = spec
 			}
 			if err := p.writer.Create(ctx, obj); err != nil {
 				// AlreadyExists: the cache is behind; its event triggers the next run.

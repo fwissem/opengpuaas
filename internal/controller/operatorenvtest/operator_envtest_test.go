@@ -1172,13 +1172,13 @@ func testInstall(t *testing.T) {
 	// decision 70's controller-restrictions-quotas, decision 79's
 	// gpureservation-static-policy, decision 88's unmanaged-node-claims,
 	// decision 90's gpu-stack-node-writes, managed-label-protection and
-	// managed-node-delete-protection), the write protection, decision
-	// 84's operator-restrictions-secrets, decision 110's
+	// managed-node-delete-protection, and chosen-node-claims of the managed
+	// pools), the write protection, decision 84's operator-restrictions-secrets, decision 110's
 	// gpupoolclass-write-protection and decision 101's
 	// operator-restrictions-webhook, there with the OpenShift AI option off
 	// too; one binding more, decision 79's gpureservation-policy-updates.
-	if len(vaps.Items) != 31 || len(bindings.Items) != 32 {
-		t.Errorf("%d policies and %d bindings, want 31 policies (27, the write protection, %s, %s and %s) and 32 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy, operator.WebhookRestrictionPolicy)
+	if len(vaps.Items) != 32 || len(bindings.Items) != 33 {
+		t.Errorf("%d policies and %d bindings, want 32 policies (28, the write protection, %s, %s and %s) and 33 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy, operator.WebhookRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {

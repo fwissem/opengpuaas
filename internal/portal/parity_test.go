@@ -585,7 +585,10 @@ func TestParityGapsAreTheRules(t *testing.T) {
 		// portal and the status alone.
 		"gpupool-write-protection": {
 			`!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`,
-			"!variables.isController || ", "!variables.isPortal || "},
+			"!variables.isController || ",
+			// Only for a pool with a GPUPoolClass, whoever writes.
+			"!variables.isController || ", `request.operation != "DELETE" || !(oldObject.metadata.name in variables.managedPools)`,
+			"!variables.isPortal || "},
 		"gputeam-write-protection": {
 			`!variables.isStatus || request.userInfo.username == variables.controllerServiceAccount || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`,
 			"!variables.isPortal || "},
