@@ -3612,6 +3612,20 @@ rules:
 - apiGroups:
   - opengpuaas.io
   resources:
+  - gpupoolclasses
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpupoolclasses/status
+  verbs:
+  - patch
+- apiGroups:
+  - opengpuaas.io
+  resources:
   - gpunodelayouts
   verbs:
   - get
@@ -3886,6 +3900,12 @@ rules:
   - list
   - watch
   - update
+- apiGroups:
+  - opengpuaas.io
+  resources:
+  - gpupoolclasses
+  verbs:
+  - get
 - apiGroups:
   - ""
   resources:

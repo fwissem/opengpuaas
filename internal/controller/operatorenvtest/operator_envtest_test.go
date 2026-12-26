@@ -728,6 +728,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"a policy that does not type-check is not bound", testTypeErrorLeavesNoBinding},
 		{"install", testInstall},
 		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
+		{"the controller and the portal reach the pool classes with their own roles only", testPoolClassRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"the parameter ConfigMap cannot be deleted and is re-created when missing", testParamsGuard},
 		{"a failure of the GPUPoolClass policy does not hold back the application", testPoolClassProtectionFailure},

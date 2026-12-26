@@ -164,6 +164,20 @@ spec:
         - apiGroups:
           - opengpuaas.io
           resources:
+          - gpupoolclasses
+          verbs:
+          - get
+          - list
+          - watch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
+          - gpupoolclasses/status
+          verbs:
+          - patch
+        - apiGroups:
+          - opengpuaas.io
+          resources:
           - gputeams
           verbs:
           - get
@@ -815,14 +829,6 @@ spec:
           - opengpuaas.io
           resources:
           - gpupoolclasses
-          verbs:
-          - list
-          - watch
-        - apiGroups:
-          - opengpuaas.io
-          resources:
-          - gpupoolclasses
-          - gpupoolclasses/status
           verbs:
           - patch
         - apiGroups:
