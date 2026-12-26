@@ -291,6 +291,8 @@ var problemHints = map[string]problemHint{
 	// Runs to its end date; Reservations shows it.
 	v1alpha1.ReasonTeamChanged:    notProblem,
 	v1alpha1.ReasonMaximumLowered: notProblem,
+	v1alpha1.ReasonNodeLeftPool:   notProblem,
+	"StoredTimeGranted":           notProblem,
 
 	// Maintenance is planned; Pools and cards shows it.
 	v1alpha1.ReasonMaintenanceScheduled:  notProblem,
