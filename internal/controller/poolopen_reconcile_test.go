@@ -423,7 +423,7 @@ func TestClaimTakenBackWhenThePoolCloses(t *testing.T) {
 func TestCardThatCameWhileThePoolClosed(t *testing.T) {
 	for _, tt := range closings {
 		for name, when := range map[string]func(*nodesWorld, func()){
-			"before the look": func(n *nodesWorld, came func()) { came() },
+			"before the look": func(_ *nodesWorld, came func()) { came() },
 			"during it": func(n *nodesWorld, came func()) {
 				n.live.teams = func() error { came(); return nil }
 			},
