@@ -494,13 +494,14 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
 	for _, u := range objs {
 		var err error
-		if u.GetKind() == "Secret" {
+		switch {
+		case u.GetKind() == "Secret":
 			// The scraper's token Secret (decision 84): created when missing,
 			// never applied, whose answer would carry the token.
 			if err = r.Kube.Create(ctx, u.DeepCopy()); apierrors.IsAlreadyExists(err) {
 				err = nil
 			}
-		} else if u.GetKind() == vapGVK.Kind && namePolicies[u.GetName()] != "" {
+		case u.GetKind() == vapGVK.Kind && namePolicies[u.GetName()] != "":
 			err = r.applyNamed(ctx, u)
 			switch {
 			case errors.Is(err, errPoolNames):
@@ -511,7 +512,7 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 			case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
 				return err // somebody writes it at the same time: the next pass
 			}
-		} else {
+		default:
 			err = r.Kube.Apply(ctx, u)
 		}
 		if err != nil {
