@@ -202,6 +202,16 @@ spec:
               billing:
                 description: Billing sets how long billing records are kept.
                 properties:
+                  currency:
+                    description: |-
+                      Currency is the currency of the pools' prices, an ISO 4217 code such as
+                      EUR. Empty: the prices are cost units. It holds for the prices added or
+                      edited from then on: those the controller has seen keep theirs, so a
+                      change never renames an amount. The operator writes it into the policy
+                      parameters (key billingCurrency).
+                    maxLength: 3
+                    pattern: ^[A-Z]{3}$
+                    type: string
                   pauseWhileCardUnhealthy:
                     description: |-
                       PauseWhileCardUnhealthy, when true, closes the billing interval of a
@@ -544,6 +554,21 @@ spec:
                       type: object
                     type: array
                     x-kubernetes-list-type: atomic
+                type: object
+              openshiftAI:
+                description: OpenShiftAI configures the OpenShift AI option (decision
+                  101).
+                properties:
+                  enabled:
+                    description: |-
+                      Enabled lets a workbench or a model server of OpenShift AI that names a
+                      reservation's hardware profile get its GPU: the operator then installs
+                      a helper with its webhook and three admission policies, once it finds
+                      OpenShift AI 3.5 or later. False (the default): none of these objects
+                      exists. The condition OpenShiftAIReady reports the option, which never
+                      holds the rest of the application. Turned off, running workloads keep
+                      their GPU until their reservation ends.
+                    type: boolean
                 type: object
               organisationLabel:
                 description: |-
@@ -1093,6 +1118,16 @@ spec:
                   billing:
                     description: Billing sets how long billing records are kept.
                     properties:
+                      currency:
+                        description: |-
+                          Currency is the currency of the pools' prices, an ISO 4217 code such as
+                          EUR. Empty: the prices are cost units. It holds for the prices added or
+                          edited from then on: those the controller has seen keep theirs, so a
+                          change never renames an amount. The operator writes it into the policy
+                          parameters (key billingCurrency).
+                        maxLength: 3
+                        pattern: ^[A-Z]{3}$
+                        type: string
                       pauseWhileCardUnhealthy:
                         description: |-
                           PauseWhileCardUnhealthy, when true, closes the billing interval of a
@@ -1438,6 +1473,21 @@ spec:
                           type: object
                         type: array
                         x-kubernetes-list-type: atomic
+                    type: object
+                  openshiftAI:
+                    description: OpenShiftAI configures the OpenShift AI option (decision
+                      101).
+                    properties:
+                      enabled:
+                        description: |-
+                          Enabled lets a workbench or a model server of OpenShift AI that names a
+                          reservation's hardware profile get its GPU: the operator then installs
+                          a helper with its webhook and three admission policies, once it finds
+                          OpenShift AI 3.5 or later. False (the default): none of these objects
+                          exists. The condition OpenShiftAIReady reports the option, which never
+                          holds the rest of the application. Turned off, running workloads keep
+                          their GPU until their reservation ends.
+                        type: boolean
                     type: object
                   organisationLabel:
                     description: |-
@@ -1841,8 +1891,8 @@ spec:
                   SpecValid, PermissionsReady, NamespaceReady, PoliciesReady,
                   PoliciesTypeChecked, RBACReady, ConfigurationReady, NetworkReady,
                   MonitoringReady, RouteReady, RouteAdmitted, OAuthClientReady,
-                  DeploymentsReady, PoolsAvailable, MIGModeMismatch, Ready, and Deleting
-                  during removal.
+                  DeploymentsReady, PoolsAvailable, MIGModeMismatch, Ready,
+                  OpenShiftAIReady while that option is on, and Deleting during removal.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.

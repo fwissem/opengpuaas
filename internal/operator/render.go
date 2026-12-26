@@ -14,6 +14,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -30,6 +31,14 @@ import (
 //go:embed manifests/base.yaml
 var baseYAML []byte
 
+// openShiftAIYAML is deploy/components/openshift-ai rendered by kustomize
+// (make operator-manifests): the objects of the OpenShift AI option
+// (decision 101), the one list of them that the render, the rights, turning
+// the option off and the uninstall share.
+//
+//go:embed manifests/openshift-ai.yaml
+var openShiftAIYAML []byte
+
 // Part is a group of objects applied, and reported, together.
 type Part string
 
@@ -45,16 +54,21 @@ const (
 	PartRoute         Part = "Route"
 	PartOAuthClient   Part = "OAuthClient"
 	PartDeployments   Part = "Deployments"
+	// PartOpenShiftAI is every object of the OpenShift AI option, whatever
+	// its kind; empty while the option is off. It is applied after the
+	// application is ready, by its own stage (openShiftAI).
+	PartOpenShiftAI Part = "OpenShiftAI"
 )
 
 // InstallOrder lists the parts in the order they are applied on install:
 // the namespace and the ServiceAccounts, then the admission policies and
 // their bindings, and only then the Roles, ClusterRoles and their bindings,
 // so that no identity of the application holds a right before the policies
-// that fence it are in place; the Deployments come last.
+// that fence it are in place; the Deployments come last, and after them the
+// OpenShift AI option.
 var InstallOrder = []Part{
 	PartNamespace, PartPolicies, PartRBAC, PartConfiguration, PartNetwork,
-	PartMonitoring, PartRoute, PartOAuthClient, PartDeployments,
+	PartMonitoring, PartRoute, PartOAuthClient, PartDeployments, PartOpenShiftAI,
 }
 
 // Fixed names of deploy/base the operator works with.
@@ -137,18 +151,21 @@ var clusterScoped = map[string]bool{
 	"Namespace": true, "ClusterRole": true, "ClusterRoleBinding": true,
 	"ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true,
 	"OAuthClient": true, "CustomResourceDefinition": true,
+	"MutatingWebhookConfiguration": true, // the OpenShift AI option's; deploy/base has none
 }
 
 // Rendered holds the objects of each part.
 type Rendered map[Part][]*unstructured.Unstructured
 
-// baseObjects decodes the embedded render.
-func baseObjects() ([]*unstructured.Unstructured, error) {
+// baseObjects decodes the embedded render of deploy/base.
+func baseObjects() ([]*unstructured.Unstructured, error) { return embeddedObjects("base", baseYAML) }
+
+func embeddedObjects(name string, data []byte) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
-	for i, doc := range bytes.Split(bytes.ReplaceAll(baseYAML, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
+	for i, doc := range bytes.Split(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
 		var m map[string]any
 		if err := yaml.Unmarshal(doc, &m); err != nil {
-			return nil, fmt.Errorf("embedded base, document %d: %w", i, err)
+			return nil, fmt.Errorf("embedded %s, document %d: %w", name, i, err)
 		}
 		if len(m) == 0 {
 			continue
@@ -189,6 +206,11 @@ func Render(s Settings) (Rendered, error) {
 		// ServiceMonitors that name it.
 		r[PartNamespace] = append(r[PartNamespace], scraperObject("ServiceAccount", s.Namespace))
 		r[PartMonitoring] = append([]*unstructured.Unstructured{scraperObject("Secret", s.Namespace)}, r[PartMonitoring]...)
+	}
+	if s.OpenShiftAI {
+		if r[PartOpenShiftAI], err = openShiftAIObjects(s); err != nil {
+			return nil, err
+		}
 	}
 	return r, nil
 }
@@ -381,6 +403,7 @@ func paramsData(s Settings) map[string]any {
 		teams.ParamLevelLabel:        s.LevelLabel,
 		teams.ParamLevels:            strings.Join(s.Levels, ","),
 		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
+		billing.ParamCurrency:        s.BillingCurrency,
 		// The churn limit (decision 32), read live by the controller.
 		reservation.ParamCreationsPerHour: strconv.Itoa(int(s.CreationsPerHour)),
 		// The minimum duration (decision 66), read by gpureservation-policy
@@ -396,6 +419,9 @@ func paramsData(s Settings) map[string]any {
 		// The GPU stack switch of the nodes outside OpenGPUaaS (decision
 		// 90), read live by the controller.
 		pools.ParamSwitchGPUStack: strconv.FormatBool(s.SwitchGPUStack),
+		// The hardware profiles of the OpenShift AI option (decision 102),
+		// read live by the controller.
+		hwprofile.ParamProfiles: strconv.FormatBool(s.OpenShiftAIProfiles),
 	}
 	for _, l := range s.Levels {
 		t := s.Reservation.Timed[l]
@@ -649,6 +675,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		if err := setProxySecrets(u, s); err != nil {
 			return err
 		}
+	case OpenShiftAIName:
+		image = s.ApplicationImage // its arguments are fixed
 	default:
 		return fmt.Errorf("unknown Deployment")
 	}

@@ -217,6 +217,26 @@ type UsageInterval struct {
 	CostPerCardHour string `json:"costPerCardHour,omitempty"`
 	// +optional
 	PriceFrom *metav1.Time `json:"priceFrom,omitempty"`
+	// Currency is the currency of the weights; absent: cost units.
+	// +optional
+	// +kubebuilder:validation:MaxLength=3
+	// +kubebuilder:validation:Pattern=`^[A-Z]{3}$`
+	Currency string `json:"currency,omitempty"`
+	// LevelFactor multiplies the weights: the factor of Level in that price;
+	// absent: 1.
+	// +optional
+	// +kubebuilder:validation:MaxLength=10
+	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$`
+	LevelFactor string `json:"levelFactor,omitempty"`
+	// DiscountPercent is what Team has off (from the GPUTeam's
+	// status.appliedDiscounts); absent: nothing. DiscountFrom is since when,
+	// also when it is nothing again; absent: the team never had a discount.
+	// +optional
+	// +kubebuilder:validation:MaxLength=6
+	// +kubebuilder:validation:Pattern=`^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$`
+	DiscountPercent string `json:"discountPercent,omitempty"`
+	// +optional
+	DiscountFrom *metav1.Time `json:"discountFrom,omitempty"`
 
 	// GPUSecondsAtStart and GPUSecondsAtEnd are status.usage.gpuSeconds at
 	// the start and at the end, best effort; absent: not measured. A split

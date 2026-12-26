@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -33,8 +35,10 @@ const (
 )
 
 // UninstallSteps lists the kinds removed by each step, in order
-// (docs/architecture.md, section 9): first the bindings, so that nobody
-// who recreates the namespace and the ServiceAccounts inherits the
+// (docs/architecture.md, section 9): first the webhook configuration of the
+// OpenShift AI option, so that the API server stops calling a service that
+// goes with the namespace; then the bindings, those of the rights before
+// those of the policies that narrow them, so that nobody who recreates the namespace and the ServiceAccounts inherits the
 // controller's rights and exemptions; then the namespace with everything in
 // it, Secrets included; then the remaining cluster-scoped objects. The CRD
 // of GPUReservation stays: OLM owns it, and deleting it would delete the
@@ -43,7 +47,8 @@ const (
 // reservation's goes with its reservation, a card's with the application
 // namespace, a pool's with its GPUPool, and all of them with their CRDs.
 var UninstallSteps = [][]string{
-	{"ValidatingAdmissionPolicyBinding", "ClusterRoleBinding"},
+	{"MutatingWebhookConfiguration"},
+	{"ClusterRoleBinding", "ValidatingAdmissionPolicyBinding"},
 	{"Namespace"},
 	{"ValidatingAdmissionPolicy", "OAuthClient", "ClusterRole"},
 }
@@ -74,8 +79,11 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 		return r.removeFinalizer(ctx, cr)
 	}
 
+	// With the OpenShift AI option, whatever the spec says now: it may have
+	// gone off a moment ago, with its objects still there.
 	spec := baseSpec()
 	spec.Namespace = ns
+	spec.OpenShiftAI.Enabled = true
 	rendered, err := Render(FromSpec(spec, Images{}))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -84,6 +92,9 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 		var out []*unstructured.Unstructured
 		for _, kind := range kinds {
 			for _, p := range InstallOrder {
+				if p == PartOpenShiftAI { // judged one by one (option, below)
+					continue
+				}
 				for _, u := range rendered[p] {
 					if u.GetKind() == kind {
 						out = append(out, u)
@@ -139,14 +150,33 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
 		}
 	}
-
-	// 1. Policy bindings and ClusterRoleBindings.
-	bindings, err := r.liveManaged(ctx, objectsOf(UninstallSteps[0]...))
+	// The objects of the OpenShift AI option, judged before anything goes, on
+	// every pass. Held, they hold the uninstall while there is something to
+	// keep; with the namespace gone or going there is not: they are named,
+	// not waited for, and stay.
+	option, err := r.judgeOption(ctx, rendered[PartOpenShiftAI], ns)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if len(option.hold) > 0 && !nsGone && current.DeletionTimestamp.IsZero() {
+		msg := strings.Join(option.hold, "; ") + objectsLeft
+		setCondition(cr, ConditionDeleting, false, ReasonObjectsLeft, msg)
+		notReady(cr, ReasonObjectsLeft, msg)
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	for _, why := range slices.Concat(option.hold, option.leave) {
+		log.Info("left in place by the uninstall: "+why, "namespace", ns)
+	}
+
+	// 1. The webhook configuration, then the policy bindings and the
+	// ClusterRoleBindings.
+	bindings, err := r.liveManaged(ctx, append(objectsOf(UninstallSteps[0]...), objectsOf(UninstallSteps[1]...)...))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	bindings = slices.Concat(option.of(UninstallSteps[0]...), bindings, option.of(UninstallSteps[1]...))
 	if len(bindings) > 0 {
-		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the policy bindings and ClusterRoleBindings")
+		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the webhook configuration, the policy bindings and the ClusterRoleBindings")
 		if err := r.deleteLive(ctx, bindings); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -176,11 +206,11 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 
 	// 3. The remaining cluster-scoped objects.
 	setCondition(cr, ConditionDeleting, false, ReasonRemovingCluster, "removing the policies, the OAuthClient and the ClusterRoles")
-	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[2]...))
+	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[3]...))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.deleteLive(ctx, rest); err != nil {
+	if err := r.deleteLive(ctx, append(rest, option.of(UninstallSteps[3]...)...)); err != nil {
 		return ctrl.Result{}, err
 	}
 	log.Info("application removed", "namespace", ns)

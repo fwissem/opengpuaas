@@ -5,8 +5,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // TestExampleOverlayCopiesTeamLabel is the render test of the team label key
@@ -180,6 +186,7 @@ func renderKustomization(t *testing.T, kust string) string {
 	}
 	tmp := t.TempDir()
 	copyTree(t, filepath.Join("..", "..", "deploy", "base"), filepath.Join(tmp, "base"))
+	copyTree(t, filepath.Join("..", "..", "deploy", "components"), filepath.Join(tmp, "components"))
 	dir := filepath.Join(tmp, "overlays", "render")
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
@@ -194,6 +201,73 @@ func renderKustomization(t *testing.T, kust string) string {
 		t.Fatalf("%s kustomize: %v: %s", tool, err, out)
 	}
 	return strings.ReplaceAll(string(out), "\r\n", "\n")
+}
+
+// TestExampleOverlayOpenShiftAI renders the example overlay with the
+// OpenShift AI option as its comments describe it, in another namespace, with
+// another team label key and under either monitoring: every object of the
+// option equals the one the operator renders with the same settings.
+func TestExampleOverlayOpenShiftAI(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "deploy", "overlays", "example", "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlay := strings.ReplaceAll(string(data), "\r\n", "\n")
+	_, rest, ok := strings.Cut(overlay, "# replacements: above; Kustomize does not follow into these fields by itself:\n")
+	if !ok {
+		t.Fatal("the example overlay no longer comments the option's replacements")
+	}
+	var entries strings.Builder
+	for line := range strings.SplitSeq(rest, "\n") {
+		if !strings.HasPrefix(line, "#   ") {
+			break
+		}
+		entries.WriteString(strings.TrimPrefix(line, "# ") + "\n")
+	}
+	for _, mode := range []v1alpha1.MonitoringMode{v1alpha1.MonitoringPlatform, v1alpha1.MonitoringUserWorkload} {
+		kust := strings.Replace(overlay, "\nreplacements:\n", "\nreplacements:\n"+entries.String(), 1) + `
+namespace: gpu-apps
+components:
+  - ../../components/openshift-ai
+`
+		if mode == v1alpha1.MonitoringUserWorkload {
+			kust += "  - ../../components/user-workload-monitoring\n"
+		}
+		kust += `patches:
+  - target: {kind: ConfigMap, name: opengpuaas-policy-params}
+    patch: '[{"op": "replace", "path": "/data/teamLabel", "value": "example.com/squad"}]'
+`
+		rendered := map[string]*unstructured.Unstructured{}
+		objs, err := embeddedObjects("overlay", []byte(renderKustomization(t, kust)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range objs {
+			if clusterScoped[u.GetKind()] {
+				unstructured.RemoveNestedField(u.Object, "metadata", "namespace")
+			}
+			rendered[u.GetKind()+"/"+u.GetName()] = u
+		}
+		spec := optionOn(baseSpec())
+		spec.Namespace, spec.TeamLabel, spec.Monitoring.Mode = "gpu-apps", "example.com/squad", mode
+		spec.Images.Application = "registry.example.com/opengpuaas@sha256:" + strings.Repeat("0", 64)
+		for _, want := range mustRender(t, spec)[PartOpenShiftAI] {
+			key := want.GetKind() + "/" + want.GetName()
+			got := rendered[key]
+			if got == nil {
+				t.Errorf("%s: the overlay has no %s", mode, key)
+				continue
+			}
+			labels := want.GetLabels()
+			delete(labels, ManagedByLabel)
+			want.SetLabels(labels)
+			if !reflect.DeepEqual(got.Object, want.Object) {
+				g, _ := yaml.Marshal(got.Object)
+				w, _ := yaml.Marshal(want.Object)
+				t.Errorf("%s: %s differs:\n--- overlay\n%s\n--- operator\n%s", mode, key, g, w)
+			}
+		}
+	}
 }
 
 // renderedDoc returns the rendered document of the given kind and name.

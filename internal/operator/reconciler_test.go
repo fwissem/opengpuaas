@@ -154,6 +154,7 @@ func (k *nsKube) List(_ context.Context, list client.ObjectList, _ ...client.Lis
 
 func (k *nsKube) Apply(context.Context, *unstructured.Unstructured) error             { return nil }
 func (k *nsKube) Create(context.Context, client.Object) error                         { return nil }
+func (k *nsKube) TryCreate(context.Context, client.Object) error                      { return nil }
 func (k *nsKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
 func (k *nsKube) Patch(context.Context, client.Object, client.Patch) error            { return nil }
 

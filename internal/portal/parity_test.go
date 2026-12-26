@@ -270,7 +270,10 @@ func parityEntries() map[string][]parityEntry {
 // onlyWithoutThePortal are the fields of the specs that no action of the portal
 // writes, each with its reason.
 var onlyWithoutThePortal = map[string]string{
-	"GPUPool spec.deviceClassName": "set when the pool is created, by the controller or a cluster administrator, and never changed",
+	"GPUPool spec.deviceClassName":    "set when the pool is created, by the controller or a cluster administrator, and never changed",
+	"GPUTeam spec.discounts":          "a cluster administrator sets the discounts of a team with oc or from Git: the portal has no page for them yet",
+	"GPUPool spec.openshiftAI":        "the pools of the OpenShift AI option are chosen with oc or from Git until the portal's pool page has the choice",
+	"GPUReservation spec.openshiftAI": "the portal's own mark comes with a later step of the OpenShift AI option: until then its user sets it with oc or from Git",
 }
 
 // parityPath is route for the reservation team-b/one.
@@ -583,7 +586,9 @@ func TestParityGapsAreTheRules(t *testing.T) {
 		"gpupool-write-protection": {
 			`!variables.isStatus || variables.isController || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`,
 			"!variables.isController || ", "!variables.isPortal || "},
-		"gputeam-write-protection": {"!variables.isPortal || "},
+		"gputeam-write-protection": {
+			`!variables.isStatus || request.userInfo.username == variables.controllerServiceAccount || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`,
+			"!variables.isPortal || "},
 		// A ServiceAccount may not set the node's label.
 		"managed-label-protection": {"!variables.isNode", "!variables.isServiceAccount || request.userInfo.username in variables.allowedServiceAccounts"},
 	} {

@@ -135,6 +135,10 @@ var problemHints = map[string]problemHint{
 		Fix: "Turn off shared devices in the GPU driver once no reservation uses its cards: only MIG slices keep teams apart."},
 	v1alpha1.PoolReasonAppliedWeightChanged: {Level: levelWarning, What: "A price already in force was edited, and the change is ignored",
 		Fix: "Put the old price back, and add the new one from a later date."},
+	v1alpha1.PoolReasonPriceOfUnknownLevel: {Level: levelWarning, What: "A price has a factor for a service level that does not exist",
+		Fix: "Correct the name of the level: in the price if it is not in force yet, else in a new price from a later date."},
+	v1alpha1.PoolReasonCurrencyUnread: {Level: levelError, What: "New prices wait: the currency is not known",
+		Fix: "Set the currency of the installation to three capital letters, or to nothing for cost units. Until then an hour costs the lower of the price before and the new one, and hours without a price before stay without."},
 	problemPoolNotShown: {Level: levelError, What: "The pool cannot be read",
 		Fix: "Check the pool's device class: it is missing, or its card selection is not valid."},
 	v1alpha1.MIGReasonSettingStatic: {Level: levelError, What: eventSentences[v1alpha1.ReasonMIGModeMismatch],
@@ -238,6 +242,19 @@ var problemHints = map[string]problemHint{
 		Fix: "The time this GPU was held is not billed. Read the controller's log for the cause, and correct the month's report by hand."},
 	"MaintenanceWebhookFailed": {Level: levelWarning, Told: byEvent,
 		Fix: "Check the webhook's address and that it answers, then warn the teams yourself."},
+	v1alpha1.ReasonProfileNameTaken: {Level: levelWarning, Told: byEvent,
+		Fix: "Delete the hardware profile of that name in the project, which was made by hand. The reservation keeps its GPU."},
+
+	// OpenShift AI (condition OpenShiftAIReady): the reservation's own
+	// condition says it, and its GPU is not concerned.
+	v1alpha1.ReasonProfileReady:       notProblem,
+	v1alpha1.ReasonProfilePending:     notProblem,
+	v1alpha1.ReasonProfileNotReserved: notProblem,
+	v1alpha1.ReasonProfileEnded:       notProblem,
+	v1alpha1.ReasonOptionOff:          notProblem,
+	v1alpha1.ReasonKueueProject:       notProblem,
+	v1alpha1.ReasonNotMarked:          notProblem,
+	v1alpha1.ReasonProfileWriteFailed: notProblem,
 
 	// Waiting its turn, starting, running, renewed.
 	v1alpha1.ReasonNoCapacity:           notProblem,
@@ -310,10 +327,12 @@ var problemHints = map[string]problemHint{
 	"DeletedAfterRefusal":                  notProblem,
 
 	// Conditions of a team; Teams and namespaces shows them.
-	v1alpha1.ReasonNoNamespaces:         notProblem,
-	v1alpha1.ReasonDuplicateTeam:        notProblem,
-	v1alpha1.ReasonTooManyNamespaces:    notProblem,
-	v1alpha1.ReasonTooManyOrganisations: notProblem,
+	v1alpha1.ReasonNoNamespaces:           notProblem,
+	v1alpha1.ReasonDuplicateTeam:          notProblem,
+	v1alpha1.ReasonTooManyNamespaces:      notProblem,
+	v1alpha1.ReasonTooManyOrganisations:   notProblem,
+	v1alpha1.ReasonDiscountsApplied:       notProblem,
+	v1alpha1.ReasonAppliedDiscountChanged: notProblem,
 }
 
 // hintFor is the hint of a reason with its sentence: the History's when the

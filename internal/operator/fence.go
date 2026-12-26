@@ -121,16 +121,25 @@ func migOnlyExpression() string {
 	var parts []string
 	for _, f := range []string{"__namespace__", "images", "route", "pools", "acknowledgedDeviceClasses", "protectedDeviceClasses", "extendedResourceNames",
 		"devicePluginResourceNames", "attributes", "teamLabel", "organisationLabel", "newPoolsDefault", "levelLabel", "levels", "expiryGrace", "releaseStopDelay", "expiryStopDelay", "idle", "activity", "monitoring",
-		"billing", "reservations", "placement", "secrets", "maintenanceWebhook", "unmanagedNodes", "resources", "nodePlacement", "allocationPod", "reviewed"} {
+		"billing", "reservations", "placement", "secrets", "maintenanceWebhook", "unmanagedNodes", "openshiftAI", "resources", "nodePlacement", "allocationPod", "reviewed"} {
 		parts = append(parts, fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f))
 	}
 	for _, m := range []struct{ field, empty string }{{"labels", "{}"}, {"finalizers", "[]"}, {"ownerReferences", "[]"}} {
 		parts = append(parts, fmt.Sprintf("(has(object.metadata.%[1]s) ? object.metadata.%[1]s : %[2]s) == (has(oldObject.metadata.%[1]s) ? oldObject.metadata.%[1]s : %[2]s)", m.field, m.empty))
 	}
-	return strings.Join(append(parts,
-		`variables.newAnnotations.all(k, k == "opengpuaas.io/trail" || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k]))`,
-		`variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)`), " && ")
+	return strings.Join(append(parts, trailOnlyExpression), " && ")
 }
+
+// trailOnlyExpression: no annotation but the trail is added, changed or
+// removed.
+const trailOnlyExpression = `variables.newAnnotations.all(k, k == "opengpuaas.io/trail" || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) && ` +
+	`variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)`
+
+// isClusterAdminExpression: whoever may escalate ClusterRoles.
+const isClusterAdminExpression = `authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`
+
+// subResourceExpression: the request of the main resource carries none.
+const subResourceExpression = `has(request.subResource) ? request.subResource : ""`
 
 // isOperatorExpression admits the operator's ServiceAccount by user name
 // and UID.
@@ -317,9 +326,8 @@ func WriteProtection(id Identity, record *FenceRecord) []*unstructured.Unstructu
 				map[string]any{"name": "operatorServiceAccount", "expression": celString(id.User)},
 				map[string]any{"name": "operatorServiceAccountUID", "expression": celString(id.UID)},
 				map[string]any{"name": "isOperator", "expression": isOperatorExpression},
-				map[string]any{"name": "isClusterAdmin", "expression": `authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()`},
-				// The request of the main resource carries no subResource.
-				map[string]any{"name": "subResource", "expression": `has(request.subResource) ? request.subResource : ""`},
+				map[string]any{"name": "isClusterAdmin", "expression": isClusterAdminExpression},
+				map[string]any{"name": "subResource", "expression": subResourceExpression},
 				// Decision 35: the scoped branch of a portal token.
 				map[string]any{"name": "isPortalToken", "expression": isPortalTokenExpression},
 				map[string]any{"name": "trusted", "expression": trustedExpression},

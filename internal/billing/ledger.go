@@ -127,12 +127,33 @@ func (l *Ledger) Open() map[string]int {
 // into force; zero: none did. It proves that this time was reached, even
 // when the clock was set back since.
 func (l *Ledger) LastPrice(pool string) time.Time {
+	return l.last(func(r Record, w Weights) time.Time {
+		if r.Pool != pool {
+			return time.Time{}
+		}
+		return w.From
+	})
+}
+
+// LastDiscount is LastPrice for the discounts of a team.
+func (l *Ledger) LastDiscount(team string) time.Time {
+	return l.last(func(r Record, w Weights) time.Time {
+		if r.Team() != team {
+			return time.Time{}
+		}
+		return w.DiscountFrom
+	})
+}
+
+// last is the latest of the times that of gives for the last interval of each
+// record.
+func (l *Ledger) last(of func(r Record, w Weights) time.Time) time.Time {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	var last time.Time
 	for _, r := range l.records {
-		if n := len(r.Intervals); r.Pool == pool && n > 0 && r.Intervals[n-1].Weights.From.After(last) {
-			last = r.Intervals[n-1].Weights.From
+		if n := len(r.Intervals); n > 0 {
+			last = later(last, of(r, r.Intervals[n-1].Weights))
 		}
 	}
 	return last

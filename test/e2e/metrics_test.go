@@ -295,10 +295,10 @@ type thanosResult struct {
 	} `json:"data"`
 }
 
-// TestPlatformPrometheusScrapes asks the platform Thanos querier whether
-// both targets are up, waiting a few minutes for the first scrapes.
-func TestPlatformPrometheusScrapes(t *testing.T) {
-	t.Parallel()
+// thanosQuery returns what asks the platform Thanos querier query. It skips
+// the test where the platform monitoring is absent or out of reach.
+func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
+	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
@@ -329,7 +329,6 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 		})
 	}
 	hc := &http.Client{Timeout: 30 * time.Second, Transport: ingressTransport(t, host, discoverOAuth(t))}
-	query := `up{job=~".*opengpuaas.*"}`
 	u := "https://" + host + "/api/v1/query?query=" + url.QueryEscape(query)
 	ask := func() (thanosResult, error) {
 		var r thanosResult
@@ -355,6 +354,15 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 			t.Skipf("the Thanos querier at %s is not reachable from here: %v", host, err)
 		}
 	}
+	return ask
+}
+
+// TestPlatformPrometheusScrapes asks the platform Thanos querier whether
+// both targets are up, waiting a few minutes for the first scrapes.
+func TestPlatformPrometheusScrapes(t *testing.T) {
+	t.Parallel()
+	query := `up{job=~".*opengpuaas.*"}`
+	ask := thanosQuery(t, query)
 	want := map[string]bool{}
 	for _, ep := range metricsEndpoints {
 		want[ep.service] = true
