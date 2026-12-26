@@ -277,10 +277,16 @@ func TestPolicyGPUTeamStatus(t *testing.T) {
 	wantDeniedWith(t, "the portal writes the status", patch(clientAs(t, portalIdentity)), gputeamStatusDenial)
 	wantAllowed(t, "the controller writes the status", patch(clientAs(t, controllerIdentity)))
 	wantAllowed(t, "a cluster administrator writes the status", patch(adminClient))
-	var gt v1alpha1.GPUTeam
-	if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &gt); err != nil {
-		t.Fatal(err)
-	}
-	gt.Spec.Discounts = []v1alpha1.TeamDiscount{percentFrom("5", time.Now().Add(24*time.Hour))}
-	wantAllowed(t, "the portal sets a discount", clientAs(t, portalIdentity).Update(ctx, &gt, client.DryRunAll))
+	// A status update can change the resource version even for a dry run.
+	portal := clientAs(t, portalIdentity)
+	discount := percentFrom("5", time.Now().Add(24*time.Hour))
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var gt v1alpha1.GPUTeam
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &gt); err != nil {
+			return err
+		}
+		gt.Spec.Discounts = []v1alpha1.TeamDiscount{discount}
+		return portal.Update(ctx, &gt, client.DryRunAll)
+	})
+	wantAllowed(t, "the portal sets a discount", err)
 }
