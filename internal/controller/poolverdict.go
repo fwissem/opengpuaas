@@ -322,10 +322,18 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 	case names != nil && !slices.Contains(names, ga.Status.Node):
 		return nodeLeftHold
 	}
-	if rules.gate.closed != "" {
-		return "" // PoolEnabled says it
+	if rules.gate.closed != "" || !rules.access.Open {
+		return "" // PoolEnabled or PoolAccess says it
 	}
-	gate, err := r.lastGate(ctx, ga, rules.facts.Level)
+	switch access, _, err := r.poolAccessNow(ctx, rules.settings, pool, rules.team, rules.rank); {
+	case errors.Is(err, errTeamOff):
+		return fmt.Sprintf(v1alpha1.TeamDisabledMessage, rules.team)
+	case err != nil:
+		return poolUncheckedHold
+	case !access.Open:
+		return notOpenRule(pool, rules.team, access.Why)
+	}
+	gate, err := r.lastGate(ctx, ga, rules.facts.Level, false)
 	switch {
 	case err != nil:
 		return poolUncheckedHold

@@ -808,8 +808,10 @@ func TestPoolSlotAnswerOfTheClaim(t *testing.T) {
 	}
 }
 
-// lateClaim is the controller's client, but that its first request for a claim
-// gets no answer, and is carried out only when land is called.
+// lateClaim is the controller's client, but that its first request for the claim
+// of the reservation "late" gets no answer, and is carried out only when land is
+// called. A request that another test left in the pool may ask before it: its claim
+// is taken back while the pool has no price yet.
 type lateClaim struct {
 	client.Client
 	mu   sync.Mutex
@@ -820,7 +822,7 @@ func (l *lateClaim) Create(ctx context.Context, obj client.Object, opts ...clien
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !ok || l.land != nil {
+	if !ok || l.land != nil || claim.Name != ClaimName("late") {
 		return l.Client.Create(ctx, obj, opts...)
 	}
 	sent := claim.DeepCopy()

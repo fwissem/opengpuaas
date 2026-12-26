@@ -2,13 +2,16 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -39,6 +42,12 @@ const openingTurn = 30 * time.Second
 // poolGate reads the settings of the pool of ga with rd. The API server's
 // decide; the cache's hold back, and tell when to look again.
 func (r *GPUReservationReconciler) poolGate(ctx context.Context, rd client.Reader, ga *v1alpha1.GPUReservation, level string) (poolGate, error) {
+	return r.gateFor(ctx, rd, ga, level, false)
+}
+
+// gateFor is poolGate; claimed: ga has its claim, so its price is that of the
+// shape it asks, also when the pool does not give that shape any more.
+func (r *GPUReservationReconciler) gateFor(ctx context.Context, rd client.Reader, ga *v1alpha1.GPUReservation, level string, claimed bool) (poolGate, error) {
 	pool := ga.Spec.Pool
 	if !r.slots.manages(pool) {
 		return poolGate{}, nil
@@ -53,7 +62,11 @@ func (r *GPUReservationReconciler) poolGate(ctx context.Context, rd client.Reade
 		gp = nil // settings of another class, as the catalog reads them
 	}
 	now := r.nodeTime()
-	f := pools.SettingsFacts(gp, askedOf(ga, gp), level, now)
+	asked := askedOf(ga, gp)
+	if claimed {
+		asked = askedOf(ga, nil)
+	}
+	f := pools.SettingsFacts(gp, asked, level, now)
 	f.Access, f.Ready = true, true
 	g := poolGate{price: f.Price}
 	if gp != nil {
@@ -183,10 +196,10 @@ func (g poolGate) wait(now time.Time) time.Duration {
 // lastGate is the word on the pool before a claim or more time: the settings as
 // the API server has them, read under the pool's lock. What cannot be read is
 // told by the error, a slotWaitError.
-func (r *GPUReservationReconciler) lastGate(ctx context.Context, ga *v1alpha1.GPUReservation, level string) (poolGate, error) {
+func (r *GPUReservationReconciler) lastGate(ctx context.Context, ga *v1alpha1.GPUReservation, level string, claimed bool) (poolGate, error) {
 	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
 	defer cancel()
-	g, err := r.poolGate(ctx, r.slots.live, ga, level)
+	g, err := r.gateFor(ctx, r.slots.live, ga, level, claimed)
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "cannot read the settings of the pool; no claim and no more time until then", "pool", ga.Spec.Pool)
 		return poolGate{}, &slotWaitError{after: noCapacityRequeue, why: poolUncheckedText}
@@ -194,18 +207,106 @@ func (r *GPUReservationReconciler) lastGate(ctx context.Context, ga *v1alpha1.GP
 	return g, nil
 }
 
-// poolAccessNow is poolAccess as the API server has it, for a claim: access taken
-// away a moment ago gives no GPU. What cannot be read is told by the error, a
-// slotWaitError.
+// errTeamOff: the team is switched off, whatever its access to the pools.
+var errTeamOff = errors.New("the team is switched off")
+
+// poolAccessNow is poolAccess as the API server has it, for a claim or more
+// time: access taken away a moment ago gives nothing. A team that is switched
+// off is told by errTeamOff, what cannot be read by a slotWaitError.
 func (r *GPUReservationReconciler) poolAccessNow(ctx context.Context, s Settings, pool, team string, nsRank int) (pools.Access, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
 	defer cancel()
 	a, level, err := r.accessFrom(ctx, r.slots.live, s, pool, team, nsRank)
+	if errors.Is(err, errTeamOff) {
+		return pools.Access{}, "", err
+	}
 	if err != nil {
-		logf.FromContext(ctx).Error(err, "cannot read who has access to the pool; no claim until then", "pool", pool)
+		logf.FromContext(ctx).Error(err, "cannot read who has access to the pool; no claim and no more time until then", "pool", pool)
 		return pools.Access{}, "", &slotWaitError{after: noCapacityRequeue, why: poolUncheckedText}
 	}
 	return a, level, nil
+}
+
+// takeBack takes back the claim of ga, which has no GPU, and its allocation pod
+// when its managed pool gives none any more: its settings, the access of the
+// team, or the team itself. The request then waits, as one without a claim, and
+// nothing is billed. This controller's copy says whether to look; the API server
+// decides, under the pool's lock. A claim that got its GPU meanwhile is kept and
+// handed over. stop: the reconcile goes no further with the claim, also when
+// that cannot be told now.
+//
+// The verdict on the pool's class is not asked: a claim waits on through an edit
+// that is not judged or was refused (decision 117), and nodesChanged takes
+// back the one of a node taken out, or of a pool being removed.
+func (r *GPUReservationReconciler) takeBack(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, team teamAccessState,
+	poolOn bool, poolErr error, rules *poolRulesState) (stop bool, after time.Duration, err error) {
+	pool := ga.Spec.Pool
+	if !r.slots.manages(pool) || rules.poolRemoved || claimClass(claim) != pool ||
+		poolErr == nil && poolOn && rules.access.Open && team.renewable() && !rules.gate.otherShape {
+		return false, 0, nil
+	}
+	q := r.queues.pool(pool)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	why, tell, after := r.whyTakeBack(ctx, ga, team, rules)
+	if why == "" {
+		return after > 0, after, nil
+	}
+	// The slot first, as in dropClaim.
+	var wait *slotWaitError
+	if _, err := r.slots.enter(ctx, &q.slot, pool); err != nil && !errors.Is(err, errPoolRemoved) && !errors.Is(err, errCopyBehind) && !errors.As(err, &wait) {
+		return true, 0, err
+	}
+	now, err := r.claimNow(ctx, ga, claim)
+	if err != nil || now == nil || now.Status.Allocation != nil {
+		return true, shortRequeue, err
+	}
+	gone, deleted, err := r.deleteUnallocated(ctx, now)
+	if !gone || err != nil {
+		return true, shortRequeue, err
+	}
+	if deleted {
+		// Sent at once, once, as in recreateClaim.
+		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimDeleted, "claim %s is deleted: it has no GPU, and %s", claim.Name, why)
+	}
+	tell()
+	_, err = r.removeAllocationPod(ctx, ga)
+	return true, 0, err
+}
+
+// whyTakeBack is why the pool gives ga no GPU now, and tell sets that in its
+// status; "" when it does or, with a time to look again, when that is not known.
+func (r *GPUReservationReconciler) whyTakeBack(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState, rules *poolRulesState) (why string, tell func(), after time.Duration) {
+	pool := ga.Spec.Pool
+	ofTeam := func(st teamAccessState) (string, func(), time.Duration) {
+		return "its team has no access (" + st.reason + ")", func() { r.setPending(ga, st.reason, teamPendingMessage(ga, st)) }, 0
+	}
+	switch {
+	case team.status == metav1.ConditionUnknown:
+		return "", nil, noCapacityRequeue
+	case !team.renewable() && team.reason != v1alpha1.ReasonTeamDisabled:
+		return ofTeam(team) // by its namespace
+	}
+	access, level, err := r.poolAccessNow(ctx, rules.settings, pool, ga.Status.Team, rules.rank)
+	switch {
+	case errors.Is(err, errTeamOff):
+		return ofTeam(teamAccessState{reason: v1alpha1.ReasonTeamDisabled})
+	case err != nil:
+		return "", nil, noCapacityRequeue
+	case !access.Open:
+		f := rules.facts
+		f.PoolLevel = level
+		return notOpenRule(pool, ga.Status.Team, access.Why), func() { r.poolNotOpen(ga, access, f) }, 0
+	}
+	gate, err := r.lastGate(ctx, ga, rules.facts.Level, true)
+	switch {
+	case err != nil:
+		return "", nil, noCapacityRequeue
+	case gate.closed == "":
+		return "", nil, 0
+	}
+	rules.gate = gate
+	return gate.holds(pool), func() { r.setPending(ga, gate.reason(), gate.waits(pool)) }, 0
 }
 
 // waitsForPrice tells whether ga was told that its pool has no price.

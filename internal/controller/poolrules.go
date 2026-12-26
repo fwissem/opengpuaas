@@ -67,7 +67,11 @@ func (r *GPUReservationReconciler) accessFrom(ctx context.Context, rd client.Rea
 	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels, Managed: r.cfg.ManagedPools}
 	p, _ := pools.NewCatalog(r.cfg.Pools, gps.Items, nil, opts).Pool(pool)
 	p.Name = pool
-	return pools.ForTeam(p, teams.Lookup(gts.Items, team), nsRank), p.Level, nil
+	policy := teams.Lookup(gts.Items, team)
+	if len(ofTeam) == 0 && !policy.Enabled {
+		return pools.Access{}, "", errTeamOff
+	}
+	return pools.ForTeam(p, policy, nsRank), p.Level, nil
 }
 
 // namespaceLevel is the rank of the namespace's service level under the
