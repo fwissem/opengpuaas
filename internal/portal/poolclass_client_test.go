@@ -821,6 +821,7 @@ func TestPoolStrangeSuccess(t *testing.T) {
 		"another kind":  {200, fmt.Sprintf(object, group, "GPUPool", classPool)},
 		"another group": {200, fmt.Sprintf(object, "example.com/v1", "GPUPoolClass", classPool)},
 		"another pool":  {200, fmt.Sprintf(object, group, "GPUPoolClass", "other.example.com")},
+		"no UID":        {200, fmt.Sprintf(object, group, "GPUPoolClass", classPool)},
 		"a page":        {200, "<html></html>"},
 		"nothing":       {200, ""},
 		"no content":    {204, ""},
@@ -864,6 +865,31 @@ func TestPoolStrangeSuccess(t *testing.T) {
 					t.Errorf("%s, %s, done %t: %v after %d requests, want %v after one", op, name, landed, err, sent.Load(), want)
 				}
 			}
+		}
+	}
+}
+
+// TestPoolReadBackWithoutUID: an object without a UID is no answer of the API
+// server, so it proves neither that a pool was made nor that one is gone.
+func TestPoolReadBackWithoutUID(t *testing.T) {
+	t.Parallel()
+	for op, run := range map[string]func(*PoolClassWriter, ConfirmedPool) error{
+		"create": func(w *PoolClassWriter, _ ConfirmedPool) error {
+			return w.Create(t.Context(), classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onAll), classNote)
+		},
+		"delete": func(w *PoolClassWriter, seen ConfirmedPool) error {
+			return w.Delete(t.Context(), classToken, seen, fine)
+		},
+	} {
+		s := newClassStore(onAll)
+		seen := s.seen()
+		s.lose, s.landed = io.EOF, op == "create"
+		s.after = func() { s.obj.UID = "" }
+		if op == "create" {
+			s.obj = nil
+		}
+		if err := run(NewPoolClassWriter(classUser{s}, s, time.Now), seen); !errors.Is(err, ErrPoolNotConfirmed) {
+			t.Errorf("%s: %v, want not confirmed", op, err)
 		}
 	}
 }
@@ -924,7 +950,7 @@ func TestUserPoolClassClient(t *testing.T) {
 		}
 		got = append(got, strings.TrimSpace(r.Method+" "+r.URL.String()+" "+r.Header.Get("Content-Type")+" "+r.Header.Get("Authorization")+" "+string(body)))
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClass","metadata":{"name":"`+classPool+`"}}`)
+		_, _ = io.WriteString(w, `{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClass","metadata":{"name":"`+classPool+`","uid":"u"}}`)
 	}))
 	defer api.Close()
 	c := UserPoolClassClient(&rest.Config{Host: api.URL, BearerToken: "the-portals-own", BearerTokenFile: file,

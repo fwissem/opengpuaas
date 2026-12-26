@@ -133,9 +133,9 @@ func (c userPoolClasses) Patch(ctx context.Context, token, name string, patch []
 }
 
 // written is err, or errNotProven when the answer to a create or a patch is
-// not the pool name: the API server returns the object it wrote.
+// not the pool name with a UID: the API server returns the object it wrote.
 func written(got *unstructured.Unstructured, name string, err error) error {
-	if err == nil && (got.GroupVersionKind() != v1alpha1.GroupVersion.WithKind("GPUPoolClass") || got.GetName() != name) {
+	if err == nil && (got.GroupVersionKind() != v1alpha1.GroupVersion.WithKind("GPUPoolClass") || got.GetName() != name || got.GetUID() == "") {
 		return errNotProven
 	}
 	return err
@@ -292,11 +292,17 @@ func (w *PoolClassWriter) read(ctx context.Context, name string) (*v1alpha1.GPUP
 	return pc, w.own.Get(ctx, client.ObjectKey{Name: name}, pc)
 }
 
-// readBack reads in its own time: the request's may be what ran out.
+// readBack reads in its own time: the request's may be what ran out. An object
+// without a UID is no answer of the API server and proves nothing, least of all
+// that the pool with the UID looked for is gone.
 func (w *PoolClassWriter) readBack(ctx context.Context, name string) (*v1alpha1.GPUPoolClass, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poolReadBackTimeout)
 	defer cancel()
-	return w.read(ctx, name)
+	pc, err := w.read(ctx, name)
+	if err == nil && pc.UID == "" {
+		err = errNotProven
+	}
+	return pc, err
 }
 
 // entry is the trail entry of note as addTrail stores it.
