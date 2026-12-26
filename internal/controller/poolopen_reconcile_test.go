@@ -591,3 +591,87 @@ func TestLongerNeedsAccessNow(t *testing.T) {
 		}
 	}
 }
+
+// TestLongerAtTheLevelNow: more time that the level of the copy allows and the
+// level of the namespace now does not is not given.
+func TestLongerAtTheLevelNow(t *testing.T) {
+	n := running(t, 10*time.Minute, true)
+	lower := teams.DefaultLevels()[1]
+	s := n.teamPublisher.Settings()
+	s.Reservation.Timed[lower] = reservation.Timed{Default: time.Hour, Maximum: 24 * time.Hour}
+	n.teamPublisher.settings.Store(&s)
+	ends := n.ga.Status.ExpiresAt.DeepCopy()
+	n.longer(t, 40*time.Hour)
+	n.copy.catchUp(n.slotWorld.memCluster)
+	n.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: "t", teams.DefaultLevelKey: lower}}})
+	res, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ga := n.asStored(t); !ga.Status.ExpiresAt.Equal(ends) || res.RequeueAfter <= 0 || res.RequeueAfter > noCapacityRequeue {
+		t.Errorf("ends %s instead of %s, looks again in %s", ga.Status.ExpiresAt, ends, res.RequeueAfter)
+	}
+	if ga, most := n.reconciled(t), n.ga.Status.ReservedAt.Add(24*time.Hour); !ga.Status.ExpiresAt.Time.Equal(most) {
+		t.Errorf("once the copy knows the level it ends %s, want the most of that level, %s", ga.Status.ExpiresAt, most)
+	}
+}
+
+// TestLifetimeAtTheLastWord: what changes between the look at the pool and the
+// start of a Lifetime counts: it is asked again under the pool's lock.
+func TestLifetimeAtTheLastWord(t *testing.T) {
+	limited := func(gib string) *v1alpha1.GPUPool {
+		limit := resource.MustParse(gib)
+		gp := openSettings(slotModelPool)
+		gp.Spec.LifetimeLimit = &limit
+		return gp
+	}
+	for name, tt := range map[string]struct {
+		change func(*nodesWorld) error
+		reason string
+		says   string
+	}{
+		"nothing":           {func(*nodesWorld) error { return nil }, v1alpha1.ReasonLifetimeActive, ""},
+		"limit lowered":     {func(n *nodesWorld) error { n.settings(limited("0")); return nil }, v1alpha1.ReasonOverLifetimeLimit, ""},
+		"access taken away": {func(n *nodesWorld) error { n.team(true, v1alpha1.PoolAccessOff); return nil }, v1alpha1.ReasonNotRenewable, "(SwitchedOff)"},
+		"team switched off": {func(n *nodesWorld) error { n.team(false, v1alpha1.PoolAccessOn); return nil }, v1alpha1.ReasonNotRenewable, "team t is switched off"},
+		"another team":      {func(n *nodesWorld) error { n.namespace("u"); return nil }, v1alpha1.ReasonNotRenewable, "(TeamChanged)"},
+		"no price": {func(n *nodesWorld) error {
+			gp := limited("80Gi")
+			gp.Status = priced().Status
+			n.settings(gp)
+			return nil
+		}, v1alpha1.ReasonNotRenewable, "has no price in force"},
+		"not read": {func(*nodesWorld) error { return errNoAnswer }, v1alpha1.ReasonNotRenewable, poolUncheckedHold},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := running(t, 10*time.Minute, true)
+			n.settings(limited("80Gi"))
+			ga := n.asStored(t)
+			ga.Generation++
+			ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, approvalOf(v1alpha1.DecisionApproved, "")
+			n.put(ga)
+			n.copy.catchUp(n.slotWorld.memCluster)
+			looks := 0
+			n.live.fail = func(obj client.Object) error {
+				if _, ok := obj.(*corev1.Namespace); ok {
+					if looks++; looks == 2 {
+						return tt.change(n)
+					}
+				}
+				return nil
+			}
+			res, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ga = n.asStored(t)
+			c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionLifetime)
+			if looks != 2 || c == nil || c.Reason != tt.reason || !strings.Contains(c.Message, tt.says) {
+				t.Errorf("%d looks, told %+v, want %s %q", looks, c, tt.reason, tt.says)
+			}
+			if tt.reason != v1alpha1.ReasonLifetimeActive && (res.RequeueAfter <= 0 || res.RequeueAfter > createdClaimTTL) {
+				t.Errorf("looks again in %s", res.RequeueAfter)
+			}
+		})
+	}
+}

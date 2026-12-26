@@ -933,7 +933,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// Asked whatever else holds a renewal: a Lifetime does not ask for all of it
 	// (renewalBlocker), as when the maximum is not known.
 	if poolErr == nil && r.slots.manages(ga.Spec.Pool) && asksForLonger(&ga, maximum, maint) {
-		rules.longerHeld = r.longerHold(ctx, &ga, &rules)
+		rules.longerHeld = r.longerHold(ctx, &ga, rules)
 	}
 	renewable := allowed && rules.longerHeld == ""
 	pending := r.applyStoredDuration(orig, &ga, poolOn, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)

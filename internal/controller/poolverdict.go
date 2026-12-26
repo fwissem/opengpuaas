@@ -48,6 +48,7 @@ const (
 	poolUncheckedHold = "its pool cannot be checked right now"
 	nodeLeftHold      = "its GPU is on a node that is not in the pool any more"
 	nodeUnknownHold   = "the node of its GPU is not known"
+	levelChangedHold  = "the service level of its namespace has just changed"
 )
 
 // acceptedNodes is the node choice in force of the class: names is nil for
@@ -291,61 +292,71 @@ func poolRemovedHold(pool string) string { return "pool " + pool + " is being re
 
 // longerHold says why a reservation in a managed pool may not be made longer
 // now, "" when it may. It is asked only when something would make it longer.
-// Under the pool's lock it reads the class and what vouches for it
-// (notVouched). The list is the accepted one also while an edit is
-// refused. The access it reads from the API server stays in rules.live.
-func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation, rules *poolRulesState) string {
-	pool := ga.Spec.Pool
-	if !r.slots.manages(pool) {
+// It asks under the pool's lock (longerHoldLocked).
+func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation, rules poolRulesState) string {
+	if !r.slots.manages(ga.Spec.Pool) {
 		return ""
 	}
-	q := r.queues.pool(pool)
+	q := r.queues.pool(ga.Spec.Pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	_, why := r.longerHoldLocked(ctx, ga, rules)
+	return why
+}
+
+// longerHoldLocked is longerHold for a caller that holds the lock of the
+// managed pool, with the access now. It reads the class and what vouches for it
+// (notVouched), the access and the settings from the API server. The list of
+// nodes is the accepted one also while an edit is refused. At another level than
+// rules has, which the caller's maximum is of, nothing is made longer.
+func (r *GPUReservationReconciler) longerHoldLocked(ctx context.Context, ga *v1alpha1.GPUReservation, rules poolRulesState) (pools.Access, string) {
+	hold := func(why string) (pools.Access, string) { return pools.Access{}, why }
+	pool := ga.Spec.Pool
 	class, err := r.slots.readLive(ctx, pool)
 	switch {
 	case errors.Is(err, errPoolRemoved):
-		return poolRemovedHold(pool)
+		return hold(poolRemovedHold(pool))
 	case err != nil:
 		logf.FromContext(ctx).Error(err, "the reservation is not made longer; trying again")
-		return poolUncheckedHold
+		return hold(poolUncheckedHold)
 	}
 	if why := r.slots.notVouched(ctx, class); why != "" {
-		return why
+		return hold(why)
 	}
 	switch names, ok := acceptedNodes(class); {
 	case ga.Status.Device == "": // it holds no card yet: any node may still be its own
 	case !ok:
-		return poolReviewHold
+		return hold(poolReviewHold)
 	case names != nil && ga.Status.Node == "":
-		return nodeUnknownHold
+		return hold(nodeUnknownHold)
 	case names != nil && !slices.Contains(names, ga.Status.Node):
-		return nodeLeftHold
+		return hold(nodeLeftHold)
 	}
 	if rules.gate.closed != "" || !rules.access.Open {
-		return "" // PoolEnabled or PoolAccess says it
+		return hold("") // PoolEnabled or PoolAccess says it
 	}
 	access, facts, err := r.poolAccessNow(ctx, rules.settings, ga)
 	var off *teamHeldError
 	switch {
 	case errors.As(err, &off) && off.team.reason == v1alpha1.ReasonTeamDisabled:
-		return fmt.Sprintf(v1alpha1.TeamDisabledMessage, ga.Status.Team)
+		return hold(fmt.Sprintf(v1alpha1.TeamDisabledMessage, ga.Status.Team))
 	case errors.As(err, &off):
-		return teamHold(off.team)
+		return hold(teamHold(off.team))
 	case err != nil:
-		return poolUncheckedHold
+		return hold(poolUncheckedHold)
 	case !access.Open:
-		return notOpenRule(pool, ga.Status.Team, access.Why)
+		return hold(notOpenRule(pool, ga.Status.Team, access.Why))
+	case facts.Level != rules.facts.Level:
+		return hold(levelChangedHold)
 	}
-	rules.live = &access
 	gate, err := r.lastGate(ctx, ga, facts.Level, false)
 	switch {
 	case err != nil:
-		return poolUncheckedHold
+		return hold(poolUncheckedHold)
 	case gate.closed != "":
-		return gate.holds(pool)
+		return hold(gate.holds(pool))
 	}
-	return ""
+	return access, ""
 }
 
 // applyNodeLeft keeps more time asked for (pending) on a node that left its

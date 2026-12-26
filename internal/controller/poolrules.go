@@ -201,9 +201,6 @@ type poolRulesState struct {
 	// longerHeld is why a managed pool makes no reservation longer now
 	// (longerHold), "" when it does or was not asked.
 	longerHeld string
-	// live is the access that longerHold read from the API server, nil when it
-	// read none: a Lifetime begins by this one.
-	live *pools.Access
 }
 
 // renewable reports whether the rules allow a renewal: the pool is open and

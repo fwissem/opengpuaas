@@ -242,17 +242,17 @@ func TestClaimByHandAtTheLastWord(t *testing.T) {
 func TestLongerAtTheLastWord(t *testing.T) {
 	n := opening(t, openSettings(slotModelPool))
 	n.ga.Status.Device = "gpu-0"
-	open := poolRulesState{access: pools.Access{Open: true}, team: "t"}
+	open := poolRulesState{settings: n.teamPublisher.Settings(), access: pools.Access{Open: true}, team: "t", facts: pools.LevelFacts{Level: teams.DefaultLevels()[0]}}
 	closed := open
 	closed.gate.closed = v1alpha1.ReasonNoPriceInForce
-	if got := n.longerHold(t.Context(), n.ga, &open); got != "" {
+	if got := n.longerHold(t.Context(), n.ga, open); got != "" {
 		t.Errorf("open: held by %q", got)
 	}
 	n.settings(priced())
-	if got, want := n.longerHold(t.Context(), n.ga, &open), "pool "+slotModelPool+" has no price in force"; got != want {
+	if got, want := n.longerHold(t.Context(), n.ga, open), "pool "+slotModelPool+" has no price in force"; got != want {
 		t.Errorf("held by %q, want %q", got, want)
 	}
-	if got := n.longerHold(t.Context(), n.ga, &closed); got != "" {
+	if got := n.longerHold(t.Context(), n.ga, closed); got != "" {
 		t.Errorf("closed in the copy: held by %q too", got)
 	}
 	n.live.fail = func(obj client.Object) error {
@@ -261,7 +261,7 @@ func TestLongerAtTheLastWord(t *testing.T) {
 		}
 		return nil
 	}
-	if got := n.longerHold(t.Context(), n.ga, &open); got != poolUncheckedHold {
+	if got := n.longerHold(t.Context(), n.ga, open); got != poolUncheckedHold {
 		t.Errorf("not read: held by %q", got)
 	}
 	rules := poolRulesState{gate: poolGate{closed: v1alpha1.ReasonNoPriceInForce}, access: pools.Access{Open: true}}
