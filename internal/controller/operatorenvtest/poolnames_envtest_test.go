@@ -443,21 +443,17 @@ func testPoolNamesStay(t *testing.T) {
 
 	// An older operator knows neither the lists nor what they are for.
 	for name, variable := range nameLists {
-		var live admissionregistrationv1.ValidatingAdmissionPolicy
-		if !exists(t, &live, client.ObjectKey{Name: name}) {
-			t.Fatalf("no policy %s", name)
-		}
-		for i := range live.Spec.Variables {
-			if live.Spec.Variables[i].Name == variable {
-				live.Spec.Variables[i].Expression = "[]"
+		eventually(t, "the lists are erased", func() error { // the status is written meanwhile
+			var live admissionregistrationv1.ValidatingAdmissionPolicy
+			if err := admin.Get(ctx, client.ObjectKey{Name: name}, &live); err != nil {
+				return err
 			}
-		}
-		eventually(t, "the lists are erased", func() error {
-			err := admin.Update(ctx, &live)
-			if err != nil {
-				live.ResourceVersion = "" // the status was written meanwhile
+			for i := range live.Spec.Variables {
+				if live.Spec.Variables[i].Name == variable {
+					live.Spec.Variables[i].Expression = "[]"
+				}
 			}
-			return err
+			return admin.Update(ctx, &live)
 		})
 	}
 	judge(t)

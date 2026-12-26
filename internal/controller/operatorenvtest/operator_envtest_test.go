@@ -222,11 +222,11 @@ func setup(cfg *rest.Config) error {
 		// poolB from the pools).
 		poolClass(poolA),
 		poolClass(poolB),
-		// What OLM generates for an owned CRD and aggregates into the
+		// What OLM generates for the owned CRDs and aggregates into the
 		// cluster's admin role, bound cluster-wide.
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "opengpuaas.opengpuaas.io-v1alpha1-admin"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status"}, Verbs: []string{"*"}}},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status", "gpupoolclasses"}, Verbs: []string{"*"}}},
 		},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-cluster-wide-editor"},

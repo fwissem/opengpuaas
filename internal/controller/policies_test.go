@@ -483,10 +483,13 @@ func TestPolicyExemptWriters(t *testing.T) {
 	claim.Labels = map[string]string{LabelPartOf: PartOfValue}
 	pod := plainPod(ns, "alloc")
 	pod.Labels = map[string]string{LabelRole: RoleAllocation}
-	for _, obj := range []client.Object{claim, tmpl, pod} {
+	for _, obj := range []client.Object{claim, tmpl} {
 		if err := claimWriter.Create(ctx, obj); err != nil {
 			t.Fatalf("create %T: %v", obj, err)
 		}
+	}
+	if err := k8sClient.Create(ctx, pod); err != nil {
+		t.Fatalf("create the pod: %v", err)
 	}
 	// The identities get the rights of the edit role on claims, templates
 	// and pods through a group, not system:masters: a cluster administrator
