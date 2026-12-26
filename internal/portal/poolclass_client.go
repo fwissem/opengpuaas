@@ -26,7 +26,9 @@ const (
 	// poolWriteTries bounds the tries of a write whose object moved.
 	poolWriteTries = 3
 	// poolWriteTimeout bounds one request, poolReadBackTimeout the read after
-	// an answer was lost: together they fit in the listener's WriteTimeout.
+	// an answer was lost. That read comes on top of the request timeout of the
+	// page (15 s by default): above 25 s the listener's WriteTimeout may close
+	// the connection before the page says how the write ended.
 	poolWriteTimeout    = 10 * time.Second
 	poolReadBackTimeout = 5 * time.Second
 )
@@ -43,6 +45,9 @@ var (
 	ErrPoolChanged = errors.New("the pool changed since the confirmation")
 	// ErrPoolBeingDeleted: somebody asked for its deletion already.
 	ErrPoolBeingDeleted = errors.New("the pool is being deleted")
+	// ErrPoolUnreadable: it could not be read before the write. Nothing was
+	// written.
+	ErrPoolUnreadable = errors.New("the pool cannot be read")
 	// ErrPoolGone: there is no pool of the name.
 	ErrPoolGone = errors.New("the pool is gone")
 	// ErrPoolExists: the name is taken by a pool with other content.
@@ -57,10 +62,9 @@ var (
 
 var poolClassResource = v1alpha1.GroupVersion.WithResource("gpupoolclasses")
 
-// PoolClassClient lists and writes the GPUPoolClasses with token, the
-// administrator's own access token.
+// PoolClassClient writes the GPUPoolClasses with token, the administrator's
+// own access token.
 type PoolClassClient interface {
-	List(ctx context.Context, token string) ([]v1alpha1.GPUPoolClass, error)
 	Create(ctx context.Context, token string, pc *v1alpha1.GPUPoolClass) error
 	Patch(ctx context.Context, token, name string, patch []byte) error
 	Delete(ctx context.Context, token, name string, pre metav1.Preconditions) error
@@ -73,75 +77,60 @@ func UserPoolClassClient(base *rest.Config) PoolClassClient { return userPoolCla
 
 type userPoolClasses struct{ base *rest.Config }
 
-func (c userPoolClasses) resource(token string) (dynamic.ResourceInterface, error) {
+// do runs one request with token, within poolWriteTimeout.
+func (c userPoolClasses) do(ctx context.Context, token string, request func(context.Context, dynamic.ResourceInterface) error) error {
 	if token == "" {
 		// The anonymous copy would send the request unauthenticated.
-		return nil, fmt.Errorf("%w: no token of the administrator", errNotSent)
+		return fmt.Errorf("%w: no token of the administrator", errNotSent)
 	}
 	cfg := rest.AnonymousClientConfig(c.base)
 	cfg.BearerToken = token
+	cfg.Wrap(func(next http.RoundTripper) http.RoundTripper { return sentOnce{next} })
 	dc, err := dynamic.NewForConfig(cfg)
 	if err != nil {
-		return nil, fmt.Errorf("%w: client for the administrator's token: %w", errNotSent, err)
-	}
-	return dc.Resource(poolClassResource), nil
-}
-
-func (c userPoolClasses) List(ctx context.Context, token string) ([]v1alpha1.GPUPoolClass, error) {
-	res, err := c.resource(token)
-	if err != nil {
-		return nil, err
+		return fmt.Errorf("%w: client for the administrator's token: %w", errNotSent, err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, poolWriteTimeout)
 	defer cancel()
-	list, err := res.List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
+	return request(ctx, dc.Resource(poolClassResource))
+}
+
+// sentOnce takes Retry-After out of the answers. With it client-go sends a
+// write again by itself, up to ten times, also one that was done: the writer
+// must see the first answer.
+type sentOnce struct{ next http.RoundTripper }
+
+func (o sentOnce) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := o.next.RoundTrip(r)
+	if resp != nil {
+		resp.Header.Del("Retry-After")
 	}
-	out := make([]v1alpha1.GPUPoolClass, len(list.Items))
-	for i := range list.Items {
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(list.Items[i].Object, &out[i]); err != nil {
-			return nil, fmt.Errorf("read GPUPoolClass %s: %w", list.Items[i].GetName(), err)
-		}
-	}
-	return out, nil
+	return resp, err
 }
 
 func (c userPoolClasses) Create(ctx context.Context, token string, pc *v1alpha1.GPUPoolClass) error {
-	res, err := c.resource(token)
-	if err != nil {
-		return err
-	}
 	obj, err := runtime.DefaultUnstructuredConverter.ToUnstructured(pc)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errNotSent, err)
 	}
 	delete(obj, "status")
-	ctx, cancel := context.WithTimeout(ctx, poolWriteTimeout)
-	defer cancel()
-	_, err = res.Create(ctx, &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{FieldManager: eventComponent})
-	return err
+	return c.do(ctx, token, func(ctx context.Context, res dynamic.ResourceInterface) error {
+		_, err := res.Create(ctx, &unstructured.Unstructured{Object: obj}, metav1.CreateOptions{FieldManager: eventComponent})
+		return err
+	})
 }
 
 func (c userPoolClasses) Patch(ctx context.Context, token, name string, patch []byte) error {
-	res, err := c.resource(token)
-	if err != nil {
+	return c.do(ctx, token, func(ctx context.Context, res dynamic.ResourceInterface) error {
+		_, err := res.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: eventComponent})
 		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, poolWriteTimeout)
-	defer cancel()
-	_, err = res.Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{FieldManager: eventComponent})
-	return err
+	})
 }
 
 func (c userPoolClasses) Delete(ctx context.Context, token, name string, pre metav1.Preconditions) error {
-	res, err := c.resource(token)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, poolWriteTimeout)
-	defer cancel()
-	return res.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &pre})
+	return c.do(ctx, token, func(ctx context.Context, res dynamic.ResourceInterface) error {
+		return res.Delete(ctx, name, metav1.DeleteOptions{Preconditions: &pre})
+	})
 }
 
 // PoolNote is what the trail says of a write: by whom, and what.
@@ -187,9 +176,9 @@ func (w *PoolClassWriter) Create(ctx context.Context, token string, pc *v1alpha1
 		return err
 	}
 	got, readErr := w.readBack(ctx, pc.Name)
-	same := readErr == nil && got.Spec.Model == want.Spec.Model && got.Spec.Reviewed == want.Spec.Reviewed && pools.SameNodes(nodesOf(got), nodesOf(want))
+	same := readErr == nil && got.Spec.Model == want.Spec.Model && pools.SameNodes(nodesOf(got), nodesOf(want))
 	switch {
-	// Ours, also when a request sent again below us found it there.
+	// Ours, also when a proxy sent the request again and found it there.
 	case same && slices.Contains(trailOf(got), entry):
 		if got.DeletionTimestamp != nil {
 			return ErrPoolBeingDeleted
@@ -248,7 +237,7 @@ func (w *PoolClassWriter) write(
 		case apierrors.IsNotFound(err):
 			return ErrPoolGone
 		case err != nil:
-			return fmt.Errorf("read the pool before the write: %w", err)
+			return fmt.Errorf("%w: %s", ErrPoolUnreadable, readFailure(err))
 		case cur.UID != seen.UID:
 			return ErrPoolChanged
 		// Before the generation, which a deletion raises too.
@@ -341,7 +330,21 @@ func answerLost(err error) bool {
 	return code < http.StatusBadRequest || code >= http.StatusInternalServerError || code == http.StatusRequestTimeout
 }
 
-// notConfirmed keeps both causes for the log.
+// notConfirmed keeps the cause, and for the log why the read back failed.
 func notConfirmed(err, readErr error) error {
-	return fmt.Errorf("%w: %w", ErrPoolNotConfirmed, errors.Join(err, readErr))
+	if readErr == nil {
+		return fmt.Errorf("%w: %w", ErrPoolNotConfirmed, err)
+	}
+	return fmt.Errorf("%w: %w (read back: %s)", ErrPoolNotConfirmed, err, readFailure(readErr))
+}
+
+// readFailure says why a read by the portal's own account failed. It is text
+// only: wrapped, a 401, 403 or 404 of that read would pass for the answer to
+// the administrator's write. Of the API server's answer it gives the reason,
+// not the sentence, which names the portal's account.
+func readFailure(err error) string {
+	if reason := apierrors.ReasonForError(err); reason != metav1.StatusReasonUnknown {
+		return string(reason)
+	}
+	return err.Error()
 }

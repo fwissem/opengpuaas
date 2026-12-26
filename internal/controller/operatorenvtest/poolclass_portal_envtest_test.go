@@ -161,6 +161,16 @@ func (g *tokenGateway) client() portal.PoolClassClient {
 	return portal.UserPoolClassClient(&rest.Config{Host: g.url})
 }
 
+// list lists the pools with token, as the pages will.
+func (g *tokenGateway) list(t *testing.T, token string) error {
+	t.Helper()
+	c, err := client.New(&rest.Config{Host: g.url, BearerToken: token}, client.Options{Scheme: admin.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.List(ctx, &v1alpha1.GPUPoolClassList{})
+}
+
 // during runs do with on before each of its writes, and returns how many
 // writes were sent.
 func (g *tokenGateway) during(on func(n int) fault, do func() error) (int, error) {
@@ -203,8 +213,7 @@ func portalPools(t *testing.T) (*tokenGateway, *portal.PoolClassWriter) {
 	g := newTokenGateway(t)
 	reader := clientAs(t, poolReaderUser)
 	eventually(t, "the roles are in force", func() error {
-		_, err := g.client().List(ctx, tokenBound)
-		return errors.Join(err, client.IgnoreNotFound(reader.Get(ctx, client.ObjectKey{Name: "none"}, &v1alpha1.GPUPoolClass{})))
+		return errors.Join(g.list(t, tokenBound), client.IgnoreNotFound(reader.Get(ctx, client.ObjectKey{Name: "none"}, &v1alpha1.GPUPoolClass{})))
 	})
 	return g, portal.NewPoolClassWriter(g.client(), reader, time.Now)
 }
@@ -308,7 +317,7 @@ func TestPoolClassPortalTokens(t *testing.T) {
 					t.Errorf("%s: %v, want refused by the policy", try.what, try.err)
 				}
 			}
-			if _, err := c.List(ctx, tt.token); err != nil {
+			if err := g.list(t, tt.token); err != nil {
 				t.Errorf("list: %v", err)
 			}
 		})

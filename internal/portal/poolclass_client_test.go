@@ -7,8 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,10 +143,6 @@ func (s *classStore) write(token string, do func() error) error {
 }
 
 type classUser struct{ *classStore }
-
-func (u classUser) List(context.Context, string) ([]v1alpha1.GPUPoolClass, error) {
-	return []v1alpha1.GPUPoolClass{*u.obj}, nil
-}
 
 func (u classUser) Create(_ context.Context, token string, pc *v1alpha1.GPUPoolClass) error {
 	return u.write(token, func() error {
@@ -346,7 +346,7 @@ func TestPoolWriteOfAnOldPage(t *testing.T) {
 		"deleted and made again": {(*classStore).recreate, ErrPoolChanged},
 		"being deleted":          {(*classStore).deleting, ErrPoolBeingDeleted},
 		"gone":                   {func(s *classStore) { s.obj = nil }, ErrPoolGone},
-		"cannot be read":         {func(s *classStore) { s.readErr = io.ErrUnexpectedEOF }, io.ErrUnexpectedEOF},
+		"cannot be read":         {func(s *classStore) { s.readErr = io.ErrUnexpectedEOF }, ErrPoolUnreadable},
 	} {
 		s := newClassStore(onAll)
 		seen := s.seen()
@@ -516,6 +516,53 @@ func TestPoolWriteRefused(t *testing.T) {
 	}
 }
 
+// TestPoolReadFailureIsNoAnswer: what the API server says to the portal's own
+// read is never taken for its answer to the administrator's write, and never
+// names the portal's account to him.
+func TestPoolReadFailureIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const account = "system:serviceaccount:opengpuaas:portal"
+	for name, readErr := range map[string]error{
+		"401": apierrors.NewUnauthorized(account + " is not known"),
+		"403": apierrors.NewForbidden(classGR, classPool, errors.New(`User "`+account+`" cannot get it`)),
+		"404": apierrors.NewNotFound(classGR, classPool),
+	} {
+		for op, run := range map[string]func(*PoolClassWriter, ConfirmedPool) error{
+			"create": func(w *PoolClassWriter, _ ConfirmedPool) error {
+				return w.Create(t.Context(), classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onAll), classNote)
+			},
+			"change": func(w *PoolClassWriter, seen ConfirmedPool) error {
+				return w.ChangeNodes(t.Context(), classToken, seen, onNodes("node-a"), classNote, fine)
+			},
+			"delete": func(w *PoolClassWriter, seen ConfirmedPool) error {
+				return w.Delete(t.Context(), classToken, seen, fine)
+			},
+		} {
+			for when, want := range map[string]error{"before the write": ErrPoolUnreadable, "after a lost answer": ErrPoolNotConfirmed} {
+				before := when == "before the write"
+				if before && (op == "create" || name == "404") || !before && op == "delete" && name == "404" {
+					continue // no read, or one that tells: the pool is gone
+				}
+				s := newClassStore(onAll)
+				s.lose, s.readErr = io.ErrUnexpectedEOF, readErr
+				if !before && op != "create" {
+					s.readsOK = 1
+				}
+				err := run(s.writer(), s.seen())
+				if !errors.Is(err, want) {
+					t.Errorf("%s, read %s %s: %v, want %v", op, name, when, err, want)
+				}
+				if apierrors.IsUnauthorized(err) || apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
+					t.Errorf("%s, read %s %s: %v passes for the answer to the write", op, name, when, err)
+				}
+				if msg := apiMessage(err); strings.Contains(msg, account) {
+					t.Errorf("%s, read %s %s: names the portal's account: %s", op, name, when, msg)
+				}
+			}
+		}
+	}
+}
+
 // TestPoolReadBackOutlivesTheRequest: the time-out that lost the answer does
 // not end the read that tells what happened.
 func TestPoolReadBackOutlivesTheRequest(t *testing.T) {
@@ -529,7 +576,7 @@ func TestPoolReadBackOutlivesTheRequest(t *testing.T) {
 }
 
 // TestPoolWritesMarkTheRequest: each write marks its request, as every write
-// of the portal does; a write that was not tried does not.
+// of the portal does.
 func TestPoolWritesMarkTheRequest(t *testing.T) {
 	t.Parallel()
 	for name, run := range map[string]func(context.Context, *PoolClassWriter, ConfirmedPool) error{
@@ -557,28 +604,103 @@ func TestPoolWritesMarkTheRequest(t *testing.T) {
 	}
 }
 
-// TestUserPoolClassClient: what goes over the wire, and with whose token. The
-// portal's own credentials never go with it.
+// TestPoolWriteSentOnce: an answer that asks to come back later (Retry-After)
+// does not make the client below the writer send a write again: the writer
+// would judge the second answer, and call a change that was done "changed".
+func TestPoolWriteSentOnce(t *testing.T) {
+	t.Parallel()
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+		for op, run := range map[string]func(*PoolClassWriter, ConfirmedPool) error{
+			"create": func(w *PoolClassWriter, _ ConfirmedPool) error {
+				return w.Create(t.Context(), classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onNodes("node-a")), classNote)
+			},
+			"change": func(w *PoolClassWriter, seen ConfirmedPool) error {
+				return w.ChangeNodes(t.Context(), classToken, seen, onNodes("node-a"), classNote, fine)
+			},
+			"delete": func(w *PoolClassWriter, seen ConfirmedPool) error {
+				return w.Delete(t.Context(), classToken, seen, fine)
+			},
+		} {
+			s := newClassStore(onAll)
+			s.held = true
+			seen := s.seen()
+			if op == "create" {
+				s.obj = nil
+			}
+			var sent atomic.Int32
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// A 503 can come after the write, a 429 is a refusal.
+				if sent.Add(1) == 1 && code == http.StatusServiceUnavailable {
+					body, _ := io.ReadAll(r.Body)
+					if err := overHTTP(s, r.Method, body); err != nil {
+						t.Errorf("%s: %v", op, err)
+					}
+				}
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(code)
+			}))
+			err := run(NewPoolClassWriter(UserPoolClassClient(&rest.Config{Host: api.URL}), s, time.Now), seen)
+			api.Close()
+			if n := sent.Load(); n != 1 {
+				t.Errorf("%s, %d: sent %d times, want once", op, code, n)
+			}
+			if code == http.StatusServiceUnavailable && err != nil {
+				t.Errorf("%s, %d after the write: %v, want done", op, code, err)
+			}
+			if code == http.StatusTooManyRequests && !apierrors.IsTooManyRequests(err) {
+				t.Errorf("%s, %d: %v, want the refusal", op, code, err)
+			}
+		}
+	}
+}
+
+// overHTTP does in s what a request asks for.
+func overHTTP(s *classStore, method string, body []byte) error {
+	u := classUser{s}
+	switch method {
+	case http.MethodPost:
+		pc := &v1alpha1.GPUPoolClass{}
+		return errors.Join(json.Unmarshal(body, pc), u.Create(context.Background(), classToken, pc))
+	case http.MethodPatch:
+		return u.Patch(context.Background(), classToken, classPool, body)
+	}
+	var opts metav1.DeleteOptions
+	if err := json.Unmarshal(body, &opts); err != nil {
+		return err
+	}
+	return u.Delete(context.Background(), classToken, classPool, *opts.Preconditions)
+}
+
+// TestUserPoolClassClient: what goes over the wire, with whose token and in
+// what time. The portal's own credentials never go with it, neither its token,
+// nor the file of it that a pod has, nor another name.
 func TestUserPoolClassClient(t *testing.T) {
 	t.Parallel()
 	var got []string
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("the-portals-own-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
+		if as := r.Header.Get("Impersonate-User"); as != "" {
+			t.Errorf("%s: as %s", r.Method, as)
+		}
 		got = append(got, strings.TrimSpace(r.Method+" "+r.URL.String()+" "+r.Header.Get("Content-Type")+" "+r.Header.Get("Authorization")+" "+string(body)))
 		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			_, _ = io.WriteString(w, `{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClassList","items":[{"metadata":{"name":"`+classPool+`","uid":"u"},"spec":{"model":"NVIDIA L4","nodes":["node-a"]}}]}`)
-			return
-		}
 		_, _ = io.WriteString(w, `{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClass","metadata":{"name":"`+classPool+`"}}`)
 	}))
 	defer api.Close()
-	c := UserPoolClassClient(&rest.Config{Host: api.URL, BearerToken: "the-portals-own", Username: ""})
+	c := UserPoolClassClient(&rest.Config{Host: api.URL, BearerToken: "the-portals-own", BearerTokenFile: file,
+		Impersonate: rest.ImpersonationConfig{UserName: "someone"},
+		// The one place of a rest.Config that sees each request's context.
+		Proxy: func(r *http.Request) (*url.URL, error) {
+			if end, ok := r.Context().Deadline(); !ok || time.Until(end) > poolWriteTimeout {
+				t.Errorf("%s: ends at %v (%t), want within %v", r.Method, end, ok, poolWriteTimeout)
+			}
+			return nil, nil
+		}})
 
-	list, err := c.List(t.Context(), classToken)
-	if err != nil || len(list) != 1 || list[0].Name != classPool || !slices.Equal(list[0].Spec.Nodes, []string{"node-a"}) {
-		t.Errorf("list: %+v, %v", list, err)
-	}
 	uid, rv := types.UID("u"), "7"
 	if err := c.Create(t.Context(), classToken, pools.NewPoolClass(classPool, "NVIDIA L4", onAll)); err != nil {
 		t.Errorf("create: %v", err)
@@ -592,7 +714,6 @@ func TestUserPoolClassClient(t *testing.T) {
 	const path = "/apis/opengpuaas.io/v1alpha1/gpupoolclasses"
 	const auth = " Bearer " + classToken
 	want := []string{
-		"GET " + path + " " + auth,
 		"POST " + path + "?fieldManager=" + eventComponent + " application/json" + auth +
 			` {"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPoolClass","metadata":{"name":"` + classPool + `"},"spec":{"allNodes":true,"model":"NVIDIA L4"}}`,
 		"PATCH " + path + "/" + classPool + "?fieldManager=" + eventComponent + " application/merge-patch+json" + auth + ` {"spec":{}}`,
@@ -614,9 +735,7 @@ func TestUserPoolClassClientWithoutToken(t *testing.T) {
 	c := UserPoolClassClient(&rest.Config{Host: api.URL})
 	s := newClassStore(onAll)
 	w := NewPoolClassWriter(c, s, time.Now)
-	_, listErr := c.List(t.Context(), "")
 	for name, err := range map[string]error{
-		"list":   listErr,
 		"create": w.Create(t.Context(), "", pools.NewPoolClass(classPool, "NVIDIA L4", onAll), classNote),
 		"change": w.ChangeNodes(t.Context(), "", s.seen(), onNodes("node-a"), classNote, fine),
 		"delete": w.Delete(t.Context(), "", s.seen(), fine),
