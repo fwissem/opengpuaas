@@ -47,6 +47,9 @@ type UsedPoolName struct {
 	// Model is the card model that GPUPoolClass was accepted with; empty for
 	// a pool of the hand-made list.
 	Model string
+	// Driver is the DRA driver that published the cards of its nodes then;
+	// empty when none or more than one did, and for a hand-made pool.
+	Driver string
 }
 
 // PublishedCards says that a node publishes cards of a model.
@@ -54,6 +57,8 @@ type PublishedCards struct {
 	Model string
 	// Node is empty for cards published for several nodes.
 	Node string
+	// Driver is the DRA driver that publishes them.
+	Driver string
 	// HandMadePools are the pools of the hand-made list whose DeviceClass
 	// selects at least one of these cards.
 	HandMadePools []string
@@ -94,6 +99,22 @@ type PoolClassInput struct {
 	// written while its own protection was missing, so a pool may be missing
 	// in it.
 	InstallUntrusted bool
+}
+
+// driverOf is the driver that publishes the cards of the model on these nodes;
+// empty when there is none, or more than one.
+func (in PoolClassInput) driverOf(model string, nodes *v1alpha1.PoolClassNodes) string {
+	driver := ""
+	for _, c := range in.Published {
+		if c.Model != model || c.Driver == driver || (!nodes.AllNodes && !hasNode(nodes, c.Node)) {
+			continue
+		}
+		if driver != "" {
+			return ""
+		}
+		driver = c.Driver
+	}
+	return driver
 }
 
 // PoolClassVerdict is what the operator writes in the status of one
@@ -146,7 +167,7 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 			break
 		}
 		if !p.noted {
-			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.class.Spec.Model})
+			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.class.Spec.Model, Driver: in.driverOf(p.class.Spec.Model, p.wants)})
 			p.noted = true
 		}
 		p.nodes = p.wants
@@ -256,7 +277,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// status do not give a pool a name that was used before.
 	for _, p := range j.pools {
 		if p.nodes != nil && !p.noted && !j.usedBefore(p) && !(in.UsedListFound && j.untrusted(p.class)) {
-			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model})
+			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: in.driverOf(p.model, p.nodes)})
 			p.noted = true
 		}
 	}

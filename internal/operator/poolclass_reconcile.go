@@ -232,7 +232,7 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 		return in, err
 	}
 	for _, m := range models {
-		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, HandMadePools: m.Classes})
+		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, Driver: m.Driver, HandMadePools: m.Classes})
 	}
 	return in, nil
 }
@@ -294,19 +294,33 @@ func (g poolClassGuard) usedPoolNames() usedPoolNames {
 		}
 		n.found = true
 		for _, name := range list {
-			if !slices.Contains(n.used, name) {
-				n.used = append(n.used, name)
-			}
+			n.used = joinUsedPoolName(n.used, name)
 		}
 	}
 	return n
 }
 
+// joinUsedPoolName adds an entry to the list. An entry is known by its name
+// and UID: a second one only fills in what the first does not say. Where the
+// two say different things, both stay, for the reader to see.
+func joinUsedPoolName(list []UsedPoolName, u UsedPoolName) []UsedPoolName {
+	agree := func(a, b string) bool { return a == "" || b == "" || a == b }
+	i := slices.IndexFunc(list, func(o UsedPoolName) bool {
+		return o.Name == u.Name && o.UID == u.UID && agree(o.Model, u.Model) && agree(o.Driver, u.Driver)
+	})
+	if i < 0 {
+		return append(list, u)
+	}
+	list[i].Model, list[i].Driver = cmp.Or(list[i].Model, u.Model), cmp.Or(list[i].Driver, u.Driver)
+	return list
+}
+
 // usedPoolName is a UsedPoolName in the annotation.
 type usedPoolName struct {
-	Name  string    `json:"name"`
-	UID   types.UID `json:"uid,omitempty"`
-	Model string    `json:"model,omitempty"`
+	Name   string    `json:"name"`
+	UID    types.UID `json:"uid,omitempty"`
+	Model  string    `json:"model,omitempty"`
+	Driver string    `json:"driver,omitempty"`
 }
 
 // parseUsedPoolNames reads the annotation, all or nothing: an entry left out
@@ -337,7 +351,7 @@ func usedPoolNamesText(names []UsedPoolName) (string, error) {
 		list = append(list, usedPoolName(u))
 	}
 	slices.SortFunc(list, func(a, b usedPoolName) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Model, b.Model))
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Driver, b.Driver))
 	})
 	text, err := json.Marshal(list)
 	return string(text), err

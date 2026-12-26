@@ -395,6 +395,38 @@ func TestJudgePoolClassesNames(t *testing.T) {
 			t.Errorf("notes %v", j.Note)
 		}
 	})
+	t.Run("the driver of the cards the pool gets is noted, when there is one", func(t *testing.T) {
+		cards := func(driver, node string) PublishedCards {
+			return PublishedCards{Model: cardA, Node: node, Driver: driver}
+		}
+		for _, tc := range []struct {
+			name      string
+			published []PublishedCards
+			nodes     []string
+			want      string
+		}{
+			{"one driver", []PublishedCards{cards("d", "n1"), cards("d", "n2")}, []string{every}, "d"},
+			{"two drivers", []PublishedCards{cards("d", "n1"), cards("e", "n2")}, []string{every}, ""},
+			{"the other driver on a node of another pool", []PublishedCards{cards("d", "n1"), cards("e", "n2")}, []string{"n2"}, "e"},
+			{"the other driver for another model", []PublishedCards{cards("d", "n1"), {Model: cardB, Node: "n1", Driver: "e"}}, []string{"n1"}, "d"},
+			{"none on its nodes yet", []PublishedCards{cards("d", "n1")}, []string{"n2"}, ""},
+			{"cards published for several nodes", []PublishedCards{cards("d", "")}, []string{every}, "d"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newPoolWorld()
+				w.in.Published = tc.published
+				w.create("a", cardA, tc.nodes...)
+				want := []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA, Driver: tc.want}}
+				if j := w.judge(); !slices.Equal(j.Note, want) {
+					t.Errorf("accepted: notes %+v, want %+v", j.Note, want)
+				}
+				w.in.Used = nil
+				if j := w.judge(); !slices.Equal(j.Note, want) {
+					t.Errorf("in use and noted again: notes %+v, want %+v", j.Note, want)
+				}
+			})
+		}
+	})
 	t.Run("without any class", func(t *testing.T) {
 		w := newPoolWorld()
 		w.in.HandMade = []string{"y", "x"}
