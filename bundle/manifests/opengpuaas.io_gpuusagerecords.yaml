@@ -129,6 +129,12 @@ spec:
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
+                    currency:
+                      description: 'Currency is the currency of the weights; absent:
+                        cost units.'
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
                     end:
                       description: End is absent while the interval is open.
                       format: date-time

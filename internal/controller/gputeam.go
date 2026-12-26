@@ -87,6 +87,9 @@ type TeamPublisher struct {
 	badRelease, badReleaseDelay, badRetention, badMIG    string
 	badCreations, badStock, badRefusedTTL, badStopGrace  string
 	badWaiting, badPause, badDurationFrom, badSwitch     string
+	// currency is billingCurrency as last read, valid or not: prices can wait
+	// for its next value (liveCurrency).
+	currency string
 	// settingChanged, when set, is called after a change of a setting the
 	// sizes publisher reads is stored: the MIG setting (it rewrites the
 	// GPUPool conditions) and the GPU stack switch (decision 90).
@@ -395,6 +398,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		return p.settings.Load() != nil
 	}
 	p.warnOldWholeCardKeys(ctx, cm.Data)
+	currencyChanged := p.currency != cm.Data[billing.ParamCurrency]
+	p.currency = cm.Data[billing.ParamCurrency]
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdle(ctx, cm.Data)
 	retention := parseKept(ctx, cm.Data[billing.ParamRetentionMonths], parseRetentionMonths,
@@ -424,6 +429,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 			// shortcut: no valid keys yet, so no settings are stored and
 			// NewPoolsDefault reports not ok (no pool is created); upgrade
 			// if the setting must be usable while the keys are invalid.
+			if currencyChanged && p.settingChanged != nil {
+				p.settingChanged()
+			}
 			return false
 		}
 		k = s.Keys
@@ -443,10 +451,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig,
 		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace, WaitingPerTeam: waiting,
 		PauseWhileCardUnhealthy: pause, DurationFromReserved: fromReserved, SwitchGPUStack: switchStack})
-	if (old == nil || old.MIGMode != mig || old.SwitchGPUStack != switchStack) && p.settingChanged != nil {
+	if (old == nil || old.MIGMode != mig || old.SwitchGPUStack != switchStack || currencyChanged) && p.settingChanged != nil {
 		// The GPUPools' MIGModeMismatch condition and the GPU stack switch
 		// follow the settings (the sizes publisher may have run before this
-		// first read).
+		// first read), and new prices can wait for a valid currency.
 		p.settingChanged()
 	}
 	keysChanged := old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||

@@ -1,0 +1,71 @@
+package portal
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/fwissem/opengpuaas/internal/billing"
+)
+
+// TestBillingMoney: hours priced in a currency are not shown as unpriced, and
+// every file has the currency and the amount at its end: when it holds any,
+// or when the site has a currency. Another team's amounts stay a 404.
+func TestBillingMoney(t *testing.T) {
+	t.Parallel()
+	files := []string{"/teams/team-b/report.csv", "/teams/team-b/intervals.csv", "/intervals.csv"}
+	header := func(s testServer, file string) string {
+		t.Helper()
+		rec := s.do("GET", "/api/v1/billing/2026-01"+file, "root")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: %d", file, rec.Code)
+		}
+		line, _, _ := strings.Cut(rec.Body.String(), "\r\n")
+		return line
+	}
+
+	s, _ := newBillingServer(t)
+	for _, f := range files {
+		if h := header(s, f); strings.Contains(h, "currency") {
+			t.Errorf("no currency anywhere, %s: %s", f, h)
+		}
+	}
+	s, _ = newBillingServer(t)
+	s.kube.params.Data[billing.ParamCurrency] = "EUR"
+	for _, f := range files {
+		if h := header(s, f); !strings.HasSuffix(h, ",currency,amount") {
+			t.Errorf("a site with a currency, %s: %s", f, h)
+		}
+	}
+
+	s, mem := newBillingServer(t)
+	tenth := billing.Weight(100_000)
+	r := billed("m1", "team-b", "team-b", 20, time.Date(2026, 1, 11, 0, 0, 0, 0, time.UTC), 1, &tenth)
+	r.Intervals[0].Weights.Currency = "EUR"
+	if _, err := mem.Put(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if h := header(s, f); !strings.HasSuffix(h, ",currency,amount") {
+			t.Errorf("a file with an amount, %s: %s", f, h)
+		}
+	}
+	got := decodeBilling(t, s.do("GET", "/api/v1/billing/2026-01/teams/team-b", "alice").Body.String())
+	found := false
+	for _, row := range got.Rows {
+		if row["namespace"] == "team-b" {
+			found = row["cost_units"] == 10.0 && row["amount"] == 2.0 && row["currency"] == "EUR" && row["unpriced_gb_hours"] == 0.0
+		}
+	}
+	if !found {
+		t.Errorf("alice's report: %v, want 10 cost units and 2 EUR in team-b, nothing unpriced", got.Rows)
+	}
+	body := s.do("GET", "/billing?month=2026-01&team=team-b", "alice").Body.String()
+	if !strings.Contains(body, "10.000000, 2.00 EUR") {
+		t.Error("the page does not show the amounts of the namespace, each in its unit")
+	}
+	if code := s.do("GET", "/api/v1/billing/2026-01/teams/team-b/report.csv", "mallory").Code; code != http.StatusNotFound {
+		t.Errorf("mallory reads team-b's amounts: %d, want 404", code)
+	}
+}

@@ -27,9 +27,13 @@ type Key struct{ Team, Organisation, Level, Namespace, Pool, Model, Kind string 
 // Line is the figures of one key, exact.
 type Line struct {
 	Key
-	ByteSeconds         *big.Int // reserved bytes x seconds
-	CardSeconds         *big.Int
-	Cost                *big.Rat // over the priced intervals; nil: none priced
+	ByteSeconds *big.Int // reserved bytes x seconds
+	CardSeconds *big.Int
+	// Cost is the cost units, over the intervals priced in them; nil: none.
+	// Amounts are the money, by currency, over the intervals priced in it:
+	// two currencies are never added. nil: none.
+	Cost                *big.Rat
+	Amounts             map[string]*big.Rat
 	UnpricedByteSeconds *big.Int
 	UsedGPUSeconds      int64 // best effort
 	UsedMeasured        bool  // every interval of the line was measured
@@ -51,18 +55,36 @@ func (l *Line) Add(o Line) {
 	l.ByteSeconds.Add(l.ByteSeconds, o.ByteSeconds)
 	l.CardSeconds.Add(l.CardSeconds, o.CardSeconds)
 	l.UnpricedByteSeconds.Add(l.UnpricedByteSeconds, o.UnpricedByteSeconds)
-	switch {
-	case o.Cost == nil:
-	case l.Cost == nil:
-		l.Cost = new(big.Rat).Set(o.Cost)
-	default:
-		l.Cost.Add(l.Cost, o.Cost)
+	l.charge("", o.Cost)
+	for currency, amount := range o.Amounts {
+		l.charge(currency, amount)
 	}
 	l.UsedGPUSeconds += o.UsedGPUSeconds
 	l.UsedMeasured = l.UsedMeasured && o.UsedMeasured
 	l.NotCharged += o.NotCharged
 	l.NotChargedByteSeconds.Add(l.NotChargedByteSeconds, o.NotChargedByteSeconds)
 	l.NotChargedCardSeconds.Add(l.NotChargedCardSeconds, o.NotChargedCardSeconds)
+}
+
+// charge adds amount, in currency ("": cost units), to l. nil adds nothing.
+func (l *Line) charge(currency string, amount *big.Rat) {
+	if amount == nil {
+		return
+	}
+	if currency == "" {
+		if l.Cost == nil {
+			l.Cost = new(big.Rat)
+		}
+		l.Cost.Add(l.Cost, amount)
+		return
+	}
+	if l.Amounts == nil {
+		l.Amounts = map[string]*big.Rat{}
+	}
+	if l.Amounts[currency] == nil {
+		l.Amounts[currency] = new(big.Rat)
+	}
+	l.Amounts[currency].Add(l.Amounts[currency], amount)
 }
 
 // NotChargedGBHours are the GiB-hours recorded by the intervals not charged.
@@ -91,7 +113,8 @@ type Row struct {
 	Seconds        int64     // in the month
 	Memory         int64     // billed: without the paused cards
 	Cards          int32
-	Cost           *big.Rat // nil: unpriced
+	Cost           *big.Rat // in cost units; nil: not priced in them
+	Amount         *big.Rat // in Weights.Currency; nil: no price in a currency
 	UsedGPUSeconds *int64   // nil: not measured
 	CloseReason    v1alpha1.UsageCloseReason
 	EndReason      v1alpha1.UsageEndReason
@@ -111,6 +134,15 @@ type Row struct {
 	// write is gone (a restore), so nothing tells whether its hours can be
 	// right. They are charged.
 	NotChecked bool
+}
+
+// charge sets what the row costs, in the unit of its weights.
+func (r *Row) charge(amount *big.Rat) {
+	if r.Weights.Currency == "" {
+		r.Cost = amount
+	} else {
+		r.Amount = amount
+	}
 }
 
 // Rows are the intervals of rs that overlap m, clipped to it, open ones up to
@@ -136,10 +168,11 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			b := r.billed(iv)
 			row := Row{
 				Namespace: r.Namespace, Reservation: r.Name, UID: r.UID, Pool: r.Pool, Model: r.Model, Node: r.Node, Attrs: iv.Attrs,
-				Start: start, Seconds: secs, Memory: b.Memory, Cards: b.Cards, Cost: cost(b, iv, secs),
+				Start: start, Seconds: secs, Memory: b.Memory, Cards: b.Cards,
 				UsedGPUSeconds: used(iv, secs), CloseReason: iv.CloseReason, EndReason: r.EndReason,
 				Estimated: iv.CloseReason == v1alpha1.UsageCloseOrphaned,
 			}
+			row.charge(cost(b, iv, secs))
 			if !iv.Open() || end.Equal(m.End()) { // an open interval ends in the row only at the month's end
 				row.End = end
 			}
@@ -155,7 +188,7 @@ func Rows(rs []Record, m Month, now time.Time) []Row {
 			}
 			if row.Impossible { // the one place that sets a row aside, whatever the reason
 				row.Seconds, row.UsedGPUSeconds = 0, nil
-				row.Cost = cost(b, iv, 0)
+				row.charge(cost(b, iv, 0))
 			}
 			rows = append(rows, row)
 		}
@@ -195,13 +228,10 @@ func Figures(rs []Record, m Month, now time.Time, group func(Key) Key) []Line {
 		bs := new(big.Int).Mul(big.NewInt(row.Memory), secs)
 		l.ByteSeconds.Add(l.ByteSeconds, bs)
 		l.CardSeconds.Add(l.CardSeconds, new(big.Int).Mul(big.NewInt(int64(row.Cards)), secs))
-		switch {
-		case row.Cost == nil:
+		l.charge("", row.Cost)
+		l.charge(row.Weights.Currency, row.Amount)
+		if row.Cost == nil && row.Amount == nil {
 			l.UnpricedByteSeconds.Add(l.UnpricedByteSeconds, bs)
-		case l.Cost == nil:
-			l.Cost = new(big.Rat).Set(row.Cost)
-		default:
-			l.Cost.Add(l.Cost, row.Cost)
 		}
 		switch {
 		case row.Impossible:

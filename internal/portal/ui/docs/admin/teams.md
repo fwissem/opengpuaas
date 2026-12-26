@@ -31,7 +31,7 @@
 ### What is billed, and to whom
 
 - What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), and also card-hours for reservations in a whole-card pool (a slice the size of a card counts in GB-hours only).
-- The hours are priced with the pool's price weight in force at the time, in cost units, which are not money.
+- The hours are priced with the pool's price weight in force at the time: in the currency of that price, or in cost units, which are not money, when it has none.
 - The bill goes to the namespace's team, and to its organisation when the organisation label is set. The GPU activity is shown beside it and never billed.
 
 <!-- part 82 -->

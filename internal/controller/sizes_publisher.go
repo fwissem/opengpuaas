@@ -96,6 +96,14 @@ type SizesPublisher struct {
 	unsettled map[string]string
 	took      pricesTaken
 	lastPrice func(pool string) time.Time
+	// currency gives the currency a price seen now gets (the TeamPublisher's);
+	// known false: not read yet, and a new price
+	// is marked so (applyPricing). Nil: cost units.
+	currency func(context.Context) (currency string, known bool)
+	// serverDate is the API server's time, zero when its answer had none: while
+	// this node's clock differs from it, prices are seen by both (writePricedStatus).
+	// Nil: one clock (tests).
+	serverDate func(context.Context) (time.Time, error)
 	// history receives the cards and the pool figures of each publish (the
 	// usage histories, decision 38); nil: none.
 	history *historyWriter
@@ -245,6 +253,20 @@ func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPu
 			return func() { t.Stop() }
 		},
 	}
+}
+
+// newSizesPublisher is the publisher of r's pools, with what it takes from the
+// settings and, for the prices, from the API server.
+func (r *GPUReservationReconciler) newSizesPublisher(c cache.Cache) *SizesPublisher {
+	p, tp := NewSizesPublisher(c, r.client, r.cfg), r.teamPublisher
+	p.newPoolsDefault = tp.NewPoolsDefault
+	p.currency = liveCurrency(r.apiReader, tp.params)
+	if r.serverTime != nil {
+		p.serverDate = func(ctx context.Context) (time.Time, error) { return r.serverTime(ctx, tp.params) }
+	}
+	p.migMode = func() inventory.Mode { return tp.Settings().MIGMode }
+	p.gpuStackOn = func() bool { return tp.Settings().SwitchGPUStack }
+	return p
 }
 
 // Notify asks for a publication. It never blocks: requests made while one is

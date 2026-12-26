@@ -103,9 +103,18 @@ const (
 	PoolReasonSharedDevices        = "SharedDevices"
 	PoolReasonPricingApplied       = "PricingApplied"
 	PoolReasonAppliedWeightChanged = "AppliedWeightChanged"
+	PoolReasonCurrencyUnread       = "CurrencyUnread"
 	PoolReasonCardsHealthy         = "Healthy"
 	PoolReasonCardsUnhealthy       = "Unhealthy"
 )
+
+// PricingByClock are weights as applied by one clock; none is no price.
+type PricingByClock struct {
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Applied []AppliedPriceWeight `json:"applied,omitempty"`
+}
 
 // GPUPoolSpec is written by administrators.
 // +kubebuilder:validation:XValidation:rule="!has(self.level) || size(self.level) == 0 || !self.default",message="a pool opened by a service level is not a default pool: set default to false"
@@ -220,12 +229,14 @@ type GPUPoolSpec struct {
 	// +listType=map
 	// +listMapKey=from
 	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, int(b.from) == int(a.from)))",message="two entries start in the same second"
 	Pricing []PriceWeight `json:"pricing,omitempty"`
 }
 
-// PriceWeight prices an hour of the pool from From, in cost units: the
-// product never handles money. At least one of the two costs is set. On a
-// whole-card pool the card weight applies when set, else the GB weight.
+// PriceWeight prices an hour of the pool from From, in the currency of
+// status.appliedPricing, in cost units without one. At least one of the two
+// costs is set. On a whole-card pool the card weight applies when set, else
+// the GB weight.
 // +kubebuilder:validation:XValidation:rule="has(self.costPerGBHour) || has(self.costPerCardHour)",message="set costPerGBHour, costPerCardHour or both"
 type PriceWeight struct {
 	// From is when the weight applies, RFC 3339 UTC; the portal offers only
@@ -234,12 +245,12 @@ type PriceWeight struct {
 	// +kubebuilder:validation:Format=date-time
 	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`
 	From metav1.Time `json:"from"`
-	// CostPerGBHour is the cost units of a GiB held for an hour.
+	// CostPerGBHour is the cost of a GiB held for an hour.
 	// +optional
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$`
 	CostPerGBHour string `json:"costPerGBHour,omitempty"`
-	// CostPerCardHour is the cost units of a whole card held for an hour.
+	// CostPerCardHour is the cost of a whole card held for an hour.
 	// +optional
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$`
@@ -361,6 +372,20 @@ type AppliedPriceWeight struct {
 	// EffectiveFrom is the later of from and the time the controller first
 	// saw the entry, so that a change never rewrites the past.
 	EffectiveFrom metav1.Time `json:"effectiveFrom"`
+	// Currency is the currency of the costs: the one set
+	// (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+	// the entry, or its last edit. A later change of the setting never
+	// changes it. Absent: cost units.
+	// +optional
+	// +kubebuilder:validation:MaxLength=3
+	// +kubebuilder:validation:Pattern=`^[A-Z]{3}$`
+	Currency string `json:"currency,omitempty"`
+	// CurrencyUnread: the currency was not known when the entry was seen or
+	// edited. An hour costs it only where that is less than the price before,
+	// in the currency of that one. In force when the currency is known, it
+	// is followed by an entry of the same date that has it.
+	// +optional
+	CurrencyUnread bool `json:"currencyUnread,omitempty"`
 }
 
 // PoolMode is how a pool hands out its cards.
@@ -456,11 +481,18 @@ type GPUPoolStatus struct {
 	Demand *GPUPoolDemand `json:"demand,omitempty"`
 
 	// AppliedPricing are the weights of spec.pricing as the controller
-	// applied them; an entry is frozen once effective.
+	// applied them, by the clock of its node; an entry is frozen once
+	// effective.
 	// +optional
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=64
 	AppliedPricing []AppliedPriceWeight `json:"appliedPricing,omitempty"`
+
+	// PricingByServerClock are the weights as applied by the API server's
+	// clock, while they are not those of appliedPricing: the two clocks
+	// differed when the prices were changed. An hour costs the lower.
+	// +optional
+	PricingByServerClock *PricingByClock `json:"pricingByServerClock,omitempty"`
 
 	// Maintenance are the cards of spec.maintenance the pool has, by card,
 	// with the teams to warn.

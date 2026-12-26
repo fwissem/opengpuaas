@@ -217,6 +217,11 @@ type UsageInterval struct {
 	CostPerCardHour string `json:"costPerCardHour,omitempty"`
 	// +optional
 	PriceFrom *metav1.Time `json:"priceFrom,omitempty"`
+	// Currency is the currency of the weights; absent: cost units.
+	// +optional
+	// +kubebuilder:validation:MaxLength=3
+	// +kubebuilder:validation:Pattern=`^[A-Z]{3}$`
+	Currency string `json:"currency,omitempty"`
 
 	// GPUSecondsAtStart and GPUSecondsAtEnd are status.usage.gpuSeconds at
 	// the start and at the end, best effort; absent: not measured. A split

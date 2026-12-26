@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,14 +20,12 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/test/pagescript"
 )
 
-// stubOC runs this test binary as oc: see ocStub.
-const stubOC = "#!/bin/bash\nMSYS2_ARG_CONV_EXCL='*' OC_STUB=1 exec \"$OC_STUB_BIN\" \"$@\"\n"
-
-// ocStub answers the calls of the page's scripts from the files of its folder,
-// a go-template with the package that oc itself uses.
-func ocStub(args []string) error {
+// ocStub answers the calls of the page's scripts from the files of the folder
+// dir, a go-template with the package that oc itself uses.
+func ocStub(dir string, args []string, in []byte, out io.Writer) error {
 	var words []string
 	var file, output, selector string
 	for i := 0; i < len(args); i++ {
@@ -49,30 +46,30 @@ func ocStub(args []string) error {
 	var objects []any
 	switch call := strings.Join(words, " "); {
 	case call == "auth whoami":
-		now, err := os.ReadFile("stub-now")
+		now, err := os.ReadFile(filepath.Join(dir, "stub-now"))
 		if err != nil {
 			return err
 		}
-		fmt.Print(string(now))
-		return nil
+		_, err = out.Write(now)
+		return err
 	case call == "get gpupools.opengpuaas.io":
-		b, err := os.ReadFile("stub-pools")
+		b, err := os.ReadFile(filepath.Join(dir, "stub-pools"))
 		if err != nil {
 			return err
 		}
-		fmt.Print(string(b))
-		return nil
+		_, err = out.Write(b)
+		return err
 	case call == "get gpuusagerecords.opengpuaas.io":
-		if _, err := os.Stat("stub-fail"); err == nil {
+		if _, err := os.Stat(filepath.Join(dir, "stub-fail")); err == nil {
 			return errors.New("injected")
 		}
-		list, err := readObjects("stub-records")
+		list, err := readObjects(filepath.Join(dir, "stub-records"), nil)
 		if err != nil {
 			return err
 		}
 		objects = []any{map[string]any{"items": list}}
 	case strings.HasPrefix(call, "get gpuusagerecords.opengpuaas.io ") && words[len(words)-1] == "--ignore-not-found":
-		list, err := readObjects("stub-records")
+		list, err := readObjects(filepath.Join(dir, "stub-records"), nil)
 		if err != nil {
 			return err
 		}
@@ -82,7 +79,7 @@ func ocStub(args []string) error {
 			}
 		}
 	case call == "create --dry-run=client":
-		list, err := readObjects(file)
+		list, err := readObjects(filepath.Join(dir, file), in)
 		if err != nil {
 			return err
 		}
@@ -105,13 +102,13 @@ func ocStub(args []string) error {
 		case "go-template":
 			var tmpl *template.Template
 			if tmpl, err = template.New("").Parse(text); err == nil {
-				err = tmpl.Execute(os.Stdout, o)
+				err = tmpl.Execute(out, o)
 			}
 		case "jsonpath":
 			if text != `{@}{"\n"}` {
 				return fmt.Errorf("unexpected output %q", output)
 			}
-			err = json.NewEncoder(os.Stdout).Encode(o)
+			err = json.NewEncoder(out).Encode(o)
 		default:
 			err = fmt.Errorf("unexpected output %q", output)
 		}
@@ -122,16 +119,15 @@ func ocStub(args []string) error {
 	return nil
 }
 
-// readObjects are the objects of a file, "-" for the standard input: one
+// readObjects are the objects of a file, or of in when there is one: one
 // object, or a List of them.
-func readObjects(file string) ([]any, error) {
-	read := func() ([]byte, error) { return os.ReadFile(file) }
-	if file == "-" {
-		read = func() ([]byte, error) { return io.ReadAll(os.Stdin) }
-	}
-	b, err := read()
-	if err != nil {
-		return nil, err
+func readObjects(file string, in []byte) ([]any, error) {
+	b := in
+	if b == nil {
+		var err error
+		if b, err = os.ReadFile(file); err != nil {
+			return nil, err
+		}
 	}
 	var o map[string]any
 	if err := yaml.Unmarshal(b, &o); err != nil {
@@ -143,45 +139,24 @@ func readObjects(file string) ([]any, error) {
 	return []any{o}, nil
 }
 
-// pageScript is the script name as docs/admin/backup-and-restore.md prints it.
-func pageScript(t *testing.T, name string) string {
-	t.Helper()
-	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "admin", "backup-and-restore.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, script, found := strings.Cut(strings.ReplaceAll(string(page), "\r\n", "\n"), "cat > "+name+" <<'EOF'\n")
-	script, _, ended := strings.Cut(script, "\n   EOF\n")
-	if !found || !ended {
-		t.Fatalf("the page does not print %s", name)
-	}
-	return strings.ReplaceAll("\n"+script+"\n", "\n   ", "\n")
-}
-
 // runPageScript runs the script name of the page in a new folder with files,
 // and with ocStub as oc.
 func runPageScript(t *testing.T, name string, files map[string]string) (dir string, lines []string, failed bool) {
 	t.Helper()
 	dir = t.TempDir()
-	files[name], files["oc"] = pageScript(t, name), stubOC
+	files[name] = pagescript.Script(t, name)
+	writeAll(t, dir, files)
+	out, failed := pagescript.Run(t, dir, func(args []string, in []byte, out io.Writer) error { return ocStub(dir, args, in, out) }, name)
+	return dir, strings.Split(strings.TrimSpace(out), "\n"), failed
+}
+
+func writeAll(t *testing.T, dir string, files map[string]string) {
+	t.Helper()
 	for file, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	bash, err := exec.LookPath("bash")
-	if err != nil {
-		t.Fatalf("bash is needed to run the page's script: %v", err)
-	}
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(t.Context(), bash, name)
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "OC_STUB_BIN="+self, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	out, err := cmd.CombinedOutput()
-	return dir, strings.Split(strings.TrimSpace(strings.ReplaceAll(string(out), "\r\n", "\n")), "\n"), err != nil
 }
 
 // recordList is a List of records as oc saves it.
@@ -203,6 +178,7 @@ func recordList(t *testing.T, records ...Record) string {
 type unpricedRun struct {
 	backup, now string
 	pools       map[string]string
+	status      string // saved for each of them; "": the backup has none
 	records     []Record
 	fail        bool // the read of the records fails
 }
@@ -211,7 +187,7 @@ func (r unpricedRun) run(t *testing.T) (lines []string, failed bool) {
 	t.Helper()
 	var saved, now strings.Builder
 	for name, spec := range r.pools {
-		saved.WriteString(name + "\told-" + name + "\t" + spec + "\n")
+		saved.WriteString(name + "\told-" + name + "\t" + spec + "\t" + r.status + "\n")
 		now.WriteString(name + "\tnew-" + name + "\n")
 	}
 	saved.WriteString("kept\tuid\t" + `{"pricing":[{"costPerGBHour":"9","from":"2026-01-01T00:00:00Z"}]}` + "\n")
@@ -252,6 +228,7 @@ func unpricedRecord(name, pool string, cards int32, parts ...Interval) Record {
 // had no price because their pool was lost, each at the price the product
 // would have charged, and says DONE only when it could judge all of them.
 func TestUnpricedHoursOfARestore(t *testing.T) {
+	t.Parallel()
 	const from = "2026-01-01T00:00:00Z"
 	spec := func(prices ...v1alpha1.PriceWeight) v1alpha1.GPUPoolSpec {
 		return v1alpha1.GPUPoolSpec{Pricing: prices}
@@ -285,7 +262,10 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	flagged := unpricedRecord("r", "lost", 0, gap)
 	flagged.Overruns = []Overrun{{Start: gap.Start, PossibleEnd: restoreTime("08:31")}}
 	line := func(start, end, hours, amount, price string) string {
-		return "BY HAND  ns/r, team red: 2026-12-20T" + start + ":00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours, " + amount + ", saved price " + price
+		return "BY HAND  ns/r, team red: 2026-12-20T" + start + ":00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours, " + amount + ", saved price " + price + ", in EUR"
+	}
+	noPrice := func(end, hours, why string) string {
+		return "NOT CHARGED  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T" + end + ":00Z, " + hours + " hours: the pool had " + why
 	}
 	const stopped = "STOPPED: give these pools their price, or wait a minute, and run it again"
 	tests := []struct {
@@ -302,12 +282,16 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 			[]string{line("08:30", "09:30", "1.0000", "memory 20Gi", "0.25 a GB-hour"), line("09:30", "10:00", "0.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
 		{"a card in maintenance is no price", text(maintained(spec(price(from, "0.5", "")))), unpricedRecord("r", "lost", 0, gap),
 			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
-		{"maintenance alone, still held", text(maintained(spec())), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")), []string{"DONE"}},
+		{"maintenance alone, still held", text(maintained(spec())), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")),
+			[]string{noPrice("13:00", "4.5000", "no price"), "DONE"}},
 		{"whole cards pay the card price alone", text(spec(price(from, "0.5", "3"))), unpricedRecord("r", "lost", 2, gap),
 			[]string{line("08:30", "10:00", "1.5000", "2 whole cards", "3 a card-hour"), "DONE"}},
 		{"whole cards without a card price", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 2, gap),
 			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
-		{"a slice never pays a card price", text(spec(price(from, "", "3"))), unpricedRecord("r", "lost", 0, gap), []string{"DONE"}},
+		{"a slice never pays a card price", text(spec(price(from, "", "3"))), unpricedRecord("r", "lost", 0, gap),
+			[]string{noPrice("10:00", "1.5000", "no price for this size"), "DONE"}},
+		{"still held, and never to be priced", text(spec(price(from, "", "3"))), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")),
+			[]string{noPrice("13:00", "4.5000", "no price for this size"), "DONE"}},
 		{"still held without a price", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 0, unpricedPart("08:30", "")),
 			[]string{"NOT YET  ns/r: still without a price, pool lost", stopped}},
 		{"a pool that was not lost", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "kept", 0, gap), []string{"DONE"}},
@@ -327,8 +311,21 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var saved v1alpha1.GPUPoolSpec
+			if err := json.Unmarshal([]byte(tt.saved), &saved); err != nil {
+				t.Fatal(err)
+			}
+			var status v1alpha1.GPUPoolStatus // the controller had applied every price
+			for _, p := range saved.Pricing {
+				status.AppliedPricing = append(status.AppliedPricing, v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: p.From, Currency: "EUR"})
+			}
+			applied, err := json.Marshal(status)
+			if err != nil {
+				t.Fatal(err)
+			}
 			got, failed := unpricedRun{
-				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.saved}, records: []Record{tt.record},
+				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.saved}, status: string(applied), records: []Record{tt.record},
 			}.run(t)
 			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
 				t.Errorf("unpriced.sh says:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
@@ -340,9 +337,153 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 	}
 }
 
+// TestUnpricedCurrency: the hours are at the prices that the controller had
+// applied, each with its own currency, whatever the settings said since. The three
+// "NOT CHARGED" cases of a price not read or not applied wanted an amount to bill, or
+// nothing said, until 0.3: 0.5 x 20 GB x 1.5 hours = 15 units. That was written by hand and
+// wrong: the product charges nothing (Tariff.settled, Tariff.forHolding). For the
+// amounts of every such combination see TestUnpricedBillsWhatTheProductCharged.
+func TestUnpricedCurrency(t *testing.T) {
+	t.Parallel()
+	const spec = `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`
+	applied := func(from, effective, gb, unit string) string {
+		return `{"costPerGBHour":"` + gb + `","from":"` + from + `","effectiveFrom":"` + effective + `"` + unit + `}`
+	}
+	const january, june, today = "2026-01-01T00:00:00Z", "2026-06-01T00:00:00Z", "2026-12-20T09:30:00Z"
+	const eur, usd = `,"currency":"EUR"`, `,"currency":"USD"`
+	whole := func(price string) string {
+		return "BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T10:00:00Z, 1.5000 hours, memory 20Gi, saved price " + price + "\n"
+	}
+	notCharged := func(why string) string {
+		return "NOT CHARGED  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T10:00:00Z, 1.5000 hours: the pool had " + why + "\n"
+	}
+	const notUsed = "NOT USED  pool lost: the price from 2026-01-01T00:00:00Z, because the controller had not applied it at the backup"
+	tests := []struct{ name, spec, applied, other, want string }{
+		{"in a currency", spec, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"in cost units", spec, applied(january, january, "0.5", ""), "", whole("0.5 a GB-hour, in cost units")},
+		{"not read", spec, applied(january, january, "0.5", `,"currencyUnread":true`), "", notCharged("a price whose currency was not read, and none before it")},
+		{"only in the settings", spec, "", "", notCharged("no price") + notUsed + "\n"},
+		{"an ignored edit", `{"pricing":[{"costPerGBHour":"9","from":"2026-01-01T00:00:00Z"}]}`, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"taken out of the settings", `{}`, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"an older date, seen later", spec, applied(june, june, "9", usd) + "," + applied(january, "2026-07-01T00:00:00Z", "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"the currency changes in the gap", spec, applied(january, january, "0.5", eur) + "," + applied(today, today, "0.7", usd), "",
+			"BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T09:30:00Z, 1.0000 hours, memory 20Gi, saved price 0.5 a GB-hour, in EUR\n" +
+				"BY HAND  ns/r, team red: 2026-12-20T09:30:00Z to 2026-12-20T10:00:00Z, 0.5000 hours, memory 20Gi, saved price 0.7 a GB-hour, in USD\n"},
+		{"two clocks", spec, applied(january, january, "0.5", eur), applied(january, june, "0.5", eur),
+			whole("0.5 a GB-hour, in EUR")},
+		{"two clocks, neither with a currency", spec, applied(january, january, "0.5", `,"currencyUnread":true`), applied(january, june, "0.4", `,"currencyUnread":true`),
+			notCharged("a price whose currency was not read, and none before it, by one of the two clocks at least")},
+		{"two clocks, a price in the settings that one had not seen", spec, applied(january, january, "0.5", eur), "",
+			notCharged("no price, by one of the two clocks at least") + notUsed + " by one of its two clocks\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			status := `{"appliedPricing":[` + tt.applied + `]`
+			if strings.HasPrefix(tt.name, "two clocks") {
+				status += `,"pricingByServerClock":{"applied":[` + tt.other + `]}`
+			}
+			got, failed := unpricedRun{
+				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.spec}, status: status + "}",
+				records: []Record{unpricedRecord("r", "lost", 0, unpricedPart("08:30", "10:00"))},
+			}.run(t)
+			if out := strings.Join(got, "\n"); failed || out != tt.want+"DONE" {
+				t.Errorf("failed = %v, unpriced.sh says:\n%s\nwant:\n%sDONE", failed, out, tt.want)
+			}
+		})
+	}
+}
+
+// TestUnpricedWaitingPrice: a price whose currency was not known costs an hour
+// only where that is less than by the price before. Every hour that the script
+// lists has the price and the currency that the product itself would bill.
+func TestUnpricedWaitingPrice(t *testing.T) {
+	t.Parallel()
+	gb, both, cardless := func(cost string) v1alpha1.PriceWeight { return v1alpha1.PriceWeight{CostPerGBHour: cost} },
+		v1alpha1.PriceWeight{CostPerGBHour: "1", CostPerCardHour: "30"}, v1alpha1.PriceWeight{CostPerCardHour: "25"}
+	at := func(clock string, p v1alpha1.PriceWeight, currency string) v1alpha1.AppliedPriceWeight {
+		p.From = metav1.NewTime(restoreTime(clock))
+		return v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: p.From, Currency: strings.Trim(currency, "?"), CurrencyUnread: currency == "?"}
+	}
+	seenLater := at("07:00", gb("3"), "EUR") // the same price when its currency was read
+	seenLater.EffectiveFrom = metav1.NewTime(restoreTime("09:30"))
+	type list = []v1alpha1.AppliedPriceWeight
+	byServer := map[string]list{ // the second list of those that are by two clocks
+		"no slice price by the server": {at("05:00", cardless, "EUR")}, "no slice price by the node": {at("05:00", both, "EUR")},
+		"the server's not read, none before": {at("06:00", gb("2"), "?")},
+		"the node's 0":                       {at("05:00", gb("2"), "EUR")}, "the server's 0": {at("05:00", gb("0"), "EUR")}, "the older by the server": {at("05:00", gb("3"), "EUR")},
+		"as old": {at("06:00", gb("1"), "EUR")}, "one currency": {at("05:00", gb("3"), "EUR"), at("09:30", gb("1"), "EUR")},
+		"not read, and lower by the server only":  {at("05:00", gb("3"), "EUR"), at("09:00", gb("1"), "?")},
+		"a price that begins later by the server": {at("09:15", gb("1"), "EUR")}, "currencies in turn": {at("08:30", gb("3"), "EUR"), at("09:30", gb("0"), "USD")},
+	}
+	for name, prices := range map[string]list{
+		"no slice price by the server": {at("06:00", gb("2"), "EUR")}, "no slice price by the node": {at("06:00", cardless, "USD")},
+		"the server's not read, none before": {at("06:00", gb("2"), "EUR")},
+		"the node's 0":                       {at("06:00", gb("0"), "USD")}, "the server's 0": {at("06:00", gb("2"), "USD")}, "the older by the server": {at("06:00", gb("2"), "USD")},
+		"as old": {at("06:00", gb("2"), "USD")}, "one currency": {at("06:00", gb("2"), "EUR")},
+		"not read, and lower by the server only":  {at("06:00", gb("1"), "USD"), at("09:00", gb("1"), "?")},
+		"a price that begins later by the server": {at("06:00", gb("2"), "EUR")}, "currencies in turn": {at("06:00", gb("2"), "USD"), at("09:00", gb("4"), "EUR")},
+		"a rise":                           {at("06:00", gb("1"), "EUR"), at("07:00", gb("3"), "?")},
+		"a rise after the backup":          {at("06:00", gb("1"), "EUR"), at("09:00", gb("3"), "?")},
+		"a fall":                           {at("06:00", gb("3"), "EUR"), at("09:00", gb("1"), "?")},
+		"a fall in cost units":             {at("06:00", gb("3"), ""), at("09:00", gb("1"), "?")},
+		"several in a row":                 {at("06:00", gb("2"), "EUR"), at("07:00", gb("1"), "?"), at("09:00", gb("1.5"), "?"), at("09:15", gb("0.5"), "?")},
+		"a known one follows":              {at("06:00", gb("1"), "EUR"), at("07:00", gb("3"), "?"), at("09:00", gb("4"), "USD"), at("09:15", gb("5"), "?")},
+		"read since":                       {at("06:00", gb("1"), "EUR"), at("07:00", gb("3"), "?"), seenLater},
+		"cards by the memory, then not":    {at("06:00", both, "EUR"), at("09:00", gb("1.2"), "?")},
+		"no price for a slice":             {at("06:00", both, "EUR"), at("09:00", cardless, "?"), at("09:30", gb("0.1"), "?")},
+		"the same amount in another place": {at("06:00", gb("1.0"), "EUR"), at("09:00", gb("1"), "?")},
+	} {
+		for kind, rec := range map[string]Record{
+			"a slice": unpricedRecord("r", "lost", 0, unpricedPart("08:00", "10:00")), "a card": unpricedRecord("r", "lost", 1, unpricedPart("08:00", "10:00")),
+		} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: prices}}
+				if server := byServer[name]; server != nil {
+					pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: server}
+				}
+				status, err := json.Marshal(pool.Status)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, failed := unpricedRun{
+					backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": "{}"}, status: string(status), records: []Record{rec},
+				}.run(t)
+				if failed {
+					t.Fatalf("it fails:\n%s", strings.Join(got, "\n"))
+				}
+				for now := restoreTime("08:05"); now.Before(restoreTime("10:00")); now = now.Add(15 * time.Minute) {
+					w, _ := PoolTariff(pool).forHolding(rec).At(now)
+					want := "no price"
+					currency := w.Currency
+					if currency == "" {
+						currency = "cost units"
+					}
+					if rec.Cards > 0 && w.PerCardHour != nil {
+						want = fmt.Sprintf("saved price %v a card-hour, in %s", w.PerCardHour, currency)
+					} else if w.PerGBHour != nil {
+						want = fmt.Sprintf("saved price %v a GB-hour, in %s", w.PerGBHour, currency)
+					}
+					listed := "no price"
+					for _, line := range got {
+						if f := strings.Fields(line); f[0] == "BY" && f[5] <= now.Format(time.RFC3339) && now.Format(time.RFC3339) < strings.TrimSuffix(f[7], ",") {
+							listed = strings.TrimSuffix(line[strings.Index(line, "saved price"):], "\n")
+						}
+					}
+					if strings.Replace(listed, "1.0 a", "1 a", 1) != want {
+						t.Errorf("at %s it lists %q, the product bills %q:\n%s", now.Format("15:04"), listed, want, strings.Join(got, "\n"))
+					}
+				}
+			})
+		}
+	}
+}
+
 // TestUnpricedNeverDoneOnMissingData: without one of its inputs the script
 // stops, since a missing hour would never be billed.
 func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
+	t.Parallel()
 	good := unpricedRun{
 		backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z",
 		pools:   map[string]string{"lost": `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`},
@@ -352,6 +493,7 @@ func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
 	noBackup.backup, noNow.now, noRecords.fail = "", "", true
 	for name, r := range map[string]unpricedRun{"no time of the backup": noBackup, "no time now": noNow, "records not read": noRecords} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			got, failed := r.run(t)
 			if out := strings.Join(got, "\n"); !failed || strings.Contains(out, "DONE") || strings.Contains(out, "BY HAND") {
 				t.Errorf("failed = %v, says:\n%s", failed, out)
@@ -364,6 +506,7 @@ func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
 // is in the cluster again: it is kept only when as many cards were paused, and
 // by-hand.txt has the size that each of its hours is billed for.
 func TestRestoreOpenPausedCards(t *testing.T) {
+	t.Parallel()
 	weight, _ := ParseWeight("2")
 	// A hold of two cards of which paused[i] were not billed in part i.
 	hold := func(paused ...int32) Record {
@@ -379,7 +522,7 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 		}
 		return unpricedRecord("r", "p", 2, parts...)
 	}
-	const part = ":00Z, team red, price none a GB-hour, 2 a card-hour"
+	const part = ":00Z, team red, price none a GB-hour, 2 a card-hour, in cost units"
 	tests := []struct {
 		name string
 		now  Record
@@ -392,17 +535,18 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
 				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
 				"billing-records.yaml": recordList(t, hold(0, 1, 0)), "stub-records": recordList(t, tt.now),
 			})
 			want, wantFile := "kept     ns/r\nDONE", ""
 			if !tt.kept {
-				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup\nDONE"
+				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup, or has them with another price or size\nDONE"
 				wantFile = "ns/r: memory 20Gi, 2 whole cards\n" +
 					"  2026-12-20T05:00:00Z to 2026-12-20T06:00" + part + "\n" +
 					"  2026-12-20T06:00:00Z to 2026-12-20T07:00" + part + ", ONLY FOR memory 10Gi, 1 whole cards\n" +
-					"  2026-12-20T07:00:00Z to the backup, team red, price none a GB-hour, 2 a card-hour\n"
+					"  2026-12-20T07:00:00Z to the backup, team red, price none a GB-hour, 2 a card-hour, in cost units\n"
 			}
 			if got := strings.Join(lines, "\n"); failed || got != want {
 				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
@@ -411,5 +555,105 @@ func TestRestoreOpenPausedCards(t *testing.T) {
 				t.Errorf("by-hand.txt (err %v):\n%s\nwant:\n%s", err, got, wantFile)
 			}
 		})
+	}
+}
+
+// TestRestoreOpenComparesTheBill runs restore-open.sh on a record that the
+// controller wrote again: it is kept only when every hour of the backup is in it
+// with all that decides its amount. A record that only went on since is kept.
+func TestRestoreOpenComparesTheBill(t *testing.T) {
+	t.Parallel()
+	weight, _ := ParseWeight("2")
+	other, _ := ParseWeight("3")
+	hold := func(edit func(*Record)) Record {
+		closed, open := unpricedPart("05:00", "06:00"), unpricedPart("06:00", "")
+		for _, iv := range []*Interval{&closed, &open} {
+			iv.Weights = Weights{PerGBHour: &weight, From: restoreTime("04:00"), Currency: "EUR"}
+		}
+		r := unpricedRecord("r", "p", 0, closed, open)
+		if edit != nil {
+			edit(&r)
+		}
+		return r
+	}
+	flag := func(r *Record) {
+		r.Overruns = []Overrun{{Start: restoreTime("05:00"), PossibleEnd: restoreTime("05:30")}}
+	}
+	for _, tt := range []struct {
+		name       string
+		saved, now func(*Record)
+		kept       bool
+	}{
+		{"the same", nil, nil, true},
+		{"it ended since", nil, func(r *Record) {
+			r.Intervals[1].End, r.Intervals[1].CloseReason = restoreTime("09:00"), v1alpha1.UsageCloseReleased
+		}, true},
+		{"it went on since", nil, func(r *Record) {
+			next := r.Intervals[1]
+			next.Start = restoreTime("09:00")
+			r.Intervals[1].End, r.Intervals[1].CloseReason = next.Start, v1alpha1.UsageClosePriceChanged
+			r.Intervals = append(r.Intervals, next)
+		}, true},
+		{"another currency", nil, func(r *Record) { r.Intervals[1].Weights.Currency = "USD" }, false},
+		{"no currency", nil, func(r *Record) { r.Intervals[0].Weights.Currency = "" }, false},
+		{"a currency that the backup has not", func(r *Record) { r.Intervals[0].Weights.Currency = "" }, nil, false},
+		{"set aside at the backup: undated", func(r *Record) { r.Intervals[0].Undated = true }, nil, false},
+		{"set aside at the backup: undated, still open", func(r *Record) { r.Intervals[1].Undated = true }, nil, false},
+		{"set aside at the backup: wrong end", func(r *Record) { r.Intervals[0].WrongEnd = true }, nil, false},
+		{"set aside at the backup: more hours than possible", flag, nil, false},
+		{"set aside in both", flag, flag, true},
+		{"set aside now only", nil, func(r *Record) { r.Intervals[0].Undated = true }, false},
+		{"another end", nil, func(r *Record) { r.Intervals[0].End = restoreTime("05:45") }, false},
+		{"another GB price", nil, func(r *Record) { r.Intervals[1].Weights.PerGBHour = &other }, false},
+		{"no GB price", nil, func(r *Record) { r.Intervals[1].Weights.PerGBHour = nil }, false},
+		{"a card price", nil, func(r *Record) { r.Intervals[1].Weights.PerCardHour = &other }, false},
+		{"another team", nil, func(r *Record) { r.Intervals[1].Team = "blue" }, false},
+		{"another organisation", nil, func(r *Record) { r.Intervals[1].Organisation = "south" }, false},
+		{"another level", nil, func(r *Record) { r.Intervals[1].Level = "gold" }, false},
+		{"another kind", nil, func(r *Record) { r.Intervals[1].Kind = v1alpha1.KindLifetime }, false},
+		{"another number of paused cards", nil, func(r *Record) { r.Intervals[1].PausedCards = 1 }, false},
+		{"another time of the claim", nil, func(r *Record) { r.Intervals[0].ClaimCreated = restoreTime("05:10") }, false},
+		{"another size", nil, func(r *Record) { r.Memory = 10 << 30 }, false},
+		{"another number of cards", func(r *Record) { r.Cards = 2 }, func(r *Record) { r.Cards = 1 }, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
+				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
+				"billing-records.yaml": recordList(t, hold(tt.saved)), "stub-records": recordList(t, hold(tt.now)),
+			})
+			want := "kept     ns/r\nDONE"
+			if !tt.kept {
+				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup, or has them with another price or size\nDONE"
+			}
+			if got := strings.Join(lines, "\n"); failed || got != want {
+				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
+			}
+			b, err := os.ReadFile(filepath.Join(dir, "by-hand.txt"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			unit := ", in EUR"
+			if hold(tt.saved).Intervals[0].Weights.Currency == "" {
+				unit = ", in cost units"
+			}
+			if line := "06:00:00Z, team red, price 2 a GB-hour, none a card-hour" + unit; !tt.kept && !strings.Contains(string(b), line) {
+				t.Errorf("by-hand.txt does not say %q:\n%s", line, b)
+			}
+		})
+	}
+}
+
+// TestRestoreOpenNoPrice: hours without a price have no currency in by-hand.txt.
+func TestRestoreOpenNoPrice(t *testing.T) {
+	t.Parallel()
+	saved, now := unpricedRecord("r", "p", 0, unpricedPart("05:00", "")), unpricedRecord("r", "p", 0, unpricedPart("09:00", ""))
+	dir, _, failed := runPageScript(t, "restore-open.sh", map[string]string{
+		"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
+		"billing-records.yaml": recordList(t, saved), "stub-records": recordList(t, now),
+	})
+	b, err := os.ReadFile(filepath.Join(dir, "by-hand.txt"))
+	if want := "ns/r: memory 20Gi\n  2026-12-20T05:00:00Z to the backup, team red, price none a GB-hour, none a card-hour\n"; err != nil || failed || string(b) != want {
+		t.Errorf("failed = %v, err = %v, by-hand.txt:\n%s\nwant:\n%s", failed, err, b, want)
 	}
 }
