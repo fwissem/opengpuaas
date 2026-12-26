@@ -91,7 +91,7 @@ func TestLifetimeActivationConcurrent(t *testing.T) {
 			}
 			reader := lifetimeReader{pools: []v1alpha1.GPUPool{{
 				ObjectMeta: metav1.ObjectMeta{Name: pool},
-				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Default: true, LifetimeLimit: &limit},
+				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(true), LifetimeLimit: &limit},
 			}}}
 			for _, name := range []string{"gate-a", "gate-b"} {
 				reader.namespaces = append(reader.namespaces, corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
@@ -139,7 +139,7 @@ func TestLifetimeActivationConcurrent(t *testing.T) {
 func lifetimeReconciler(limit string, gas ...v1alpha1.GPUReservation) (*GPUReservationReconciler, *record.FakeRecorder) {
 	const pool = "gate.example.com"
 	gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool},
-		Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Default: true}}
+		Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(true)}}
 	if limit != "" {
 		q := resource.MustParse(limit)
 		gp.Spec.LifetimeLimit = &q
@@ -306,7 +306,7 @@ func TestApplyLifetime(t *testing.T) {
 		approve(ga)
 		r, _ := lifetimeReconciler("40Gi", *ga)
 		reader := r.client.(lifetimeReader)
-		reader.pools[0].Spec.Default = false // closed since this reconcile read the access
+		reader.pools[0].Spec.Default = new(false) // closed since this reconcile read the access
 		rules := poolRulesState{team: "gate-team", settings: r.teamPublisher.Settings(), rank: pools.AnyLevel,
 			access: pools.Access{Pool: "gate.example.com", Open: true, LifetimeLimit: resource.MustParse("40Gi")}}
 		out, err := r.applyLifetime(ctx, ga, "", rules, time.Now())

@@ -120,7 +120,7 @@ type PricingByClock struct {
 }
 
 // GPUPoolSpec is written by administrators.
-// +kubebuilder:validation:XValidation:rule="!has(self.level) || size(self.level) == 0 || !self.default",message="a pool opened by a service level is not a default pool: set default to false"
+// +kubebuilder:validation:XValidation:rule="!has(self.level) || size(self.level) == 0 || (has(self.default) && !self.default)",message="a pool opened by a service level is not a default pool: set default to false"
 // +kubebuilder:validation:XValidation:rule="!has(self.wholeCardOnlyCards) || size(self.wholeCardOnlyCards) == 0 || !has(self.mode) || self.mode != 'WholeCard'",message="wholeCardOnlyCards applies to a Sliced pool only"
 type GPUPoolSpec struct {
 	// DeviceClassName is the DeviceClass that groups the cards of the pool.
@@ -137,16 +137,17 @@ type GPUPoolSpec struct {
 	DisplayName string `json:"displayName,omitempty"`
 
 	// Enabled false closes the pool to new reservations and renewals;
-	// nothing running is stopped. No omitempty: false must survive the default.
-	// +kubebuilder:default=true
-	Enabled bool `json:"enabled"`
+	// nothing running is stopped. Left out, a pool with a GPUPoolClass is
+	// closed, and one made by hand is open.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
 
 	// Default opens the pool to every team that has not switched it off. The
 	// controller sets it from the newPoolsDefault setting when it creates the
-	// object; an object created without the field is default. No omitempty:
-	// false must survive.
-	// +kubebuilder:default=true
-	Default bool `json:"default"`
+	// object. Left out, a pool with a GPUPoolClass opens to no team by itself,
+	// and one made by hand is default.
+	// +optional
+	Default *bool `json:"default,omitempty"`
 
 	// TeamQuota is the GPU memory each team may hold in the pool, across all
 	// its namespaces, unless its GPUTeam overrides it. Absent: no limit per
@@ -437,6 +438,21 @@ const (
 // IsWholeCard reports whether the pool hands out whole cards; an empty mode
 // is Sliced.
 func (s GPUPoolSpec) IsWholeCard() bool { return s.Mode == PoolModeWholeCard }
+
+// SwitchedOn reports whether the pool is switched on; managed tells whether it
+// has a GPUPoolClass. Read the field only through it.
+func (s GPUPoolSpec) SwitchedOn(managed bool) bool { return written(s.Enabled, !managed) }
+
+// OpenToEveryTeam reports whether the pool is a default pool; managed as in
+// SwitchedOn. Read the field only through it.
+func (s GPUPoolSpec) OpenToEveryTeam(managed bool) bool { return written(s.Default, !managed) }
+
+func written(v *bool, leftOut bool) bool {
+	if v == nil {
+		return leftOut
+	}
+	return *v
+}
 
 // GPUPoolStatus is written only by the controller, from the ResourceSlices
 // (Rule 2) and the spec.

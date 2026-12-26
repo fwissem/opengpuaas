@@ -938,7 +938,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	// Pool b switched off, for which gpureservation-pool-policy refuses a
 	// request. It is deleted on return, whatever the outcome: the controller,
 	// started later, creates the pool's GPUPool with the defaults.
-	offPool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB}}
+	offPool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB, Enabled: new(false), Default: new(false)}}
 	if err := adminClient.Create(ctx, offPool); err != nil {
 		return fmt.Errorf("create the probe GPUPool: %w", err)
 	}
@@ -1040,7 +1040,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"gpureservation-ended-claim", create(adminClient, consumerPod(endedNS.Name, "probe", "probe-claim")), endedClaimDenial("probe")},
 		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
-			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},
+			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: new(true), Default: new(false)},
 		}), "may create a GPUPool only"},
 		{"gputeam-write-protection", create(portal, &v1alpha1.GPUTeam{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe-team", Finalizers: []string{"example.com/hold"}},

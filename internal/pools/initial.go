@@ -19,19 +19,19 @@ import (
 // admission fence closed until creation is complete. Creation and any fallback
 // for a missing GPUPool must use the same authoritative managed-new decision;
 // neither this function nor a nil existing value proves that a pool is new.
+//
+// The settings returned with an error are closed, whatever they are read as.
 func InitialPoolSpec(name string, existing *v1alpha1.GPUPoolSpec, managedNew, legacyDefault bool) (v1alpha1.GPUPoolSpec, error) {
+	closed := v1alpha1.GPUPoolSpec{Enabled: new(false), Default: new(false)}
 	if problems := validation.IsDNS1123Subdomain(name); len(problems) != 0 {
-		return v1alpha1.GPUPoolSpec{}, fmt.Errorf("invalid pool name: %s", strings.Join(problems, "; "))
+		return closed, fmt.Errorf("invalid pool name: %s", strings.Join(problems, "; "))
 	}
 	if existing != nil {
 		if existing.DeviceClassName != name {
-			return v1alpha1.GPUPoolSpec{}, fmt.Errorf("pool settings name a different DeviceClass")
+			return closed, fmt.Errorf("pool settings name a different DeviceClass")
 		}
 		return *existing.DeepCopy(), nil
 	}
-	return v1alpha1.GPUPoolSpec{
-		DeviceClassName: name,
-		Enabled:         !managedNew,
-		Default:         !managedNew && legacyDefault,
-	}, nil
+	enabled, everyTeam := !managedNew, !managedNew && legacyDefault
+	return v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: &enabled, Default: &everyTeam}, nil
 }

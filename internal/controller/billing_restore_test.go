@@ -712,7 +712,7 @@ func TestBillingRestoreClosedPool(t *testing.T) {
 	}
 	waitForMadePool(t, testDeviceClass, saved.UID)
 
-	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = false })
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = new(false) })
 	waitForRecord(t, store, running, "its hours have no price since the loss", func(r billing.Record) bool {
 		last := r.Intervals[len(r.Intervals)-1]
 		return last.Open() && last.Weights.PerGBHour == nil
@@ -738,7 +738,7 @@ func TestBillingRestoreClosedPool(t *testing.T) {
 	}
 	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) {
 		p.Spec = *saved.Spec.DeepCopy()
-		p.Spec.Enabled = false
+		p.Spec.Enabled = new(false)
 	})
 	restored := waitForPool(t, testDeviceClass, "the restored price applied", func(p *v1alpha1.GPUPool) bool { return len(p.Status.AppliedPricing) == 1 })
 	waitForRecord(t, store, running, "its hours have the restored price", func(r billing.Record) bool {
@@ -757,7 +757,7 @@ func TestBillingRestoreClosedPool(t *testing.T) {
 	}
 
 	opened := time.Now()
-	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = true })
+	updatePool(t, testDeviceClass, func(p *v1alpha1.GPUPool) { p.Spec.Enabled = new(true) })
 	reserve(t, waiting)
 	rec, _, err = store.Get(testCtx(t), running.UID)
 	if err != nil {

@@ -31,8 +31,10 @@ type Pool struct {
 	// CardMemory is the whole-card size every card has; zero when they differ.
 	CardMemory resource.Quantity
 	// Sizes are the sizes the pool offers, smallest first.
-	Sizes   []resource.Quantity
-	Cards   int
+	Sizes []resource.Quantity
+	Cards int
+	// Managed tells that the pool has a GPUPoolClass.
+	Managed bool
 	Enabled bool
 	// Default opens the pool to every team that has not switched it off.
 	Default bool
@@ -108,15 +110,15 @@ type CatalogOptions struct {
 func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inventory.Pool, o CatalogOptions) *Catalog {
 	c := &Catalog{pools: make([]Pool, 0, len(listed))}
 	for n, name := range listed {
-		spec := v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: o.NewPoolsDefault}
+		spec := v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: &o.NewPoolsDefault}
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 {
 			spec = objs[i].Spec
 		}
-		noSettings := false
-		if slices.Contains(o.Managed, name) {
+		noSettings, managed := false, slices.Contains(o.Managed, name)
+		if managed {
 			spec, noSettings = managedSpec(name, objs)
 		}
-		p := newPool(name, spec, invs[name])
+		p := newPool(name, spec, managed, invs[name])
 		p.noSettings = noSettings
 		if o.NumberUntitled && spec.DisplayName == "" && p.Model == "" {
 			p.Title, p.Numbered = "GPU pool "+strconv.Itoa(n+1), true
@@ -140,8 +142,8 @@ func managedSpec(name string, objs []v1alpha1.GPUPool) (spec v1alpha1.GPUPoolSpe
 	return spec, err != nil // closed with any error
 }
 
-func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {
-	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Level: spec.Level, Inventory: inv, Mode: v1alpha1.PoolModeSliced}
+func newPool(name string, spec v1alpha1.GPUPoolSpec, managed bool, inv *inventory.Pool) Pool {
+	p := Pool{Name: name, Managed: managed, Enabled: spec.SwitchedOn(managed), Default: spec.OpenToEveryTeam(managed), Level: spec.Level, Inventory: inv, Mode: v1alpha1.PoolModeSliced}
 	if spec.IsWholeCard() {
 		p.Mode = v1alpha1.PoolModeWholeCard
 	}

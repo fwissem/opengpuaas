@@ -1689,9 +1689,9 @@ func TestPoolEnabledReadsStrictOrder(t *testing.T) {
 		spec v1alpha1.GPUPoolSpec
 		want bool
 	}{
-		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard, StrictOrder: true}, true},
-		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard}, false},
-		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeSliced, StrictOrder: true}, false},
+		{v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Mode: v1alpha1.PoolModeWholeCard, StrictOrder: true}, true},
+		{v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Mode: v1alpha1.PoolModeWholeCard}, false},
+		{v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Mode: v1alpha1.PoolModeSliced, StrictOrder: true}, false},
 	} {
 		r := &GPUReservationReconciler{client: poolSpecClient{spec: tt.spec}}
 		_, mode, strict, err := r.poolEnabled(context.Background(), "p")

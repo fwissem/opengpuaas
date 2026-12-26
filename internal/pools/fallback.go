@@ -51,7 +51,7 @@ func EffectivePoolSpec(name string, existing *v1alpha1.GPUPoolSpec, lifecycle Po
 		}
 		effective := *existing.DeepCopy()
 		if lifecycle == PoolSettingsDraining {
-			effective.Enabled, effective.Default = false, false
+			effective.Enabled, effective.Default = new(false), new(false)
 		}
 		return effective, nil
 	case PoolSettingsDeleted:

@@ -70,7 +70,7 @@ func TestForTeamCarriesNamespaceCaps(t *testing.T) {
 // grant-only pool, under the levels default, gold and premium.
 func levelCatalog() *Catalog {
 	objs := []v1alpha1.GPUPool{obj("dflt", "", true), obj("gold", "", true), obj("premium", "", true), obj("grant", "", true)}
-	objs[0].Spec.Default = true
+	objs[0].Spec.Default = new(true)
 	objs[1].Spec.Level = "gold"
 	objs[2].Spec.Level = "premium"
 	return NewCatalog([]string{"dflt", "gold", "premium", "grant"}, objs, nil,
@@ -222,7 +222,7 @@ func TestMissingObjectTakesNewPoolsDefault(t *testing.T) {
 	}
 	// An existing object keeps its own value whatever the option says.
 	o := obj("p", "", true)
-	o.Spec.Default = false
+	o.Spec.Default = new(false)
 	if p, _ := NewCatalog([]string{"p"}, []v1alpha1.GPUPool{o}, nil, CatalogOptions{NewPoolsDefault: true}).Pool("p"); p.Default {
 		t.Error("an object's default=false was overridden by the option")
 	}
@@ -239,7 +239,7 @@ func TestPoolCarriesTeamQuota(t *testing.T) {
 
 func TestOneDefaultOfThreeOpensOnePool(t *testing.T) {
 	objs := []v1alpha1.GPUPool{obj("a", "", true), obj("b", "", true), obj("c", "", true)}
-	objs[1].Spec.Default = true // a and c are not default
+	objs[1].Spec.Default = new(true) // a and c are not default
 	cat := NewCatalog([]string{"a", "b", "c"}, objs, nil, CatalogOptions{NewPoolsDefault: true})
 	var open []string
 	for _, a := range cat.TeamPools(teams.Lookup(nil, "no-gputeam"), AnyLevel) {

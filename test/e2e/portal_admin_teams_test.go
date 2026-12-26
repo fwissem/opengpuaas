@@ -149,10 +149,10 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		t.Fatal(err)
 	}
 	var checked []string
-	if gp.Spec.Enabled {
+	if gp.Spec.SwitchedOn(false) {
 		checked = append(checked, "enabled")
 	}
-	if gp.Spec.Default {
+	if gp.Spec.OpenToEveryTeam(false) {
 		checked = append(checked, "default")
 	}
 	portalSave(t, admin, host, "/admin/pools", "/admin/pools/"+pool, url.Values{"teamQuota": {"40"}}, checked, "/admin/pools")
@@ -230,7 +230,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		}
 		// A default pool is switched off by Off; a pool that is not a default one has no Off to write.
 		off := len(gt.Spec.Pools) == 1 && gt.Spec.Pools[0].Access == v1alpha1.PoolAccessOff
-		return off || !gp.Spec.Default, fmt.Sprintf("spec %+v", gt.Spec)
+		return off || !gp.Spec.OpenToEveryTeam(false), fmt.Sprintf("spec %+v", gt.Spec)
 	})
 	portalSave(t, admin, host, teamPath, action, url.Values{"quota": {"20"}, "cap." + nss[0]: {"10"}}, []string{"access"}, teamPath)
 	poll(t, time.Minute, "the pool is back on for team "+team+", with a trail of three entries", func(ctx context.Context) (bool, string) {

@@ -275,7 +275,7 @@ func TestWholeCardClaimKept(t *testing.T) {
 				claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression += ExclusionSelector(slotModelPool, "parentUUID", []cardValue{{Value: "GPU-A"}})
 			}
 			n.put(claim, &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
-				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true,
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false),
 					Maintenance: []v1alpha1.CardMaintenance{{Card: "GPU-A", From: metav1.Now()}}}})
 			for _, s := range cardsOnAB() {
 				n.put(&s)

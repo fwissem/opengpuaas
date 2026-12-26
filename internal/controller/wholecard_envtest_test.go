@@ -376,7 +376,7 @@ func TestPolicyClaimWholeCardCount(t *testing.T) {
 func TestPolicyGPUPoolCreateMode(t *testing.T) {
 	controller := clientAs(t, controllerIdentity)
 	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB},
-		Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB, Enabled: true, Mode: v1alpha1.PoolModeWholeCard}}
+		Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB, Enabled: new(true), Default: new(false), Mode: v1alpha1.PoolModeWholeCard}}
 	err := controller.Create(testCtx(t), gp, client.DryRunAll)
 	if err == nil || !strings.Contains(err.Error(), "may create a GPUPool only for a pool it offers") {
 		t.Errorf("controller creating a WholeCard GPUPool: got %v, want the write protection's denial", err)

@@ -330,7 +330,7 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 func TestInventoryManagedPoolWithoutSettings(t *testing.T) {
 	t.Parallel()
 	settings := gpuPool("pool-a", true, "20Gi")
-	settings.Spec.Default = true
+	settings.Spec.Default = new(true)
 	for _, tt := range []struct {
 		name     string
 		managed  bool

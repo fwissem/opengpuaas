@@ -200,7 +200,7 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 		t.Fatalf("set: %d, cookies %v", rec.Code, c)
 	}
 	got := s.kube.pool("pool-a")
-	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" || !got.Spec.Enabled {
+	if len(got.Spec.Maintenance) != 1 || got.Spec.Maintenance[0].Card != "GPU-1" || !got.Spec.SwitchedOn(false) {
 		t.Fatalf("after the set: %+v", got.Spec)
 	}
 	// The date in the ISO form (round 5): the page renders it as <time>.

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -31,7 +32,7 @@ func grantedBoth() v1alpha1.GPUTeam {
 }
 
 func managedTestSettings() v1alpha1.GPUPool {
-	gp := v1alpha1.GPUPool{Spec: v1alpha1.GPUPoolSpec{DeviceClassName: managedTestPool, Enabled: true}}
+	gp := v1alpha1.GPUPool{Spec: v1alpha1.GPUPoolSpec{DeviceClassName: managedTestPool, Enabled: new(true), Default: new(false)}}
 	gp.Name = managedTestPool
 	return gp
 }
@@ -99,6 +100,14 @@ func TestPoolEnabledManaged(t *testing.T) {
 	if on, _, _, err := r.poolEnabled(t.Context(), managedTestPool); !on || err != nil {
 		t.Errorf("with its settings: on %v, error %v; want on", on, err)
 	}
+	for _, mode := range []v1alpha1.PoolMode{"", v1alpha1.PoolModeWholeCard} {
+		r.client = poolSpecClient{spec: v1alpha1.GPUPoolSpec{Mode: mode}}
+		for pool, want := range map[string]bool{managedTestPool: false, stateTestPool: true} {
+			if on, _, _, err := r.poolEnabled(t.Context(), pool); on != want || err != nil {
+				t.Errorf("%s, mode %q, enabled left out: on %v, error %v; want on %v", pool, mode, on, err, want)
+			}
+		}
+	}
 }
 
 // existingPools is a writer to an API server where every GPUPool was created
@@ -118,8 +127,8 @@ func (w *existingPools) Create(_ context.Context, obj client.Object, _ ...client
 // without a class wait for it and open as before. Settings that someone else
 // created at the same moment stay as they are.
 func TestSyncGPUPoolsManaged(t *testing.T) {
-	closed := v1alpha1.GPUPoolSpec{DeviceClassName: managedTestPool}
-	legacy := v1alpha1.GPUPoolSpec{DeviceClassName: stateTestPool, Enabled: true, Default: true}
+	closed := v1alpha1.GPUPoolSpec{DeviceClassName: managedTestPool, Enabled: new(false), Default: new(false)} // both written
+	legacy := v1alpha1.GPUPoolSpec{DeviceClassName: stateTestPool, Enabled: new(true), Default: new(true)}
 	publisher := func(w client.Client, known bool) *SizesPublisher {
 		return &SizesPublisher{reader: emptyPools{}, writer: w, pools: []string{managedTestPool, stateTestPool}, managed: []string{managedTestPool},
 			newPoolsDefault: func(context.Context) (bool, bool) { return true, known }}
@@ -128,7 +137,7 @@ func TestSyncGPUPoolsManaged(t *testing.T) {
 		w := &poolCreates{}
 		_ = publisher(w, known).syncGPUPools(t.Context(), nil, nil, nil) // the writer fails each create
 		if !slices.EqualFunc(w.created, want, func(a, b v1alpha1.GPUPoolSpec) bool {
-			return a.DeviceClassName == b.DeviceClassName && a.Enabled == b.Enabled && a.Default == b.Default
+			return reflect.DeepEqual(a, b)
 		}) {
 			t.Errorf("newPoolsDefault known %v: created %+v, want %+v", known, w.created, want)
 		}

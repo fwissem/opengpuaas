@@ -2889,10 +2889,11 @@ func expiryText(ga *v1alpha1.GPUReservation) string {
 // objects.
 func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (on bool, mode v1alpha1.PoolMode, strict bool, err error) {
 	var gp v1alpha1.GPUPool
+	managed := slices.Contains(r.cfg.ManagedPools, pool)
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			// A managed pool without its settings is closed.
-			return !slices.Contains(r.cfg.ManagedPools, pool), v1alpha1.PoolModeSliced, false, nil
+			return !managed, v1alpha1.PoolModeSliced, false, nil
 		}
 		return false, "", false, fmt.Errorf("get GPUPool %s: %w", pool, err)
 	}
@@ -2905,9 +2906,9 @@ func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string)
 		}
 	}
 	if gp.Spec.IsWholeCard() {
-		return gp.Spec.Enabled, v1alpha1.PoolModeWholeCard, gp.Spec.StrictOrder, nil
+		return gp.Spec.SwitchedOn(managed), v1alpha1.PoolModeWholeCard, gp.Spec.StrictOrder, nil
 	}
-	return gp.Spec.Enabled, v1alpha1.PoolModeSliced, false, nil
+	return gp.Spec.SwitchedOn(managed), v1alpha1.PoolModeSliced, false, nil
 }
 
 // poolOffMessage says that a pending assignment waits for its pool.

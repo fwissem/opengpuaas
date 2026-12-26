@@ -790,7 +790,7 @@ func testGPUPoolRights(t *testing.T) {
 	}
 	pool := &v1alpha1.GPUPool{
 		ObjectMeta: metav1.ObjectMeta{Name: poolA},
-		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: poolA, Enabled: true},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: poolA, Enabled: new(true), Default: new(false)},
 	}
 	if err := admin.Create(ctx, pool); err != nil {
 		t.Fatal(err)

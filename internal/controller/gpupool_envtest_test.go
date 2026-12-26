@@ -85,7 +85,7 @@ func TestGPUPoolCreatedPerListedPool(t *testing.T) {
 		gp := waitGPUPool(t, c.pool, "GPUPool of "+c.pool, func(gp *v1alpha1.GPUPool) bool {
 			return sizesAre(gp, c.sizes...) && meta.IsStatusConditionTrue(gp.Status.Conditions, v1alpha1.PoolConditionSlicesSeen)
 		})
-		if !gp.Spec.Enabled || gp.Spec.DeviceClassName != c.pool || gp.Spec.DisplayName != "" {
+		if !gp.Spec.SwitchedOn(false) || gp.Spec.DeviceClassName != c.pool || gp.Spec.DisplayName != "" {
 			t.Errorf("%s spec %+v, want enabled with the class name and no display name", c.pool, gp.Spec)
 		}
 		if gp.Status.Cards != c.cards || gp.Status.Model != c.model {
@@ -120,7 +120,7 @@ func TestGPUPoolAdminEditSurvivesPublish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gp.Spec.Enabled || gp.Spec.DisplayName != "Pool B" {
+	if gp.Spec.SwitchedOn(false) || gp.Spec.DisplayName != "Pool B" {
 		t.Errorf("spec after the publications %+v, want the administrator's edit", gp.Spec)
 	}
 	if gp.Generation != gp.Status.ObservedGeneration || !sizesAre(gp, "40Gi", "80Gi") {
@@ -139,7 +139,7 @@ func TestGPUPoolDeletedIsRecreated(t *testing.T) {
 	gp := waitGPUPool(t, testPoolB, "GPUPool recreated", func(gp *v1alpha1.GPUPool) bool {
 		return gp.UID != old.UID && sizesAre(gp, "40Gi", "80Gi")
 	})
-	if !gp.Spec.Enabled || gp.Spec.DisplayName != "" {
+	if !gp.Spec.SwitchedOn(false) || gp.Spec.DisplayName != "" {
 		t.Errorf("recreated spec %+v, want the defaults", gp.Spec)
 	}
 }
@@ -148,7 +148,7 @@ func TestGPUPoolDeletedIsRecreated(t *testing.T) {
 // and no figure stays.
 func TestGPUPoolUnlistedHasNoFigures(t *testing.T) {
 	const name = "unlisted.example.com"
-	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false)}}
 	ctx := testCtx(t)
 	if err := adminClient.Create(ctx, gp); err != nil {
 		t.Fatal(err)
@@ -165,7 +165,7 @@ func TestGPUPoolUnlistedHasNoFigures(t *testing.T) {
 	if len(got.Status.Sizes) != 0 || got.Status.Cards != 0 || got.Status.Model != "" || got.Status.CardMemory != nil {
 		t.Errorf("figures on an unlisted pool: %+v", got.Status)
 	}
-	if !got.Spec.Enabled {
+	if !got.Spec.SwitchedOn(false) {
 		t.Error("the controller changed the spec of an unlisted pool")
 	}
 }
@@ -196,7 +196,7 @@ func TestGPUPoolMissingClass(t *testing.T) {
 	if c := meta.FindStatusCondition(status.Conditions, v1alpha1.PoolConditionDeviceClassFound); c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.PoolReasonDeviceClassNotFound {
 		t.Errorf("DeviceClassFound = %+v", c)
 	}
-	if !created.Spec.Enabled {
+	if !created.Spec.SwitchedOn(false) {
 		t.Errorf("created with spec %+v, want enabled", created.Spec)
 	}
 }
@@ -525,7 +525,7 @@ func TestGPUPoolLevelCRD(t *testing.T) {
 	}
 	const levelDefault = "a pool opened by a service level is not a default pool: set default to false"
 	deny("level on a default pool", create("lvl-default.example.com", map[string]any{"level": "gold", "default": true}), levelDefault)
-	deny("level on a pool created without default (default true)", create("lvl-nodef.example.com", map[string]any{"level": "gold"}), levelDefault)
+	deny("level on a pool created without default (it must be written)", create("lvl-nodef.example.com", map[string]any{"level": "gold"}), levelDefault)
 	if err := create("lvl-gold.example.com", map[string]any{"level": "gold", "default": false, "lifetimeLimit": "40Gi"}); err != nil {
 		t.Errorf("a gold pool, not default, with a lifetime limit: %v", err)
 	}

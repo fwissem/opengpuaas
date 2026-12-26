@@ -39,7 +39,7 @@ func fakePool(t *testing.T, devices ...resourcev1.Device) *inventory.Pool {
 func gpuPool(name, displayName string, generation int64) *v1alpha1.GPUPool {
 	return &v1alpha1.GPUPool{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Generation: generation},
-		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, DisplayName: displayName, Enabled: true},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, DisplayName: displayName, Enabled: new(true), Default: new(false)},
 	}
 }
 

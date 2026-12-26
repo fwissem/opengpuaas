@@ -606,7 +606,7 @@ func TestPoolSlotUnknownAnswer(t *testing.T) {
 func useManagedPool(t *testing.T, pool string) {
 	t.Helper()
 	newManagedClass(t, pool)
-	settings := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Default: true}}
+	settings := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(true)}}
 	if err := adminClient.Create(testCtx(t), settings); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}

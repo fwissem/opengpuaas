@@ -33,7 +33,7 @@ func managedAccess(t *testing.T, objs []v1alpha1.GPUPool, access v1alpha1.PoolAc
 // newPoolsDefault says, also to a team its administrator granted already.
 func TestManagedPoolWithoutSettings(t *testing.T) {
 	other := obj(managedPool, "Other", true)
-	other.Spec.DeviceClassName, other.Spec.Default = "other.example.com", true
+	other.Spec.DeviceClassName, other.Spec.Default = "other.example.com", new(true)
 	for name, objs := range map[string][]v1alpha1.GPUPool{
 		"missing":                   nil,
 		"only another pool's":       {obj("gpu-a.example.com", "A", true)},
@@ -99,9 +99,10 @@ func TestManagedPoolSettingsAreRead(t *testing.T) {
 	unmanaged := managedOptions
 	unmanaged.Managed = nil
 	for _, def := range []bool{false, true} {
-		gp.Spec.Default = def
+		gp.Spec.Default = new(def)
 		got := NewCatalog([]string{managedPool}, []v1alpha1.GPUPool{gp}, nil, managedOptions)
 		want := NewCatalog([]string{managedPool}, []v1alpha1.GPUPool{gp}, nil, unmanaged)
+		want.pools[0].Managed = true // the one difference
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("default %v: managed %+v, want as unmanaged %+v", def, got, want)
 		}
@@ -111,26 +112,26 @@ func TestManagedPoolSettingsAreRead(t *testing.T) {
 // ruleOfToday is the access rule as it was before managed pools, kept here to
 // compare with: the settings, or enabled and newPoolsDefault when missing.
 func ruleOfToday(gp *v1alpha1.GPUPool, o CatalogOptions, access v1alpha1.PoolAccess, rank int) (enabled, open bool, why string) {
-	spec := v1alpha1.GPUPoolSpec{Enabled: true, Default: o.NewPoolsDefault}
+	spec := v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(o.NewPoolsDefault)}
 	if gp != nil {
 		spec = gp.Spec
 	}
 	level := slices.Index(o.Levels, spec.Level)
 	switch {
 	case rank < 0:
-		return spec.Enabled, false, v1alpha1.UsageAccessNoLevel
+		return spec.SwitchedOn(true), false, v1alpha1.UsageAccessNoLevel
 	case access == v1alpha1.PoolAccessOff:
-		return spec.Enabled, false, v1alpha1.UsageAccessSwitchedOff
+		return spec.SwitchedOn(true), false, v1alpha1.UsageAccessSwitchedOff
 	case access == v1alpha1.PoolAccessOn:
-		return spec.Enabled, true, v1alpha1.UsageAccessGranted
-	case spec.Default:
-		return spec.Enabled, true, v1alpha1.UsageAccessDefault
+		return spec.SwitchedOn(true), true, v1alpha1.UsageAccessGranted
+	case spec.OpenToEveryTeam(true):
+		return spec.SwitchedOn(true), true, v1alpha1.UsageAccessDefault
 	case level >= 0 && rank >= level:
-		return spec.Enabled, true, v1alpha1.UsageAccessLevel
+		return spec.SwitchedOn(true), true, v1alpha1.UsageAccessLevel
 	case level >= 0:
-		return spec.Enabled, false, v1alpha1.UsageAccessBelowLevel
+		return spec.SwitchedOn(true), false, v1alpha1.UsageAccessBelowLevel
 	}
-	return spec.Enabled, false, v1alpha1.UsageAccessNotGranted
+	return spec.SwitchedOn(true), false, v1alpha1.UsageAccessNotGranted
 }
 
 // TestUnmanagedPoolsUnchanged: a pool without a class gives what it gave
@@ -144,7 +145,7 @@ func TestUnmanagedPoolsUnchanged(t *testing.T) {
 			for _, level := range []string{"", "bronze", "gold", "unknown"} {
 				for _, class := range []string{name, "other.example.com"} {
 					gp := obj(name, "A", enabled)
-					gp.Spec.Default, gp.Spec.Level, gp.Spec.DeviceClassName = def, level, class
+					gp.Spec.Default, gp.Spec.Level, gp.Spec.DeviceClassName = new(def), level, class
 					objs = append(objs, &gp)
 				}
 			}
@@ -177,4 +178,43 @@ func TestUnmanagedPoolsUnchanged(t *testing.T) {
 	if want := 33 * 2 * 2 * 3 * 4; seen != want {
 		t.Errorf("%d combinations compared, want %d", seen, want)
 	}
+}
+
+// TestSwitchesLeftOut: a pool's settings that do not say whether it is
+// switched on, or who has access, close a managed pool and leave one made by
+// hand as it always was; a written value counts in both. A managed pool
+// switched on for nobody still opens to the team that was given it.
+func TestSwitchesLeftOut(t *testing.T) {
+	for _, managed := range []bool{true, false} {
+		o := CatalogOptions{}
+		if managed {
+			o.Managed = []string{managedPool}
+		}
+		for _, enabled := range []*bool{nil, new(false), new(true)} {
+			for _, everyTeam := range []*bool{nil, new(false), new(true)} {
+				read := func(v *bool) bool { return v == nil && !managed || v != nil && *v }
+				gp := obj(managedPool, "P", true)
+				gp.Spec.Enabled, gp.Spec.Default = enabled, everyTeam
+				p, _ := NewCatalog([]string{managedPool}, []v1alpha1.GPUPool{gp}, nil, o).Pool(managedPool)
+				name := fmt.Sprintf("managed %v, enabled %s, default %s", managed, says(enabled), says(everyTeam))
+				if p.Enabled != read(enabled) || p.Default != read(everyTeam) || p.Managed != managed {
+					t.Errorf("%s: %+v", name, p)
+				}
+				if a := ForTeam(p, teams.Policy{Enabled: true}, AnyLevel); a.Open != read(everyTeam) {
+					t.Errorf("%s: a team without a grant: %+v", name, a)
+				}
+				granted := teams.Policy{Enabled: true, Pools: map[string]teams.PoolPolicy{managedPool: {Access: v1alpha1.PoolAccessOn}}}
+				if a := ForTeam(p, granted, AnyLevel); !a.Open {
+					t.Errorf("%s: a team with a grant: %+v", name, a)
+				}
+			}
+		}
+	}
+}
+
+func says(v *bool) string {
+	if v == nil {
+		return "left out"
+	}
+	return fmt.Sprint(*v)
 }

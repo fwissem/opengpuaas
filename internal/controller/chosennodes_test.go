@@ -677,7 +677,7 @@ func TestDeviceNumberedOnChosenNodes(t *testing.T) {
 			n := newNodesWorld(t, acceptedClass(slotModelPool, 1, tt.nodes...))
 			n.cfg.CardAttribute = "parentUUID"
 			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
-				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, DisplayName: "m"}})
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), DisplayName: "m"}})
 			n.cached(t)
 			res := resourcev1.DeviceRequestAllocationResult{Driver: slotModelPool, Pool: "b", Device: "gpu-0-p0"}
 			if got := n.readableDevice(t.Context(), cardsOnAB(), slotModelPool, "", res, nil, tt.prev); !strings.HasPrefix(got, tt.want) {
@@ -699,7 +699,7 @@ func TestClaimJudgedByItsOwnNodes(t *testing.T) {
 			n := newNodesWorld(t, class, "a")
 			n.cfg.Pools, n.cfg.CardAttribute = []string{slotModelPool}, "parentUUID"
 			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
-				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, Maintenance: []v1alpha1.CardMaintenance{{Card: down, From: metav1.Now()}}}})
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Maintenance: []v1alpha1.CardMaintenance{{Card: down, From: metav1.Now()}}}})
 			for _, s := range cardsOnAB() {
 				n.put(&s)
 			}

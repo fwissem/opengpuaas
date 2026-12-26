@@ -329,7 +329,7 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 	pending := stateAssignment("qa-2", "a3", a, "20Gi", v1alpha1.PhasePending, time.Time{})
 	pool := func(name string, def bool, quota string) v1alpha1.GPUPool {
 		gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: def}}
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(def)}}
 		if quota != "" {
 			q := resource.MustParse(quota)
 			gp.Spec.TeamQuota = &q
@@ -501,7 +501,7 @@ func TestStateCollectorLifetime(t *testing.T) {
 		assignments: []v1alpha1.GPUReservation{active, waiting, said, timed},
 		claims:      []resourcev1.ResourceClaim{c1, c2, c3},
 		gpuPools: []v1alpha1.GPUPool{{ObjectMeta: metav1.ObjectMeta{Name: a},
-			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: a, Enabled: true, Default: true, LifetimeLimit: &limit}}},
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: a, Enabled: new(true), Default: new(true), LifetimeLimit: &limit}}},
 	}
 	c := &stateCollector{now: func() time.Time { return now }}
 	c.setSource(&stateSource{reader: reader, pools: []string{a, b}, keys: stateKeys})

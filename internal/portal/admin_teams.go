@@ -657,7 +657,7 @@ func (s *Server) poolDefault(ctx context.Context, pool string) (def, ok bool) {
 	err := s.kube.Get(ctx, client.ObjectKey{Name: pool}, &gp)
 	switch {
 	case err == nil:
-		return gp.Spec.Default, true
+		return gp.Spec.OpenToEveryTeam(s.managed(pool)), true
 	case !apierrors.IsNotFound(err):
 		s.log.Error("reading a GPUPool failed", "pool", pool, "error", err)
 		return false, false

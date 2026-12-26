@@ -292,7 +292,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			delete(p.waitingLogged, name)
 			obj = &v1alpha1.GPUPool{
 				ObjectMeta: metav1.ObjectMeta{Name: name},
-				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: newDefault},
+				Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(newDefault)},
 			}
 			if managed {
 				spec, err := pools.EffectivePoolSpec(name, nil, pools.PoolSettingsManagedNew, false)

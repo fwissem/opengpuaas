@@ -575,12 +575,11 @@ spec:
             description: GPUPoolSpec is written by administrators.
             properties:
               default:
-                default: true
                 description: |-
                   Default opens the pool to every team that has not switched it off. The
                   controller sets it from the newPoolsDefault setting when it creates the
-                  object; an object created without the field is default. No omitempty:
-                  false must survive.
+                  object. Left out, a pool with a GPUPoolClass opens to no team by itself,
+                  and one made by hand is default.
                 type: boolean
               deviceClassName:
                 description: DeviceClassName is the DeviceClass that groups the cards
@@ -598,10 +597,10 @@ spec:
                 pattern: ^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$
                 type: string
               enabled:
-                default: true
                 description: |-
                   Enabled false closes the pool to new reservations and renewals;
-                  nothing running is stopped. No omitempty: false must survive the default.
+                  nothing running is stopped. Left out, a pool with a GPUPoolClass is
+                  closed, and one made by hand is open.
                 type: boolean
               level:
                 description: |-
@@ -810,14 +809,13 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
             required:
-            - default
             - deviceClassName
-            - enabled
             type: object
             x-kubernetes-validations:
             - message: 'a pool opened by a service level is not a default pool: set
                 default to false'
-              rule: '!has(self.level) || size(self.level) == 0 || !self.default'
+              rule: '!has(self.level) || size(self.level) == 0 || (has(self.default)
+                && !self.default)'
             - message: wholeCardOnlyCards applies to a Sliced pool only
               rule: '!has(self.wholeCardOnlyCards) || size(self.wholeCardOnlyCards)
                 == 0 || !has(self.mode) || self.mode != ''WholeCard'''
