@@ -493,6 +493,33 @@ func TestCreationsPerHourSetting(t *testing.T) {
 	}
 }
 
+// TestBillingCurrencySetting: absent, the parameter billingCurrency is empty
+// (cost units); a code is rendered as given; anything else is refused.
+func TestBillingCurrencySetting(t *testing.T) {
+	spec := customSpec()
+	for _, currency := range []string{"", "EUR"} {
+		spec.Billing.Currency = currency
+		s := FromSpec(spec, Images{})
+		if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+			t.Errorf("currency %q refused: %v", currency, err)
+		}
+		r, err := Render(s)
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		got, set := decode[corev1.ConfigMap](t, r.Find("ConfigMap", PolicyParamsConfigMap)).Data["billingCurrency"]
+		if !set || got != currency {
+			t.Errorf("billingCurrency = %q (set %v), want %q", got, set, currency)
+		}
+	}
+	for _, currency := range []string{"eur", "EURO", "=EU"} {
+		spec.Billing.Currency = currency
+		if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "billing.currency") {
+			t.Errorf("currency %q: %v, want refused", currency, err)
+		}
+	}
+}
+
 // TestRenderBillingAndDurationSettings (decision 85): absent, the billing of
 // a sick card goes on and durations count from the creation (today's
 // behaviour, rendered false and Creation); set, they are rendered as given.

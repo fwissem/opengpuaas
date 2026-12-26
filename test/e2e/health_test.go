@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,10 +25,12 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 )
 
 // skipNoTaints is the skip message when the API server drops Device.Taints
@@ -63,9 +66,15 @@ func setSimHealth(t *testing.T, value string) {
 // pods and they are ready.
 func waitSimRestarted(t *testing.T) {
 	t.Helper()
-	poll(t, 5*time.Minute, "pool b's driver restarted", func(ctx context.Context) (bool, string) {
+	waitDriverRestarted(t, "dra-sim-driver-b")
+}
+
+// waitDriverRestarted is waitSimRestarted for the DaemonSet of any pool.
+func waitDriverRestarted(t *testing.T, name string) {
+	t.Helper()
+	poll(t, 5*time.Minute, name+" restarted", func(ctx context.Context) (bool, string) {
 		var ds appsv1.DaemonSet
-		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: simNamespace, Name: "dra-sim-driver-b"}, &ds); err != nil {
+		if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: simNamespace, Name: name}, &ds); err != nil {
 			return false, err.Error()
 		}
 		s := ds.Status
@@ -459,4 +468,125 @@ func TestGoneCardFlagsReservation(t *testing.T) {
 		t.Errorf("CardUnhealthy events %v, want none for a card no longer published", events)
 	}
 	deleteAssignment(t, ga)
+}
+
+// setPoolCCards sets UNHEALTHY_CARDS of pool c's simulated driver, restarts
+// it, and waits until its new pods are ready and card 1 of every node is
+// published (or not, as published says).
+func setPoolCCards(t *testing.T, value string, published bool) {
+	t.Helper()
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: simNamespace, Name: "sim-driver-c-config"}}
+	if err := k8sClient.Patch(opContext(t), cm, client.RawPatch(types.MergePatchType,
+		fmt.Appendf(nil, `{"data":{"UNHEALTHY_CARDS":%q}}`, value))); err != nil {
+		t.Fatalf("set UNHEALTHY_CARDS of pool c: %v", err)
+	}
+	ds := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: simNamespace, Name: "dra-sim-driver-c"}}
+	if err := k8sClient.Patch(opContext(t), ds, client.RawPatch(types.MergePatchType,
+		fmt.Appendf(nil, `{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":%q}}}}}`,
+			time.Now().Format(time.RFC3339Nano)))); err != nil {
+		t.Fatalf("restart the driver of pool c: %v", err)
+	}
+	waitDriverRestarted(t, ds.Name)
+	poll(t, 3*time.Minute, fmt.Sprintf("card 1 of every node of pool c published: %v", published), func(ctx context.Context) (bool, string) {
+		var list resourcev1.ResourceSliceList
+		if err := k8sClient.List(ctx, &list); err != nil {
+			return false, err.Error()
+		}
+		devices := map[string][]string{} // by node
+		for _, s := range list.Items {
+			if s.Spec.Driver != wholeCardPool {
+				continue
+			}
+			for _, d := range s.Spec.Devices {
+				devices[s.Spec.Pool.Name] = append(devices[s.Spec.Pool.Name], d.Name)
+			}
+		}
+		ok := len(devices) > 0
+		for _, names := range devices {
+			ok = ok && slices.ContainsFunc(names, func(n string) bool { return n == "gpu-1" || strings.HasPrefix(n, "gpu-1-") }) == published
+		}
+		return ok, fmt.Sprintf("devices %v", devices)
+	})
+}
+
+// TestOneUnhealthyCardOfTwoIsNotBilled: a reservation of both cards of a node
+// of pool c, with the billing pause on, when the driver stops publishing one
+// card (it needs no device taint, so it never skips): from then on the record
+// bills one card, and both again once the card is back. The reservation keeps
+// its two cards. It needs pool c free (two cards on one node); one of two is
+// the most a simulated node can show. While the driver restarts, an old and a
+// new pod can publish together, so more pauses than one are no error.
+func TestOneUnhealthyCardOfTwoIsNotBilled(t *testing.T) {
+	requireWholeCardPool(t)
+	setParam(t, billing.ParamPauseWhileCardUnhealthy, "true")
+	ns := newTestNamespace(t, "e2e-health-cards")
+	joinTeam(t, ns)
+	ga := reserved(t, cardsAssignment(ns, "two-cards", 2))
+	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
+
+	back := false
+	t.Cleanup(func() { // the pool is shared: its card comes back also when the scenario fails
+		if !back {
+			setPoolCCards(t, "", true)
+		}
+	})
+	setPoolCCards(t, "1=gone", false)
+	sick := waitForAssignment(t, ga, 3*time.Minute, "one of two cards paused", func(g *v1alpha1.GPUReservation) bool {
+		paused := 0
+		for _, s := range g.Status.CardStates {
+			if s.BillingPaused {
+				paused++
+			}
+		}
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionCardHealthy)
+		return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonCardGone && paused == 1
+	})
+	if c := meta.FindStatusCondition(sick.Status.Conditions, v1alpha1.ConditionCardHealthy); !strings.Contains(c.Message, "1 of the 2 cards is unhealthy") ||
+		!strings.Contains(c.Message, "the other one is billed") {
+		t.Errorf("CardHealthy message %q, want one of two, the other billed", c.Message)
+	}
+	if sick.Status.Phase != v1alpha1.PhaseReserved || len(sick.Status.Devices) != 2 {
+		t.Errorf("reservation %s on %v, want kept on two cards", sick.Status.Phase, sick.Status.Devices)
+	}
+	waitForRecord(t, ga, "one card billed", func(r billing.Record) bool {
+		last := r.Intervals[len(r.Intervals)-1]
+		return last.Open() && last.PausedCards == 1
+	})
+	// The card is away at least from here to its return, by the cluster's clock.
+	away := clusterNow(t)
+	time.Sleep(5 * time.Second)
+	missed := int64(clusterNow(t).Sub(away) / time.Second)
+
+	setPoolCCards(t, "", true)
+	back = true
+	waitForAssignment(t, ga, 3*time.Minute, "CardHealthy True (Recovered)", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionCardHealthy)
+		return c != nil && c.Status == metav1.ConditionTrue && c.Reason == v1alpha1.ReasonCardRecovered
+	})
+	waitForRecord(t, ga, "both cards billed again", func(r billing.Record) bool {
+		last := r.Intervals[len(r.Intervals)-1]
+		return last.Open() && last.PausedCards == 0
+	})
+	deleteAssignment(t, ga)
+	rec := waitForRecord(t, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	first, last := rec.Intervals[0], rec.Intervals[len(rec.Intervals)-1]
+	if first.PausedCards != 0 || last.PausedCards != 0 {
+		t.Errorf("intervals %+v, want both cards billed first and last", rec.Intervals)
+	}
+	for i, iv := range rec.Intervals[1:] {
+		if !iv.Start.Equal(rec.Intervals[i].End) {
+			t.Errorf("interval %+v does not begin where the one before ends, %s", iv, rec.Intervals[i].End)
+		}
+	}
+	var billed int64 // card seconds
+	now := clusterNow(t)
+	for m := billing.MonthOf(first.Start); !m.Start().After(now); m = billing.MonthOf(m.End()) {
+		for _, row := range billing.Rows([]billing.Record{rec}, m, now) {
+			billed += row.Seconds * int64(row.Cards)
+		}
+	}
+	held := int64(last.End.Sub(first.Start) / time.Second)
+	if billed > 2*held-missed || billed <= held {
+		t.Errorf("%d card seconds billed of two cards held %d s, one of them away %d s or more", billed, held, missed)
+	}
 }

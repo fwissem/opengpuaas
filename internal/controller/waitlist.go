@@ -152,7 +152,8 @@ func (r *GPUReservationReconciler) waitInList(ga *v1alpha1.GPUReservation, pool,
 // pool's lists (0 none), and the portal's join rule, the team's quota and the
 // namespace's cap counting what the team holds plus its members of the same
 // list (quota.Check). A reservation that ever had a place on a list
-// (status.joinedWaitingListAt) is never judged again.
+// (status.joinedWaitingListAt) is never judged again. A claim that may not
+// exist refuses nobody (sure).
 func (v queueView) overWaitingLimit(ga *v1alpha1.GPUReservation, req quota.Request, limits quota.Limits,
 	cardMemory *resource.Quantity, perTeam int) string {
 	if OnWaitingList(ga) || ga.Status.JoinedWaitingListAt != nil {
@@ -168,7 +169,7 @@ func (v queueView) overWaitingLimit(ga *v1alpha1.GPUReservation, req quota.Reque
 		return fmt.Sprintf("team %s already has %d %s waiting for pool %s and may have at most %d; "+
 			"delete what it no longer needs, then request again", req.Team, len(mine), noun, req.Pool, perTeam)
 	}
-	held := slices.Clone(v.Held[req.Team])
+	held := v.sure(v.Held[req.Team])
 	for _, m := range mine {
 		if sameList(m, ga) {
 			// Same shape as ga: whole cards only when cardMemory is known.

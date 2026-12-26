@@ -728,6 +728,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"the parameter ConfigMap cannot be deleted and is re-created when missing", testParamsGuard},
+		{"a failure of the GPUPoolClass policy does not hold back the application", testPoolClassProtectionFailure},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
 		{"a portal token may change only spec.mig and the trail", testWriteProtectionPortalToken},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
@@ -1039,7 +1040,7 @@ func testTypeErrorLeavesNoBinding(t *testing.T) {
 	// the fence of its right on webhook configurations, which judges no one
 	// but the operator and does not wait for the application's policies.
 	for _, b := range bindings.Items {
-		if b.Name != operator.WriteProtectionPolicy && b.Name != operator.WebhookRestrictionPolicy {
+		if b.Name != operator.WriteProtectionPolicy && b.Name != operator.PoolClassProtectionPolicy && b.Name != operator.WebhookRestrictionPolicy {
 			t.Errorf("ValidatingAdmissionPolicyBinding %s exists although %s does not type-check", b.Name, typeErrorPolicy)
 		}
 	}
@@ -1171,12 +1172,13 @@ func testInstall(t *testing.T) {
 	// decision 70's controller-restrictions-quotas, decision 79's
 	// gpureservation-static-policy, decision 88's unmanaged-node-claims,
 	// decision 90's gpu-stack-node-writes, managed-label-protection and
-	// managed-node-delete-protection), the write protection and decision
-	// 84's operator-restrictions-secrets and decision 101's
+	// managed-node-delete-protection), the write protection, decision
+	// 84's operator-restrictions-secrets, decision 110's
+	// gpupoolclass-write-protection and decision 101's
 	// operator-restrictions-webhook, there with the OpenShift AI option off
 	// too; one binding more, decision 79's gpureservation-policy-updates.
-	if len(vaps.Items) != 30 || len(bindings.Items) != 31 {
-		t.Errorf("%d policies and %d bindings, want 30 policies (27, the write protection, %s and %s) and 31 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy)
+	if len(vaps.Items) != 31 || len(bindings.Items) != 32 {
+		t.Errorf("%d policies and %d bindings, want 31 policies (27, the write protection, %s, %s and %s) and 32 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy, operator.WebhookRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
@@ -1477,7 +1479,7 @@ func testDeleteInOrder(t *testing.T) {
 		left = append(left, b.Name)
 	}
 	slices.Sort(left)
-	if want := []string{operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
+	if want := []string{operator.PoolClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
 		t.Errorf("policy bindings left %v, want only %v", left, want)
 	}
 	// testOpenShiftAI left the option on.

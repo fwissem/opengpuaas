@@ -402,6 +402,7 @@ func paramsData(s Settings) map[string]any {
 		teams.ParamLevelLabel:        s.LevelLabel,
 		teams.ParamLevels:            strings.Join(s.Levels, ","),
 		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
+		billing.ParamCurrency:        s.BillingCurrency,
 		// The churn limit (decision 32), read live by the controller.
 		reservation.ParamCreationsPerHour: strconv.Itoa(int(s.CreationsPerHour)),
 		// The minimum duration (decision 66), read by gpureservation-policy

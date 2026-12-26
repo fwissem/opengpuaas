@@ -687,19 +687,20 @@ spec:
                   at the weight in force at that hour; see status.appliedPricing.
                 items:
                   description: |-
-                    PriceWeight prices an hour of the pool from From, in cost units: the
-                    product never handles money. At least one of the two costs is set. On a
-                    whole-card pool the card weight applies when set, else the GB weight.
+                    PriceWeight prices an hour of the pool from From, in the currency of
+                    status.appliedPricing, in cost units without one. At least one of the two
+                    costs is set. On a whole-card pool the card weight applies when set, else
+                    the GB weight.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
@@ -710,6 +711,37 @@ spec:
                       format: date-time
                       pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
                   required:
                   - from
                   type: object
@@ -721,6 +753,9 @@ spec:
                 x-kubernetes-list-map-keys:
                 - from
                 x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
               strictOrder:
                 description: |-
                   StrictOrder serves the waiting list of a WholeCard pool in strict
@@ -785,23 +820,40 @@ spec:
               appliedPricing:
                 description: |-
                   AppliedPricing are the weights of spec.pricing as the controller
-                  applied them; an entry is frozen once effective.
+                  applied them, by the clock of its node; an entry is frozen once
+                  effective.
                 items:
                   description: AppliedPriceWeight is a weight as the controller applied
                     it.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
+                    currency:
+                      description: |-
+                        Currency is the currency of the costs: the one set
+                        (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                        the entry, or its last edit. A later change of the setting never
+                        changes it. Absent: cost units.
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
+                    currencyUnread:
+                      description: |-
+                        CurrencyUnread: the currency was not known when the entry was seen or
+                        edited. An hour costs it only where that is less than the price before,
+                        in the currency of that one. In force when the currency is known, it
+                        is followed by an entry of the same date that has it.
+                      type: boolean
                     effectiveFrom:
                       description: |-
                         EffectiveFrom is the later of from and the time the controller first
@@ -815,6 +867,37 @@ spec:
                       format: date-time
                       pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
                   required:
                   - effectiveFrom
                   - from
@@ -1069,6 +1152,100 @@ spec:
                   status was computed from.
                 format: int64
                 type: integer
+              pricingByServerClock:
+                description: |-
+                  PricingByServerClock are the weights as applied by the API server's
+                  clock, while they are not those of appliedPricing: the two clocks
+                  differed when the prices were changed. An hour costs the lower.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedPriceWeight is a weight as the controller
+                        applied it.
+                      properties:
+                        costPerCardHour:
+                          description: CostPerCardHour is the cost of a whole card
+                            held for an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        costPerGBHour:
+                          description: CostPerGBHour is the cost of a GiB held for
+                            an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        currency:
+                          description: |-
+                            Currency is the currency of the costs: the one set
+                            (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                            the entry, or its last edit. A later change of the setting never
+                            changes it. Absent: cost units.
+                          maxLength: 3
+                          pattern: ^[A-Z]{3}$
+                          type: string
+                        currencyUnread:
+                          description: |-
+                            CurrencyUnread: the currency was not known when the entry was seen or
+                            edited. An hour costs it only where that is less than the price before,
+                            in the currency of that one. In force when the currency is known, it
+                            is followed by an entry of the same date that has it.
+                          type: boolean
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the weight applies, RFC 3339 UTC; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        levelFactors:
+                          description: |-
+                            LevelFactors multiply the costs for the namespaces of a service level,
+                            from the same date. A level not listed pays the cost as it is.
+                          items:
+                            description: |-
+                              LevelFactor is what the hours of one service level cost, as a multiple of
+                              the price.
+                            properties:
+                              factor:
+                                description: Factor multiplies the costs, from 0 (free)
+                                  to 999.999999.
+                                maxLength: 10
+                                minLength: 1
+                                pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                                type: string
+                              level:
+                                description: Level is the value of the level label.
+                                maxLength: 63
+                                minLength: 1
+                                pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                                type: string
+                            required:
+                            - factor
+                            - level
+                            type: object
+                          maxItems: 8
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - level
+                          x-kubernetes-list-type: map
+                      required:
+                      - effectiveFrom
+                      - from
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set costPerGBHour, costPerCardHour or both
+                        rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               readableName:
                 description: |-
                   ReadableName is the name the portal shows: spec.displayName, else
@@ -1422,6 +1599,14 @@ spec:
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
+              billedSince:
+                description: |-
+                  BilledSince is when the current number of billed cards of a reservation
+                  of several whole cards began: the start of its interval in the billing
+                  record. Absent while the number never changed since condition Reserved
+                  turned True.
+                format: date-time
+                type: string
               billingPausedAt:
                 description: |-
                   BillingPausedAt is when the billing of a hold last paused because its
@@ -1431,6 +1616,9 @@ spec:
                   True. It belongs to the current or last hold, whatever its date says (the
                   controller's clock can change during a hold): it goes when condition
                   Reserved turns True. Absent while that hold never paused.
+                  Of several whole cards only the unhealthy ones pause (cardStates): it is
+                  when the number of billed cards last changed downwards or upwards, the
+                  end of the interval before, and billedSince is the start of the next.
                 format: date-time
                 type: string
               card:
@@ -1440,6 +1628,46 @@ spec:
                   display data supplied by the driver, cut to 64 characters.
                 maxLength: 64
                 type: string
+              cardStates:
+                description: |-
+                  CardStates are the cards of a reservation of several whole cards, in the
+                  order of devices, as the billing pause follows them. Absent for one card
+                  or a slice, whose billing follows condition CardHealthy.
+                items:
+                  description: CardState is one card of a reservation of several whole
+                    cards.
+                  properties:
+                    billingPaused:
+                      description: BillingPaused is true while the card is not billed.
+                      type: boolean
+                    card:
+                      description: |-
+                        Card is its physical card (as status.card), kept when the device leaves
+                        the driver's ResourceSlices.
+                      maxLength: 64
+                      type: string
+                    device:
+                      description: Device is the allocated device, as in status.devices.
+                      maxLength: 128
+                      type: string
+                    unhealthy:
+                      description: Unhealthy is true from its fault until it is healthy
+                        and published again.
+                      type: boolean
+                    unhealthySince:
+                      description: |-
+                        UnhealthySince is when an unhealthy card that is still billed failed
+                        during the hold: the billing setting was off, and the card pauses from
+                        here if it is turned on. Absent for a card that was unhealthy when it was
+                        given: that one is billed until it has recovered once.
+                      format: date-time
+                      type: string
+                  required:
+                  - device
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
               claimCreated:
                 description: |-
                   ClaimCreated is when the claim of the current or last hold was created,
@@ -1612,10 +1840,18 @@ spec:
                         paused for an unhealthy card (status.billingPausedAt).
                       format: date-time
                       type: string
+                    pausedCards:
+                      description: |-
+                        PausedCards is how many of several whole cards were not billed during
+                        the hold (pausedCards of its interval).
+                      format: int32
+                      maximum: 7
+                      minimum: 0
+                      type: integer
                     reason:
                       description: |-
                         Reason is the close reason of its interval in the billing record:
-                        Released, AllocationLost or CardUnhealthy.
+                        Released, AllocationLost, CardUnhealthy or CardRecovered.
                       maxLength: 64
                       type: string
                     start:
@@ -1879,6 +2115,41 @@ spec:
               settings for one team, which is every namespace that carries the team label
               with the value spec.team.
             properties:
+              discounts:
+                description: |-
+                  Discounts are what the team has off every price, each from its date.
+                  An hour is billed with the discount in force at that hour; see
+                  status.appliedDiscounts. To end one, add 0 from a date.
+                items:
+                  description: TeamDiscount is what a team has off the prices from
+                    a date.
+                  properties:
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - from
+                  - percent
+                  type: object
+                maxItems: 12
+                type: array
+                x-kubernetes-list-map-keys:
+                - from
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
               enabled:
                 default: true
                 description: |-
@@ -2002,9 +2273,46 @@ spec:
             description: GPUTeamStatus is the observed state of a GPUTeam, written
               by the controller.
             properties:
+              appliedDiscounts:
+                description: |-
+                  AppliedDiscounts are the discounts of spec.discounts as the controller
+                  applied them; an entry is frozen once effective, and a superseded one
+                  stays, since an hour of its time may still be billed late.
+                items:
+                  description: AppliedTeamDiscount is a discount as the controller
+                    applied it.
+                  properties:
+                    effectiveFrom:
+                      description: |-
+                        EffectiveFrom is the later of from and the time the controller first
+                        saw the entry, so that a change never rewrites the past.
+                      format: date-time
+                      type: string
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - effectiveFrom
+                  - from
+                  - percent
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
               conditions:
                 description: 'Conditions: NamespacesFound, Unique, NamespacesTruncated,
-                  OrganisationsTruncated.'
+                  OrganisationsTruncated, DiscountsApplied.'
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -2063,6 +2371,47 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              discountsByServerClock:
+                description: |-
+                  DiscountsByServerClock are the discounts as applied by the API server's
+                  clock, while they are not those of appliedDiscounts, which are by the
+                  clock of the controller's node: the two differed when the discounts were
+                  changed. The team has the larger of the two.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedTeamDiscount is a discount as the controller
+                        applied it.
+                      properties:
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the discount applies, RFC 3339; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        percent:
+                          description: Percent is what is taken off, from 0 to 100,
+                            with at most 2 decimals.
+                          maxLength: 6
+                          minLength: 1
+                          pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                          type: string
+                      required:
+                      - effectiveFrom
+                      - from
+                      - percent
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               namespaceCount:
                 description: |-
                   NamespaceCount is the true number of namespaces; the list is
@@ -2701,6 +3050,7 @@ spec:
                       - Orphaned
                       - SplitsExhausted
                       - CardUnhealthy
+                      - CardRecovered
                       type: string
                     costPerCardHour:
                       maxLength: 16
@@ -2713,6 +3063,23 @@ spec:
                         priced.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    currency:
+                      description: 'Currency is the currency of the weights; absent:
+                        cost units.'
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
+                    discountFrom:
+                      format: date-time
+                      type: string
+                    discountPercent:
+                      description: |-
+                        DiscountPercent is what Team has off (from the GPUTeam's
+                        status.appliedDiscounts); absent: nothing. DiscountFrom is since when,
+                        also when it is nothing again; absent: the team never had a discount.
+                      maxLength: 6
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
                       type: string
                     end:
                       description: End is absent while the interval is open.
@@ -2741,9 +3108,25 @@ spec:
                     level:
                       maxLength: 63
                       type: string
+                    levelFactor:
+                      description: |-
+                        LevelFactor multiplies the weights: the factor of Level in that price;
+                        absent: 1.
+                      maxLength: 10
+                      pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                      type: string
                     organisation:
                       maxLength: 63
                       type: string
+                    pausedCards:
+                      description: |-
+                        PausedCards is how many of the record's cards were unhealthy and not
+                        billed during the interval (billingPauseWhileCardUnhealthy): the interval
+                        is billed for the others. Absent: for all of them.
+                      format: int32
+                      maximum: 7
+                      minimum: 0
+                      type: integer
                     priceFrom:
                       format: date-time
                       type: string
@@ -3709,6 +4092,7 @@ subjects:
 ---
 apiVersion: v1
 data:
+  billingCurrency: ""
   billingPauseWhileCardUnhealthy: "false"
   billingRetentionMonths: "13"
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
@@ -5994,14 +6378,31 @@ spec:
       - UPDATE
       resources:
       - gputeams
+    - apiGroups:
+      - opengpuaas.io
+      apiVersions:
+      - '*'
+      operations:
+      - UPDATE
+      resources:
+      - gputeams/status
   validations:
-  - expression: '!variables.isPortal || variables.metadataKept'
+  - expression: '!variables.isStatus || request.userInfo.username == variables.controllerServiceAccount
+      || authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()'
+    message: the status of a GPUTeam is written only by the GPU portal controller
+      and cluster administrators
+    reason: Forbidden
+  - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not set or change the owner references or finalizers
       of a GPUTeam: only cluster administrators may'
     reason: Forbidden
   variables:
   - expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
     name: portalServiceAccount
+  - expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    name: controllerServiceAccount
+  - expression: has(request.subResource) && request.subResource == "status"
+    name: isStatus
   - expression: request.userInfo.username == variables.portalServiceAccount
     name: isPortal
   - expression: 'request.operation == "CREATE" ? (!has(object.metadata.ownerReferences)

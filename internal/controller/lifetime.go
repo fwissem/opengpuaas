@@ -50,6 +50,9 @@ type activation struct {
 	at      time.Time
 	team    string
 	holding quota.Holding
+	// unanswered: a write of it got no certain answer, so it may be stored
+	// (forgetActivation).
+	unanswered bool
 }
 
 // applyLifetime sets the Lifetime condition of a Lifetime request and
@@ -100,6 +103,14 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 	}
 	access, req, d, err := r.decideLifetime(ctx, ga, rules)
 	switch {
+	case errors.Is(err, errCopyBehind):
+		// Said, so that the approval is not announced again at each try. What
+		// it was told before stays: a warning would come a second time.
+		if prev := lifetimeReason(ga); prev != v1alpha1.ReasonOverLifetimeLimit && prev != v1alpha1.ReasonNotRenewable {
+			r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable,
+				"approved: it becomes Lifetime as soon as the GPU controller, which has just started, sees the whole cluster; until then "+timed)
+		}
+		return lifetimeOutcome{requeue: copyRetry(err)}, nil
 	case errors.Is(err, errCardMemoryUnknown):
 		return notYet(fmt.Sprintf("approved, but the card memory of pool %s is not known: %s", ga.Spec.Pool, timed))
 	case err != nil:
@@ -254,6 +265,9 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	if !access.Open {
 		return access, req, quota.Decision{}, nil
 	}
+	if err := r.decide(ctx); err != nil {
+		return access, req, quota.Decision{}, err
+	}
 	keys, known := r.teamPublisher.Keys()
 	if !known {
 		return access, req, quota.Decision{}, fmt.Errorf("the team label key is not known")
@@ -304,16 +318,35 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	}
 	d := quota.LifetimeCheck(req, access.LifetimeLimit, held)
 	if d.Allowed {
-		q.activated[ga.UID] = activation{at: now, team: team, holding: own}
+		q.activated[ga.UID] = activation{at: now, team: team, holding: own, unanswered: q.activated[ga.UID].unanswered}
 	}
 	return access, req, d, nil
 }
 
 // forgetActivation drops the activation of ga from its pool's queue: its
 // status write failed, so it must not hold the team's lifetime limit.
+// activationNotWritten asks first whether it may be stored all the same.
 func (r *GPUReservationReconciler) forgetActivation(ga *v1alpha1.GPUReservation) {
 	q := r.queues.pool(ga.Spec.Pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	delete(q.activated, ga.UID)
+}
+
+// activationNotWritten forgets the activation of ga, whose status write
+// failed, unless this try or one before it got no certain answer: then it may
+// be stored, and it counts for createdClaimTTL, or the team could pass its
+// lifetime limit until the copy shows it. A later try that is refused (the
+// copy is older than the write that was stored) says nothing about that.
+func (r *GPUReservationReconciler) activationNotWritten(ga *v1alpha1.GPUReservation, unanswered bool) {
+	q := r.queues.pool(ga.Spec.Pool)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	act, ok := q.activated[ga.UID]
+	if ok && (unanswered || act.unanswered) {
+		act.unanswered = true
+		q.activated[ga.UID] = act
+		return
+	}
 	delete(q.activated, ga.UID)
 }

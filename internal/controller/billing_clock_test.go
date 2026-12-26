@@ -34,7 +34,7 @@ func newSickHold(t *testing.T, start time.Time) *sickHold {
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", Namespace: "ns", UID: "u"}}
 	ga.Spec.Pool, ga.Status.Card = "pool-x", "GPU-0"
 	h := &sickHold{t: t, ga: ga, rec: billing.Record{UID: "u", Pool: "pool-x", Memory: 1 << 30, Created: start},
-		r: &GPUReservationReconciler{recorder: record.NewFakeRecorder(16), teamPublisher: tp, client: &poolView{get: pricedPool()}}}
+		r: &GPUReservationReconciler{recorder: record.NewFakeRecorder(16), teamPublisher: tp, client: &poolView{get: pricedPool()}, sizesPublisher: &SizesPublisher{}}}
 	h.set(v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, start)
 	return h
 }
@@ -57,7 +57,7 @@ func (h *sickHold) health(taint string) {
 func (h *sickHold) bill(at time.Time, end v1alpha1.UsageEndReason) {
 	h.t.Helper()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: "red"}}}
-	o, err := h.r.observe(h.t.Context(), h.ga, ns, at)
+	o, err := h.r.observe(h.t.Context(), h.ga, ns, at, h.rec.Team())
 	if err != nil {
 		h.t.Fatal(err)
 	}

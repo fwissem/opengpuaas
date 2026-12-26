@@ -16,7 +16,7 @@
 # The controller only reads this ConfigMap (the keys teamLabel,
 # organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
 # idleReleaseDelay, levels and the levels' durations, migMode,
-# migTechnologyPreviewAcknowledged, stopGracePeriod,
+# migTechnologyPreviewAcknowledged, stopGracePeriod, billingCurrency,
 # billingPauseWhileCardUnhealthy, reservationDurationFrom and switchGPUStack).
 #
 # One optional key is not set here, so that the operator, which owns the keys
@@ -55,6 +55,12 @@ data:
   # still holds GPUs is never deleted. A lower value deletes the older
   # records for good. No policy reads it.
   billingRetentionMonths: "13"
+  # The currency of the pools' prices, a code of three capitals such as EUR;
+  # empty: the prices are cost units. It holds for the prices added or edited
+  # from then on; those the controller has seen keep theirs
+  # (GPUPool.status.appliedPricing). Read live by the controller and the
+  # portal; no policy reads it.
+  billingCurrency: ""
   # Whether the billing of a reservation pauses while its card is unhealthy
   # (decision 85): "true" closes its billing interval when the card turns
   # unhealthy (close reason CardUnhealthy) and opens a new one when it

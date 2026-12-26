@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -206,5 +207,43 @@ func TestSyncGPUPoolsSendsEachWarningOnce(t *testing.T) {
 	pass(p2, stored, holder("r1", "t1"))
 	if got := kinds(); !slices.Equal(got, []string{"scheduled 0", "started 1"}) {
 		t.Errorf("warnings sent after a restart %v, want nothing new", sent)
+	}
+}
+
+// TestMaintenanceNoticeWhilePricesWait: a price that waits for its currency
+// holds back no warning of a card maintenance, which has nothing to do with
+// it; a status that was not written still sends none.
+func TestMaintenanceNoticeWhilePricesWait(t *testing.T) {
+	const pool, card = "gpu-m3.example.com", "GPU-M3-0"
+	now := time.Now().Truncate(time.Second)
+	invs := map[string]*inventory.Pool{pool: {Name: pool, Cards: []inventory.Card{{
+		ID: card, Attribute: card, Node: "node-m3", Members: []inventory.Device{{Name: "d0", Pool: "rp-m3"}},
+	}}}}
+	for _, tc := range []struct {
+		name   string
+		known  bool  // the currency
+		answer error // of the status write
+		want   int
+	}{
+		{"the currency is known", true, nil, 1},
+		{"a price waits", false, nil, 1},
+		{"a price waits and the write fails", false, errors.New("connection reset"), 0},
+		{"the write fails", true, errors.New("connection reset"), 0},
+	} {
+		s := &poolServer{pool: gpuPool(pool, "", 2), answer: tc.answer}
+		s.pool.Spec.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(now.Add(-time.Hour)), CostPerGBHour: "1"}}
+		s.pool.Spec.Maintenance = []v1alpha1.CardMaintenance{{Card: card, From: metav1.NewTime(now.Add(time.Hour))}}
+		sent := 0
+		p := &SizesPublisher{reader: emptyPools{}, writer: s, pools: []string{pool}, reservationsKnown: true,
+			now: func() time.Time { return now }, notify: func(notify.Event) { sent++ },
+			currency: func(context.Context) (string, bool) { return "EUR", tc.known }}
+		for range 2 {
+			if err := p.syncGPUPools(context.Background(), []v1alpha1.GPUPool{*s.pool.DeepCopy()}, invs, nil); (err == nil) != (tc.known && tc.answer == nil) {
+				t.Errorf("%s: %v", tc.name, err)
+			}
+		}
+		if sent != tc.want {
+			t.Errorf("%s: %d warnings, want %d", tc.name, sent, tc.want)
+		}
 	}
 }
