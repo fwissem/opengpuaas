@@ -80,6 +80,7 @@ var eventSentences = map[string]string{
 	"WithinMaximum":          "Within the longest duration",
 	"MaximumLowered":         "Longer than the longest duration now allowed",
 	"MIGModeMismatch":        "The pool's driver does not match the cluster's MIG mode",
+	"NameTaken":              "The name of its OpenShift AI hardware profile is already used",
 
 	// Cards, nodes and billing.
 	"DeviceNotPublished":     "The driver no longer publishes the slice",

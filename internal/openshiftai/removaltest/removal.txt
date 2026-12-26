@@ -4,8 +4,9 @@
 # neither can answer otherwise. An object of the option that no "single" names,
 # or a pair of kinds that no "pair" names, fails the operator's test.
 #
-# "single" is one object in each state, for every object of these kinds; "pair"
-# is two objects, the first by row, the second by column. The other objects of
+# "single" is one object in each state, for every object of these kinds, or for
+# the one it names, which its kind's section then leaves out; "pair" is two
+# objects, the first by row, the second by column. The other objects of
 # the option are as they were installed, ours for this namespace.
 #
 # A state is WHO[:TARGET[+TARGET]][>BOUND]
@@ -25,7 +26,9 @@
 #   !1+2    the same, and then the second object, somebody else's, stays too
 #   !12*    the same for the operator, which has one install in a cluster. For
 #           the script, the option is another install's: nothing goes, and the
-#           removal does not wait
+#           removal does not wait. No two objects make this case any more: the
+#           third that says which install it serves, the binding of the
+#           controller's right, is here in every pair
 
 single MutatingWebhookConfiguration
   ours:here                          0
@@ -79,12 +82,31 @@ single ValidatingAdmissionPolicy ClusterRole ServiceAccount Service Deployment N
   ours                               0
   theirs                             1
 
+# The fence of the controller's right on the hardware profiles: the removal
+# closes it before it looks for profiles. One that is not ours cannot be closed,
+# so while the right is ours nothing goes.
+single ValidatingAdmissionPolicyBinding/controller-restrictions-profiles
+  ours                               0
+  theirs                             !1
+  ours>unrelated                     !1
+  theirs>unrelated                   !1
+
+single ValidatingAdmissionPolicy/controller-restrictions-profiles
+  ours                               0
+  theirs                             !1
+
+pair ClusterRoleBinding/opengpuaas-controller-openshift-ai ValidatingAdmissionPolicy/controller-restrictions-profiles
+                         ours  theirs
+  ours:here              0     !2
+  theirs:here            !1    !1+2
+  theirs:else>unrelated  1     12
+
 pair MutatingWebhookConfiguration/opengpuaas-openshift-ai ClusterRoleBinding/opengpuaas-openshift-ai
                     ours:here  theirs:here  ours:else  theirs:else  ours:here+else  theirs:here+else  ours:?  theirs:?  ours:here>unrelated  theirs:else>unrelated
   ours:here         0          !2           !2         !2           !2              !2                !2      !2        !2                   2
   theirs:here       !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
-  ours:else         !1         !12          !12*       !12*         !12             !12               !12     !12       !12                  !1+2*
-  theirs:else       1          !2+1         !2+1*      !2+1         !2+1            !2+1              !2+1    !2+1      !2+1                 12
+  ours:else         !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
+  theirs:else       1          !2+1         !2+1       !2+1         !2+1            !2+1              !2+1    !2+1      !2+1                 12
   ours:here+else    !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
   theirs:here+else  !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
   ours:?            !1         !12          !12        !12          !12             !12               !12     !12       !12                  !1+2
@@ -246,6 +268,19 @@ pair ValidatingAdmissionPolicy/openshift-ai-workbenches Service/opengpuaas-opens
   ours    0     2
   theirs  1     12
 
+pair ClusterRoleBinding/opengpuaas-openshift-ai ClusterRoleBinding/opengpuaas-controller-openshift-ai
+                         ours:here  theirs:here  ours:else  theirs:else  theirs:else>unrelated
+  ours:here              0          !2           !2         !2           2
+  theirs:here            !1         !12          !12        !12          !1+2
+  ours:else              !1         !12          !12        !12          !1+2
+  theirs:else            !1         !12          !12        !12          !1+2
+  theirs:else>unrelated  1          !2+1         !2+1       !2+1         12
+
+pair ClusterRole/opengpuaas-openshift-ai ClusterRole/opengpuaas-controller-openshift-ai
+          ours  theirs
+  ours    0     2
+  theirs  1     12
+
 pair ClusterRole/opengpuaas-openshift-ai Service/opengpuaas-openshift-ai
           ours  theirs
   ours    0     2
@@ -280,6 +315,20 @@ install ClusterRoleBinding/opengpuaas-openshift-ai ClusterRole/opengpuaas-opensh
   theirs:else          refuse  refuse
   theirs:here+else     refuse  refuse
   theirs:?             refuse  refuse
+
+install ClusterRoleBinding/opengpuaas-controller-openshift-ai ClusterRole/opengpuaas-controller-openshift-ai
+                       there   missing
+  ours:here            go      go
+  ours:here+else       repair  refuse
+  ours:?               repair  refuse
+  ours:here>unrelated  refuse  refuse
+  theirs:here          refuse  refuse
+
+install ValidatingAdmissionPolicyBinding/controller-restrictions-profiles ValidatingAdmissionPolicy/controller-restrictions-profiles
+                    there   missing
+  ours              go      go
+  ours>unrelated    repair  repair
+  theirs            refuse  refuse
 
 install ValidatingAdmissionPolicyBinding/openshift-ai-workbenches ValidatingAdmissionPolicy/openshift-ai-workbenches
                                      there   missing

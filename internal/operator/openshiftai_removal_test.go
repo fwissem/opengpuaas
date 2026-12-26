@@ -163,16 +163,15 @@ func TestOptionRemovalTable(t *testing.T) {
 		}
 	}
 
+	var keys []string
+	for _, u := range option {
+		keys = append(keys, objectKey(u))
+	}
 	for _, c := range cases {
-		subjects := [][]string{c.Objects}
+		subjects := removaltest.Subjects(cases, c, keys)
 		ways := []string{"off", "gone"}
 		if len(c.Objects) == 1 {
-			subjects, ways = nil, []string{"off", "uninstall", "going", "gone"}
-			for _, u := range option {
-				if u.GetKind() == c.Objects[0] {
-					subjects = append(subjects, []string{objectKey(u)})
-				}
-			}
+			ways = []string{"off", "uninstall", "going", "gone"}
 		}
 		t.Run(c.Name, func(t *testing.T) {
 			t.Parallel()
@@ -214,7 +213,7 @@ func testRemoval(t *testing.T, spec v1alpha1.OpenGPUaaSSpec, option []*unstructu
 	held := "" // what the condition says while everything is kept
 	if way == "off" {
 		var err error
-		if held, err = r.removeOpenShiftAI(ctx, FromSpec(spec, Images{})); err != nil {
+		if held, _, err = r.removeOpenShiftAI(ctx, FromSpec(spec, Images{}), false); err != nil {
 			t.Fatal(err)
 		}
 	} else {
@@ -299,7 +298,7 @@ func TestOptionInstallTable(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			k := newAIKube()
-			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, dscGVK)), readyCR()
+			r, cr := aiReconciler(k, kindsServed(notebookGVK, isvcGVK, profileGVK, dscGVK)), readyCR()
 			if _, cond := runOption(t, r, cr, true); cond == nil || cond.Reason != "Installed" {
 				t.Fatalf("first install: %+v", cond)
 			}
@@ -352,7 +351,7 @@ func TestOptionRemovalLeavesAnotherInstall(t *testing.T) {
 	}
 	all := len(k.objs)
 	r := &Reconciler{Client: &crClient{}, Kube: k}
-	if held, err := r.removeOpenShiftAI(context.Background(), FromSpec(spec, Images{})); held != "" || err != nil || len(k.objs) != all {
+	if held, _, err := r.removeOpenShiftAI(context.Background(), FromSpec(spec, Images{}), false); held != "" || err != nil || len(k.objs) != all {
 		t.Errorf("held %q, %v, %d of %d objects left", held, err, len(k.objs), all)
 	}
 }

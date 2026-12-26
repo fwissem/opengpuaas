@@ -223,11 +223,32 @@ replacements:
 #           name: opengpuaas-openshift-ai
 #         fieldPaths:
 #           - webhooks.*.namespaceSelector.matchExpressions.*.key
+#       - select:
+#           kind: ValidatingAdmissionPolicy
+#           name: controller-restrictions-profiles
+#         fieldPaths:
+#           - spec.variables.[name=teamLabel].expression
+#         options:
+#           delimiter: '"'
+#           index: 1
 #   - source:
 #       kind: Service
 #       name: opengpuaas-openshift-ai
 #       fieldPath: metadata.namespace
 #     targets:
+#       - select:
+#           kind: ClusterRoleBinding
+#           name: opengpuaas-controller-openshift-ai
+#         fieldPaths:
+#           - subjects.*.namespace
+#       - select:
+#           kind: ValidatingAdmissionPolicy
+#           name: controller-restrictions-profiles
+#         fieldPaths:
+#           - spec.variables.[name=controllerServiceAccount].expression
+#         options:
+#           delimiter: ":"
+#           index: 2
 #       - select:
 #           kind: MutatingWebhookConfiguration
 #           name: opengpuaas-openshift-ai
@@ -241,6 +262,10 @@ replacements:
 #         options:
 #           delimiter: "."
 #           index: 1
+# An overlay that changes --allocation-pod-tolerations also patches the
+# variable allocationPodTolerationKeys of controller-restrictions-profiles, as
+# it does that of controller-restrictions-pods: the hardware profiles carry
+# the same tolerations.
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:

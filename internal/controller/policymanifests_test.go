@@ -22,6 +22,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -206,6 +207,8 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",
 		// The GPU stack switch (decision 90): off, the phases only published.
 		"switchGPUStack": "false", // pools.ParamSwitchGPUStack (pools is a list here)
+		// The OpenShift AI option's profiles (decision 102): off without it.
+		hwprofile.ParamProfiles: "false",
 		// The service levels of the install: the level key and the three
 		// levels, each 72h by default and 720h at most.
 		teams.ParamLevelLabel: teams.DefaultLevelKey,

@@ -272,6 +272,7 @@ func parityEntries() map[string][]parityEntry {
 var onlyWithoutThePortal = map[string]string{
 	"GPUPool spec.deviceClassName":    "set when the pool is created, by the controller or a cluster administrator, and never changed",
 	"GPUTeam spec.discounts":          "a cluster administrator sets the discounts of a team with oc or from Git: the portal has no page for them yet",
+	"GPUPool spec.openshiftAI":        "the pools of the OpenShift AI option are chosen with oc or from Git until the portal's pool page has the choice",
 	"GPUReservation spec.openshiftAI": "the portal's own mark comes with a later step of the OpenShift AI option: until then its user sets it with oc or from Git",
 }
 

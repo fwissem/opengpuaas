@@ -242,6 +242,19 @@ var problemHints = map[string]problemHint{
 		Fix: "The time this GPU was held is not billed. Read the controller's log for the cause, and correct the month's report by hand."},
 	"MaintenanceWebhookFailed": {Level: levelWarning, Told: byEvent,
 		Fix: "Check the webhook's address and that it answers, then warn the teams yourself."},
+	v1alpha1.ReasonProfileNameTaken: {Level: levelWarning, Told: byEvent,
+		Fix: "Delete the hardware profile of that name in the project, which was made by hand. The reservation keeps its GPU."},
+
+	// OpenShift AI (condition OpenShiftAIReady): the reservation's own
+	// condition says it, and its GPU is not concerned.
+	v1alpha1.ReasonProfileReady:       notProblem,
+	v1alpha1.ReasonProfilePending:     notProblem,
+	v1alpha1.ReasonProfileNotReserved: notProblem,
+	v1alpha1.ReasonProfileEnded:       notProblem,
+	v1alpha1.ReasonOptionOff:          notProblem,
+	v1alpha1.ReasonKueueProject:       notProblem,
+	v1alpha1.ReasonNotMarked:          notProblem,
+	v1alpha1.ReasonProfileWriteFailed: notProblem,
 
 	// Waiting its turn, starting, running, renewed.
 	v1alpha1.ReasonNoCapacity:           notProblem,

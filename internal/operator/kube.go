@@ -26,6 +26,9 @@ type Kube interface {
 	// Create creates the object (a namespace that must not exist yet, a
 	// SelfSubjectAccessReview).
 	Create(ctx context.Context, obj client.Object) error
+	// TryCreate asks the API server whether it would create the object (a dry
+	// run): admission answers, nothing is stored.
+	TryCreate(ctx context.Context, obj client.Object) error
 	// Delete deletes the object; an object or kind that does not exist is
 	// not an error.
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
@@ -61,6 +64,10 @@ func (k *kube) Apply(ctx context.Context, obj *unstructured.Unstructured) error 
 
 func (k *kube) Create(ctx context.Context, obj client.Object) error {
 	return k.c.Create(ctx, obj, client.FieldOwner(FieldManager))
+}
+
+func (k *kube) TryCreate(ctx context.Context, obj client.Object) error {
+	return k.c.Create(ctx, obj, client.FieldOwner(FieldManager), client.DryRunAll)
 }
 
 func (k *kube) Patch(ctx context.Context, obj client.Object, patch client.Patch) error {
