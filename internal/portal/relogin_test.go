@@ -283,7 +283,7 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.tokens.mu.Lock()
-	s.tokens.err = errors.New("timeout")
+	s.tokens.err = errors.New("synthetic-upstream-detail")
 	s.tokens.mu.Unlock()
 	for _, cookie := range []bool{false, true} {
 		r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
@@ -298,6 +298,9 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 		if reloginSetCookie(rec) != nil {
 			t.Fatalf("cookie %v: relogin cookie touched", cookie)
 		}
+	}
+	if strings.Contains(s.logs.String(), "synthetic-upstream-detail") {
+		t.Fatal("page refusal logged external error details")
 	}
 }
 

@@ -88,16 +88,16 @@ func clearRelogin(w http.ResponseWriter, r *http.Request) {
 // link to sign in again. The reason logged never holds the token.
 func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, auth.ErrUnavailable) || !isPageRequest(r) {
-		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
+		s.log.Info("authentication refused", "path", r.URL.Path, "reason", authRefusalCategory(err))
 		s.refuseAuth(w, r, err)
 		return
 	}
 	if hasReloginCookie(r) {
-		s.log.Info("authentication refused after a new login; showing the sign-in page", "path", r.URL.Path, "reason", err.Error())
+		s.log.Info("authentication refused after a new login; showing the sign-in page", "path", r.URL.Path, "reason", authRefusalCategory(err))
 		s.renderStatus(w, r, http.StatusUnauthorized, "relogin", pageData{})
 		return
 	}
-	s.log.Info("authentication refused; sending the browser to sign out and log in again", "path", r.URL.Path, "reason", err.Error())
+	s.log.Info("authentication refused; sending the browser to sign out and log in again", "path", r.URL.Path, "reason", authRefusalCategory(err))
 	setReloginCookie(w, reloginMaxAge)
 	w.Header().Set("Location", signOutPath)
 	w.WriteHeader(http.StatusFound)
