@@ -2,25 +2,20 @@ package operatorenvtest
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/controller"
-	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
 // installObjects creates the objects until the test ends.
@@ -130,51 +125,5 @@ func TestChosenNodeClaimsEnforced(t *testing.T) {
 	stored.Status.Allocation = nil
 	if err := admin.Status().Update(ctx, &stored); err != nil {
 		t.Errorf("the release: %v", err)
-	}
-}
-
-// TestLongerOnANodeThatLeftEnforced: with a list, the API server refuses to
-// make a reservation longer on a node that is not in it; shorter, another
-// change and the release pass, and so does everything in a pool not judged yet.
-func TestLongerOnANodeThatLeftEnforced(t *testing.T) {
-	loseProtection(t) // the test writes the verdicts itself
-	const pool = "left.example.com"
-	class := newPoolClass(pool)
-	class.Spec.AllNodes, class.Spec.Nodes = false, []string{"n1"}
-	installObjects(t, class)
-	for _, u := range operator.PoolClosing() {
-		installObjects(t, u)
-	}
-	reservationOn := func(name, node string) *v1alpha1.GPUReservation {
-		ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: metav1.NamespaceDefault, Name: name},
-			Spec: v1alpha1.GPUReservationSpec{Pool: pool, Memory: new(resource.MustParse("20Gi")), Duration: &metav1.Duration{Duration: time.Hour}, Requester: "tester"}}
-		eventually(t, "the policy has read the pool classes", func() error { return admin.Create(ctx, ga) })
-		t.Cleanup(func() { _ = admin.Delete(context.Background(), ga) })
-		ga.Status.Device, ga.Status.Node = "d", node
-		if err := admin.Status().Update(ctx, ga); err != nil {
-			t.Fatal(err)
-		}
-		return ga
-	}
-	setDuration := func(ga *v1alpha1.GPUReservation, d time.Duration, opts ...client.UpdateOption) error {
-		c := ga.DeepCopy()
-		c.Spec.Duration.Duration = d
-		return admin.Update(ctx, c, opts...)
-	}
-	stays, left := reservationOn("stays", "n1"), reservationOn("left", "n2")
-	if err := setDuration(left, 2*time.Hour, client.DryRunAll); err != nil {
-		t.Errorf("longer in a pool that was never judged: %v; that is the controller's to hold", err)
-	}
-	class.Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n1"}}
-	if err := admin.Status().Update(ctx, class); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, "the list is known to the policy", func() error {
-		return refusedWith(setDuration(left, 2*time.Hour, client.DryRunAll), "its GPU is on a node that is not in the pool any more")
-	})
-	note := left.DeepCopy()
-	note.Annotations = map[string]string{"example.com/note": "x"}
-	if err := errors.Join(setDuration(stays, 2*time.Hour, client.DryRunAll), setDuration(left, time.Minute*30, client.DryRunAll), admin.Update(ctx, note, client.DryRunAll), admin.Delete(ctx, left)); err != nil {
-		t.Errorf("longer on a listed node, shorter, another change, release: %v", err)
 	}
 }

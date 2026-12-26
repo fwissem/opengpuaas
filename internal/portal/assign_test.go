@@ -3316,7 +3316,7 @@ func TestAssignSizeFirst(t *testing.T) {
 			{"a size the pool does not publish", "pool-b/80Gi", nil},
 			{"a pool the team does not have", "pool-z/20Gi", nil},
 			{"a pool that exists but is not open to the team", "pool-b/20Gi", func(s testServer) {
-				setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" })
+				setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = new(false), "gold" })
 			}},
 			{"a pool switched off since the form was shown", "pool-a/20Gi", func(s testServer) {
 				s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}

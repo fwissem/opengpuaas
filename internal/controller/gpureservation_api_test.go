@@ -397,7 +397,7 @@ func TestGPUPoolMode(t *testing.T) {
 	defer cancel()
 
 	name := "gpu-mode-probe.example.com"
-	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false)}}
 	if err := adminClient.Create(ctx, gp); err != nil {
 		t.Fatalf("create GPUPool: %v", err)
 	}

@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -102,6 +104,8 @@ var (
 	// adminClient is envtest's admin user, a cluster admin that impersonates
 	// nobody.
 	adminClient client.Client
+	// claimWriter makes GPU claims and templates by hand (claimWriterIdentity).
+	claimWriter client.Client
 	// testReconciler is the reconciler under test, for the tests that
 	// switch --serialize-per-pool (setSerializePerPool) or
 	// --position-preference (setPositionPreference).
@@ -127,13 +131,18 @@ var (
 	// kubernetesIdentity stands for the control plane the envtest suite has
 	// not got: the scheduler, the kubelet and the kube-controller-manager. It
 	// carries the exact name of the resourceclaim controller, which the
-	// write-protection policies exempt for claims and pods, so a typo in that
-	// exemption fails the existing controller tests. system:masters gives it
-	// the rights RBAC would grant those components.
+	// write-protection policies exempt for pods, and for the update and
+	// deletion of claims, so a typo in that exemption fails the existing
+	// controller tests. It makes no GPU claim: claimWriter does. system:masters
+	// gives it the rights RBAC would grant those components.
 	kubernetesIdentity = rest.ImpersonationConfig{
 		UserName: "system:serviceaccount:kube-system:resource-claim-controller",
 		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:kube-system", "system:masters"},
 	}
+	// claimWriterIdentity makes the GPU claims and templates that a test needs
+	// and that no real identity but the controller may make. Only the suite's
+	// own copy of the two claim policies lets it through (installPolicies).
+	claimWriterIdentity = rest.ImpersonationConfig{UserName: "test-only:gpu-claim-writer", Groups: []string{"system:masters"}}
 	// nodeIdentity is a kubelet, which deletes terminated pods.
 	nodeIdentity = rest.ImpersonationConfig{
 		UserName: "system:node:envtest-node",
@@ -219,6 +228,12 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	claimWriter, err = impersonatingClient(claimWriterIdentity)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "build client: %v\n", err)
+		return 1
+	}
+
 	if err := createDeviceClasses(); err != nil {
 		fmt.Fprintf(os.Stderr, "create device classes: %v\n", err)
 		return 1
@@ -289,6 +304,15 @@ func restartManager(t *testing.T, between ...func()) {
 // manages (useManagedPool); none by default.
 var testManagedPools []string
 
+// testPoolCards are the cards the classes of the pools select
+// (createDeviceClasses).
+func testPoolCards(managed []string) map[string]PoolCards {
+	all := map[string]PoolCards{testDeviceClass: {Driver: testDriver, Model: testModelA}, testPoolB: {Driver: testDriverB, Model: testModelB},
+		testPoolC: {Driver: testDriverC, Model: testModelC}}
+	maps.DeleteFunc(all, func(pool string, _ PoolCards) bool { return !slices.Contains(managed, pool) })
+	return all
+}
+
 // testClient wraps the client of the next controller started; nil: as it is.
 var testClient func(client.Client) client.Client
 
@@ -310,6 +334,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	r, err := NewGPUReservationReconciler(mgr, Config{
 		Pools:              testPools,
 		ManagedPools:       testManagedPools,
+		PoolCards:          testPoolCards(testManagedPools),
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,
@@ -647,7 +672,8 @@ const paramsDenial = "the GPU portal policy parameters may be changed only by wh
 // suite's test image, and the bindings of gpureservation-policy and
 // gpureservation-pool-policy are limited to namespaces labelled
 // policyTestLabel, that of gpureservation-ended-claim to namespaces labelled
-// endedClaimTestLabel. The pools of the policies and of the parameters are those
+// endedClaimTestLabel, and the two claim policies do not judge
+// claimWriterIdentity. The pools of the policies and of the parameters are those
 // of deploy/base, which the suite's controller uses too (testPools;
 // TestPolicyManifestsAgreeWithDeployment ties them to --pools).
 // It returns once every policy is enforced, and fails when one has
@@ -728,6 +754,12 @@ func installPolicies() error {
 					if err := setVariable(o, "protectedDeviceClasses", "["+strconv.Quote(testProtectedClass)+"]"); err != nil {
 						return err
 					}
+				}
+				switch o.Name {
+				case "gpu-claim-write-protection", "gpu-claim-template-write-protection":
+					o.Spec.MatchConditions = append(o.Spec.MatchConditions, admissionregistrationv1.MatchCondition{
+						Name: "not-the-suite", Expression: "request.userInfo.username != " + strconv.Quote(claimWriterIdentity.UserName),
+					})
 				}
 			}
 			// As the kustomization does for the controller's Role and binding.
@@ -926,7 +958,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 	// Pool b switched off, for which gpureservation-pool-policy refuses a
 	// request. It is deleted on return, whatever the outcome: the controller,
 	// started later, creates the pool's GPUPool with the defaults.
-	offPool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB}}
+	offPool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB, Enabled: new(false), Default: new(false)}}
 	if err := adminClient.Create(ctx, offPool); err != nil {
 		return fmt.Errorf("create the probe GPUPool: %w", err)
 	}
@@ -1028,7 +1060,7 @@ func waitForEnforcement(ctx context.Context) (err error) {
 		{"gpureservation-ended-claim", create(adminClient, consumerPod(endedNS.Name, "probe", "probe-claim")), endedClaimDenial("probe")},
 		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
-			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},
+			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: new(true), Default: new(false)},
 		}), "may create a GPUPool only"},
 		{"gputeam-write-protection", create(portal, &v1alpha1.GPUTeam{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe-team", Finalizers: []string{"example.com/hold"}},

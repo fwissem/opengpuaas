@@ -321,7 +321,7 @@ func TestHistoryRestartLosesAndDoublesNothing(t *testing.T) {
 func TestPoolHistoryOwnedByGPUPool(t *testing.T) {
 	ctx := testCtx(t)
 	name := "history-" + randomSuffix(t) + ".example.com"
-	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(false), Default: new(false)}}
 	if err := adminClient.Create(ctx, gp); err != nil {
 		t.Fatalf("create GPUPool: %v", err)
 	}
@@ -371,7 +371,7 @@ func TestPoolHistoryUnmeasuredStored(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := testCtx(t)
 			name := "history-" + randomSuffix(t) + ".example.com"
-			gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name}}
+			gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(false), Default: new(false)}}
 			if err := adminClient.Create(ctx, gp); err != nil {
 				t.Fatalf("create GPUPool: %v", err)
 			}

@@ -78,9 +78,9 @@ func TestCELSelector(t *testing.T) {
 	tests := []struct {
 		driver, memory, want string
 	}{
-		{"gpu.example.com", "20Gi", `device.capacity["gpu.example.com"].memory == quantity("20Gi")`},
-		{"gpu.nvidia.com", "10240Mi", `device.capacity["gpu.nvidia.com"].memory == quantity("10Gi")`},
-		{"gpu.nvidia.com", "5G", `device.capacity["gpu.nvidia.com"].memory == quantity("5G")`},
+		{"gpu.example.com", "20Gi", `"memory" in device.capacity["gpu.example.com"] && device.capacity["gpu.example.com"].memory == quantity("20Gi")`},
+		{"gpu.nvidia.com", "10240Mi", `"memory" in device.capacity["gpu.nvidia.com"] && device.capacity["gpu.nvidia.com"].memory == quantity("10Gi")`},
+		{"gpu.nvidia.com", "5G", `"memory" in device.capacity["gpu.nvidia.com"] && device.capacity["gpu.nvidia.com"].memory == quantity("5G")`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.driver+"/"+tt.memory, func(t *testing.T) {
@@ -190,7 +190,7 @@ func TestClaimShapes(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
 		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
-	const size = `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
+	const size = `"memory" in device.capacity["gpu.example.com"] && device.capacity["gpu.example.com"].memory == quantity("20Gi")`
 
 	exact := buildClaim(ga, "pool.example.com", "gpu.example.com", nil)
 	if len(exact.Annotations) != 0 {
@@ -454,7 +454,7 @@ func TestConfigValidatePools(t *testing.T) {
 	if !c.offersPool("b") || c.offersPool("c") || c.offersPool("") {
 		t.Error("offersPool does not follow Pools")
 	}
-	for name, pools := range map[string][]string{"none": nil, "duplicate": {"a", "a"}, "blank": {"a", ""}, "padded": {" a"}, "not a DNS subdomain": {"GPU_A"}} {
+	for name, pools := range map[string][]string{"duplicate": {"a", "a"}, "blank": {"a", ""}, "padded": {" a"}, "not a DNS subdomain": {"GPU_A"}} {
 		c := valid()
 		c.Pools = pools
 		if err := c.Validate(); err == nil {

@@ -149,17 +149,17 @@ func TestNamespacesAccessPerPool(t *testing.T) {
 	}{
 		{"default pool", func(testServer) {}, ""},
 		{"granted", func(s testServer) {
-			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(false) })
 			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOn })
 		}, ""},
 		{"switched off for the team", func(s testServer) {
 			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOff })
 		}, "Switched off for your team"},
 		{"not granted", func(s testServer) {
-			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(false) })
 		}, "Not available to your team"},
 		{"pool disabled", func(s testServer) {
-			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = false })
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = new(false) })
 		}, "Switched off"},
 		{"team switched off", func(s testServer) {
 			setTeamPool(s, func(sp *v1alpha1.GPUTeamSpec, _ *v1alpha1.TeamPool) { sp.Enabled = false })
@@ -411,7 +411,7 @@ func greyRow(t *testing.T, body, title string) string {
 func TestAssignListsOpenPoolsFirstWithRemaining(t *testing.T) {
 	t.Parallel()
 	s := quotaFixture(t)
-	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(false) })
 	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { q := qty("40Gi"); sp.TeamQuota = &q })
 	body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
 	rows := sizeList(t, body)
@@ -440,13 +440,13 @@ func TestAssignClosedPoolsAreDisabledWithTheReason(t *testing.T) {
 		reason, text string
 	}{
 		{"pool disabled", func(s testServer) {
-			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = false })
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = new(false) })
 		}, "Switched off", "SIM-A 80" + nb + "GB: switched off by an administrator."},
 		{"switched off for the team", func(s testServer) {
 			setTeamPool(s, func(_ *v1alpha1.GPUTeamSpec, p *v1alpha1.TeamPool) { p.Access = v1alpha1.PoolAccessOff })
 		}, "Switched off for your team", "SIM-A 80" + nb + "GB: switched off for your team. Ask an administrator."},
 		{"not granted", func(s testServer) {
-			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(false) })
 		}, "Not available to your team", "SIM-A 80" + nb + "GB: your team has no access. Ask an administrator."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -981,7 +981,7 @@ func TestNamespacesPageReadsOneSnapshotForQuota(t *testing.T) {
 
 // levelPool makes pool-b a pool of level gold (not default).
 func levelPool(s testServer) {
-	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" })
+	setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = new(false), "gold" })
 }
 
 // setLevel sets the service level label of namespace ns ("" removes it).

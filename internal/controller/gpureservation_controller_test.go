@@ -322,7 +322,7 @@ func allocateThrough(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod,
 // size) then any (the size), of the class, and the card in the annotation.
 func wantPackedClaim(t *testing.T, claim *resourcev1.ResourceClaim, class, driver, size, card string) {
 	t.Helper()
-	sizeCEL := `device.capacity["` + driver + `"].memory == quantity("` + size + `")`
+	sizeCEL := `"memory" in device.capacity["` + driver + `"] && device.capacity["` + driver + `"].memory == quantity("` + size + `")`
 	cardCEL := `"` + testCardAttribute + `" in device.attributes["` + driver + `"] && device.attributes["` + driver + `"].` + testCardAttribute + ` == "` + card + `"`
 	reqs := claim.Spec.Devices.Requests
 	if len(reqs) != 1 || reqs[0].Name != RequestName || reqs[0].Exactly != nil || len(reqs[0].FirstAvailable) != 2 {
@@ -1115,7 +1115,7 @@ func TestAssignmentClaimSpecMismatch(t *testing.T) {
 	if err := controllerutil.SetControllerReference(ga, claim, k8sClient.Scheme()); err != nil {
 		t.Fatal(err)
 	}
-	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+	if err := claimWriter.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	// Already allocated for some pod: the controller must still not reserve it.
@@ -1143,7 +1143,7 @@ func TestAssignmentForeignClaim(t *testing.T) {
 	ga, joinTeam := admitLater(t, "foreign")
 	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
 	claim.Labels = nil
-	if err := k8sClient.Create(testCtx(t), claim); err != nil {
+	if err := claimWriter.Create(testCtx(t), claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	joinTeam()
@@ -1282,7 +1282,7 @@ func TestReservePatchRejectsStaleClaim(t *testing.T) {
 	ns := newNamespace(t, false)
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "patch", Namespace: ns, UID: "11111111-2222-3333-4444-555555555555"}}
 	claim := buildClaim(ga, testDeviceClass, testDriver, nil)
-	if err := k8sClient.Create(ctx, claim); err != nil {
+	if err := claimWriter.Create(ctx, claim); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	allocate(t, ga, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p", UID: "66666666-7777-8888-9999-000000000000"}})
@@ -1689,9 +1689,9 @@ func TestPoolEnabledReadsStrictOrder(t *testing.T) {
 		spec v1alpha1.GPUPoolSpec
 		want bool
 	}{
-		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard, StrictOrder: true}, true},
-		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeWholeCard}, false},
-		{v1alpha1.GPUPoolSpec{Enabled: true, Mode: v1alpha1.PoolModeSliced, StrictOrder: true}, false},
+		{v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Mode: v1alpha1.PoolModeWholeCard, StrictOrder: true}, true},
+		{v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Mode: v1alpha1.PoolModeWholeCard}, false},
+		{v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Mode: v1alpha1.PoolModeSliced, StrictOrder: true}, false},
 	} {
 		r := &GPUReservationReconciler{client: poolSpecClient{spec: tt.spec}}
 		_, mode, strict, err := r.poolEnabled(context.Background(), "p")
@@ -1709,7 +1709,7 @@ func TestPoolStateUnreadable(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Pool: "p"}}
 	setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionTrue, v1alpha1.ReasonPoolEnabled, "pool p is enabled")
 	pending := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	r.applyPoolState(ga, false, errors.New("connection refused"), &pending)
+	r.applyPoolState(ga, false, poolGate{}, errors.New("connection refused"), &pending)
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionPoolEnabled)
 	if c == nil || c.Status != metav1.ConditionUnknown || c.Reason != v1alpha1.ReasonPoolUnreadable ||
 		!strings.Contains(c.Message, "connection refused") || !strings.Contains(c.Message, "renewal pending") ||

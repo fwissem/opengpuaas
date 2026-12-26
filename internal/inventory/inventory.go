@@ -872,8 +872,7 @@ func newestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.
 	for _, name := range slices.Sorted(maps.Keys(pools)) {
 		for _, s := range pools[name].slices {
 			if s.Spec.Pool.ResourceSliceCount != int64(len(pools[name].slices)) {
-				return nil, fmt.Errorf("resource pool %s of driver %s: generation %d has %d slices, ResourceSliceCount says %d (still being published)",
-					name, driver, pools[name].gen, len(pools[name].slices), s.Spec.Pool.ResourceSliceCount)
+				return nil, &BeingPublishedError{Driver: driver, Pool: name, Node: ptr.Deref(s.Spec.NodeName, ""), slices: len(pools[name].slices), said: s.Spec.Pool}
 			}
 		}
 		out = append(out, pools[name].slices...)
@@ -884,9 +883,30 @@ func newestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.
 	return out, nil
 }
 
+// BeingPublishedError says that the newest generation of a resource pool is
+// not complete, so nothing can be said about its cards.
+type BeingPublishedError struct {
+	Driver, Pool string
+	// Node publishes it; empty for a resource pool of several nodes.
+	Node   string
+	slices int
+	said   resourcev1.ResourcePool
+}
+
+func (e *BeingPublishedError) Error() string {
+	return fmt.Sprintf("resource pool %s of driver %s: generation %d has %d slices, ResourceSliceCount says %d (still being published)",
+		e.Pool, e.Driver, e.said.Generation, e.slices, e.said.ResourceSliceCount)
+}
+
 // matches reports whether every compiled selector matches the device. A run
 // time error is no match: the scheduler does not allocate such a device.
 func matches(ctx context.Context, compiled []dracel.CompilationResult, driver string, d *resourcev1.Device) bool {
+	ok, err := evaluate(ctx, compiled, driver, d)
+	return ok && err == nil
+}
+
+// evaluate is matches with the run time error.
+func evaluate(ctx context.Context, compiled []dracel.CompilationResult, driver string, d *resourcev1.Device) (bool, error) {
 	in := dracel.Device{
 		Driver:                   driver,
 		AllowMultipleAllocations: d.AllowMultipleAllocations,
@@ -896,10 +916,10 @@ func matches(ctx context.Context, compiled []dracel.CompilationResult, driver st
 	for _, c := range compiled {
 		ok, _, err := c.DeviceMatches(ctx, in)
 		if err != nil || !ok {
-			return false
+			return false, err
 		}
 	}
-	return true
+	return true, nil
 }
 
 // fits reports whether every counter the device consumes is available in

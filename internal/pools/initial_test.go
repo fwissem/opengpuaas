@@ -29,7 +29,7 @@ func TestInitialPoolSpec(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: tc.enabled, Default: tc.defaultPool}
+			want := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: new(tc.enabled), Default: new(tc.defaultPool)}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("initial settings = %#v, want %#v", got, want)
 			}
@@ -55,14 +55,14 @@ func TestInitialPoolSpecPreservesExisting(t *testing.T) {
 	quota := resource.MustParse("80Gi")
 	limit := resource.MustParse("40Gi")
 	existing := v1alpha1.GPUPoolSpec{
-		DeviceClassName: "pool-a", DisplayName: "Compute", Enabled: true, Default: false,
+		DeviceClassName: "pool-a", DisplayName: "Compute", Enabled: new(true), Default: new(false),
 		Level: "gold", TeamQuota: &quota, LifetimeLimit: &limit,
 		Mode: v1alpha1.PoolModeSliced, WholeCardOnlyCards: []string{"gpu-0"},
 	}
 	before := existing.DeepCopy()
 	for _, enabled := range []bool{false, true} {
-		existing.Enabled = enabled
-		before.Enabled = enabled
+		existing.Enabled = new(enabled)
+		before.Enabled = new(enabled)
 		for _, managed := range []bool{false, true} {
 			for _, legacy := range []bool{false, true} {
 				got, err := InitialPoolSpec("pool-a", &existing, managed, legacy)
@@ -82,7 +82,7 @@ func TestInitialPoolSpecPreservesExisting(t *testing.T) {
 
 func TestInitialPoolSpecPreservesConfiguredDefault(t *testing.T) {
 	t.Parallel()
-	existing := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: true, Default: true}
+	existing := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: new(true), Default: new(true)}
 	got, err := InitialPoolSpec("pool-a", &existing, true, false)
 	if err != nil || !reflect.DeepEqual(got, existing) {
 		t.Fatalf("configured default pool changed: %#v, %v", got, err)
@@ -96,7 +96,7 @@ func TestInitialPoolSpecRejectsWrongIdentity(t *testing.T) {
 			t.Errorf("invalid class name %q accepted", name)
 		}
 	}
-	other := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-ab", Enabled: true}
+	other := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-ab", Enabled: new(true), Default: new(false)}
 	if _, err := InitialPoolSpec("pool-a", &other, true, true); err == nil {
 		t.Fatal("another pool's settings accepted")
 	}

@@ -41,11 +41,13 @@ func chooseClassNodes(t *testing.T, pool string, nodes ...string) {
 // nodes with the controller's own identity, rights and policies: the claim and
 // its pod name the nodes, no other node is given, an edit counts once it is
 // judged and also when the controller is replaced just then, and a reservation
-// on a node that left runs on but is not made longer.
+// on a node that left runs on but is not made longer. Before all that the pool
+// has no price: a request waits, and gets its claim when the price starts,
+// which nothing announces.
 func TestManagedPoolOfChosenNodes(t *testing.T) {
 	const second = "chosen-node-b"
 	requirePoolBFree(t)
-	useManagedPool(t, testPoolB)
+	manageUnpricedPool(t, testPoolB)
 	chooseClassNodes(t, testPoolB, testNode)
 	judgeClass(t, testPoolB)
 	ns := newNamespace(t, true)
@@ -70,8 +72,36 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 	}
 	ga := createAssignment(t, ns, "chosen", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, ga) })
+	waitForAssignment(t, ga, "told that the pool has no price", func(g *v1alpha1.GPUReservation) bool {
+		return reasonOf(g) == v1alpha1.ReasonNoPriceInForce && hasCondition(g, v1alpha1.ConditionPoolEnabled, metav1.ConditionFalse, v1alpha1.ReasonNoPriceInForce)
+	})
+	starts := time.Now().Add(4 * time.Second)
+	setPricing(t, testPoolB, v1alpha1.PriceWeight{From: metav1.NewTime(starts), CostPerGBHour: "0"})
+	waitForAssignment(t, ga, "told when the price starts", func(g *v1alpha1.GPUReservation) bool {
+		return strings.Contains(reservedMessage(g), "The first price starts on ")
+	})
+	assertNoClaim(t, ga)
 	first, _ := made(ga, testNode)
+	if first.CreationTimestamp.Time.Before(starts.Truncate(time.Second)) {
+		t.Errorf("claim made at %s, before the price of %s", first.CreationTimestamp, starts)
+	}
+	waitForPool(t, testPoolB, "open", func(p *v1alpha1.GPUPool) bool {
+		return meta.IsStatusConditionTrue(p.Status.Conditions, v1alpha1.PoolConditionOpen)
+	})
 	wantDenied(t, "an allocation on another node", allocateClaimOn(testCtx(t), claimKey(ga), second, client.DryRunAll), chosenNodeDenial)
+
+	// The pool closes while the claim has no GPU: it goes with its pod, and
+	// comes back when the pool is open again.
+	setPoolEnabled(t, testPoolB, false)
+	eventually(t, waitTimeout, "the claim taken back", func(ctx context.Context) (bool, string) {
+		_, err := getClaim(ctx, ga)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	waitForPodGone(t, ga)
+	waitForAssignment(t, ga, "told that the pool is switched off", func(g *v1alpha1.GPUReservation) bool { return reasonOf(g) == v1alpha1.ReasonPoolDisabled })
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventClaimDeleted)
+	setPoolEnabled(t, testPoolB, true)
+	first, _ = made(ga, testNode)
 
 	chooseClassNodes(t, testPoolB, testNode, second)
 	late := createAssignment(t, ns, "late", time.Hour, onPool(testPoolB, "40Gi"))
@@ -148,6 +178,16 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 		})
 		return told, fmt.Sprintf("%d events, %v", len(list.Items), err)
 	})
+	// Stored, not granted; granted by itself while the node is in the pool.
+	waitForDurationAllowed(t, ga, metav1.ConditionFalse, v1alpha1.ReasonNodeLeftPool)
+	chooseClassNodes(t, testPoolB, testNode, second)
+	judgeClass(t, testPoolB)
+	running = waitForAssignment(t, ga, "the stored time granted", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt.After(running.Status.ExpiresAt.Time) && hasCondition(g, v1alpha1.ConditionDurationAllowed, metav1.ConditionTrue, v1alpha1.ReasonWithinMaximum)
+	})
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventStoredTimeGranted)
+	chooseClassNodes(t, testPoolB, second)
+	judgeClass(t, testPoolB)
 	if got := setDuration(30 * time.Minute); !got.Status.ExpiresAt.Before(running.Status.ExpiresAt) {
 		t.Errorf("not made shorter: ends at %s, was %s", got.Status.ExpiresAt, running.Status.ExpiresAt)
 	}

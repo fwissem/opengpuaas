@@ -109,11 +109,11 @@ func TestNewPoolsDefaultFalseCreatesPoolsNotDefault(t *testing.T) {
 	}
 
 	setParam("false")
-	if gp := recreate(); gp.Spec.Default || !gp.Spec.Enabled || gp.Spec.TeamQuota != nil {
+	if gp := recreate(); gp.Spec.OpenToEveryTeam(false) || !gp.Spec.SwitchedOn(false) || gp.Spec.TeamQuota != nil {
 		t.Errorf("created with the setting false: spec %+v, want default false, enabled, no team quota", gp.Spec)
 	}
 	setParam("true")
-	if gp := recreate(); !gp.Spec.Default {
+	if gp := recreate(); !gp.Spec.OpenToEveryTeam(false) {
 		t.Errorf("created with the setting true: spec %+v, want default true", gp.Spec)
 	}
 }
@@ -175,7 +175,7 @@ func TestQuotaCRDRules(t *testing.T) {
 
 	pool := func(mutate func(*v1alpha1.GPUPool)) error {
 		name := "gpu-quota-crd-" + suffix + ".example.com"
-		gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: true}}
+		gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(true)}}
 		mutate(gp)
 		err := adminClient.Create(ctx, gp)
 		if err == nil {
@@ -214,16 +214,17 @@ func TestQuotaCRDRules(t *testing.T) {
 	}
 	// default survives as false.
 	name := "gpu-quota-crd-" + suffix + ".example.com"
-	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: false}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false)}}
 	if err := adminClient.Create(ctx, gp); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), gp) })
 	var got v1alpha1.GPUPool
-	if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &got); err != nil || got.Spec.Default {
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: name}, &got); err != nil || got.Spec.OpenToEveryTeam(false) {
 		t.Errorf("default false became %v (%v)", got.Spec.Default, err)
 	}
-	// An object created without the field is default.
+	// An object created without the fields keeps them out: what that means
+	// depends on whether the pool is managed (SwitchedOn, OpenToEveryTeam).
 	raw := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "opengpuaas.io/v1alpha1", "kind": "GPUPool",
 		"metadata": map[string]any{"name": "gpu-raw-" + suffix + ".example.com"},
@@ -233,8 +234,8 @@ func TestQuotaCRDRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = adminClient.Delete(context.WithoutCancel(ctx), raw) })
-	if err := adminClient.Get(ctx, client.ObjectKey{Name: raw.GetName()}, &got); err != nil || !got.Spec.Default || !got.Spec.Enabled {
-		t.Errorf("a pool created without default: %+v (%v)", got.Spec, err)
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: raw.GetName()}, &got); err != nil || got.Spec.Default != nil || got.Spec.Enabled != nil {
+		t.Errorf("a pool created without enabled and default: %+v (%v)", got.Spec, err)
 	}
 }
 
@@ -275,7 +276,7 @@ func TestSyncGPUPoolsWaitsForSettings(t *testing.T) {
 	}
 	known = true // the settings are stored: false
 	_ = p.syncGPUPools(ctx, nil, nil, nil)
-	if len(w.created) != 2 || w.created[0].Default || w.created[1].Default {
+	if len(w.created) != 2 || w.created[0].OpenToEveryTeam(false) || w.created[1].OpenToEveryTeam(false) {
 		t.Errorf("created %+v with the setting false, want two pools with default false", w.created)
 	}
 	if reads != 2 {

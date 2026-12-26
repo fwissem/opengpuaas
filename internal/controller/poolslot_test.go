@@ -160,7 +160,7 @@ func newSlotController(t *testing.T, pool string) *slotController {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc := &slotController{poolSlots: newPoolSlots([]string{pool}, c, c), clock: time.Now()}
+	sc := &slotController{poolSlots: newPoolSlots(Config{ManagedPools: []string{pool}, PoolCards: map[string]PoolCards{pool: {Driver: "d.example.com", Model: "m"}}}, c, c), clock: time.Now()}
 	sc.now = func() time.Time { return sc.clock }
 	return sc
 }
@@ -599,14 +599,25 @@ func TestPoolSlotUnknownAnswer(t *testing.T) {
 }
 
 // useManagedPool replaces the suite's controller by one that manages the
-// pool, and puts the usual one back at the end. The settings of the pool are
-// open, as a pool made by hand has them. The administrator makes them when this
-// test is the first to use the pool: the controller would make them closed, and
-// the policy does not know the managed pools here.
+// pool, and puts the usual one back at the end. The pool is open to every team,
+// and free.
 func useManagedPool(t *testing.T, pool string) {
 	t.Helper()
+	manageUnpricedPool(t, pool)
+	setPricing(t, pool, v1alpha1.PriceWeight{From: metav1.NewTime(time.Now().Add(-time.Hour)), CostPerGBHour: "0", CostPerCardHour: "0"})
+	waitForPool(t, pool, "open", func(p *v1alpha1.GPUPool) bool {
+		return meta.IsStatusConditionTrue(p.Status.Conditions, v1alpha1.PoolConditionOpen)
+	})
+}
+
+// manageUnpricedPool is useManagedPool without the price, so the pool is closed.
+// The administrator makes the settings when this test is the first to use the
+// pool: the controller would make them closed to all, and the policy does not know
+// the managed pools here.
+func manageUnpricedPool(t *testing.T, pool string) {
+	t.Helper()
 	newManagedClass(t, pool)
-	settings := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Default: true}}
+	settings := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(true)}}
 	if err := adminClient.Create(testCtx(t), settings); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
@@ -637,6 +648,13 @@ func TestManagedPoolRemovedWithReservations(t *testing.T) {
 	setTeamPools(t, team, teamPool(testDeviceClass, "20Gi"))
 	ns := namespaceOfTeam(t, team)
 	running := reserve(t, createAssignment(t, ns, "running", time.Hour))
+	claim, err := getClaim(testCtx(t), running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards, _, ok := cardsNamed(claim); !ok || cards.driver != testDriver {
+		t.Errorf("the claim the API server took names %+v, %t; want the cards of the pool", cards, ok)
+	}
 	setTeamPools(t, team, teamPool(testDeviceClass, "200Gi"))
 	setPoolEnabled(t, testDeviceClass, false)
 	waiting := createAssignment(t, ns, "waiting", time.Hour)
@@ -692,7 +710,8 @@ func TestManagedPoolRemovedWithReservations(t *testing.T) {
 
 // TestManagedPoolRemovedUnderACrowd: the pool is removed while 36 requests
 // are being decided. From the moment the class is deleted and its slot free,
-// which is what the operator waits for, not one more claim appears.
+// which is what the operator waits for, not one more claim appears; those that
+// are there have no GPU yet and go, and every request is told.
 func TestManagedPoolRemovedUnderACrowd(t *testing.T) {
 	useManagedPool(t, testDeviceClass)
 	team, ct := newCrowdTeam(t, testDeviceClass, "20Gi", 30, 36, 2)
@@ -710,7 +729,9 @@ func TestManagedPoolRemovedUnderACrowd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, time.Minute, "every request decided", func(ctx context.Context) (bool, string) {
+	before := stop()[team]
+	stop = watchLimits(t, crowd)
+	eventually(t, time.Minute, "every request told, every claim gone", func(ctx context.Context) (bool, string) {
 		claimed, told := 0, 0
 		for _, ga := range sent[team] {
 			got, err := getAssignment(ctx, ga)
@@ -719,18 +740,19 @@ func TestManagedPoolRemovedUnderACrowd(t *testing.T) {
 			}
 			if _, err := getClaim(ctx, ga); err == nil {
 				claimed++
-			} else if reasonOf(got) == v1alpha1.ReasonPoolBeingRemoved {
+			}
+			if reasonOf(got) == v1alpha1.ReasonPoolBeingRemoved {
 				told++
 			}
 		}
-		return claimed+told == ct.requests, fmt.Sprintf("claims %d, told %d of %d", claimed, told, ct.requests)
+		return claimed == 0 && told == ct.requests, fmt.Sprintf("claims %d, told %d of %d", claimed, told, ct.requests)
 	})
-	t.Logf("%d of %d requests had a claim when the pool was removed", atRemoval, ct.requests)
-	if atRemoval >= ct.limit {
-		t.Errorf("the crowd was decided before the removal (%d claims): the test shows nothing", atRemoval)
+	t.Logf("%d of %d requests had a claim when the pool was removed", before, ct.requests)
+	if before >= ct.limit {
+		t.Errorf("the crowd was decided before the removal (%d claims): the test shows nothing", before)
 	}
-	if most := stop()[team]; most != atRemoval {
-		t.Errorf("%d claims in the end, %d when the class was deleted and its slot free", most, atRemoval)
+	if most := stop()[team]; most > atRemoval {
+		t.Errorf("%d claims later, %d when the class was deleted and its slot free", most, atRemoval)
 	}
 }
 
@@ -786,8 +808,10 @@ func TestPoolSlotAnswerOfTheClaim(t *testing.T) {
 	}
 }
 
-// lateClaim is the controller's client, but that its first request for a claim
-// gets no answer, and is carried out only when land is called.
+// lateClaim is the controller's client, but that its first request for the claim
+// of the reservation "late" gets no answer, and is carried out only when land is
+// called. A request that another test left in the pool may ask before it: its claim
+// is taken back while the pool has no price yet.
 type lateClaim struct {
 	client.Client
 	mu   sync.Mutex
@@ -798,7 +822,7 @@ func (l *lateClaim) Create(ctx context.Context, obj client.Object, opts ...clien
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if !ok || l.land != nil {
+	if !ok || l.land != nil || claim.Name != ClaimName("late") {
 		return l.Client.Create(ctx, obj, opts...)
 	}
 	sent := claim.DeepCopy()
@@ -815,7 +839,7 @@ func (l *lateClaim) sent() func() error {
 // TestManagedPoolRemovedBeforeALateClaim: the real controller asks for a claim
 // and gets no answer, the pool is deleted, and the claim comes seconds later.
 // The slot stays until then, and is freed although nobody asks for a GPU any
-// more (tendSlots).
+// more (tendSlots, dropClaim); the late claim has no GPU and goes.
 func TestManagedPoolRemovedBeforeALateClaim(t *testing.T) {
 	late := &lateClaim{}
 	testClient = func(c client.Client) client.Client { late.Client = c; return late }
@@ -835,4 +859,12 @@ func TestManagedPoolRemovedBeforeALateClaim(t *testing.T) {
 		t.Fatalf("the late claim: %v", err)
 	}
 	eventually(t, slotTend+waitTimeout, "the slot free", slotFree(testDeviceClass))
+	eventually(t, waitTimeout, "told to choose another pool, without a claim", func(ctx context.Context) (bool, string) {
+		got, err := getAssignment(ctx, ga)
+		if err != nil {
+			return false, err.Error()
+		}
+		_, err = getClaim(ctx, ga)
+		return apierrors.IsNotFound(err) && reasonOf(got) == v1alpha1.ReasonPoolBeingRemoved, describe(got)
+	})
 }

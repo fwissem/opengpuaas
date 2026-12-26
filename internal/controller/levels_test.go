@@ -43,7 +43,7 @@ func goldPoolB(t *testing.T) {
 	t.Helper()
 	// A test before may have deleted the GPUPool, which the controller makes again.
 	waitGPUPool(t, testPoolB, "GPUPool of pool b, enabled and default", func(gp *v1alpha1.GPUPool) bool {
-		return gp.Spec.Enabled && gp.Spec.Default
+		return gp.Spec.SwitchedOn(false) && gp.Spec.OpenToEveryTeam(false)
 	})
 	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"default": true, "level": nil}) })
 	patchPoolSpec(t, testPoolB, map[string]any{"default": false, "level": "gold"})

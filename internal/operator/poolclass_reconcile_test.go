@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -45,9 +46,14 @@ type poolAPI struct {
 	writes []string
 	// before runs before each request; an error is the answer to it.
 	before func(request string) error
+	// noCards: the ResourceSlices cannot be read.
+	noCards bool
 }
 
 func (a *poolAPI) request(verb, key string) error {
+	if a.noCards && verb+" "+key == "list ResourceSlice" {
+		return apierrors.NewServiceUnavailable("injected")
+	}
 	if a.before == nil {
 		return nil
 	}
@@ -88,6 +94,14 @@ func (a *poolAPI) store(key string, u *unstructured.Unstructured) {
 		}
 	case !reflect.DeepEqual(old.Object["spec"], u.Object["spec"]):
 		u.SetGeneration(old.GetGeneration() + 1)
+	}
+	if old != nil {
+		// Whoever writes an object does not change these.
+		u.SetUID(cmp.Or(u.GetUID(), old.GetUID()))
+		u.SetGeneration(cmp.Or(u.GetGeneration(), old.GetGeneration()))
+		if at := u.GetCreationTimestamp(); at.IsZero() {
+			u.SetCreationTimestamp(old.GetCreationTimestamp())
+		}
 	}
 	u.SetResourceVersion(fmt.Sprint(a.last))
 	a.objs[key] = u
@@ -130,9 +144,13 @@ func (a *poolAPI) apply(obj *unstructured.Unstructured) error {
 	if err := a.request("apply", key); err != nil {
 		return err
 	}
+	old := a.objs[key]
+	if rv := obj.GetResourceVersion(); rv != "" && (old == nil || rv != old.GetResourceVersion()) {
+		return apierrors.NewConflict(schema.GroupResource{Resource: obj.GetKind()}, obj.GetName(), errors.New("changed meanwhile"))
+	}
 	a.writes = append(a.writes, "apply "+key)
 	u := obj.DeepCopy()
-	if old := a.objs[key]; old != nil {
+	if old != nil {
 		u = old.DeepCopy()
 		u.Object["spec"] = obj.DeepCopy().Object["spec"]
 		notes := u.GetAnnotations()
@@ -175,6 +193,9 @@ func (a *poolAPI) merge(verb, key string, obj client.Object, patch client.Patch)
 	if !reflect.DeepEqual(live.Object, u.Object) {
 		a.writes = append(a.writes, verb+" "+key)
 		a.store(key, u)
+		if len(live.GetFinalizers()) > 0 && len(u.GetFinalizers()) == 0 && u.GetDeletionTimestamp() != nil {
+			delete(a.objs, key)
+		}
 	}
 	if out, ok := obj.(*unstructured.Unstructured); ok {
 		u.DeepCopyInto(out)
@@ -212,10 +233,36 @@ func (k poolKube) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 	return k.poolAPI.Get(ctx, key, obj)
 }
 func (k poolKube) Apply(_ context.Context, obj *unstructured.Unstructured) error { return k.apply(obj) }
-func (k poolKube) Create(context.Context, client.Object) error                   { return nil }
-func (k poolKube) TryCreate(context.Context, client.Object) error                { return nil }
-func (k poolKube) Delete(context.Context, client.Object, ...client.DeleteOption) error {
-	return errors.New("the judge deletes nothing")
+func (k poolKube) Create(_ context.Context, obj client.Object) error {
+	key := kindOf(obj) + "/" + obj.GetName()
+	if err := k.request("create", key); err != nil {
+		return err
+	}
+	if k.objs[key] != nil {
+		return apierrors.NewAlreadyExists(schema.GroupResource{Resource: kindOf(obj)}, obj.GetName())
+	}
+	k.writes = append(k.writes, "create "+key)
+	k.put(obj)
+	return nil
+}
+func (k poolKube) TryCreate(context.Context, client.Object) error { return nil }
+func (k poolKube) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	key := kindOf(obj) + "/" + obj.GetName()
+	if err := k.request("delete", key); err != nil {
+		return err
+	}
+	live := k.objs[key]
+	if live == nil {
+		return nil
+	}
+	var o client.DeleteOptions
+	o.ApplyOptions(opts)
+	if p := o.Preconditions; p == nil || p.UID == nil || *p.UID != live.GetUID() || p.ResourceVersion == nil || *p.ResourceVersion != live.GetResourceVersion() {
+		return apierrors.NewConflict(schema.GroupResource{Resource: kindOf(obj)}, obj.GetName(), errors.New("not the object that was read"))
+	}
+	k.writes = append(k.writes, "delete "+key)
+	delete(k.objs, key)
+	return nil
 }
 func (k poolKube) Patch(_ context.Context, obj client.Object, patch client.Patch) error {
 	return k.merge("patch", kindOf(obj)+"/"+obj.GetName(), obj, patch)
@@ -256,7 +303,9 @@ func bareRig(t *testing.T) *poolRig {
 	api := &poolAPI{objs: map[string]*unstructured.Unstructured{}, now: time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)}
 	r := &Reconciler{Client: api, Kube: poolKube{api}, OperatorNamespace: "opengpuaas-operator", OperatorUID: "uid-operator", Now: func() time.Time { return api.now }}
 	api.put(publishing("n1", 1, cardA, cardB))
-	return &poolRig{poolAPI: api, t: t, r: r}
+	g := &poolRig{poolAPI: api, t: t, r: r}
+	g.install()
+	return g
 }
 
 func publishing(node string, count int64, models ...string) *resourcev1.ResourceSlice {
@@ -438,9 +487,9 @@ func TestPoolClassesAccepted(t *testing.T) {
 	if c := g.class("a"); c.Status.Accepted == nil || !c.Status.Accepted.AllNodes {
 		t.Errorf("accepted nodes %+v, want every node", c.Status.Accepted)
 	}
-	want := []string{"patch " + vap + "/" + PoolClassProtectionPolicy, "patch " + vapBinding + "/" + PoolClassProtectionPolicy, "status GPUPoolClass/a"}
+	want := []string{"patch " + vap + "/" + PoolClassProtectionPolicy, "patch " + vapBinding + "/" + PoolClassProtectionPolicy, "patch GPUPoolClass/a", "status GPUPoolClass/a"}
 	if !slices.Equal(g.writes, append([]string{"apply " + vap + "/" + PoolClassProtectionPolicy, "apply " + vapBinding + "/" + PoolClassProtectionPolicy}, want...)) {
-		t.Errorf("written %q, want the list on both and then the verdict", g.writes)
+		t.Errorf("written %q, want the list on both, the finalizer and then the verdict", g.writes)
 	}
 	g.writes = nil
 	g.look()
@@ -516,20 +565,6 @@ func TestPoolClassesUnreadable(t *testing.T) {
 			g.want("readable again", "a", true, ReasonPoolAccepted)
 		})
 	}
-	t.Run("slices still being published", func(t *testing.T) {
-		g := newPoolRig(t)
-		g.add("a", cardA)
-		g.look()
-		g.writes = nil
-		g.put(publishing("n1", 2, cardA))
-		g.add("b", cardB)
-		g.fails("half published")
-		g.wantNoWrite("half published")
-		g.want("half published", "a", true, ReasonPoolAccepted)
-		g.put(publishing("n1", 1, cardA, cardB))
-		g.look()
-		g.want("published", "b", true, ReasonPoolAccepted)
-	})
 }
 
 // TestPoolClassesNoteFirst: a list that cannot be written on both objects
@@ -673,7 +708,7 @@ func TestPoolClassesHandMade(t *testing.T) {
 	if m := g.class("a").Status.Conditions[0].Message; !strings.Contains(m, "node n1") || !strings.Contains(m, "pool hand") {
 		t.Errorf("message %q names neither the node nor the pool", m)
 	}
-	g.want("our own DeviceClass", "ours", true, ReasonPoolAccepted)
+	g.want("a DeviceClass with our label only", "ours", false, ReasonPoolNameTaken)
 
 	// Taken off the list in the spec, while the application still runs with it.
 	cr := &v1alpha1.OpenGPUaaS{}
@@ -1115,7 +1150,7 @@ func TestPoolNamesNeedlessConfirmation(t *testing.T) {
 // TestPoolNamesText: what is written is read back, and one bad entry makes
 // the whole list unreadable.
 func TestPoolNamesText(t *testing.T) {
-	for _, names := range [][]UsedPoolName{nil, {{Name: "hand"}, {Name: "a", UID: "u", Model: "NVIDIA A100-SXM4-80GB"}}} {
+	for _, names := range [][]UsedPoolName{nil, {{Name: "hand"}, {Name: "a", UID: "u", Model: "NVIDIA A100-SXM4-80GB", Driver: "gpu.nvidia.com"}, {Name: "b", UID: "v", Model: "m"}}} {
 		text, err := usedPoolNamesText(names)
 		if err != nil {
 			t.Fatal(err)
@@ -1135,7 +1170,7 @@ func TestPoolNamesText(t *testing.T) {
 	}
 	for _, text := range []string{
 		"", " ", "x", "null", "{}", `["a"]`, "[", "[]x", "[][]", `[{}]`, `[null]`, `[{"name":""}]`, `[{"name":"a"},{"uid":"u"}]`,
-		`[{"name":"a","new":1}]`, `[{"name":1}]`, `[{"name":"a"},`, `[{"name":"` + strings.Repeat("a", 254) + `"}]`,
+		`[{"name":"a","new":1}]`, `[{"name":"a","driver":1}]`, `[{"name":1}]`, `[{"name":"a"},`, `[{"name":"` + strings.Repeat("a", 254) + `"}]`,
 	} {
 		if got, err := parseUsedPoolNames(text); err == nil || got != nil {
 			t.Errorf("%q is read as %+v, %v", text, got, err)
@@ -1144,10 +1179,63 @@ func TestPoolNamesText(t *testing.T) {
 	// The limit of all annotations of an object is 256 KiB.
 	var longest []UsedPoolName
 	for i := range maxUsedPoolNames {
-		longest = append(longest, UsedPoolName{Name: fmt.Sprintf("%03d", i) + strings.Repeat("a", 250), UID: types.UID(strings.Repeat("u", 36)), Model: strings.Repeat("m", 64)})
+		longest = append(longest, UsedPoolName{Name: fmt.Sprintf("%03d", i) + strings.Repeat("a", 250), UID: types.UID(strings.Repeat("u", 36)), Model: strings.Repeat("m", 64), Driver: strings.Repeat("d", 63)})
 	}
 	if text, err := usedPoolNamesText(longest); err != nil || len(text) > 128<<10 || len(text) < 90<<10 {
 		t.Errorf("%d bytes, %v: want less than half the room of an object", len(text), err)
+	}
+}
+
+// TestUsedNamesJoined: the two copies are joined by name and UID. What only
+// one of two entries knows is kept; what they say differently stays as two
+// entries, for the reader to see.
+func TestUsedNamesJoined(t *testing.T) {
+	entry := func(uid, model, driver string) UsedPoolName {
+		return UsedPoolName{Name: "a", UID: types.UID(uid), Model: model, Driver: driver}
+	}
+	type list = []UsedPoolName
+	for _, tc := range []struct {
+		name                  string
+		policy, binding, want list
+	}{
+		{"the same", list{entry("1", "m", "d")}, list{entry("1", "m", "d")}, list{entry("1", "m", "d")}},
+		{"the driver only on the binding", list{entry("1", "m", "")}, list{entry("1", "m", "d")}, list{entry("1", "m", "d")}},
+		{"the driver only on the policy", list{entry("1", "m", "d")}, list{entry("1", "m", "")}, list{entry("1", "m", "d")}},
+		{"no driver at all", list{entry("1", "m", "")}, list{entry("1", "m", "")}, list{entry("1", "m", "")}},
+		{"two drivers", list{entry("1", "m", "d")}, list{entry("1", "m", "e")}, list{entry("1", "m", "d"), entry("1", "m", "e")}},
+		{"two drivers and none", list{entry("1", "m", "d"), entry("1", "m", "e")}, list{entry("1", "m", "")}, list{entry("1", "m", "d"), entry("1", "m", "e")}},
+		{"two models", list{entry("1", "m", "d")}, list{entry("1", "n", "")}, list{entry("1", "m", "d"), entry("1", "n", "")}},
+		{"two UIDs", list{entry("1", "m", "d")}, list{entry("2", "m", "")}, list{entry("1", "m", "d"), entry("2", "m", "")}},
+		{"a hand-made entry beside", list{{Name: "a"}}, list{entry("1", "m", "d")}, list{{Name: "a"}, entry("1", "m", "d")}},
+		{"another name with the same UID", list{{Name: "b", UID: "1"}}, list{entry("1", "m", "d")}, list{{Name: "b", UID: "1"}, entry("1", "m", "d")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			carrier := func(names list) *unstructured.Unstructured {
+				text, err := usedPoolNamesText(names)
+				if err != nil {
+					t.Fatal(err)
+				}
+				u := &unstructured.Unstructured{Object: map[string]any{}}
+				u.SetAnnotations(map[string]string{AnnotationUsedPoolNames: text})
+				return u
+			}
+			got := poolClassGuard{policy: carrier(tc.policy), binding: carrier(tc.binding)}.usedPoolNames()
+			if !got.found || got.garbled || !slices.Equal(got.used, tc.want) {
+				t.Errorf("%+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The look notes the driver of the ResourceSlices with the name.
+func TestPoolNameNotedWithItsDriver(t *testing.T) {
+	g := newPoolRig(t)
+	g.add("a", cardA)
+	g.look()
+	for _, kind := range []string{vap, vapBinding} {
+		if text, _ := g.annotation(kind, AnnotationUsedPoolNames); !strings.Contains(text, `"driver":"gpu.example.com"`) {
+			t.Errorf("the list on the %s is %s", kind, text)
+		}
 	}
 }
 
@@ -1223,7 +1311,8 @@ func TestPoolClassPolicyStatusWrite(t *testing.T) {
 // TestPoolClassesWithinOneLook: what happens between two requests of one look
 // is not taken for what was there before.
 func TestPoolClassesWithinOneLook(t *testing.T) {
-	// at runs do before the n-th such request, and gives its answer.
+	// at runs do before the n-th such request, and gives its answer. The
+	// removals, which come first, make each of these requests once.
 	at := func(g *poolRig, n int, request string, do func() error) {
 		g.before = func(r string) error {
 			if r != request {
@@ -1240,8 +1329,8 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 		g := newPoolRig(t)
 		g.add("a", cardA)
 		done := false
-		// Before the repair, after it, and for the names.
-		at(g, 3, "get "+policy, func() error {
+		// For the removals, before the repair, after it, and for the names.
+		at(g, 4, "get "+policy, func() error {
 			done = true
 			u := g.objs[policy].DeepCopy()
 			u.Object["spec"].(map[string]any)["failurePolicy"] = "Ignore"
@@ -1258,7 +1347,7 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 	})
 	t.Run("a class appears before the record is settled", func(t *testing.T) {
 		g := bareRig(t)
-		at(g, 2, "list GPUPoolClass", func() error {
+		at(g, 3, "list GPUPoolClass", func() error {
 			g.add("slipped-in", cardA)
 			return nil
 		})
@@ -1273,7 +1362,7 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 		g := newPoolRig(t)
 		g.add("a", cardA)
 		g.look()
-		at(g, 1, "get "+policy, func() error { return apierrors.NewServiceUnavailable("injected") })
+		at(g, 2, "get "+policy, func() error { return apierrors.NewServiceUnavailable("injected") })
 		g.fails("the first read")
 		g.look()
 		g.want("next look", "a", true, ReasonPoolAccepted)
@@ -1282,7 +1371,7 @@ func TestPoolClassesWithinOneLook(t *testing.T) {
 		g := newPoolRig(t)
 		g.install("hand")
 		g.add("hand", cardA)
-		at(g, 2, "get OpenGPUaaS/cluster", func() error { return apierrors.NewServiceUnavailable("injected") })
+		at(g, 3, "get OpenGPUaaS/cluster", func() error { return apierrors.NewServiceUnavailable("injected") })
 		g.fails("the second read")
 		if c := g.class("hand"); len(c.Status.Conditions) > 0 {
 			t.Errorf("judged without the hand-made pools: %+v", c.Status)

@@ -139,7 +139,8 @@ func TestPoolClassLongAfterStart(t *testing.T) {
 				synctest.Wait()
 				g.put(publishing("n1", 1, cardA))
 				changed("GPUPoolClass", "a", func() { g.add("a", cardA) })
-				g.want("the first pool", "a", true, ReasonPoolAccepted)
+				// Not refused for a review: it waits for the install only.
+				g.want("the first pool", "a", false, ReasonPoolWaitingForInstall)
 			})
 		})
 	}

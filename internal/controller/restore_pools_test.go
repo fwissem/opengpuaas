@@ -312,7 +312,7 @@ func newLostPools(t *testing.T, currency string, prices map[string][]v1alpha1.Pr
 	l := &lostPools{T: t, dir: t.TempDir(), charged: map[string]*v1alpha1.GPUPool{}}
 	l.c = restoreCluster{Now: poolTime("08:00"), Currency: currency, Pools: map[string]map[string]any{}, Teams: map[string]map[string]any{"red": newTeamObject("red", "old-red", v1alpha1.GPUTeamSpec{Team: "red"})}}
 	for name, p := range prices {
-		l.c.Pools[name] = newPoolObject("old-"+name, v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, DisplayName: "Pool & <" + name + ">", Pricing: p})
+		l.c.Pools[name] = newPoolObject("old-"+name, v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false), DisplayName: "Pool & <" + name + ">", Pricing: p})
 		l.control(name)
 	}
 	l.c.Now = poolTime("10:00")
@@ -421,7 +421,7 @@ func (l *lostPools) backup() {
 	}
 	l.c.Now = poolTime("11:00")
 	for name := range l.c.Pools {
-		l.c.Pools[name] = newPoolObject("new-"+name, v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true})
+		l.c.Pools[name] = newPoolObject("new-"+name, v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false)})
 	}
 	clear(l.c.Teams)
 }
@@ -465,7 +465,7 @@ func (l *lostPools) restore(args ...string) (out string, open []string) {
 	l.Helper()
 	out, failed := l.bash(append([]string{"restore-pools.sh"}, args...)...)
 	for _, name := range sortedKeys(l.c.Pools) {
-		if l.pool(name).Spec.Enabled {
+		if l.pool(name).Spec.SwitchedOn(false) {
 			open = append(open, name)
 			l.sameCharge(name, out)
 		}
@@ -773,7 +773,7 @@ func TestRestorePoolsCurrencyNotKnown(t *testing.T) {
 		l.backup()
 		for _, arg := range []string{"gpu", "gpu=euro", "gpu=", "=EUR", "gpu=EUR:all", "gpu:full"} {
 			out, failed := l.bash("restore-pools.sh", arg)
-			if !failed || !l.pool("gpu").Spec.Enabled {
+			if !failed || !l.pool("gpu").Spec.SwitchedOn(false) {
 				t.Errorf("%s: failed = %v, want a stop before anything is written:\n%s", arg, failed, out)
 			}
 			l.says(out, "STOPPED: '"+arg+"' is not")
@@ -1161,15 +1161,15 @@ func TestRestorePoolsOpenedMeanwhile(t *testing.T) {
 			opened := false
 			l.before = func(call string) {
 				spec := l.pool("gpu").Spec
-				if !opened && !spec.Enabled {
-					opened, spec.Enabled = true, true
+				if !opened && !spec.SwitchedOn(false) {
+					opened, spec.Enabled = true, new(true)
 					if madeAgain {
 						l.c.Pools["gpu"] = newPoolObject("third", spec)
 					} else if err := l.c.put("gpu", field(newPoolObject("", spec), "spec")); err != nil {
 						t.Error(err)
 					}
 				}
-				if strings.Contains(call, "--subresource=status") && l.pool("gpu").Spec.Enabled {
+				if strings.Contains(call, "--subresource=status") && l.pool("gpu").Spec.SwitchedOn(false) {
 					t.Error("it writes the status of a pool that is open")
 				}
 			}
@@ -1320,13 +1320,13 @@ func TestRestorePoolsSwitchedOff(t *testing.T) {
 	t.Parallel()
 	l := newLostPools(t, "EUR", onePool(gbPrice(autumn, "2")))
 	spec := l.pool("gpu").Spec
-	spec.Enabled = false
+	spec.Enabled = new(false)
 	if err := l.c.put("gpu", field(newPoolObject("", spec), "spec")); err != nil {
 		t.Fatal(err)
 	}
 	l.backup()
 	out, failed := l.bash("restore-pools.sh")
-	if p := l.pool("gpu"); failed || p.Spec.Enabled || len(p.Annotations) != 0 {
+	if p := l.pool("gpu"); failed || p.Spec.SwitchedOn(false) || len(p.Annotations) != 0 {
 		t.Errorf("failed: %v, enabled: %v, marks: %v, want it back, switched off:\n%s", failed, p.Spec.Enabled, p.Annotations, out)
 	}
 	l.sameCharge("gpu", out)
@@ -1350,7 +1350,7 @@ func TestRestorePoolsInterrupted(t *testing.T) {
 			}
 			for name := range l.c.Pools {
 				// Not reached yet: as the controller made it, open and without a price.
-				if p := l.pool(name); p.Spec.Enabled && len(p.Spec.Pricing) > 0 {
+				if p := l.pool(name); p.Spec.SwitchedOn(false) && len(p.Spec.Pricing) > 0 {
 					l.sameCharge(name, out)
 				}
 			}

@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -53,6 +55,11 @@ const (
 	ReasonInvalidSpec      = "InvalidSpec"
 	ReasonNamespaceChanged = "NamespaceChanged"
 )
+
+// ReasonPoolNamesUnknown: not all names of the managed pools can be read. A
+// missing policy that must hold them was made with those that can, and a new
+// pool of the spec is not accepted.
+const ReasonPoolNamesUnknown = "PoolNamesUnknown"
 
 // Reasons of the PoolsAvailable condition (and of Ready, for those that
 // stop the install).
@@ -144,6 +151,13 @@ type Reconciler struct {
 	// openShiftAIRemoved is set once the objects of the OpenShift AI option,
 	// off, were looked for and removed in this process.
 	openShiftAIRemoved bool
+	// removals and removalSaid are what is remembered of the pools being
+	// removed, and what was last logged of each, by name.
+	removals    map[string]RemovalMemory
+	removalSaid map[string]string
+	// namesSeen are the pool names this process knows to be in each policy
+	// that holds a list of them.
+	namesSeen map[string][]string
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool
@@ -180,6 +194,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.OpenGPUaaS{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&corev1.ConfigMap{}, paramsHandler, builder.WithPredicates(r.paramsDeleted())).
 		Watches(&v1alpha1.GPUPoolClass{}, poolClassesHandler, builder.OnlyMetadata, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&v1alpha1.GPUPoolClass{}, handler.EnqueueRequestsFromMapFunc(installRequest), builder.OnlyMetadata, builder.WithPredicates(poolComesOrGoes)).
 		Watches(&resourcev1.DeviceClass{}, poolClassesHandler, builder.OnlyMetadata).
 		Watches(&resourcev1.ResourceSlice{}, poolClassesHandler, builder.OnlyMetadata).
 		Watches(&v1alpha1.OpenGPUaaS{}, poolClassesHandler).
@@ -480,15 +495,26 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 }
 
 func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
+	incomplete := "" // the first policy whose pool names are not all known
 	for _, u := range objs {
 		var err error
-		if u.GetKind() == "Secret" {
+		switch {
+		case u.GetKind() == "Secret":
 			// The scraper's token Secret (decision 84): created when missing,
 			// never applied, whose answer would carry the token.
 			if err = r.Kube.Create(ctx, u.DeepCopy()); apierrors.IsAlreadyExists(err) {
 				err = nil
 			}
-		} else {
+		case u.GetKind() == vapGVK.Kind && namePolicies[u.GetName()] != "":
+			err = r.applyNamed(ctx, u)
+			switch {
+			case errors.Is(err, errPoolNames):
+				incomplete = cmp.Or(incomplete, fmt.Sprintf("the policy %s: %v", u.GetName(), err))
+				err = nil // the other policies protect the pools too
+			case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
+				return err // somebody writes it at the same time: the next pass
+			}
+		default:
 			err = r.Kube.Apply(ctx, u)
 		}
 		if err != nil {
@@ -502,12 +528,18 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 			return errors.New(msg)
 		}
 	}
+	if incomplete != "" {
+		setCondition(cr, ConditionFor(p), false, ReasonPoolNamesUnknown, incomplete)
+		notReady(cr, ReasonPoolNamesUnknown, string(p)+": "+incomplete)
+		return errors.New(incomplete)
+	}
 	setCondition(cr, ConditionFor(p), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
 	return nil
 }
 
 // install validates the spec and applies it. An invalid spec, or one that
-// names another namespace than the one installed into, is not applied:
+// names another namespace than the one installed into, or gives a new pool the
+// name of a managed one, is not applied:
 // the operator keeps repairing drift with the last valid spec
 // (status.appliedSpec) on every resync and reports why the current one is
 // refused.
@@ -529,6 +561,10 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	}
 	s := FromSpec(cr.Spec, r.Images)
 	refused, refusal := check(s)
+	var namesErr error
+	if refused == "" {
+		refused, refusal, namesErr = r.refuseManagedNames(ctx, cr)
+	}
 	if refused == "" {
 		setCondition(cr, ConditionSpecValid, true, "Valid", "the spec is valid")
 		st.AppliedSpec = cr.Spec.DeepCopy()
@@ -537,19 +573,19 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	setCondition(cr, ConditionSpecValid, false, refused, refusal)
 	if st.AppliedSpec == nil {
 		notReady(cr, refused, "the spec is refused and no earlier spec was applied; nothing was applied")
-		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	last := FromSpec(*st.AppliedSpec, r.Images)
 	if again, why := check(last); again != "" {
 		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied")
-		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	res, err := r.apply(ctx, cr, last)
 	notReady(cr, refused, "the spec is refused; the application is kept in step with the last valid spec")
 	if err == nil && (res.RequeueAfter == 0 || res.RequeueAfter > resyncPeriod) {
 		res = ctrl.Result{RequeueAfter: resyncPeriod}
 	}
-	return res, err
+	return res, errors.Join(err, namesErr)
 }
 
 // apply applies valid settings: the application, then the OpenShift AI
@@ -579,6 +615,18 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The settings the policies carry are read from the live policies.
+	live, err := r.livePolicies(ctx, want)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	managed, managedErr := r.managedPools(ctx, cr, s.Pools, live)
+	if len(managed) > 0 {
+		s.ManagedPools = managed
+		if want, err = Render(s); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	// The namespace carries the install marker whenever it is applied:
 	// server-side apply would otherwise remove it.
 	nsObj := want.Find("Namespace", s.Namespace)
@@ -600,11 +648,6 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	if ok, err := r.preflight(ctx, cr, s); !ok || err != nil {
 		return ctrl.Result{RequeueAfter: waitAssignment}, err
 	}
-	// The settings the policies carry are read from the live policies.
-	live, err := r.livePolicies(ctx, want)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
 	carriedLive := CarriedPolicySettings(live)
 	// Nor while a DeviceClass outside the pools may select a pool driver's
 	// devices, or the pool drivers are unknown: the write protection covers
@@ -612,7 +655,19 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// outside the rules. An installed system keeps its fences, roles and
 	// parameters repaired (repairGated), also when the DeviceClasses cannot
 	// be listed; a first install stops here.
-	poolsOK, listErr := r.checkPools(ctx, cr, s, carriedLive)
+	poolsOK, listErr := r.checkPools(ctx, cr, s, carriedLive, live)
+	// Nor while the managed pools are not known: no list gets shorter for it.
+	if managedErr != nil {
+		if poolsOK {
+			msg := "the managed pools are not known, so the pools stay as they are: " + managedErr.Error()
+			setCondition(cr, ConditionPoolsAvailable, false, ReasonPoolNamesUnknown, msg)
+			notReady(cr, ReasonPoolNamesUnknown, msg)
+		}
+		poolsOK = false
+		if !errors.Is(managedErr, errPoolNamesLost) { // then an administrator must help
+			listErr = errors.Join(listErr, managedErr)
+		}
+	}
 	if !poolsOK && st.Namespace == "" {
 		if listErr != nil {
 			return ctrl.Result{}, listErr
@@ -757,7 +812,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		notReady(cr, "RollingOut", msg)
 		return ctrl.Result{RequeueAfter: waitRollout}, nil
 	}
-	st.ObservedPools = slices.Clone(s.Pools)
+	st.ObservedPools = s.allPools()
 	setCondition(cr, ConditionFor(PartDeployments), true, "Available", "the three Deployments are rolled out")
 	// 11. Tighten: the policies and the ConfigMap take the new settings.
 	if inTransition {
@@ -1450,10 +1505,12 @@ func DeploymentRolledOut(d *appsv1.Deployment) bool {
 // policies, but no longer in the spec) is judged as a class outside the
 // pools, so the removal is held before anything is loosened while its
 // DeviceClass could bypass the remaining pools, and the message asks to
-// delete or disable it first. It runs on every
+// delete or disable it first. The name of a managed pool, of now or ever, is
+// judged elsewhere: the live policies protect it, so its DeviceClass never
+// holds the pools made by hand, whatever its state. It runs on every
 // reconcile, so the install resumes once the classes are fixed. A list
 // error is returned with false, and sets Ready only on a first install.
-func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, carried *v1alpha1.OpenGPUaaSSettings) (bool, error) {
+func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, carried *v1alpha1.OpenGPUaaSSettings, live []*unstructured.Unstructured) (bool, error) {
 	var classes resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &classes); err != nil {
 		msg := "cannot list DeviceClasses: " + string(apierrors.ReasonForError(err))
@@ -1463,6 +1520,10 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		}
 		return false, fmt.Errorf("list DeviceClasses: %w", err)
 	}
+	managed := append(liveManagedNames(live), s.managedPoolNames()...)
+	classes.Items = slices.DeleteFunc(classes.Items, func(c resourcev1.DeviceClass) bool {
+		return slices.Contains(managed, c.Name) && !slices.Contains(s.Pools, c.Name)
+	})
 	var missing []string
 	for _, p := range s.Pools {
 		if !slices.ContainsFunc(classes.Items, func(c resourcev1.DeviceClass) bool { return c.Name == p }) {
@@ -1521,7 +1582,12 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		return hold(ReasonPoolDriverUnknown, fmt.Sprintf("the driver of the pool DeviceClasses %s cannot be determined, so the classes that bypass their pools cannot be found: "+
 			"give each a selector device.driver == \"<driver>\"; nothing is applied until then", strings.Join(unknown, ", ")))
 	}
-	all := pools.Bypassing(classes.Items, poolNames, s.ProtectedDeviceClasses, drivers)
+	var all []pools.Bypass
+	found := "no pool is made by hand"
+	if len(poolNames) > 0 { // else there is none to bypass
+		all = pools.Bypassing(classes.Items, poolNames, s.ProtectedDeviceClasses, drivers)
+		found = "every pool has a DeviceClass"
+	}
 	ack := s.AcknowledgedDeviceClasses
 	bypass, acked, ignored := pools.Partition(all, ack)
 	// The exemptions in force, and those refused, stay visible.
@@ -1551,6 +1617,6 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+strings.Join(missing, ", ")+notes)
 		return true, nil
 	}
-	setCondition(cr, ConditionPoolsAvailable, true, "Found", "every pool has a DeviceClass"+notes)
+	setCondition(cr, ConditionPoolsAvailable, true, "Found", found+notes)
 	return true, nil
 }

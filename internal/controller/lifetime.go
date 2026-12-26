@@ -77,11 +77,18 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		return lifetimeOutcome{}, nil
 	}
 	timed := "it runs as Timed until " + expiryText(ga)
+	// The copy or, for an approved request, the API server says so.
+	removed := rules.poolRemoved || rules.longerHeld == poolRemovedHold(ga.Spec.Pool)
 	a := ga.Spec.Approval
 	switch {
 	case a == nil:
-		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval,
-			"runs as Timed until "+expiryText(ga)+" unless an administrator approves it")
+		msg := "runs as Timed until " + expiryText(ga)
+		if removed {
+			msg += "; it cannot become Lifetime: " + poolRemovedHold(ga.Spec.Pool)
+		} else {
+			msg += " unless an administrator approves it"
+		}
+		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval, msg)
 		return lifetimeOutcome{}, nil
 	case a.Decision == v1alpha1.DecisionRefused:
 		// The requester reads it: the reason, not the administrator.
@@ -94,6 +101,9 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 	notYet := func(msg string) (lifetimeOutcome, error) {
 		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable, msg)
 		return lifetimeOutcome{}, nil
+	}
+	if removed { // before the rules that can end: this one cannot
+		return notYet(fmt.Sprintf("approved, but %s: %s and never becomes Lifetime", poolRemovedHold(ga.Spec.Pool), timed))
 	}
 	if blocked != "" {
 		return notYet(fmt.Sprintf("approved, but %s: %s and becomes Lifetime once the rule allows it", blocked, timed))
@@ -190,11 +200,11 @@ func lifetimeReason(ga *v1alpha1.GPUReservation) string {
 func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRulesState) string {
 	switch {
 	case !team.renewable():
-		return "the namespace's team access is not granted (" + team.reason + ")"
+		return teamHold(team)
 	case rules.poolRemoved:
-		return "pool " + pool + " is being removed"
-	case !poolOn:
-		return "pool " + pool + " is switched off"
+		return poolRemovedHold(pool)
+	case !poolOn && rules.tellsGate():
+		return rules.gate.holds(pool)
 	case !rules.access.Open:
 		return notOpenRule(pool, rules.team, rules.access.Why)
 	case rules.cardMemoryUnknown:
@@ -205,6 +215,10 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 		return fmt.Sprintf("team %s is over its limit in pool %s (%s)", rules.team, pool, rules.over)
 	}
 	return ""
+}
+
+func teamHold(team teamAccessState) string {
+	return "the namespace's team access is not granted (" + team.reason + ")"
 }
 
 // notOpenRule says that the pool is not open to the team, and why.
@@ -259,12 +273,16 @@ func lifetimeHoldings(teamOf func(ns string) (string, error), gas []v1alpha1.GPU
 // fits. An activation counts until createdClaimTTL has passed, so a list
 // read before the lock cannot miss one. Nothing under the lock calls the API
 // server; the caller writes the status after it and forgets the activation
-// when that write fails (forgetActivation). rules carries the team, the
-// settings, the namespace's level and the access this reconcile read. Whole
+// when that write fails (forgetActivation). Of a managed pool the access, with
+// its limit, is the one longerHold has just read from the API server. rules
+// carries the team, the settings, the namespace's level and the access this reconcile read. Whole
 // cards whose card memory is not known are errCardMemoryUnknown.
 func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alpha1.GPUReservation,
 	rules poolRulesState) (pools.Access, quota.Request, quota.Decision, error) {
 	pool, team, access := ga.Spec.Pool, rules.team, rules.access
+	if rules.live != nil {
+		access = *rules.live
+	}
 	req := quota.Request{Team: team, Pool: pool, Namespace: ga.Namespace}
 	if !access.Open {
 		return access, req, quota.Decision{}, nil
@@ -308,8 +326,10 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if access, _, err = r.poolAccess(ctx, rules.settings, pool, team, rules.rank); err != nil || !access.Open {
-		return access, req, quota.Decision{}, err
+	if rules.live == nil { // the copy would be older
+		if access, _, err = r.poolAccess(ctx, rules.settings, pool, team, rules.rank); err != nil || !access.Open {
+			return access, req, quota.Decision{}, err
+		}
 	}
 	now := time.Now()
 	for uid, act := range q.activated {

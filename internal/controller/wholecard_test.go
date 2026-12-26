@@ -35,7 +35,7 @@ func TestWholeCardClaimShape(t *testing.T) {
 		n    int32
 		want int64
 	}{{2, 2}, {0, 1}, {v1alpha1.MaxWholeCards, v1alpha1.MaxWholeCards}} {
-		claim := buildWholeCardClaim(cardsAssignment(tt.n), "pool-c", driver, resource.MustParse("80Gi"))
+		claim := buildWholeCardClaim(cardsAssignment(tt.n), "pool-c", driver, "type", resource.MustParse("80Gi"))
 		d := claim.Spec.Devices
 		if len(d.Requests) != 1 || len(d.Constraints) != 0 || len(d.Config) != 0 ||
 			!reflect.DeepEqual(claim.Annotations, map[string]string{AnnotationCardMemory: "80Gi"}) {
@@ -48,8 +48,8 @@ func TestWholeCardClaimShape(t *testing.T) {
 		}
 		if ex.DeviceClassName != "pool-c" || ex.AllocationMode != resourcev1.DeviceAllocationModeExactCount || ex.Count != tt.want ||
 			ex.AdminAccess != nil || len(ex.Selectors) != 1 ||
-			ex.Selectors[0].CEL.Expression != CELSelector(driver, resource.MustParse("80Gi")) {
-			t.Errorf("cards %d: exact request %+v, want ExactCount %d on the card memory", tt.n, ex, tt.want)
+			ex.Selectors[0].CEL.Expression != claimText(driver, "type", resource.MustParse("80Gi"), true) {
+			t.Errorf("cards %d: exact request %+v, want ExactCount %d on the card memory, no slice", tt.n, ex, tt.want)
 		}
 		if claim.Name != ClaimName("a") || claim.Namespace != "ns" || !reflect.DeepEqual(claim.Labels, objectLabels(cardsAssignment(tt.n))) {
 			t.Errorf("cards %d: claim metadata %+v", tt.n, claim.ObjectMeta)
@@ -65,16 +65,16 @@ func TestWholeCardClaimShape(t *testing.T) {
 func TestWholeCardClaimRebuiltFromItsAnnotation(t *testing.T) {
 	const driver = "gpu-c.example.com"
 	for _, size := range []string{"80Gi", "85899345920"} {
-		have := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, resource.MustParse(size))
-		want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, recordedCardMemory(have))
+		have := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, "type", resource.MustParse(size))
+		want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, "type", recordedCardMemory(have))
 		if diff := claimMismatch(have, want, driver, "uuid"); diff != "" {
 			t.Errorf("%s: %s", size, diff)
 		}
 	}
 	for _, record := range []string{"", "lots"} {
-		have := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, resource.MustParse("80Gi"))
+		have := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, "type", resource.MustParse("80Gi"))
 		have.Annotations[AnnotationCardMemory] = record
-		want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, recordedCardMemory(have))
+		want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, "type", recordedCardMemory(have))
 		if diff := claimMismatch(have, want, driver, "uuid"); diff == "" {
 			t.Errorf("record %q: the claim matches", record)
 		}
@@ -85,7 +85,7 @@ func TestWholeCardClaimRebuiltFromItsAnnotation(t *testing.T) {
 // selector the reservation asks for.
 func TestClaimMismatchWholeCards(t *testing.T) {
 	const driver = "gpu-c.example.com"
-	want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, resource.MustParse("80Gi"))
+	want := buildWholeCardClaim(cardsAssignment(2), "pool-c", driver, "type", resource.MustParse("80Gi"))
 	for _, tt := range []struct {
 		name     string
 		mutate   func(*resourcev1.ResourceClaim)
@@ -118,7 +118,7 @@ func TestClaimMismatchWholeCards(t *testing.T) {
 // not apply to whole cards: the claim is created as built (O11).
 func TestPlaceWholeCardsIgnoresPacking(t *testing.T) {
 	ga := cardsAssignment(2)
-	want := buildWholeCardClaim(ga, testPoolB, testDriverB, resource.MustParse("80Gi"))
+	want := buildWholeCardClaim(ga, testPoolB, testDriverB, "type", resource.MustParse("80Gi"))
 	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
 	pool := &inventory.Pool{Name: testPoolB, Cards: []inventory.Card{{ID: "n/gpu-0", Attribute: testCardB, FullSize: resource.MustParse("80Gi"),
 		Sizes: []inventory.Size{{Memory: resource.MustParse("80Gi"), Total: 1, Free: 1}}}}}

@@ -38,6 +38,9 @@ type listReader struct {
 	claims      []resourcev1.ResourceClaim
 	gpuPools    []v1alpha1.GPUPool
 	gpuTeams    []v1alpha1.GPUTeam
+	classes     []v1alpha1.GPUPoolClass
+	// classErr fails the read of a GPUPoolClass.
+	classErr error
 	// gpuPoolsErr fails the list of the GPUPools.
 	gpuPoolsErr error
 	// nsLists and nsGets count the namespace reads.
@@ -58,6 +61,16 @@ func (r *listReader) Get(_ context.Context, key client.ObjectKey, obj client.Obj
 		for i := range r.claims {
 			if r.claims[i].Namespace == key.Namespace && r.claims[i].Name == key.Name {
 				r.claims[i].DeepCopyInto(o)
+				return nil
+			}
+		}
+	case *v1alpha1.GPUPoolClass:
+		if r.classErr != nil {
+			return r.classErr
+		}
+		for i := range r.classes {
+			if r.classes[i].Name == key.Name {
+				r.classes[i].DeepCopyInto(o)
 				return nil
 			}
 		}
@@ -316,7 +329,7 @@ func TestStateCollectorTeamQuota(t *testing.T) {
 	pending := stateAssignment("qa-2", "a3", a, "20Gi", v1alpha1.PhasePending, time.Time{})
 	pool := func(name string, def bool, quota string) v1alpha1.GPUPool {
 		gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: def}}
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(def)}}
 		if quota != "" {
 			q := resource.MustParse(quota)
 			gp.Spec.TeamQuota = &q
@@ -488,7 +501,7 @@ func TestStateCollectorLifetime(t *testing.T) {
 		assignments: []v1alpha1.GPUReservation{active, waiting, said, timed},
 		claims:      []resourcev1.ResourceClaim{c1, c2, c3},
 		gpuPools: []v1alpha1.GPUPool{{ObjectMeta: metav1.ObjectMeta{Name: a},
-			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: a, Enabled: true, Default: true, LifetimeLimit: &limit}}},
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: a, Enabled: new(true), Default: new(true), LifetimeLimit: &limit}}},
 	}
 	c := &stateCollector{now: func() time.Time { return now }}
 	c.setSource(&stateSource{reader: reader, pools: []string{a, b}, keys: stateKeys})
@@ -516,6 +529,59 @@ func TestStateCollectorLifetime(t *testing.T) {
 	// A wait for room in the lifetime limit is counted from zero.
 	if !slices.Contains(rejectionReasons, v1alpha1.ReasonOverLifetimeLimit) {
 		t.Errorf("%s does not count %s", metricRequestsRejected, v1alpha1.ReasonOverLifetimeLimit)
+	}
+}
+
+// TestPoolBeingRemovedGauge: the gauge is 1 while the class of a managed pool
+// is being deleted; there is no series before, after the class is gone, or for
+// a class that cannot be read, and none is left over: a scrape after the end is
+// the first scrape of a new controller. No other metric goes with it.
+func TestPoolBeingRemovedGauge(t *testing.T) {
+	const metric = "opengpuaas_pool_being_removed"
+	a, b := stateTestPool, stateTestPoolB
+	class := func(name string, deleted bool) v1alpha1.GPUPoolClass {
+		c := v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		if deleted {
+			c.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+		}
+		return c
+	}
+	reader := &listReader{namespaces: []corev1.Namespace{stateNamespace("team-x", true)}}
+	c := &stateCollector{now: time.Now}
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(c)
+	source := func(elected chan struct{}, managed ...string) {
+		c.setSource(&stateSource{reader: reader, pools: []string{a, b}, managed: managed, keys: stateKeys, elected: elected})
+	}
+	source(nil, a, b)
+	for _, tt := range []struct {
+		name    string
+		classes []v1alpha1.GPUPoolClass
+		err     error
+		want    []string
+	}{
+		{name: "alive", classes: []v1alpha1.GPUPoolClass{class(a, false), class(b, false)}},
+		{name: "one being deleted", classes: []v1alpha1.GPUPoolClass{class(a, true), class(b, false)}, want: []string{"pool=" + a + "=1"}},
+		{name: "not readable", classes: []v1alpha1.GPUPoolClass{class(a, true)}, err: errors.New("no answer")},
+		{name: "both", classes: []v1alpha1.GPUPoolClass{class(a, true), class(b, true)}, want: []string{"pool=" + a + "=1", "pool=" + b + "=1"}},
+		{name: "gone", classes: nil},
+	} {
+		reader.classes, reader.classErr = tt.classes, tt.err
+		if got := series(t, reg, metric); !slices.Equal(got, tt.want) {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+		if got := series(t, reg, metricLifetimeAwaitingApproval); len(got) != 2 {
+			t.Errorf("%s: the other metrics are %v", tt.name, got)
+		}
+	}
+	reader.classes, reader.classErr = []v1alpha1.GPUPoolClass{class(a, true)}, nil
+	source(nil) // a class that no managed pool of this controller has is not read
+	if got := series(t, reg, metric); len(got) != 0 {
+		t.Errorf("not managed: %v", got)
+	}
+	source(make(chan struct{}), a)
+	if got := series(t, reg, metric); len(got) != 0 {
+		t.Errorf("not the leader: %v", got)
 	}
 }
 

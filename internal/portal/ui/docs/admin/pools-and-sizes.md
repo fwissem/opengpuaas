@@ -31,6 +31,76 @@ A pool groups every card of one model in the cluster, whatever node it is on. A 
 - **Driver and CUDA versions come from the driver.** Each device's `--driver-version-attribute` (default `driverVersion`) and `--cuda-version-attribute` (default `cudaDriverVersion`), the NVIDIA DRA driver's names, give one value per pool, or "mixed" with the list, in `status.driverVersion` and `status.cudaVersion` of its `GPUPool` and on Free GPUs and Pools; never typed by hand, never used for placement. The controller and the portal take the same values; on an operator install set them in `OpenGPUaaS.spec.attributes.driverVersion` and `.cudaVersion`.
 - **Sizes are never configured.** The controller reads each pool's devices from the driver's `ResourceSlice` objects and writes the sizes the pool offers, smallest first, into the status of its `GPUPool`. It refreshes them when the slices change (at most every 2 seconds) and at least every 10 minutes. Admission refuses a size the pool does not offer, naming the sizes and the nearest larger one.
 
+## Remove a pool that has a GPUPoolClass
+
+This section is for a pool that the operator manages, one with a `GPUPoolClass`. For a pool whose `DeviceClass` was made by hand, see "Removing a pool" above.
+
+1. If Git keeps the pool, take its file out of Git first. Otherwise Git makes the `GPUPoolClass` again, and it is refused because its name was used.
+2. Delete it: `oc delete gpupoolclass <name>`. **This cannot be cancelled, and the name can never be used again**, not even for the same cards. The name shown to users can be the same.
+3. Wait. `oc get gpupoolclass <name> -o yaml` says in the condition `Accepted` what the pool still has: running reservations, those being released, waiting requests and claims outside a reservation. The object goes by itself once nothing is left, usually within 5 minutes.
+
+What happens meanwhile:
+
+- **Nothing is stopped.** Running work keeps its GPU to the end of its reservation. Nobody can make a new reservation there, a longer one, or one without an end date.
+- A reservation **without an end date** (Lifetime) holds the pool until its user or an administrator deletes it. A waiting request does too: it can never get a GPU there.
+- A claim outside a reservation holds the pool as well. The preflight lists it (check 20); how to delete it is under "Removing a stuck claim" below.
+- Prices, bills, history and the pool's settings (`GPUPool`) stay. Team grants remain recorded but no longer give access to this pool.
+- An operator that restarts again and again, always within about 3 minutes, never ends a removal: it counts the time from its start. Look at the operator first when an empty pool stays.
+
+**OpenGPUaaS cannot be uninstalled while such a pool exists.** The condition `Deleting` of the `OpenGPUaaS` says `PoolsExist` and how many are left. Delete the pools first.
+
+**The remaining risk.** Before the last count the operator waits until every control server of the cluster should know that the pool is closed: two minutes, and a little more than one minute for requests already accepted. Kubernetes gives no way to check this. If one of the control servers still follows an old rule after two minutes, or finishes an already accepted request later than the time we wait, a GPU could be used without a reservation, a quota or a bill until an administrator steps in. To check, run the preflight after a removal: check 20 lists such a claim. Then delete the pod that uses it and the claim.
+
+**Rules to keep:**
+
+- `oc replace` with a file that lacks the finalizer `opengpuaas.io/pool` is refused. Use `oc apply` or `oc edit`.
+- Never delete the policy `gpupoolclass-write-protection`. It and its binding hold the names of all pools there ever were. If both are deleted and no `GPUPoolClass` is left, the list starts empty without a message, and an old name could be used again.
+- Once a pool with a `GPUPoolClass` has existed, never put back an operator older than 0.3, also after the last `GPUPoolClass` is gone: the retired names stay protected only by an operator that knows them.
+- A name that is wrongly in a list of closed or managed names is taken out by hand, by a cluster administrator, in the variable `closedNames` or `managedNames` of the policy. The operator never takes a name out; it puts one back only when the name belongs there.
+- Before the first install, take `metadata.finalizers` out of every `GPUPoolClass` file that comes from a backup or an export. With the finalizer the operator takes the list of used names for lost, and accepts no pool until you confirm a new list.
+
+**A pool says that the list of used names has its name for two pools, or with two card models** (reason `NameUsedBefore`). The list is the annotation `opengpuaas.io/used-pool-names`, on the policy and on its binding. The operator joins the two each time it looks, so an entry that is corrected on one of them only comes back.
+
+1. Read both: `oc get validatingadmissionpolicy,validatingadmissionpolicybinding gpupoolclass-write-protection -o yaml`.
+2. Find the wrong entry. The right one has the `metadata.uid` of the `GPUPoolClass` and the card model that its reservations really have (`status.model` of a reservation). Do not change `spec.model` to match the list.
+3. Write the whole list without that entry, all other entries unchanged, on both in one command:
+
+   ```bash
+   oc annotate --overwrite validatingadmissionpolicy/gpupoolclass-write-protection \
+     validatingadmissionpolicybinding/gpupoolclass-write-protection \
+     opengpuaas.io/used-pool-names='<the whole corrected list>'
+   ```
+
+4. Read both again. When the entry is back, the operator looked in between: repeat step 3.
+
+**The operator is gone and a pool does not go away (break-glass).** A cluster administrator does this, in this order:
+
+1. Make sure that no reservation and no claim of the pool is left: `oc get gpureservations.opengpuaas.io -A` and `oc get resourceclaims -A`.
+2. Delete the **binding**, never the policy: `oc delete validatingadmissionpolicybinding gpupoolclass-write-protection`.
+3. Take the finalizer `opengpuaas.io/pool` off the `GPUPoolClass`: `oc edit gpupoolclass <name>`.
+4. Install the operator again. It puts the binding back and removes what is left of the pool. Until then nothing protects the pool classes.
+
+## The DeviceClass of a pool that has a GPUPoolClass
+
+The operator alone may make or delete the `DeviceClass` of such a pool. The policy `managed-deviceclass-protection` refuses everybody else, cluster administrators and Git tools too. It judges only the names of these pools, past ones included; every other `DeviceClass` is as free as before.
+
+- **Never put this `DeviceClass` in Git.** Keep the `GPUPoolClass` there, and nothing else is needed. If a Git tool reports "This DeviceClass belongs to a pool that OpenGPUaaS manages", take the file of the `DeviceClass` out of Git.
+- To remove the pool, delete its `GPUPoolClass` (see above), never the `DeviceClass`.
+- A `DeviceClass` made by hand that has the name of such a pool, now or in the past, can be deleted by whoever may delete a `DeviceClass`: `oc delete deviceclass <name>`.
+
+**To change one by hand all the same (break-glass).** A cluster administrator deletes the **binding**, never the policy, and does the work at once:
+
+```bash
+oc delete validatingadmissionpolicybinding managed-deviceclass-protection
+```
+
+- This opens the names of **all** these pools together, not of one.
+- The operator puts the binding back by itself, maybe before the work is done. Then delete it again.
+- For a little more than 3 minutes after the binding is back, the operator makes no `DeviceClass` again.
+- **After an uninstall nobody puts it back.** The policy and its binding stay on purpose; to take them away for good, see "Remove the operator" in the installation guide.
+
+**The remaining risk.** Whoever steals the access of the OpenGPUaaS operator can switch off this protection and delete card classes, also those of other products. The same access can already change every protection of OpenGPUaaS. Let only cluster administrators into its namespace. A separate owner for the protections is planned for a later version.
+
 ## Protected classes
 
 Some DeviceClasses belong to the driver or its operator and come back when deleted: the GPU Operator's `gpu.nvidia.com`, `mig.nvidia.com` and `vfio.gpu.nvidia.com`. Each selects every device of one type, all card models together, so none can be a pool (a pool selects one product name). List them as **protected**:
@@ -41,7 +111,8 @@ Some DeviceClasses belong to the driver or its operator and come back when delet
 - **`gpu.nvidia.com` must be protected, never a pool.** As a pool, every re-apply of those templates is refused and the GPU Operator's `GPUCluster` stops reconciling (`ReconcileFailed`). Listing `mig.nvidia.com` as a pool with `gpu.nvidia.com` and `vfio.gpu.nvidia.com` protected works as an interim shape; one pool per card model is the target (below).
 - Admin-access claims take no device: the DCGM exporter's claim on every GPU does not make a pool look full.
 - **What admin access gives.** Kubernetes allows it only in namespaces labelled `resource.kubernetes.io/admin-access`. There, whoever may create claims, claim templates or pods can claim admin access to every device of a protected class, the GPUs other teams hold included, with no reservation: run work on them, fill their memory so that the holder's job runs out of it, and see the other team's processes, memory and utilisation. Keep the label to the GPU Operator's namespace, and the right to create pods and claims there to cluster administrators. The preflight lists the labelled namespaces (check 21), fails on a project request template that sets the label (check 16), and an identity you acknowledge as a namespace writer (`PREFLIGHT_ACKNOWLEDGED_NAMESPACE_WRITERS`) is thereby trusted with admin access too.
-- What it does not cover: a pod that uses a claim template written before the install. The preflight lists every template and claim of a pool or protected class that is not OpenGPUaaS's (check 20); delete those no platform component needs. A class the driver adds in a later version is reported (preflight, the operator's `PoolsAvailable` condition, the controller's start-up warning) but not covered until you list it.
+- **Pods from old claim templates now wait.** A pod that takes a GPU of a pool or protected class through a ResourceClaimTemplate, without a reservation, no longer starts, also when the template is older than the install or the pool. It stays pending and its events say that GPU claims are managed by the GPU portal controller. Tell its owner to delete it and to ask for a GPU with a reservation. Pods that already run keep their GPU, and every other template works as before.
+- What it does not cover: a claim made before the install, or before its class was listed. It holds or gets a GPU without a reservation. The preflight lists every template and claim of a pool or protected class that is not OpenGPUaaS's (check 20): run it again after you add a pool, and delete those no platform component needs. A class the driver adds in a later version is reported (preflight, the operator's `PoolsAvailable` condition, the controller's start-up warning) but not covered until you list it.
 - **Removing a stuck claim, template or allocation pod (break-glass).** A claim or template of a pool or protected class, and the controller's allocation pod, are refused to everyone but the controller, cluster administrators included. Whoever may `update` the policy that guards it (`gpu-claim-write-protection` for claims, `gpu-claim-template-write-protection` for templates, `allocation-pod-write-protection` for allocation pods; for example `oc auth can-i update validatingadmissionpolicies.admissionregistration.k8s.io/gpu-claim-write-protection`), which the `cluster-admin` role may (a restricted administrator role may not), can delete a claim or template and remove its finalizers, and delete an allocation pod (`oc -n <namespace> delete pod <name> --force` for one stuck on a dead node). Prefer `oc -n <namespace> delete resourceclaim <name>` (or `resourceclaimtemplate`): the resource-claim controller removes the claim's finalizer once no pod uses it. Remove a stuck finalizer by hand (`oc -n <namespace> patch resourceclaim <name> --type merge -p '{"metadata":{"finalizers":null}}'`) only when the claim's `status.reservedFor` is empty; otherwise delete the pods that use it first. The patch also removes Kubernetes' delete protection: on a claim a running pod still uses, the claim disappears while the pod holds the device, the scheduler sees the device free and may give it to another team. Creating a claim, a template or an allocation pod stays refused, and so does any other change to a claim or template (a label, an annotation or an owner reference, by `oc label`, `oc apply` or a GitOps sync): without its owner reference or project label the controller could no longer release it. A claim that has already lost them (a sync made before this rule, or while a binding was off) is not repaired in place: delete it, delete the pods it lists in `status.reservedFor`, then remove its finalizer as above (only the reservation's own entry is left then, which nobody else removes); or, as the holder of the break-glass, relax the policy for the time of the repair. That right, `update` on these admission policies, is now the break-glass: keep it with cluster administrators, as preflight check 16 assumes (it does not report who holds it; whoever does could disable the policies anyway).
 - **Removing a protected class.** Delete or disable its DeviceClass first. While it exists and could select a pool driver's devices, the operator keeps it in the policies and holds the change (`PoolsAvailable` false, "the protected classes X are being removed"); a class pinned to another driver leaves the policies once the change completes. A newly listed class is applied at once, even while the install is held for another reason.
 

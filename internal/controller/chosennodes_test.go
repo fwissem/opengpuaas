@@ -122,6 +122,16 @@ type countingReader struct {
 	client.Reader
 	claims int
 	fail   func(obj client.Object) error
+	teams  func() error // before the GPUTeams are listed
+}
+
+func (c *countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*v1alpha1.GPUTeamList); ok && c.teams != nil {
+		if err := c.teams(); err != nil {
+			return err
+		}
+	}
+	return c.Reader.List(ctx, list, opts...)
 }
 
 func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -149,7 +159,7 @@ type nodesWorld struct {
 func newNodesWorld(t *testing.T, class *v1alpha1.GPUPoolClass, claimNodes ...string) *nodesWorld {
 	t.Helper()
 	w := newSlotWorld()
-	w.put(class)
+	w.put(class, openSettings(slotModelPool))
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{v1alpha1.AddToScheme, corev1.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -158,6 +168,7 @@ func newNodesWorld(t *testing.T, class *v1alpha1.GPUPoolClass, claimNodes ...str
 	}
 	ga := w.request(0)
 	claim := buildClaim(ga, slotModelPool, slotModelPool, nil)
+	nameCards(claim, slotConfig.namedCards()[slotModelPool].text)
 	claim.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ga, v1alpha1.GroupVersion.WithKind("GPUReservation"))}
 	if len(claimNodes) > 0 {
 		claim.Annotations = map[string]string{AnnotationNodes: nodesText(claimNodes)}
@@ -520,7 +531,9 @@ func TestAllocateOnChosenNodes(t *testing.T) {
 
 // TestNodesChanged: a waiting claim is made again when the list in force is
 // another one, and only then. A refused edit, one not judged, a copy that is
-// behind and a verdict that cannot be relied on leave it, with its UID.
+// behind and a verdict that cannot be relied on leave it, with its UID. In a
+// pool being removed a claim without a GPU goes, whatever its list: it would
+// hold the pool, and could still get a GPU.
 func TestNodesChanged(t *testing.T) {
 	class := func(generation int64, nodes ...string) *v1alpha1.GPUPoolClass {
 		return acceptedClass(slotModelPool, generation, nodes...)
@@ -529,6 +542,10 @@ func TestNodesChanged(t *testing.T) {
 		c := class(2, "a", "b")
 		c.Generation, c.Spec.Nodes = 3, []string{"z"}
 		change(c)
+		return c
+	}
+	removed := func(c *v1alpha1.GPUPoolClass) *v1alpha1.GPUPoolClass {
+		c.DeletionTimestamp = &metav1.Time{Time: time.Unix(1_800_000_000, 0)}
 		return c
 	}
 	tests := []struct {
@@ -574,7 +591,32 @@ func TestNodesChanged(t *testing.T) {
 			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 3}})...)
 		}},
 		{name: "nothing accepted", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }), claim: []string{"a"}, later: true},
-		{name: "the pool is being removed", class: edited(func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = &metav1.Time{Time: time.Now()} }), claim: []string{"a"}},
+		{name: "the pool is being removed", class: removed(edited(func(*v1alpha1.GPUPoolClass) {})), claim: []string{"a"}, again: true},
+		{name: "the pool is being removed, the same list", class: removed(class(1, "a")), claim: []string{"a"}, again: true},
+		{name: "the pool is being removed, all nodes", class: removed(class(1)), again: true},
+		{name: "the pool is being removed, and the verdict is not to be relied on", class: removed(class(2, "a")), claim: []string{"a"}, again: true, do: func(_ *testing.T, n *nodesWorld) {
+			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 2}})...)
+		}},
+		{name: "the pool is gone", class: class(1, "a"), claim: []string{"a"}, again: true, do: func(t *testing.T, n *nodesWorld) {
+			n.drop(n.class())
+			n.cached(t)
+		}},
+		{name: "the pool is being removed, allocated", class: removed(class(1, "a")), claim: []string{"a"}, do: func(t *testing.T, n *nodesWorld) {
+			c := n.stored(t)
+			c.Status.Allocation = &resourcev1.AllocationResult{}
+			n.put(c)
+			n.cached(t)
+		}},
+		{name: "the pool is being removed, allocated, and the copy does not show it", class: removed(class(1, "a")), claim: []string{"a"}, again: true, do: func(t *testing.T, n *nodesWorld) {
+			c := n.stored(t)
+			c.Status.Allocation = &resourcev1.AllocationResult{}
+			n.put(c)
+		}},
+		{name: "the copy shows a pool being removed, made again since", class: removed(class(1, "a")), claim: []string{"a"}, do: func(_ *testing.T, n *nodesWorld) {
+			again := class(1, "a")
+			again.UID = "uid-again"
+			n.put(append(guardObjects(poolguard.Record{Settled: true}), again)...)
+		}},
 		{name: "a verdict not to be relied on", class: class(2, "forged"), claim: []string{"a"}, later: true, do: func(_ *testing.T, n *nodesWorld) {
 			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 2}})...)
 		}},
@@ -645,7 +687,7 @@ func TestDeviceNumberedOnChosenNodes(t *testing.T) {
 			n := newNodesWorld(t, acceptedClass(slotModelPool, 1, tt.nodes...))
 			n.cfg.CardAttribute = "parentUUID"
 			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
-				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, DisplayName: "m"}})
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), DisplayName: "m"}})
 			n.cached(t)
 			res := resourcev1.DeviceRequestAllocationResult{Driver: slotModelPool, Pool: "b", Device: "gpu-0-p0"}
 			if got := n.readableDevice(t.Context(), cardsOnAB(), slotModelPool, "", res, nil, tt.prev); !strings.HasPrefix(got, tt.want) {
@@ -667,7 +709,7 @@ func TestClaimJudgedByItsOwnNodes(t *testing.T) {
 			n := newNodesWorld(t, class, "a")
 			n.cfg.Pools, n.cfg.CardAttribute = []string{slotModelPool}, "parentUUID"
 			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
-				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, Maintenance: []v1alpha1.CardMaintenance{{Card: down, From: metav1.Now()}}}})
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Maintenance: []v1alpha1.CardMaintenance{{Card: down, From: metav1.Now()}}}})
 			for _, s := range cardsOnAB() {
 				n.put(&s)
 			}
@@ -857,7 +899,7 @@ func TestLongerHold(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newNodesWorld(t, tt.class, "a")
 			tt.ga(n.ga)
-			if got := n.longerHold(t.Context(), n.ga); got != tt.want {
+			if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != tt.want {
 				t.Errorf("held by %q, want %q", got, tt.want)
 			}
 		})
@@ -871,7 +913,7 @@ func TestLongerHold(t *testing.T) {
 			if name == guardUnread {
 				want = poolUncheckedHold
 			}
-			if got := n.longerHold(t.Context(), n.ga); got != want {
+			if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != want {
 				t.Errorf("held by %q, want %q", got, want)
 			}
 		})
@@ -880,7 +922,7 @@ func TestLongerHold(t *testing.T) {
 		n := newNodesWorld(t, class(asIs, "a"), "a")
 		n.live.fail = func(client.Object) error { return errNoAnswer }
 		running("a")(n.ga)
-		if got := n.longerHold(t.Context(), n.ga); got != poolUncheckedHold {
+		if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != poolUncheckedHold {
 			t.Errorf("held by %q, want %q", got, poolUncheckedHold)
 		}
 	})
@@ -888,7 +930,7 @@ func TestLongerHold(t *testing.T) {
 		n := newNodesWorld(t, class(asIs, "a"), "a")
 		n.slots = nil
 		running("b")(n.ga)
-		if got := n.longerHold(t.Context(), n.ga); got != "" {
+		if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != "" {
 			t.Errorf("held by %q", got)
 		}
 	})

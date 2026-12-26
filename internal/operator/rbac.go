@@ -63,6 +63,12 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// The operator grants these rights only to the controller; admission fences status.
 		rule(opengpuaasGroup, strs("gpunodelayouts"), strs("get", "list", "watch")),
 		rule(opengpuaasGroup, strs("gpunodelayouts/status"), strs("update", "patch")),
+		// The controller reads the pools the operator manages and patches
+		// their status, where gpupoolclass-write-protection leaves it the
+		// allocation only; the portal gets one by name. The operator reads
+		// them too, and patches its own part of the status (decision 115).
+		rule(opengpuaasGroup, strs("gpupoolclasses"), strs("get", "list", "watch")),
+		rule(opengpuaasGroup, strs("gpupoolclasses/status"), strs("patch")),
 		// The controller, the portal and opengpuaas-admin read GPUTeams (the
 		// operator also needs get on all of them: they are the paramKind of
 		// gpureservation-team-policy); the portal creates one on the first
@@ -263,11 +269,19 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// and the record of a gap in the protection, which the operator reads
 		// (decision 115).
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), PoolClassProtectionPolicy),
-		// The verdict on every GPUPoolClass (decision 115). The administrators
-		// choose the names, so RBAC cannot narrow the write; the policy above
-		// lets the operator write its own part of the status only.
-		rule(opengpuaasGroup, strs("gpupoolclasses"), strs("list", "watch")),
-		rule(opengpuaasGroup, strs("gpupoolclasses/status"), strs("patch")),
+		// The finalizer that keeps a GPUPoolClass until nothing uses the pool
+		// any more (decision 119). The administrators choose the names, so
+		// RBAC cannot narrow the write; the policy above lets the operator
+		// write its own finalizer only. The verdict goes on the status
+		// (GrantedRules).
+		rule(opengpuaasGroup, strs("gpupoolclasses"), strs("patch")),
+		// The DeviceClass of a managed pool, made and deleted, never changed.
+		// The administrators choose the names, so RBAC cannot narrow it;
+		// managed-deviceclass-protection holds the operator to the DeviceClasses
+		// of its own pools. That policy and its binding are applied at each look
+		// while there is a managed pool; never deleted by the operator.
+		rule("resource.k8s.io", strs("deviceclasses"), strs("create", "delete")),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), DeviceClassProtectionPolicy),
 		// 0.1's portal-namespace-protection and portal-quota-protection,
 		// deleted on upgrade (pruneObsoletePolicies) when they carry the
 		// operator's label.

@@ -123,6 +123,8 @@ var problemHints = map[string]problemHint{
 	// Pools.
 	v1alpha1.PoolReasonDeviceClassNotFound: {Level: levelError, What: "The pool's device class is missing from the cluster",
 		Fix: "Create the device class again as the installation guide says. To drop the pool instead, end its reservations first, then take it off the installation's pool list."},
+	v1alpha1.PoolReasonDeviceClassPreparing: {Level: levelWarning, What: "The pool is being prepared",
+		Fix: "OpenGPUaaS is preparing this pool. If it lasts more than ten minutes, read the pool with oc describe gpupoolclass."},
 	v1alpha1.PoolReasonNoDevices: {Level: levelError, What: "The pool has no card",
 		Fix: "Check that the pool's GPU nodes are up, then restart the GPU driver's plugin pod on a node that shows no card."},
 	v1alpha1.PoolReasonNotInPoolList: {Level: levelWarning, What: "The pool is not in the installation's pool list, so it is ignored",
@@ -168,6 +170,8 @@ var problemHints = map[string]problemHint{
 		Fix: "Raise the namespace's access level, or open the pool to the team, on Teams and namespaces."},
 	v1alpha1.ReasonPoolDisabled: {Level: levelWarning,
 		Fix: "Switch the pool on again on Pools and cards when it may take requests."},
+	v1alpha1.ReasonNoPriceInForce: {Level: levelWarning,
+		Fix: "Set a price of the pool on Pools and cards. For free use, set the price 0."},
 	v1alpha1.ReasonPoolBeingRemoved: {Level: levelWarning,
 		Fix: "The pool goes once its reservations have ended. Ask users with a waiting request to delete it and choose another pool."},
 	v1alpha1.ReasonSwitchedOff: {Level: levelWarning,
@@ -273,6 +277,9 @@ var problemHints = map[string]problemHint{
 	v1alpha1.ReasonRenewalCapped:        notProblem,
 	v1alpha1.ReasonTeamMember:           notProblem,
 	v1alpha1.ReasonPoolEnabled:          notProblem,
+	v1alpha1.PoolReasonOpen:             notProblem,
+	v1alpha1.PoolReasonNobodyHasAccess:  notProblem, // of condition Open only
+	v1alpha1.PoolReasonNotReady:         notProblem,
 	v1alpha1.ReasonPoolOpen:             notProblem,
 	v1alpha1.ReasonWithinQuota:          notProblem,
 	v1alpha1.ReasonWithinMaximum:        notProblem,
@@ -283,14 +290,16 @@ var problemHints = map[string]problemHint{
 	"PlacementFallback":                 notProblem,
 	"PositionFallback":                  notProblem,
 	"ClaimRecreated":                    notProblem,
-	"ClaimDeleted":                      notProblem, // made again by the controller
-	"AllocationLost":                    notProblem, // the same
+	"ClaimDeleted":                      notProblem, // made again by the controller, but in a pool being removed
+	"AllocationLost":                    notProblem, // allocated again by the controller
 	"StaleConsumerPruned":               notProblem,
 	// Told by the card, with its cause.
 	v1alpha1.EventCardUnhealthy: notProblem,
 	// Runs to its end date; Reservations shows it.
 	v1alpha1.ReasonTeamChanged:    notProblem,
 	v1alpha1.ReasonMaximumLowered: notProblem,
+	v1alpha1.ReasonNodeLeftPool:   notProblem,
+	"StoredTimeGranted":           notProblem,
 
 	// Maintenance is planned; Pools and cards shows it.
 	v1alpha1.ReasonMaintenanceScheduled:  notProblem,

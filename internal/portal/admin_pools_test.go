@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -52,7 +53,7 @@ func TestAdminPoolsPageShowsTheEditForms(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	s.kube.gpuPools[0].Spec.DisplayName = "A100 big"
-	s.kube.gpuPools[0].Spec.Default = false
+	s.kube.gpuPools[0].Spec.Default = new(false)
 	q := resource.MustParse("160Gi")
 	s.kube.gpuPools[0].Spec.TeamQuota = &q
 	s.kube.gpuPools = s.kube.gpuPools[:1] // pool-b has no GPUPool object yet
@@ -120,7 +121,7 @@ func TestAdminPoolsSaveWritesTheSpecAndTheTrail(t *testing.T) {
 	}
 	got := s.kube.pool("pool-a")
 	want := resource.MustParse("160Gi")
-	if got.Spec.DisplayName != "Big A100" || !got.Spec.Enabled || got.Spec.Default || got.Spec.TeamQuota == nil || got.Spec.TeamQuota.Cmp(want) != 0 {
+	if got.Spec.DisplayName != "Big A100" || !got.Spec.SwitchedOn(false) || got.Spec.OpenToEveryTeam(false) || got.Spec.TeamQuota == nil || got.Spec.TeamQuota.Cmp(want) != 0 {
 		t.Fatalf("spec after the save: %+v", got.Spec)
 	}
 	if got.Spec.DeviceClassName != "pool-a" {
@@ -845,13 +846,13 @@ func TestAdminPoolsServiceLevelMapsToDefaultAndLevel(t *testing.T) {
 			t.Parallel()
 			s := newWriteServer(t)
 			// From another state than the one asked for.
-			s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "default"
+			s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = new(false), "default"
 			rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", tc.value), true)
 			if rec.Code != http.StatusSeeOther {
 				t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
 			}
 			got := s.kube.pool("pool-a")
-			if got.Spec.Default != tc.isDefault || got.Spec.Level != tc.level {
+			if got.Spec.OpenToEveryTeam(false) != tc.isDefault || got.Spec.Level != tc.level {
 				t.Errorf("default %v level %q, want %v %q", got.Spec.Default, got.Spec.Level, tc.isDefault, tc.level)
 			}
 			if len(s.kube.writes) != 1 || !strings.Contains(trailOf(got)[0].What, "service level") {
@@ -871,7 +872,7 @@ func TestAdminPoolsServiceLevelRefusesALevelNotConfigured(t *testing.T) {
 	}
 	// A level set with oc that is not configured stays selected: saving
 	// something else keeps it.
-	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "platinum"
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = new(false), "platinum"
 	body := s.do("GET", "/admin/pools", "root").Body.String()
 	if !strings.Contains(formTo(t, body, "/admin/pools/pool-a").HTML, `<option value="level:platinum" selected>`) {
 		t.Error("the level platinum, not configured, is not selected")
@@ -972,7 +973,7 @@ func TestAdminPoolsLifetimeLimitField(t *testing.T) {
 func TestAdminPoolsWarnsOfReservationsBelowTheLevel(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = new(false), "gold"
 	// team-a holds the fixture's reservations: no level, so not counted.
 	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey)
 	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "default"
@@ -991,7 +992,7 @@ func TestAdminPoolsWarnsOfReservationsBelowTheLevel(t *testing.T) {
 func TestAdminPoolsBelowLevelEdges(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = new(false), "gold"
 	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey)
 	s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "bronze"
 	s.kube.namespaces["team-c"].Labels[teams.DefaultLevelKey] = "gold"
@@ -1002,7 +1003,7 @@ func TestAdminPoolsBelowLevelEdges(t *testing.T) {
 		t.Errorf("a reservation counted below the level:\n%s", mainContent(body))
 	}
 	s2 := newWriteServer(t)
-	s2.kube.gpuPools[0].Spec.Default, s2.kube.gpuPools[0].Spec.Level = false, "platinum"
+	s2.kube.gpuPools[0].Spec.Default, s2.kube.gpuPools[0].Spec.Level = new(false), "platinum"
 	s2.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "default"
 	s2.teamHolds("team-b", "low", "pool-a", "20Gi")
 	if body := s2.do("GET", "/admin/pools", "root").Body.String(); strings.Contains(body, "below the level") {
@@ -1041,7 +1042,7 @@ func TestAdminPoolsLevelsUnreadable(t *testing.T) {
 func TestAdminPoolsPageLoadBounded(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
-	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = false, "gold"
+	s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = new(false), "gold"
 	delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey) // the fixture's own holdings
 	for i := range 200 {
 		ns := fmt.Sprintf("load-%03d", i)
@@ -1401,8 +1402,8 @@ func TestAdminPoolFormKeepsTheAdvancedFieldsBehindOneSwitch(t *testing.T) {
 		open   bool
 	}{
 		{name: "defaults", mutate: func(*v1alpha1.GPUPoolSpec) {}},
-		{name: "grant only", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false }, open: true},
-		{name: "a level", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "2" }, open: true},
+		{name: "grant only", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(false) }, open: true},
+		{name: "a level", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = new(false), "2" }, open: true},
 		{name: "a lifetime limit", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.LifetimeLimit = &limit }, open: true},
 		{name: "whole cards", mutate: func(sp *v1alpha1.GPUPoolSpec) { sp.Mode = v1alpha1.PoolModeWholeCard }, open: true},
 		{name: "opened from approvals", mutate: func(*v1alpha1.GPUPoolSpec) {}, query: "?pool=pool-a&lifetime=40&back=approvals", open: true},
@@ -1413,7 +1414,7 @@ func TestAdminPoolFormKeepsTheAdvancedFieldsBehindOneSwitch(t *testing.T) {
 			t.Parallel()
 			s := newWriteServer(t)
 			sp := &s.kube.gpuPools[0].Spec
-			sp.Default, sp.Level, sp.LifetimeLimit, sp.Mode, sp.WholeCardOnlyCards = true, "", nil, "", nil
+			sp.Default, sp.Level, sp.LifetimeLimit, sp.Mode, sp.WholeCardOnlyCards = new(true), "", nil, "", nil
 			tc.mutate(sp)
 			if tc.setup != nil {
 				tc.setup(s)
@@ -1659,5 +1660,75 @@ func TestAdminPoolWithoutPriceSaysItOnce(t *testing.T) {
 	pools, said := strings.Count(body, "No price set."), strings.Count(body, "Unpriced hours are never reported as zero.")
 	if pools == 0 || said != pools {
 		t.Errorf("%d pools without a price entry, the page says unpriced %d times", pools, said)
+	}
+}
+
+// TestPoolSwitchesLeftOut: settings from Git that leave out enabled and
+// default. The form of a managed pool shows it as closed, that of a pool made
+// by hand as open, and an edit of anything else keeps both left out: it
+// neither opens nor closes a pool. Only the switch itself writes a value.
+func TestPoolSwitchesLeftOut(t *testing.T) {
+	t.Parallel()
+	for _, managed := range []bool{true, false} {
+		setup := func(t *testing.T) testServer {
+			s := newWriteServer(t)
+			if managed {
+				s.srv.cfg.ManagedPools = []string{"pool-a"}
+				s.srv.inventory.managed = s.srv.cfg.ManagedPools
+			}
+			leaveOut := func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled, sp.Default, sp.Level = nil, nil, "" }
+			setPoolSpec(s, "pool-a", leaveOut)
+			leaveOut(&s.kube.gpuPools[0].Spec)
+			return s
+		}
+		// same is what the untouched form sends.
+		same := []string{"serviceLevel", serviceDefault, "enabled", "on"}
+		if managed {
+			same = []string{"serviceLevel", serviceGrant}
+		}
+		for _, tc := range []struct {
+			name             string
+			form             []string
+			enabled, everyTm *bool
+		}{
+			{name: "the name", form: append([]string{"displayName", "New"}, same...)},
+			{name: "the quota", form: append([]string{"teamQuota", "160"}, same...)},
+			{name: "the lifetime limit", form: append([]string{"lifetimeLimit", "20"}, same...)},
+			{name: "the mode", form: append([]string{"mode", string(v1alpha1.PoolModeWholeCard)}, same...)},
+			{name: "switched on", form: []string{"enabled", "on", "displayName", "New"}, enabled: map[bool]*bool{true: new(true)}[managed]},
+			{name: "switched off", form: []string{"displayName", "New"}, enabled: map[bool]*bool{false: new(false)}[managed]},
+			{name: "every team", form: append([]string{"serviceLevel", serviceDefault, "displayName", "New"}, same[2:]...), everyTm: map[bool]*bool{true: new(true)}[managed]},
+			{name: "by grant only", form: append([]string{"serviceLevel", serviceGrant, "displayName", "New"}, same[2:]...), everyTm: map[bool]*bool{false: new(false)}[managed]},
+			{name: "a level", form: append([]string{"serviceLevel", levelPrefix + "gold"}, same[2:]...), everyTm: new(false)},
+		} {
+			t.Run(fmt.Sprintf("managed %v, %s", managed, tc.name), func(t *testing.T) {
+				t.Parallel()
+				s := setup(t)
+				rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, tc.form...), true)
+				if rec.Code != http.StatusSeeOther {
+					t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
+				}
+				got := s.kube.pool("pool-a")
+				if !reflect.DeepEqual(got.Spec.Enabled, tc.enabled) || !reflect.DeepEqual(got.Spec.Default, tc.everyTm) {
+					t.Errorf("after the save: %+v", got.Spec)
+				}
+				what := trailOf(got)[0].What
+				if told := strings.Contains(what, "enabled "); told != (tc.enabled != nil) {
+					t.Errorf("the trail says %q", what)
+				}
+			})
+		}
+		t.Run(fmt.Sprintf("managed %v, the form", managed), func(t *testing.T) {
+			t.Parallel()
+			f := formTo(t, setup(t).do("GET", "/admin/pools", "root").Body.String(), "/admin/pools/pool-a").HTML
+			i := strings.Index(f, `name="enabled"`)
+			if i < 0 {
+				t.Fatal("no switch in the form")
+			}
+			tag := f[strings.LastIndex(f[:i], "<"):][:strings.Index(f[strings.LastIndex(f[:i], "<"):], ">")]
+			if on := strings.Contains(tag, "checked"); on == managed {
+				t.Errorf("the switch: %s", tag)
+			}
+		})
 	}
 }

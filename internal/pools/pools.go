@@ -9,6 +9,7 @@ package pools
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,15 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
+
+// WarnWithoutPools logs at the start of the controller and of the portal that
+// their list of pools is empty. That is what the removal of the last pool
+// leaves: nothing is offered, and what is still held is released as usual.
+func WarnWithoutPools(logger *slog.Logger, names []string) {
+	if len(names) == 0 {
+		logger.Warn("no pool is set (--pools): no GPU can be reserved until an administrator adds a pool; running reservations go on and are released as usual")
+	}
+}
 
 // driverSelector matches `device.driver == "<x>"` or `device.driver == '<x>'`
 // inside a CEL expression. The regexp is never modified after compilation.

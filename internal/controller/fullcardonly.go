@@ -83,13 +83,15 @@ const maxSelectorBytes = 8 << 10
 
 // exclusionTooLarge reports whether ruling out the reserved cards for the
 // size would make the selector longer than maxSelectorBytes, and how many
-// cards it would rule out.
+// cards it would rule out. The clause of a whole card (claimText) is not
+// counted: with the longest names it still fits in the margin
+// (TestExclusionLeavesRoomForTheType).
 func exclusionTooLarge(pool *inventory.Pool, size resource.Quantity, driver, attribute string) (int, bool) {
 	excl := exclusionFor(pool, size, attribute)
 	if excl == nil {
 		return 0, false
 	}
-	sel := CELSelector(driver, size) + ExclusionSelector(driver, attribute, excl.Cards)
+	sel := claimText(driver, "", size, false) + ExclusionSelector(driver, attribute, excl.Cards)
 	return len(excl.Cards), len(sel) > maxSelectorBytes
 }
 

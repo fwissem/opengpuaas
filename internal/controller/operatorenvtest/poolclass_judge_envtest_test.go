@@ -46,17 +46,13 @@ const allocationController = "system:serviceaccount:" + appNS + ":" + operator.C
 func judgeRig(t *testing.T) {
 	t.Helper()
 	loseProtection(t)
-	node := "judge-node"
-	model := realModel
-	slice := &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "judge-slice"}}
-	slice.Spec = resourcev1.ResourceSliceSpec{Driver: "cards.example.com", NodeName: &node,
-		Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 1},
-		Devices: []resourcev1.Device{{Name: "gpu-0", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
-			operator.DefaultProductAttribute: {StringValue: &model},
-		}}}}
+	publishCards(t)
+	restartOperator()
+	kube := rec.Kube
+	rec.Kube = installedKube{Kube: kube}
+	t.Cleanup(func() { rec.Kube = kube })
 	const writers = "envtest-judge-writers"
 	for _, obj := range []client.Object{
-		slice,
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: writers}, Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupoolclasses", "gpupoolclasses/status"}, Verbs: []string{"*"},
 		}}},
@@ -73,6 +69,20 @@ func judgeRig(t *testing.T) {
 		t.Cleanup(func() { _ = admin.Delete(context.Background(), obj) })
 	}
 	settleJudge(t)
+}
+
+// publishCards is a node that publishes realModel.
+func publishCards(t *testing.T) {
+	t.Helper()
+	node := "judge-node"
+	model := realModel
+	slice := &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "judge-slice"}}
+	slice.Spec = resourcev1.ResourceSliceSpec{Driver: "cards.example.com", NodeName: &node,
+		Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 1},
+		Devices: []resourcev1.Device{{Name: "gpu-0", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			operator.DefaultProductAttribute: {StringValue: &model},
+		}}}}
+	installObjects(t, slice)
 }
 
 func judgeObjects() (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
@@ -120,6 +130,25 @@ func settleJudge(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// restartOperator is a new process of the operator: it remembers no removal
+// that an earlier test began.
+func restartOperator() {
+	rec = &operator.Reconciler{Client: rec.Client, Discovery: rec.Discovery, Kube: rec.Kube, Images: rec.Images,
+		OperatorNamespace: rec.OperatorNamespace, OperatorUID: rec.OperatorUID, FenceSettle: rec.FenceSettle}
+}
+
+// letGo takes the operator's finalizer off a class being deleted, as the end
+// of its removal does, minutes later.
+func letGo(t *testing.T, name string) {
+	t.Helper()
+	if err := mergePatch(opClient, name, `{"metadata":{"finalizers":null}}`); err != nil {
+		t.Fatal(err)
+	}
+	if exists(t, &v1alpha1.GPUPoolClass{}, client.ObjectKey{Name: name}) {
+		t.Fatalf("%s is still there", name)
+	}
 }
 
 func onPolicy(t *testing.T, annotation string) string {
@@ -286,6 +315,8 @@ func TestPoolClassJudged(t *testing.T) {
 		t.Fatal(err)
 	}
 	judge(t)
+	wantVerdict(t, "deleted", name, metav1.ConditionFalse, operator.ReasonPoolBeingRemoved)
+	letGo(t, name)
 	createdPoolClass(t, name)
 	judge(t)
 	wantVerdict(t, "made again", name, metav1.ConditionFalse, operator.ReasonPoolNameUsedBefore)
@@ -323,8 +354,9 @@ func TestPoolClassWrittenUnprotected(t *testing.T) {
 	wantVerdict(t, "not confirmed", forged, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
 }
 
-// TestPoolClassForgedUnreadable: also while the cards cannot be read, a forged
-// verdict does not stay, nor a condition the operator does not know.
+// TestPoolClassForgedUnreadable: also while a driver has published only a part
+// of its cards, a forged verdict does not stay, nor a condition the operator
+// does not know.
 func TestPoolClassForgedUnreadable(t *testing.T) {
 	judgeRig(t)
 	const name = "unreadable.example.com"
@@ -350,10 +382,8 @@ func TestPoolClassForgedUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = admin.Delete(context.Background(), half) })
-	if _, err := rec.ReconcilePoolClasses(ctx); err == nil {
-		t.Error("judged with a resource pool half published")
-	}
-	wantVerdict(t, "unreadable", name, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
+	judge(t)
+	wantVerdict(t, "half published", name, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
 	if s := judged(t, name).Status; len(s.Conditions) != 1 || s.Accepted == nil || !s.Accepted.AllNodes {
 		t.Errorf("status %+v, want the one condition, and the nodes kept", s)
 	}
@@ -491,6 +521,7 @@ func TestPoolNamesOneGoodCopy(t *testing.T) {
 	if err := admin.Delete(ctx, newPoolClass(first)); err != nil {
 		t.Fatal(err)
 	}
+	letGo(t, first)
 	createdPoolClass(t, second)
 	stopping := *rec
 	stopping.Kube = bindingPatchFails{rec.Kube}
@@ -528,7 +559,7 @@ func TestPoolClassManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own.Client, own.Kube = mgr.GetClient(), operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())
+	own.Client, own.Kube = mgr.GetClient(), installedKube{Kube: operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())}
 	if err := own.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}

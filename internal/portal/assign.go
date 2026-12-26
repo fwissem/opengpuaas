@@ -99,11 +99,12 @@ const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 // reasonWord is the label of a closed GPU type on the form, in place of the
 // reason code of the condition.
 func reasonWord(reason string) string {
+	if w := poolClosedWords[reason].user; w != "" {
+		return w
+	}
 	switch reason {
 	case v1alpha1.ReasonTeamDisabled:
 		return "Team switched off"
-	case v1alpha1.ReasonPoolDisabled:
-		return "Switched off"
 	case v1alpha1.ReasonSwitchedOff:
 		return "Switched off for your team"
 	case v1alpha1.ReasonNoLevel:
@@ -191,9 +192,11 @@ type assignPage struct {
 	// Namespaces are the writable namespaces offered.
 	Namespaces []string
 	Namespace  string
-	Pools      []PoolOption
-	Pool       string
-	PoolTitle  string
+	// NoPool: this installation has no pool at all (Config.Pools).
+	NoPool    bool
+	Pools     []PoolOption
+	Pool      string
+	PoolTitle string
 	// MaintenanceNote says how many cards of the pool are in maintenance and
 	// from when (Part B): the card is not known before placement.
 	MaintenanceNote string
@@ -355,7 +358,7 @@ type teamFacts struct {
 // namespaces to offer; in.namespace must be one of them to go further.
 func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in assignInput) (*assignPage, error) {
 	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size,
-		Days: in.days, Lifetime: in.lifetime}
+		Days: in.days, Lifetime: in.lifetime, NoPool: len(s.cfg.Pools) == 0}
 	if in.namespace == "" && len(namespaces) == 1 {
 		in.namespace = namespaces[0]
 	}
@@ -1594,10 +1597,16 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	}
 	// An extension only (decision 20): a shortening passes even above a
 	// maximum lowered since, as in gpureservation-policy rule (b).
-	if ga.Spec.Duration == nil || d > ga.Spec.Duration.Duration {
+	left, unsure := s.nodeLeft(r.Context(), ga)
+	longer := ga.Spec.Duration == nil || d > ga.Spec.Duration.Duration
+	if longer {
 		lv := s.levelOf(r.Context(), ga.Namespace)
 		if msg := overMaximum(lv.name, lv.timed, d); msg != "" {
 			s.writeRefusedIn(w, r, id, f, http.StatusUnprocessableEntity, "Renewal refused", msg+".")
+			return
+		}
+		if left {
+			s.writeRefusedIn(w, r, id, f, http.StatusConflict, "Renewal refused", nodeLeftText)
 			return
 		}
 	}
@@ -1606,12 +1615,27 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 	if ga.Spec.Duration != nil && d < ga.Spec.Duration.Duration {
 		anchor := reservation.DurationAnchor(ga) // the creation, or the first reservation (decision 85)
 		ends := anchor.Add(d)
-		effect := "Reservation " + ga.Namespace + "/" + ga.Name + " ends " + ends.UTC().Format(timeFormat) + " instead of " +
-			anchor.Add(ga.Spec.Duration.Duration).UTC().Format(timeFormat) + "."
-		if !ends.After(s.now()) {
-			effect = "Reservation " + ga.Namespace + "/" + ga.Name + " has run longer than " + formatDuration(d) + ": it ends now."
+		until := anchor.Add(ga.Spec.Duration.Duration)
+		if timeStored(ga) {
+			until = ga.Status.ExpiresAt.Time // the stored time never moved it
 		}
-		undo := "It can be undone until the grace period after its end is over: set a longer duration. After its end its pods are stopped on the date the reservation then shows, at the latest when the grace period is over, and then its device is freed; neither can be undone."
+		effect := "Reservation " + ga.Namespace + "/" + ga.Name + " ends " + ends.UTC().Format(timeFormat) + " instead of " + until.UTC().Format(timeFormat) + "."
+		switch {
+		case !ends.After(s.now()):
+			effect = "Reservation " + ga.Namespace + "/" + ga.Name + " has run longer than " + formatDuration(d) + ": it ends now."
+		case timeStored(ga) && ends.After(until):
+			effect = "Less time is stored: reservation " + ga.Namespace + "/" + ga.Name + " still ends " + until.UTC().Format(timeFormat) + "."
+		case timeStored(ga) && ends.Equal(until):
+			effect = "The stored time is withdrawn: reservation " + ga.Namespace + "/" + ga.Name + " still ends " + until.UTC().Format(timeFormat) + "."
+		}
+		undo := "It can be undone until the grace period after its end is over: set a longer duration."
+		switch {
+		case poolRemovedHold(ga) != "":
+			undo = "It cannot be undone: the pool is being removed."
+		case left || timeStored(ga):
+			undo = "It cannot be undone while the GPU's node is not in the pool: no time can be added."
+		}
+		undo += " After its end its pods are stopped on the date the reservation then shows, at the latest when the grace period is over, and then its device is freed; neither can be undone."
 		if !s.confirmChange(w, r, id, change{title: "Shorten reservation " + ga.Namespace + "/" + ga.Name + "?", verb: "Shorten",
 			effects: []string{effect}, undo: undo, back: f.back}) {
 			return
@@ -1627,7 +1651,7 @@ func (s *Server) renewAssignment(w http.ResponseWriter, r *http.Request, id auth
 		s.log.Info("assignment renewed", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "duration", d.String())
 		s.userEvent(r.Context(), ga, reasonPortalRenewed, "Renewed by "+id.User+" through the portal: duration "+formatDuration(d))
 	}
-	redirectDone(w, r, f.back, "renewed")
+	redirectDone(w, r, f.back, doneOr(longer && unsure, "renewed"))
 }
 
 // patchDuration sets spec.duration of ga, read after the checks of the write,
@@ -1715,6 +1739,10 @@ func (s *Server) requestLifetime(w http.ResponseWriter, r *http.Request, id auth
 			"Reservation "+ga.Namespace+"/"+ga.Name+" lost its GPU access ("+why+"): it ends at its expiry.")
 		return
 	}
+	if why := poolRemovedHold(ga); why != "" {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "Reservation "+ga.Namespace+"/"+ga.Name+" cannot become a Lifetime: "+why+".")
+		return
+	}
 	// A gone slice made Lifetime would count for ever (O8).
 	if why := deviceGoneText(ga); why != "" {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, title, "Reservation "+ga.Namespace+"/"+ga.Name+" cannot become a Lifetime: "+why)
@@ -1793,12 +1821,48 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 			fmt.Sprintf("Adding %d %s is not enough. Add at least %s.", days, dayWord(days), daysText(time.Duration(need)*day)))
 		return
 	}
+	left, unsure := s.nodeLeft(r.Context(), ga)
+	if left {
+		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, nodeLeftText)
+		return
+	}
 	if !s.patchDuration(w, r, id, f, ga, d, extendWords) {
 		return
 	}
 	s.log.Info("assignment extended", "user", id.User, "namespace", ga.Namespace, "name", ga.Name, "days", days, "duration", d.String())
 	s.userEvent(r.Context(), ga, reasonPortalExtended, fmt.Sprintf("Extended by %s through the portal: %d day(s), duration %s", id.User, days, formatDuration(d)))
-	redirectDone(w, r, f.back, "extended")
+	redirectDone(w, r, f.back, doneOr(unsure, "extended"))
+}
+
+// nodeLeftText refuses more time on a node that left its pool.
+const nodeLeftText = "The GPU is on a node that is no longer in the pool, so no time can be added. The end date stays."
+
+// nodeLeft tells whether the GPU of ga is on a node that is not in its managed
+// pool any more; unsure when the pool's nodes or the GPU's are not known here,
+// and the controller alone decides.
+func (s *Server) nodeLeft(ctx context.Context, ga *v1alpha1.GPUReservation) (left, unsure bool) {
+	if !slices.Contains(s.cfg.ManagedPools, ga.Spec.Pool) || ga.Status.Device == "" {
+		return false, false
+	}
+	nodes, err := controller.PoolNodes(ctx, s.inventory.reader, ga.Spec.Pool)
+	switch {
+	case err != nil:
+		s.log.Warn("the nodes of the pool are not known: more time is stored, and the controller decides", "pool", ga.Spec.Pool, "error", err)
+		return false, true
+	case nodes == nil:
+		return false, false
+	case len(nodes) == 0 || ga.Status.Node == "":
+		return false, true
+	}
+	return !nodes[ga.Status.Node], false
+}
+
+// doneOr is the flash of more time: done, or that it is only stored.
+func doneOr(unsure bool, done string) string {
+	if unsure {
+		return "time-stored"
+	}
+	return done
 }
 
 // messagePage is the data of a page that only says something.

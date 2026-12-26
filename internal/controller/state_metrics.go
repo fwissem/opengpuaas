@@ -56,6 +56,9 @@ const (
 	// metricReservationsCardUnhealthy counts the reservations whose card the
 	// driver reports unhealthy (condition CardHealthy False, Part B).
 	metricReservationsCardUnhealthy = "opengpuaas_reservations_card_unhealthy"
+	// metricPoolBeingRemoved is read from the GPUPoolClasses: 1 while one is
+	// being deleted, no series otherwise.
+	metricPoolBeingRemoved = "opengpuaas_pool_being_removed"
 	// migModeUnknown labels a pool whose mode is not detected yet.
 	migModeUnknown = "Unknown"
 
@@ -178,6 +181,9 @@ var (
 		"GPUReservations of a pool whose card the driver reports unhealthy or no longer publishes (condition CardHealthy False): "+
 			"kept running and counted until deleted, not renewable.",
 		[]string{"pool"}, nil)
+	poolBeingRemovedDesc = prometheus.NewDesc(metricPoolBeingRemoved,
+		"1 while the managed pool is being removed: its reservations end by themselves, or keep it for as long as they run. No series otherwise.",
+		[]string{"pool"}, nil)
 	onMaintenanceDesc = prometheus.NewDesc(metricReservationsOnMaintenanceCards,
 		"GPUReservations of a pool still holding a card in maintenance past its date (condition Maintenance True), "+
 			"by state: scheduled before the date, started from it. state=started above 0: a reservation still runs on a card in maintenance.",
@@ -286,7 +292,7 @@ func (c *stateCollector) Describe(ch chan<- *prometheus.Desc) {
 		teamQuotaLimitDesc, teamQuotaUsedDesc, teamPoolOpenDesc, namespaceQuotaUsedDesc, namespaceCapDesc,
 		assignmentsByKindDesc, lifetimeAwaitingDesc, teamLifetimeLimitDesc, teamLifetimeUsedDesc,
 		namespacesByLevelDesc, idleDesc, unknownDesc, oversizedDesc, idleReleaseScheduledDesc,
-		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc, cardUnhealthyDesc, onMaintenanceDesc} {
+		poolMIGModeDesc, poolMIGMismatchDesc, notPublishedDesc, cardUnhealthyDesc, onMaintenanceDesc, poolBeingRemovedDesc} {
 		ch <- d
 	}
 }
@@ -341,8 +347,23 @@ func (c *stateCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), collectTimeout)
 	defer cancel()
+	collectPoolsBeingRemoved(ctx, src, ch)
 	if err := collectState(ctx, src, now, ch); err != nil {
 		logf.Log.WithName("metrics").Error(err, "collect the assignment and quota metrics")
+	}
+}
+
+// collectPoolsBeingRemoved serves the pools whose GPUPoolClass is being deleted.
+// One that cannot be read has no series, and holds no other metric back.
+func collectPoolsBeingRemoved(ctx context.Context, src *stateSource, ch chan<- prometheus.Metric) {
+	for _, pool := range src.managed {
+		var class v1alpha1.GPUPoolClass
+		switch err := src.reader.Get(ctx, client.ObjectKey{Name: pool}, &class); {
+		case client.IgnoreNotFound(err) != nil:
+			logf.Log.WithName("metrics").Error(err, "read the GPUPoolClass for the metrics", "pool", pool)
+		case err == nil && !class.DeletionTimestamp.IsZero():
+			ch <- prometheus.MustNewConstMetric(poolBeingRemovedDesc, prometheus.GaugeValue, 1, pool)
+		}
 	}
 }
 

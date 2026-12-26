@@ -230,7 +230,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
-		slots:    newPoolSlots(cfg.ManagedPools, mgr.GetClient(), mgr.GetAPIReader()),
+		slots:    newPoolSlots(cfg, mgr.GetClient(), mgr.GetAPIReader()),
 		fresh:    newFreshCopy(mgr.GetClient(), mgr.GetAPIReader()),
 		wakes:    newWakeSet(),
 		wakeNext: make(chan event.GenericEvent),
@@ -906,6 +906,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// the same way.
 	rules := r.poolRules(ctx, &ga, ns, team)
 	rules.strictOrder, rules.poolRemoved = strict, poolRemoved
+	// The settings of a managed pool must let it give what this reservation
+	// asks: switched on, and a price in force.
+	if poolErr == nil && !poolRemoved {
+		rules.gate, poolErr = r.poolGate(ctx, r.client, &ga, rules.facts.Level)
+		poolOn = poolOn && rules.gate.closed == ""
+	}
 	// The maximum of the namespace's level bounds an extension (decision
 	// 20); while it is not known an extension is held: DurationAllowed is
 	// Unknown without a level or maximum, and kept as it was while the
@@ -927,10 +933,10 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// Asked whatever else holds a renewal: a Lifetime does not ask for all of it
 	// (renewalBlocker), as when the maximum is not known.
 	if poolErr == nil && r.slots.manages(ga.Spec.Pool) && asksForLonger(&ga, maximum, maint) {
-		rules.longerHeld = r.longerHold(ctx, &ga)
+		rules.longerHeld = r.longerHold(ctx, &ga, &rules)
 	}
 	renewable := allowed && rules.longerHeld == ""
-	pending := r.applyDuration(&ga, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
+	pending := r.applyStoredDuration(orig, &ga, poolOn, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
 	r.tellHeldRenewal(&ga, pending, allowed, rules.longerHeld)
 	// A Lifetime request: its condition, and the activation of an approved
 	// one. A failed read leaves both as they are; the reconcile returns it.
@@ -948,7 +954,11 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		life, lifeErr = r.applyLifetime(ctx, &ga, blocked, rules, now)
 	}
 	res, err := r.reconcileActive(ctx, &ga, team, poolOn, mode, poolErr, &rules)
-	r.startDuration(orig, &ga, maximum, maint)
+	poolOn = poolOn && rules.gate.closed == "" // read again before a claim
+	if wait := rules.gate.wait(r.nodeTime()); wait > 0 && ga.Status.Phase != v1alpha1.PhaseFailed && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+		res.RequeueAfter = wait
+	}
+	pending = r.startDuration(orig, &ga, maximum, pending, maint)
 	r.closeLifetimeRequest(&ga, now)
 	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
 		res.RequeueAfter = life.requeue
@@ -962,7 +972,9 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 			res.RequeueAfter = wait
 		}
 	}
-	r.applyDurationAllowed(&ga, ns, settings, pending)
+	if !r.applyNodeLeft(orig, &ga, ns, pending, rules.longerHeld, poolErr) {
+		r.applyDurationAllowed(&ga, ns, settings, pending)
+	}
 	if ns != nil {
 		r.applyTeamState(&ga, team, pending)
 		err = errors.Join(err, team.err)
@@ -972,7 +984,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if poolRemoved {
 		r.applyPoolRemoved(&ga, pending)
 	} else {
-		r.applyPoolState(&ga, poolOn, poolErr, pending)
+		r.applyPoolState(&ga, poolOn || !rules.tellsGate(), rules.gate, poolErr, pending)
 	}
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
@@ -1175,6 +1187,9 @@ func noLevelMessage(ns, level, key string, levels teams.Levels) string {
 
 // unknownPoolMessage says that pool is not offered and lists the pools that are.
 func unknownPoolMessage(pool string, pools []string) string {
+	if len(pools) == 0 {
+		return fmt.Sprintf("pool %s is not offered: there is no pool now", pool)
+	}
 	return fmt.Sprintf("pool %s is not offered; pools: %s", pool, strings.Join(pools, ", "))
 }
 
@@ -1291,6 +1306,13 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			return timer.result(), nil
 		}
 	}
+	if !created && claim.DeletionTimestamp.IsZero() && claim.Status.Allocation == nil {
+		if stop, retry, err := r.takeBack(ctx, ga, claim, team, poolOn, poolErr, rules); stop || err != nil {
+			r.applyExpiry(ga, expired)
+			timer.at(retry)
+			return timer.result(), err
+		}
+	}
 	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// A claim found by name is reserved or allocated only if it is the
 		// claim the assignment asks for.
@@ -1305,14 +1327,24 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	switch {
 	case !claim.DeletionTimestamp.IsZero():
 		// Someone deleted the claim. Drop our entry so it can go; it is
-		// recreated once it is gone.
+		// recreated once it is gone, but in a pool being removed.
 		if reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0 {
-			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventClaimDeleted, "claim %s is being deleted, it will be recreated", claim.Name)
+			next := "it will be recreated"
+			if rules.poolRemoved {
+				next = "this reservation gets no other GPU: its pool is being removed"
+			}
+			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventClaimDeleted, "claim %s is being deleted, %s", claim.Name, next)
 		}
 		if err := r.removeReservation(ctx, ga, claim); err != nil {
 			return ctrl.Result{}, err
 		}
-		r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
+		if rules.poolRemoved {
+			if err := r.requestRemoved(ctx, ga); err != nil {
+				return ctrl.Result{}, err
+			}
+		} else {
+			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
+		}
 		timer.at(shortRequeue)
 
 	case claim.Status.Allocation == nil:
@@ -1376,6 +1408,19 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		} else if err != nil {
 			return nil, false, 0, err
 		}
+		// Before the end and the team: neither can bring a GPU any more.
+		if poolErr == nil && rules.poolRemoved {
+			// A claim that runs may be missing in the copy only: go on with
+			// the one the API server has, as after a create that finds it.
+			if isReserved(ga) {
+				if err := r.apiReader.Get(ctx, key, claim); client.IgnoreNotFound(err) != nil {
+					return nil, false, 0, fmt.Errorf("get claim %s: %w", key, err)
+				} else if err == nil && metav1.IsControlledBy(claim, ga) {
+					return claim, false, 0, nil
+				}
+			}
+			return nil, false, 0, r.requestRemoved(ctx, ga)
+		}
 		if expired {
 			// Do not take a device for an assignment that has already ended.
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, "the reservation expired before a claim was created")
@@ -1399,12 +1444,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if poolErr != nil {
 			return nil, false, 0, nil
 		}
-		if rules.poolRemoved {
-			r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
-			return nil, false, 0, nil
-		}
-		if !poolOn {
-			r.setPending(ga, v1alpha1.ReasonPoolDisabled, poolOffMessage(ga.Spec.Pool))
+		if !poolOn && rules.tellsGate() {
+			r.setPending(ga, rules.gate.reason(), rules.gate.waits(ga.Spec.Pool))
 			return nil, false, 0, nil
 		}
 		// A pool closed to the team is said so before anything is read of
@@ -1418,6 +1459,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.poolNotOpen(ga, rules.access, rules.facts)
 			return nil, false, 0, nil
 		}
+		if older, err := r.olderAtOpening(ctx, ga, rules.gate); err != nil {
+			return nil, false, 0, err
+		} else if older {
+			if !waitsForPrice(ga) { // one that waited keeps its place
+				r.slotHeld(ga, &slotWaitError{why: openingTurnText})
+			}
+			return nil, false, shortRequeue, nil
+		}
 		// The pool's mode decides the shape a new request must have: a
 		// size on a sliced pool, whole cards on a whole-card pool. Checked
 		// only before a claim exists: a mode change keeps what runs (O9).
@@ -1430,7 +1479,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if class == nil || err != nil {
 			return nil, false, retry, err
 		}
-		className := class.Name
+		className, driver := class.Name, r.driverOf(class)
 		// The pool's inventory, as the driver publishes it: a size the pool
 		// does not offer is refused. Cards reserved for whole-card use offer
 		// only their full size. Cards in maintenance before the request's end
@@ -1462,7 +1511,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			nodes, _ = acceptedNodes(inForce)
 			opts.Nodes = nodeSet(nodes)
 		}
-		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
+		pool, err := inventory.Read(ctx, r.client, class, driver, opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
@@ -1512,7 +1561,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if whole {
 			selected = *cardMemory
 		}
-		want, err := r.claimFor(ga, class, selected)
+		want, err := r.claimFor(ga, driver, selected)
 		if err != nil {
 			return nil, false, 0, err
 		}
@@ -1555,19 +1604,38 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			strict = strictRule{on: true, ready: r.readyNodes(ctx, pool)}
 		}
 		defer func() { r.wake.decide(ga, v.Capacity, pool, created || heldBack, strict) }()
-		// 1. Access, read again here so that a grant revoked since this
-		// reconcile's read is seen, at the namespace's level this reconcile
-		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
-		// one.
-		access, poolLevel, err := r.poolAccess(ctx, rules.settings, className, ga.Status.Team, rules.rank)
-		if err != nil {
+		// 1. Access, read again here (lastAccess); the GPUPool, GPUTeam and
+		// Namespace watches requeue a closed one.
+		access, facts, err := r.lastAccess(ctx, ga, turn.class != nil, *rules)
+		var off *teamHeldError
+		if held, after := r.slotHeld(ga, err); held {
+			return nil, false, after, nil
+		} else if errors.As(err, &off) {
+			r.setPending(ga, off.team.reason, teamPendingMessage(ga, off.team))
+			return nil, false, 0, nil
+		} else if err != nil {
 			return nil, false, 0, err
 		}
 		if !access.Open {
-			f := rules.facts
-			f.PoolLevel = poolLevel
-			r.poolNotOpen(ga, access, f)
+			r.poolNotOpen(ga, access, facts)
 			return nil, false, 0, nil
+		}
+		// Of a managed pool, its settings too: they are what opens it.
+		if turn.class != nil {
+			gate, err := r.lastGate(ctx, ga, facts.Level, false)
+			if held, after := r.slotHeld(ga, err); held {
+				return nil, false, after, nil
+			}
+			if rules.gate = gate; gate.closed != "" {
+				r.setPending(ga, gate.reason(), gate.waits(ga.Spec.Pool))
+				return nil, false, 0, nil
+			}
+			if gate.otherShape {
+				// Its mode was changed since the check above. What is asked
+				// may have no price now, and is refused once the copy shows it.
+				_, after := r.slotHeld(ga, &slotWaitError{after: conflictRequeue, why: poolChangingText})
+				return nil, false, after, nil
+			}
 		}
 		// 2. The team's quota, against what the team holds in the pool: a
 		// refusal is final, never queued, unless the request is over only
@@ -1608,7 +1676,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// 4. A claim of the pool in flight may have been allocated since
 		// the inventory was read: then place against the current one.
 		if len(v.InFlight) > 0 {
-			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
+			if pool, err = inventory.Read(ctx, r.client, class, driver, opts); err != nil {
 				return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 			}
 			if record {
@@ -1662,13 +1730,20 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.unnamedCardOutside(ga, className, n)
 			return nil, false, markingTooLargeRequeue, nil
 		}
-		if _, tooLarge := exclusionTooLarge(pool, ruledOut, DriverName(class), r.cfg.CardAttribute); tooLarge {
+		if _, tooLarge := exclusionTooLarge(pool, ruledOut, driver, r.cfg.CardAttribute); tooLarge {
 			reserved, unhealthy := excludedCounts(pool, ruledOut)
 			r.markingTooLarge(ga, className, reserved, unhealthy, maintenanceExcluded(pool, ruledOut), outsideExcluded(pool, ruledOut))
 			return nil, false, markingTooLargeRequeue, nil
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
-		chooseNodes(want, nodes, pool, ruledOut, DriverName(class), r.cfg.CardAttribute)
+		chooseNodes(want, nodes, pool, ruledOut, driver, r.cfg.CardAttribute)
+		if r.slots.manages(className) {
+			cards, known := r.slots.cardsOf(className)
+			if !known {
+				return nil, false, 0, fmt.Errorf("the cards of managed pool %s are not known", className) // checkInForce lets none pass
+			}
+			nameCards(want, cards.text)
+		}
 		// A managed pool: the slot is stored before the claim is made, and
 		// left when the answer is certain. Without a certain one it stays, until
 		// the next request in the pool, or tendSlots, settles it (enter).
@@ -1754,25 +1829,6 @@ func isQuotaRefusal(err error) bool {
 	return strings.Contains(msg, "exceeded quota:") || strings.Contains(msg, "status unknown for quota")
 }
 
-// desiredClaim builds the claim the assignment asks for, with its owner
-// reference, to check the existing claim against, and returns it with the
-// pool's DeviceClass, read for the driver name. Whole cards are checked
-// against the card memory recorded on that claim at its creation, never the
-// pool's cards of the moment. A nil claim with a nil error means the status
-// says why and retry says when to look again.
-func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUReservation,
-	existing *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, *resourcev1.DeviceClass, time.Duration, error) {
-	class, retry, err := r.poolClass(ctx, ga)
-	if class == nil || err != nil {
-		return nil, nil, retry, err
-	}
-	want, err := r.claimFor(ga, class, recordedCardMemory(existing))
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	return want, class, 0, nil
-}
-
 // place applies the packing setting to the claim about to be created: with
 // PackingLeastRemaining it returns the claim with the preferred card as its
 // first alternative (buildClaim) and that card's attribute value, after one
@@ -1801,7 +1857,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 		if excl := exclusionFor(pool, recordedCardMemory(want), r.cfg.CardAttribute); excl != nil {
 			want = want.DeepCopy()
 			sel := want.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL
-			sel.Expression += ExclusionSelector(DriverName(class), excl.Attribute, excl.Cards)
+			sel.Expression += ExclusionSelector(r.driverOf(class), excl.Attribute, excl.Cards)
 			log = log.WithValues("excludedCards", exclusionValues(excl))
 		}
 		log.Info("placement decision", "card", "",
@@ -1811,7 +1867,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
 	exact := want
 	if excl != nil {
-		exact = buildClaimExcluding(ga, class.Name, DriverName(class), nil, excl)
+		exact = buildClaimExcluding(ga, class.Name, r.driverOf(class), nil, excl)
 		exact.OwnerReferences = want.OwnerReferences
 	}
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", requestText(ga))
@@ -1853,7 +1909,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 				fmt.Sprintf("no free device of the size on the card carries the position attribute %s; the card only", r.cfg.PositionAttribute))
 		}
 	}
-	packed := buildClaimExcluding(ga, class.Name, DriverName(class), pref, excl)
+	packed := buildClaimExcluding(ga, class.Name, r.driverOf(class), pref, excl)
 	packed.OwnerReferences = want.OwnerReferences
 	log.Info("placement decision", "card", choice.Card.Attribute, "cardID", choice.Card.ID,
 		"reason", choice.Reason, "candidates", choice.Candidates)
@@ -2108,7 +2164,10 @@ func cardsText(n int) string {
 // verifyClaim checks that an existing claim, not yet reserved by the
 // assignment, has the spec the controller would give it. On a mismatch the
 // assignment fails with NameConflict and the claim is neither allocated nor
-// reserved. The time is when to look again, also for a claim that is right.
+// reserved. A claim that only names other attributes, or another driver, the
+// setting of before, is no mismatch: it is handed over with its card, and made
+// again without one.
+// The time is when to look again, also for a claim that is right.
 func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
 	// The nodes first: a claim of another list is no mismatch, which would end
 	// the reservation.
@@ -2116,18 +2175,52 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	if again || err != nil {
 		return false, look, err
 	}
-	want, class, retry, err := r.desiredClaim(ctx, ga, claim)
-	if want == nil || err != nil {
-		return false, retry, err
+	pool, hasCard := ga.Spec.Pool, claim.Status.Allocation != nil
+	size := ga.Spec.SliceSize()
+	_, whole := ga.Spec.WholeCards()
+	if whole {
+		size = recordedCardMemory(claim)
 	}
-	if diff := claimMismatch(claim, want, DriverName(class), r.cfg.CardAttribute); diff != "" {
-		r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: %s", claim.Name, diff))
-		return false, 0, nil
+	// The class gives the driver of a pool made by hand, and the cards a claim
+	// may still get. A managed pool's claim that has its card asks for neither,
+	// so it is handed over whatever became of the pool.
+	var class *resourcev1.DeviceClass
+	if !r.slots.manages(pool) || !hasCard {
+		var retry time.Duration
+		if class, retry, err = r.poolClass(ctx, ga); class == nil || err != nil {
+			return false, retry, err
+		}
 	}
-	if claim.Status.Allocation != nil {
-		// Allocated: whatever the marking, health or maintenance says now,
-		// the device is taken.
+	asked, driver, changed := claim, "", false
+	if r.slots.manages(pool) {
+		named, rest, ok := cardsNamed(claim)
+		if !ok {
+			r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: it does not name the cards of pool %s", claim.Name, pool))
+			return false, 0, nil
+		}
+		now, known := r.slots.cardsOf(pool)
+		asked, driver, changed = rest, named.driver, known && now != named
+	} else {
+		driver = DriverName(class)
+	}
+	want, err := r.claimFor(ga, driver, recordedCardMemory(claim))
+	if err != nil {
+		return false, 0, err
+	}
+	if diff := claimMismatch(asked, want, driver, r.cfg.CardAttribute); diff != "" {
+		if !madeForOtherAttributes(asked, want, driver, r.cfg.CardAttribute, size, whole) {
+			r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: %s", claim.Name, diff))
+			return false, 0, nil
+		}
+		changed = true
+	}
+	if hasCard {
+		// Allocated: whatever the settings, the marking, health or
+		// maintenance say now, the device is taken.
 		return true, look, nil
+	}
+	if changed {
+		return false, shortRequeue, r.recreateClaim(ctx, ga, claim, "the setting of the device attributes changed")
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
 	// was made so that it could now land on a reserved card, or a card it may
@@ -2135,10 +2228,6 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	// end or is on a node that left OpenGPUaaS, make it again. Whole cards are
 	// ruled out by health, maintenance and node only (the marking does not
 	// apply to them).
-	size := ga.Spec.SliceSize()
-	if _, whole := ga.Spec.WholeCards(); whole {
-		size = recordedCardMemory(claim)
-	}
 	reserved, maint, err := r.cardSettings(ctx, class.Name)
 	if err != nil {
 		return false, 0, err
@@ -2150,7 +2239,7 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	if opts.UnmanagedNodes, err = unmanagedNodes(ctx, r.apiReader); err != nil {
 		return false, 0, err
 	}
-	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
+	inv, err := inventory.Read(ctx, r.client, class, driver, opts)
 	switch {
 	case err != nil && len(reserved) == 0 && len(maint) == 0 && len(opts.UnmanagedNodes) == 0:
 		// Without a marking or maintenance only health could rule a card
@@ -2160,29 +2249,41 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	case err != nil:
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
-	excl := exclusionFor(pool, size, r.cfg.CardAttribute)
-	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), size), DriverName(class), r.cfg.CardAttribute)
+	excl := exclusionFor(inv, size, r.cfg.CardAttribute)
+	why := unsafeUnderMarking(asked, excl, claimText(driver, r.cfg.TypeAttribute, size, whole), driver, r.cfg.CardAttribute)
 	if why == "" {
 		return true, look, nil
 	}
 	return false, shortRequeue, r.recreateClaim(ctx, ga, claim, why)
 }
 
-// recreateClaim deletes a claim that is not allocated, and the allocation
-// pod waiting for it, so that the next reconcile makes the claim again under
-// the same name. The claim's UID and resourceVersion are preconditions: a
-// claim the scheduler allocated meanwhile is left alone and looked at again.
-func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, why string) error {
+// deleteUnallocated deletes a claim that was read without an allocation. Its
+// UID and resourceVersion are preconditions: a claim the scheduler allocated
+// meanwhile is left alone, and gone is false. deleted tells that this call
+// deleted it, not another one before.
+func (r *GPUReservationReconciler) deleteUnallocated(ctx context.Context, claim *resourcev1.ResourceClaim) (gone, deleted bool, err error) {
 	uid, rv := claim.UID, claim.ResourceVersion
-	err := r.client.Delete(ctx, claim, client.Preconditions{UID: &uid, ResourceVersion: &rv})
-	switch {
+	switch err := r.client.Delete(ctx, claim, client.Preconditions{UID: &uid, ResourceVersion: &rv}); {
 	case apierrors.IsConflict(err):
-		return nil
-	case err != nil && !apierrors.IsNotFound(err):
-		return fmt.Errorf("delete claim %s to make it again: %w", claim.Name, err)
+		return false, false, nil
+	case apierrors.IsNotFound(err):
+		return true, false, nil
+	case err != nil:
+		return false, false, fmt.Errorf("delete claim %s: %w", claim.Name, err)
+	}
+	return true, true, nil
+}
+
+// recreateClaim deletes a claim that is not allocated (deleteUnallocated), and
+// the allocation pod waiting for it, so that the next reconcile makes the claim
+// again under the same name.
+func (r *GPUReservationReconciler) recreateClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, why string) error {
+	gone, deleted, err := r.deleteUnallocated(ctx, claim)
+	if !gone || err != nil {
+		return err
 	}
 	msg := fmt.Sprintf("claim %s is made again: %s", claim.Name, why)
-	if err == nil {
+	if deleted {
 		logf.FromContext(ctx).Info("claim deleted to be made again", "claim", claim.Name,
 			"namespace", claim.Namespace, "reason", why)
 		// Sent at once, only by the reconcile that deleted the claim: the
@@ -2505,22 +2606,37 @@ func durationAnchor(ga *v1alpha1.GPUReservation) (time.Time, string) {
 // says so with a Normal event DurationStarted. A reservation that held
 // before (a device, or an end of a hold, recorded) never gets one: its stop
 // date does not move, nor does a later loss move the anchor.
-func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservation, maximum time.Duration, m *cardMaintenance) {
+//
+// More time that is held back (pending, as applyDuration returns it) does not
+// come with the GPU: what was granted is counted, and the rest is returned,
+// from the new anchor. Nor does what a reservation asked for that ended before
+// its GPU came, in a managed pool (applyStoredDuration).
+func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservation, maximum time.Duration, pending *time.Time, m *cardMaintenance) *time.Time {
 	st := &ga.Status
 	c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
 	if !r.teamPublisher.Settings().DurationFromReserved || ga.Spec.Duration == nil || reservation.LifetimeActive(ga) ||
 		st.ReservedAt != nil || c == nil || c.Status != metav1.ConditionTrue ||
 		meta.IsStatusConditionTrue(orig.Status.Conditions, v1alpha1.ConditionReserved) ||
 		orig.Status.Device != "" || orig.Status.HoldEndedAt != nil {
-		return
+		return pending
 	}
 	at := c.LastTransitionTime
 	if r.clock.differs() { // the expiry is compared with this node's clock
 		at = metav1.NewTime(r.clock.now())
 	}
+	counted := ga.Spec.Duration.Duration
+	if st.ExpiresAt != nil && (pending != nil || r.slots.manages(ga.Spec.Pool) && isExpired(orig, at.Time)) {
+		counted = min(counted, st.ExpiresAt.Sub(reservation.DurationAnchor(ga)))
+	}
 	st.ReservedAt = &at
 	longest, _ := maintenanceBound(maximum, at.Time, m)
-	next, _ := reservation.NextExpiry(at.Time, nil, ga.Spec.Duration.Duration, longest, true)
+	next, _ := reservation.NextExpiry(at.Time, nil, counted, longest, true)
+	if pending != nil {
+		pending = nil
+		if held, change := reservation.NextExpiry(at.Time, &next, ga.Spec.Duration.Duration, longest, false); change == reservation.Deferred {
+			pending = &held
+		}
+	}
 	const until = "runs as Timed until "
 	told := until + expiryText(ga)
 	st.ExpiresAt = &metav1.Time{Time: next}
@@ -2530,12 +2646,17 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 	}
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventDurationStarted,
 		"the duration %s is counted from when the GPU was reserved (%s): the reservation now expires at %s",
-		reservation.Format(ga.Spec.Duration.Duration), at.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))
+		reservation.Format(counted), at.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))
+	return pending
 }
 
 // eventRenewalHeld is the Warning event of a renewal that a gone slice or an
 // unhealthy card holds back.
 const eventRenewalHeld = "RenewalHeld"
+
+// eventStoredTimeGranted is the Normal event of more time that was stored
+// while the GPU's node was out of its pool, and is granted now.
+const eventStoredTimeGranted = "StoredTimeGranted"
 
 // tellHeldRenewal gives one Warning event per edit of the spec and cause for a renewal
 // (pending, as applyDuration returns it) that the team and the pool allow
@@ -2828,10 +2949,11 @@ func expiryText(ga *v1alpha1.GPUReservation) string {
 // objects.
 func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string) (on bool, mode v1alpha1.PoolMode, strict bool, err error) {
 	var gp v1alpha1.GPUPool
+	managed := slices.Contains(r.cfg.ManagedPools, pool)
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 			// A managed pool without its settings is closed.
-			return !slices.Contains(r.cfg.ManagedPools, pool), v1alpha1.PoolModeSliced, false, nil
+			return !managed, v1alpha1.PoolModeSliced, false, nil
 		}
 		return false, "", false, fmt.Errorf("get GPUPool %s: %w", pool, err)
 	}
@@ -2844,9 +2966,9 @@ func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string)
 		}
 	}
 	if gp.Spec.IsWholeCard() {
-		return gp.Spec.Enabled, v1alpha1.PoolModeWholeCard, gp.Spec.StrictOrder, nil
+		return gp.Spec.SwitchedOn(managed), v1alpha1.PoolModeWholeCard, gp.Spec.StrictOrder, nil
 	}
-	return gp.Spec.Enabled, v1alpha1.PoolModeSliced, false, nil
+	return gp.Spec.SwitchedOn(managed), v1alpha1.PoolModeSliced, false, nil
 }
 
 // poolOffMessage says that a pending assignment waits for its pool.
@@ -2855,15 +2977,16 @@ func poolOffMessage(pool string) string {
 }
 
 // applyPoolState sets the PoolEnabled condition of an admitted assignment
-// from the pool's switch (applySwitch). An assignment that waits for the
-// pool (no claim yet) is told it waits; a reserved one that it keeps
-// running. pending is the expiry of a renewal held back; the condition says
+// from the pool's switch, of a managed pool from its gate (applySwitch). An assignment that waits for the
+// pool (no claim yet) is told it waits, as is one whose claim has no GPU yet;
+// a reserved one that it keeps running; a refused one that it holds none.
+// pending is the expiry of a renewal held back; the condition says
 // so while the pool is off. While the GPUPool cannot be read (readErr), the
 // condition is Unknown (PoolUnreadable) and the renewal is held.
-func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, on bool, readErr error, pending *time.Time) {
+func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, on bool, gate poolGate, readErr error, pending *time.Time) {
 	held := ""
 	if pending != nil {
-		held = fmt.Sprintf(" (spec.duration asks for an expiry at %s, applied once the pool is enabled again)", pending.UTC().Format(time.RFC3339))
+		held = fmt.Sprintf(" (spec.duration asks for an expiry at %s, applied %s)", pending.UTC().Format(time.RFC3339), gate.again())
 	}
 	if readErr != nil {
 		msg := fmt.Sprintf("whether pool %s is switched on is not known: %v", ga.Spec.Pool, readErr)
@@ -2873,18 +2996,26 @@ func (r *GPUReservationReconciler) applyPoolState(ga *v1alpha1.GPUReservation, o
 		setCondition(ga, v1alpha1.ConditionPoolEnabled, metav1.ConditionUnknown, v1alpha1.ReasonPoolUnreadable, msg)
 		return
 	}
-	off := fmt.Sprintf(v1alpha1.PoolDisabledMessage+": this reservation keeps running until it expires at %s; "+
-		"it cannot be renewed and new reservations wait", ga.Spec.Pool, expiryText(ga))
-	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved); c != nil && c.Reason == v1alpha1.ReasonPoolDisabled {
-		off = poolOffMessage(ga.Spec.Pool)
+	off := gate.says(ga.Spec.Pool) + ": "
+	switch {
+	case ga.Status.Phase == v1alpha1.PhaseFailed:
+		off += "this request was refused and holds no GPU"
+	case reservedReason(ga) == gate.reason():
+		off = gate.waits(ga.Spec.Pool)
+	case !isReserved(ga):
+		off += "this request waits for its GPU; new reservations wait"
+	case reservation.LifetimeActive(ga):
+		off += "this reservation has no end date and keeps running; new reservations wait"
+	default:
+		off += fmt.Sprintf("this reservation keeps running until it expires at %s; it cannot be renewed and new reservations wait", expiryText(ga))
 	}
 	if pending != nil {
-		off += "; renewal pending: pool disabled" + held
+		off += "; renewal pending: " + gate.pending() + held
 	}
 	r.applySwitch(ga, switchState{
 		condition: v1alpha1.ConditionPoolEnabled,
-		onReason:  v1alpha1.ReasonPoolEnabled, offReason: v1alpha1.ReasonPoolDisabled,
-		onEvent: eventPoolEnabled, offEvent: eventPoolDisabled,
+		onReason:  v1alpha1.ReasonPoolEnabled, offReason: gate.reason(),
+		onEvent: eventPoolEnabled, offEvent: gate.event(),
 		onMsg:  fmt.Sprintf("pool %s is enabled", ga.Spec.Pool),
 		offMsg: off,
 	}, on)
@@ -3011,9 +3142,11 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: claimName}
 	var claim resourcev1.ResourceClaim
 	err = r.client.Get(ctx, key, &claim)
-	if apierrors.IsNotFound(err) {
+	if apierrors.IsNotFound(err) || err == nil && !r.cfg.offersPool(claimClass(&claim)) {
 		// Make sure before letting the assignment go: a claim that lost its
-		// label is not in the cache but may still carry our reservation.
+		// label is not in the cache but may still carry our reservation. And
+		// the copy of a claim whose pool is no longer listed says neither who
+		// uses it nor what it holds (trimClaim).
 		err = r.apiReader.Get(ctx, key, &claim)
 	}
 	switch {

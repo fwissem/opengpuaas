@@ -222,11 +222,11 @@ func setup(cfg *rest.Config) error {
 		// poolB from the pools).
 		poolClass(poolA),
 		poolClass(poolB),
-		// What OLM generates for an owned CRD and aggregates into the
+		// What OLM generates for the owned CRDs and aggregates into the
 		// cluster's admin role, bound cluster-wide.
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "opengpuaas.opengpuaas.io-v1alpha1-admin"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status"}, Verbs: []string{"*"}}},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status", "gpupoolclasses"}, Verbs: []string{"*"}}},
 		},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-cluster-wide-editor"},
@@ -383,7 +383,7 @@ type typeErrorKube struct {
 const (
 	typeErrorPolicy = "gpu-extended-resource-protection"
 	// typeErrorVariable is the index of its variable containers.
-	typeErrorVariable = 6
+	typeErrorVariable = 7
 )
 
 func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
@@ -641,6 +641,8 @@ func TestSpecMarkersMirrorValidate(t *testing.T) {
 		{"attribute of 32 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 32)) }, false},
 		{"image with an upper-case registry host", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "Registry.Example.COM:5000/org/x" + digest }, false},
 		{"qualified attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "gpu.example.com/model_name" }, false},
+		{"no pool made by hand", func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{} }, false},
+		{"a pool with a capital letter", func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{"Pool"} }, true},
 		{"no position attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str("") }, false},
 		{"image by digest", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "registry.example.com/ns/x" + digest }, false},
 		{"level label is the team label", func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = "opengpuaas.io/team" }, true},
@@ -726,6 +728,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"a policy that does not type-check is not bound", testTypeErrorLeavesNoBinding},
 		{"install", testInstall},
 		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
+		{"the controller and the portal reach the pool classes with their own roles only", testPoolClassRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"the parameter ConfigMap cannot be deleted and is re-created when missing", testParamsGuard},
 		{"a failure of the GPUPoolClass policy does not hold back the application", testPoolClassProtectionFailure},
@@ -741,6 +744,10 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
 		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
+		{"the list of pools made by hand may be empty", testNoPoolMadeByHand},
+		{"the names of managed pools stay in the policies", testPoolNamesStay},
+		{"the name of a managed pool is refused in spec.pools", testUsedNameRefused},
+		{"deletion refused while a managed pool exists", testPoolsHoldUninstall},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
 	}
@@ -790,7 +797,7 @@ func testGPUPoolRights(t *testing.T) {
 	}
 	pool := &v1alpha1.GPUPool{
 		ObjectMeta: metav1.ObjectMeta{Name: poolA},
-		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: poolA, Enabled: true},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: poolA, Enabled: new(true), Default: new(false)},
 	}
 	if err := admin.Create(ctx, pool); err != nil {
 		t.Fatal(err)
@@ -1426,6 +1433,51 @@ func testPoolChange(t *testing.T) {
 	}
 }
 
+// testNoPoolMadeByHand: the last pool is taken out and comes back. In between
+// the policies hold an empty list, which refuses in words and lets the claims
+// for other classes through.
+func testNoPoolMadeByHand(t *testing.T) {
+	const ns = "team-no-pool"
+	teamNamespace(t, ns)
+	before := getCR(t).Spec.Pools
+	policies := []string{"controller-restrictions-claims", "gpu-claim-write-protection", "gpu-claim-template-write-protection", "gpu-extended-resource-protection"}
+	change := func(pools []string) {
+		t.Helper()
+		review(t, func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = pools })
+		reconcile(t)
+		for _, name := range []string{operator.ControllerDeployment, operator.PortalDeployment} {
+			if got, there := deploymentArgs(t, name)["--pools"]; !there || got != strings.Join(pools, ",") {
+				t.Errorf("%s --pools=%s, want %q", name, got, pools)
+			}
+		}
+		markRolledOut(t)
+		reconcile(t)
+		for _, policy := range policies {
+			if got := policyLiteral(t, policy, "pools"); got != celList(pools...) {
+				t.Errorf("%s pools = %s, want %q", policy, got, pools)
+			}
+		}
+		if got, there := params(t)["pools"]; !there || got != strings.Join(pools, ",") {
+			t.Errorf("parameter pools = %s, want %q", got, pools)
+		}
+	}
+	change([]string{})
+	if c := condition(t, operator.ConditionPoolsAvailable); c == nil || c.Status != metav1.ConditionTrue || !strings.HasPrefix(c.Message, "no pool is made by hand") {
+		t.Errorf("PoolsAvailable %+v", c)
+	}
+	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Ready %+v", c)
+	}
+	eventually(t, "a reservation is refused in words", func() error {
+		err := admin.Create(ctx, reservationIn(ns, "x", poolA), client.DryRunAll)
+		return refusedWith(err, "spec.pool "+poolA+" is not offered")
+	})
+	if err := admin.Create(ctx, claimFor(ns, "x", claimRequests(false, "nic.example.com")), client.DryRunAll); err != nil {
+		t.Errorf("a claim for another class: %v", err)
+	}
+	change(before)
+}
+
 func testDeleteRefused(t *testing.T) {
 	// A team and the first level: without a level gpureservation-policy
 	// refuses the reservation (rule a3).
@@ -1479,7 +1531,7 @@ func testDeleteInOrder(t *testing.T) {
 		left = append(left, b.Name)
 	}
 	slices.Sort(left)
-	if want := []string{operator.PoolClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
+	if want := []string{operator.PoolClassProtectionPolicy, operator.DeviceClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
 		t.Errorf("policy bindings left %v, want only %v", left, want)
 	}
 	// testOpenShiftAI left the option on.

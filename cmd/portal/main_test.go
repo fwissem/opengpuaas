@@ -57,9 +57,10 @@ func TestFlagDefaults(t *testing.T) {
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
 	}
-	// The pools have no default: they are the allowlist.
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--pools") {
-		t.Fatalf("defaults without pools accepted: %v", err)
+	// The pools have no default: they are the allowlist. None is valid: the
+	// portal starts, warns and offers nothing.
+	if err := cfg.Validate(); err != nil || len(cfg.Pools) != 0 {
+		t.Fatalf("defaults without pools: %v, %v", cfg.Pools, err)
 	}
 	cfg.Pools = []string{"gpu-pool"}
 	if err := cfg.Validate(); err != nil {
@@ -324,6 +325,14 @@ func TestFlagManagedPools(t *testing.T) {
 	}
 	if got := parse(t, "--managed-pools", "gpu-pool").ManagedPools; !slices.Equal(got, []string{"gpu-pool"}) {
 		t.Errorf("managed pools %v, want gpu-pool", got)
+	}
+	if got := parseRaw(t, "--pools", "a,b", "--managed-pools", "a=gpu.nvidia.com/NVIDIA A100-SXM4-80GB,b").ManagedPools; !slices.Equal(got, []string{"a", "b"}) {
+		t.Errorf("managed pools %v, want a and b without the cards", got)
+	}
+	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if _, err := parseFlags(fs, []string{"--managed-pools", "a=gpu.nvidia.com"}); err == nil || !strings.Contains(err.Error(), "-managed-pools") {
+		t.Errorf("a pool with a driver and no model: %v, want an error that names the flag", err)
 	}
 	cfg := parse(t, "--managed-pools", "other")
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--managed-pools") {

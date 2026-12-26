@@ -31,7 +31,7 @@ const (
 // default attribute names, those of the NVIDIA driver.
 const (
 	typeWhole              = "gpu"
-	typeMIG                = "mig"
+	TypeMIG                = "mig"
 	DefaultTypeAttribute   = "type"
 	DefaultParentAttribute = "parentUUID"
 )
@@ -96,7 +96,7 @@ func detect(current []*resourcev1.ResourceSlice, driver string, opts Options) Mo
 				continue
 			}
 			switch t, _ := attribute(d.Attributes, driver, opts.typeAttribute()); t {
-			case typeMIG:
+			case TypeMIG:
 				mig = true
 				if p, _ := attribute(d.Attributes, driver, opts.parentAttribute()); p != "" {
 					parents[s.Spec.Pool.Name+"/"+p] = true
@@ -251,7 +251,7 @@ type staticLayout struct {
 
 func (l staticLayout) isMIG(sd sliceDevice) bool {
 	t, _ := attribute(sd.dev.Attributes, l.driver, l.opts.typeAttribute())
-	return t == typeMIG
+	return t == TypeMIG
 }
 
 // card returns the card of a device, with no devices listed yet. A MIG device

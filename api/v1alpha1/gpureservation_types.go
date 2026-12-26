@@ -227,7 +227,9 @@ const (
 	// ConditionDurationAllowed tells whether the reservation's end date is
 	// within the maximum of the namespace's level, counted as its duration. True
 	// (WithinMaximum); False (MaximumLowered: the maximum was lowered below
-	// it, so the reservation keeps its end date and cannot be extended);
+	// it, so the reservation keeps its end date and cannot be extended;
+	// NodeLeftPool: more time is stored and not granted while the GPU's node
+	// is out of the pool);
 	// Unknown (SettingsUnreadable: no level, or its maximum not known). Set
 	// on admitted reservations that are not active Lifetimes. Renewal is held
 	// while it is not True.
@@ -468,6 +470,13 @@ const (
 	// reserved assignment runs until it expires and cannot be renewed, and a
 	// pending one waits (condition Reserved) until the pool is switched on.
 	ReasonPoolDisabled = "PoolDisabled"
+	// ReasonNoPriceInForce means that a managed pool is closed because no price
+	// is in force for what the assignment asks (0, written, is one): it waits,
+	// or runs until it expires, as in a pool switched off.
+	ReasonNoPriceInForce = "NoPriceInForce"
+	// ReasonCurrencyUnread is ReasonNoPriceInForce while there is a price whose
+	// currency is not known yet.
+	ReasonCurrencyUnread = "CurrencyUnread"
 	// ReasonPoolBeingRemoved means the assignment's pool is being removed (its
 	// GPUPoolClass is deleted): a reserved assignment runs until it expires and
 	// cannot be renewed; a pending one never gets a GPU there, so its user
@@ -594,6 +603,11 @@ const (
 	// beyond the level's current maximum, lowered since: the reservation
 	// keeps its end date (decision 20) and cannot be extended.
 	ReasonMaximumLowered = "MaximumLowered"
+	// ReasonNodeLeftPool (DurationAllowed False) means that a longer duration
+	// is stored and not granted: the reservation's GPU is on a node that is
+	// no longer in its pool. The end date stays; the time is granted when the
+	// node is in the pool again.
+	ReasonNodeLeftPool = "NodeLeftPool"
 	// ReasonNoExpiry (Expired False) means the reservation is an active
 	// Lifetime: it has no end date.
 	ReasonNoExpiry = "NoExpiry"

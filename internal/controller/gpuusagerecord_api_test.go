@@ -299,7 +299,7 @@ func TestGPUPoolPricing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			name := fmt.Sprintf("gpu-price-%d.example.com", time.Now().UnixNano())
-			gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Pricing: tc.pricing}}
+			gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false), Pricing: tc.pricing}}
 			err := adminClient.Create(ctx, gp)
 			if tc.message != "" {
 				wantRuleRefused(t, err, tc.message)

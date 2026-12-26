@@ -280,7 +280,10 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 		err        error
 		want       []string
 		problem    string
+		noClass    bool
 	}{
+		{name: "its device class is absent", class: accepted(&v1alpha1.PoolClassNodes{AllNodes: true}), noClass: true, problem: problemPreparing},
+		{name: "a pool made by hand without its device class", notManaged: true, noClass: true, problem: problemNoClass},
 		{name: "one node, two asked for", class: accepted(&v1alpha1.PoolClassNodes{Nodes: []string{"node-1"}}, "node-1", "node-2"), want: []string{"node-1"}},
 		{name: "every node", class: accepted(&v1alpha1.PoolClassNodes{AllNodes: true}), want: []string{"node-1", "node-2"}},
 		{name: "nothing accepted yet", class: accepted(nil, "node-1")},
@@ -298,6 +301,9 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 			}
 			r := twoNodes("node-1")
 			r.poolClassErr = tt.err
+			if tt.noClass {
+				r.classes = nil
+			}
 			if tt.class != nil {
 				r.poolClasses = map[string]*v1alpha1.GPUPoolClass{"pool-a": tt.class}
 			}
@@ -320,11 +326,13 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 
 // TestInventoryManagedPoolWithoutSettings: like the controller, the portal
 // takes a managed pool whose settings are missing or cannot be read as
-// switched off and not default. A pool made by hand is on without them.
+// switched off and not default, and one that is not ready as closed. A pool
+// made by hand is on without them.
 func TestInventoryManagedPoolWithoutSettings(t *testing.T) {
 	t.Parallel()
 	settings := gpuPool("pool-a", true, "20Gi")
-	settings.Spec.Default = true
+	settings.Spec.Default = new(true)
+	settings.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: v1alpha1.PriceWeight{CostPerGBHour: "0"}}}
 	for _, tt := range []struct {
 		name     string
 		managed  bool
@@ -347,6 +355,7 @@ func TestInventoryManagedPoolWithoutSettings(t *testing.T) {
 			}
 			r := twoNodes("node-1")
 			r.gpuPools, r.poolsErr = tt.settings, tt.err
+			r.poolClasses = map[string]*v1alpha1.GPUPoolClass{"pool-a": readyClass("pool-a")}
 			v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
 			if err != nil {
 				t.Fatal(err)

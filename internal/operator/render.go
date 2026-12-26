@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -157,8 +158,19 @@ var clusterScoped = map[string]bool{
 // Rendered holds the objects of each part.
 type Rendered map[Part][]*unstructured.Unstructured
 
-// baseObjects decodes the embedded render of deploy/base.
-func baseObjects() ([]*unstructured.Unstructured, error) { return embeddedObjects("base", baseYAML) }
+// decodedBase is the embedded render of deploy/base, decoded once: a pool being
+// removed is compared with it every 30 seconds.
+var decodedBase = sync.OnceValues(func() ([]*unstructured.Unstructured, error) { return embeddedObjects("base", baseYAML) })
+
+// baseObjects are copies of the objects of the embedded render of deploy/base.
+func baseObjects() ([]*unstructured.Unstructured, error) {
+	objs, err := decodedBase()
+	out := make([]*unstructured.Unstructured, 0, len(objs))
+	for _, u := range objs {
+		out = append(out, u.DeepCopy())
+	}
+	return out, err
+}
 
 func embeddedObjects(name string, data []byte) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
@@ -395,7 +407,7 @@ const (
 // paramsData is the parameter ConfigMap's data the operator owns.
 func paramsData(s Settings) map[string]any {
 	data := map[string]any{
-		"pools":                      strings.Join(s.Pools, ","),
+		"pools":                      strings.Join(s.allPools(), ","),
 		"protectedDeviceClasses":     strings.Join(s.ProtectedDeviceClasses, ","),
 		"teamLabel":                  s.TeamLabel,
 		"organisationLabel":          s.OrganisationLabel,
@@ -484,7 +496,8 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		"teamLabel":                   celString(s.TeamLabel),
 		"organisationLabel":           celString(s.OrganisationLabel), // namespace-label-fence only (decision 24)
 		"levelLabel":                  celString(s.LevelLabel),        // namespace-label-fence only (decision 24)
-		"pools":                       celList(s.Pools),
+		"pools":                       celList(s.allPools()),
+		"managedPools":                celList(s.managedPoolNames()),     // gpupool-write-protection (decision 116)
 		"protectedDeviceClasses":      celList(s.ProtectedDeviceClasses), // the three user-side policies (decision 48)
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),
@@ -650,7 +663,7 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 	case ControllerDeployment:
 		image, resources = s.ApplicationImage, s.ControllerResources
 		args = map[string]string{
-			"--pools":                      strings.Join(s.Pools, ","),
+			"--pools":                      strings.Join(s.allPools(), ","),
 			"--allocation-pod-image":       s.AllocationPodImage,
 			"--product-attribute":          s.ProductAttribute,
 			"--card-attribute":             s.CardAttribute,
@@ -669,7 +682,7 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 	case PortalDeployment:
 		image, resources = s.ApplicationImage, s.PortalResources
 		args = map[string]string{
-			"--pools":                    strings.Join(s.Pools, ","),
+			"--pools":                    strings.Join(s.allPools(), ","),
 			"--product-attribute":        s.ProductAttribute,
 			"--card-attribute":           s.CardAttribute,
 			"--type-attribute":           s.TypeAttribute,
@@ -712,6 +725,9 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		} else {
 			argList = append(argList, flag+"="+value)
 		}
+	}
+	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && len(s.ManagedPools) > 0 {
+		setArg("--managed-pools", managedPoolsArg(s.ManagedPools))
 	}
 	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ExpiryGrace != nil {
 		setArg("--expiry-grace", formatDuration(*s.ExpiryGrace))

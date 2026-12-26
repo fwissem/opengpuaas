@@ -37,7 +37,7 @@ func posPref(value string, isInt bool) *cardPreference {
 }
 
 const (
-	posSize    = `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
+	posSize    = `"memory" in device.capacity["gpu.example.com"] && device.capacity["gpu.example.com"].memory == quantity("20Gi")`
 	posCardCEL = `"uuid" in device.attributes["gpu.example.com"] && device.attributes["gpu.example.com"].uuid == "GPU-1"`
 )
 

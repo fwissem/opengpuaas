@@ -106,11 +106,19 @@ func TestGrantedRulesAreGranted(t *testing.T) {
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: WriteProtectionPolicy, verb: "delete"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicybindings", name: WriteProtectionPolicy, verb: "patch"}, true},
 		{all, atom{group: "config.openshift.io", resource: "ingresses", name: IngressConfigName, verb: "get"}, true},
-		// The operator judges the GPUPoolClasses and changes none.
-		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "patch"}, false},
+		// The operator judges the GPUPoolClasses and puts its finalizer on
+		// them (TestOperatorPatchesOnlyItsFinalizer); nothing more.
+		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "patch"}, true},
+		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "create"}, false},
+		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "delete"}, false},
 		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "update"}, false},
 		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses/status", verb: "update"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: PoolClassProtectionPolicy, verb: "delete"}, false},
+		{all, atom{group: "resource.k8s.io", resource: "deviceclasses", verb: "delete"}, true},
+		{all, atom{group: "resource.k8s.io", resource: "deviceclasses", verb: "patch"}, false},
+		{all, atom{group: "resource.k8s.io", resource: "deviceclasses", verb: "update"}, false},
+		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: DeviceClassProtectionPolicy, verb: "delete"}, false},
+		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicybindings", name: DeviceClassProtectionPolicy, verb: "delete"}, false},
 	} {
 		held := slices.ContainsFunc(a.rules, func(r rbacv1.PolicyRule) bool { return covers(r, a.atom) })
 		if held != a.held {
@@ -159,10 +167,12 @@ func TestOperatorRulesAreNarrow(t *testing.T) {
 		for _, v := range r.Verbs {
 			// routes/custom-host: OpenShift's check when a Route sets its
 			// host, which is not documented to carry the Route's name.
-			// gpupoolclasses/status: the administrators choose the names of
-			// their pools; gpupoolclass-write-protection narrows the write.
+			// gpupoolclasses: the administrators choose the
+			// names; gpupoolclass-write-protection narrows the write.
+			// deviceclasses: likewise; managed-deviceclass-protection.
 			if (v == "delete" || v == "patch" || v == "update") && len(r.ResourceNames) == 0 && !grantedVerb(r) &&
-				!slices.Equal(r.Resources, []string{"routes/custom-host"}) && !(v == "patch" && slices.Equal(r.Resources, []string{"gpupoolclasses/status"})) {
+				!slices.Equal(r.Resources, []string{"routes/custom-host"}) && !(v == "patch" && slices.Equal(r.Resources, []string{"gpupoolclasses"})) &&
+				!(v == "delete" && slices.Equal(r.Resources, []string{"deviceclasses"})) {
 				t.Errorf("%s without names on %v, not needed to grant a role", v, r.Resources)
 			}
 		}
@@ -175,7 +185,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 	for _, res := range r.Resources {
 		switch res {
 		case "gpureservations", "gpureservations/status", "resourceclaims", "resourceclaims/status", "resourceclaims/binding",
-			"gpureservations/finalizers", "gpupools", "gpupools/status", "gpunodelayouts/status", "gputeams", "gputeams/status", "pods", "namespaces", "events", "leases",
+			"gpureservations/finalizers", "gpupools", "gpupools/status", "gpunodelayouts/status", "gpupoolclasses/status", "gputeams", "gputeams/status", "pods", "namespaces", "events", "leases",
 			"gpuusagerecords", "gpuusagehistories", "gpupoolhistories",
 			// The controller's GPU stack switch (decision 90).
 			"nodes",
@@ -244,10 +254,13 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("update"), "gpureservation-policy"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "opengpuaas-write-protection"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("patch"), "operator-restrictions-secrets"),
-		// Decision 115: the verdicts on the GPUPoolClasses.
+		// Decision 115: the guard of the GPUPoolClasses, and the finalizer.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "gpupoolclass-write-protection"),
-		rule("opengpuaas.io", strs("gpupoolclasses"), strs("list", "watch")),
-		rule("opengpuaas.io", strs("gpupoolclasses/status"), strs("patch")),
+		rule("opengpuaas.io", strs("gpupoolclasses"), strs("patch")),
+		// Part 4c: the DeviceClass of a managed pool, and the policy that holds
+		// the operator to those.
+		rule("resource.k8s.io", strs("deviceclasses"), strs("create", "delete")),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "managed-deviceclass-protection"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),
@@ -459,6 +472,42 @@ func TestResourceQuotaRights(t *testing.T) {
 			if len(got) > 0 {
 				t.Errorf("%s has %+v on resourcequotas", role, got)
 			}
+		}
+	}
+}
+
+// TestGPUPoolClassRights: the controller reads the GPUPoolClasses and patches
+// their status, where the policy leaves it the allocation only; the portal
+// reads one by name; no other role names them, so no user learns from one the
+// nodes of a pool or what the operator says. The operator holds the union
+// without a name, as the API server lets it give only what it holds.
+func TestGPUPoolClassRights(t *testing.T) {
+	const kind, status = "gpupoolclasses", "gpupoolclasses/status"
+	rules, err := OperatorRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string][]rbacv1.PolicyRule{"operator": rules}
+	for name, r := range grantedRules(t) {
+		all[name] = r
+	}
+	want := map[string][]string{
+		"operator":                          {"get " + kind, "list " + kind, "patch " + kind, "patch " + status, "watch " + kind},
+		"ClusterRole/opengpuaas-controller": {"get " + kind, "list " + kind, "patch " + status, "watch " + kind},
+		"ClusterRole/opengpuaas-portal":     {"get " + kind},
+	}
+	for role, rs := range all {
+		var got []string
+		for _, r := range rs {
+			for _, a := range atoms(r) {
+				if a.group == opengpuaasGroup && strings.HasPrefix(a.resource, kind) || a.resource == "*" {
+					got = append(got, strings.TrimSpace(a.verb+" "+a.resource+" "+a.name))
+				}
+			}
+		}
+		slices.Sort(got)
+		if got = slices.Compact(got); !slices.Equal(got, want[role]) {
+			t.Errorf("%s has %q on the GPUPoolClasses, want %q", role, got, want[role])
 		}
 	}
 }

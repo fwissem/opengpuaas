@@ -311,8 +311,8 @@ func TestPlaceWholeCardsExcludesUnhealthy(t *testing.T) {
 			Sizes: []inventory.Size{{Memory: full, Total: 1, Free: 1}}}
 	}
 	r := &GPUReservationReconciler{cfg: Config{CardAttribute: testCardAttribute}}
-	want := buildWholeCardClaim(ga, testPoolB, testDriverB, full)
-	size := CELSelector(testDriverB, full)
+	want := buildWholeCardClaim(ga, testPoolB, testDriverB, "type", full)
+	size := claimText(testDriverB, "type", full, true)
 
 	healthy := &inventory.Pool{Name: testPoolB, Cards: []inventory.Card{card("GPU-0", inventory.HealthOK), card("GPU-1", inventory.HealthOK)}}
 	if got, _ := r.place(t.Context(), ga, class, healthy, want); got.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression != size {
@@ -322,7 +322,7 @@ func TestPlaceWholeCardsExcludesUnhealthy(t *testing.T) {
 	sick := &inventory.Pool{Name: testPoolB, Cards: []inventory.Card{card("GPU-0", inventory.HealthOK), card("GPU-1", inventory.HealthMemoryErrors)}}
 	excl := exclusionFor(sick, full, testCardAttribute)
 	wantSel := size + ExclusionSelector(testDriverB, testCardAttribute, []cardValue{{Value: "GPU-1"}})
-	got, _ := r.place(t.Context(), ga, class, sick, buildWholeCardClaim(ga, testPoolB, testDriverB, full))
+	got, _ := r.place(t.Context(), ga, class, sick, buildWholeCardClaim(ga, testPoolB, testDriverB, "type", full))
 	if sel := got.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression; sel != wantSel || got.Spec.Devices.Requests[0].Exactly.Count != 2 {
 		t.Errorf("unhealthy GPU-1: selector %q count %d, want %q and 2", sel, got.Spec.Devices.Requests[0].Exactly.Count, wantSel)
 	}

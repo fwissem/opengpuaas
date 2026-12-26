@@ -29,6 +29,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -72,18 +73,6 @@ func proposePoolName(model, driver string) string {
 		return name
 	}
 	return label
-}
-
-// poolSelector is the CEL selector of the pool of a model: the driver and
-// the product name. The driver is a DNS subdomain and the model matches
-// safeModel, so neither needs escaping; the attribute name is a validated
-// C identifier, qualified or in the driver's domain.
-func poolSelector(driver, attribute, model string) string {
-	domain, id := driver, attribute
-	if d, a, ok := strings.Cut(attribute, "/"); ok {
-		domain, id = d, a
-	}
-	return fmt.Sprintf(`device.driver == "%s" && device.attributes["%s"].%s == "%s"`, driver, domain, id, model)
 }
 
 // The pools page creates nothing: a new pool must be protected from its
@@ -288,8 +277,9 @@ func (i *Inventory) modelsWithoutPool(ctx context.Context, protected []string, p
 
 // poolManifest is the DeviceClass of the pool name for a model of driver.
 func poolManifest(name, driver, attribute, model string) string {
-	// The selector holds double quotes and no single quote (safeModel), so
-	// it is a YAML single-quoted scalar as it is.
+	// The driver is a DNS subdomain, the model matches safeModel and the
+	// attribute is a validated identifier, so nothing needs escaping, in the
+	// selector or in the YAML single-quoted scalar.
 	return `apiVersion: resource.k8s.io/v1
 kind: DeviceClass
 metadata:
@@ -300,7 +290,7 @@ metadata:
 spec:
   selectors:
     - cel:
-        expression: '` + poolSelector(driver, attribute, model) + `'
+        expression: '` + pools.ProductSelector(driver, attribute, model) + `'
 `
 }
 
@@ -715,6 +705,16 @@ func deviceGoneText(a *v1alpha1.GPUReservation) string {
 	return strings.TrimSuffix(cmp.Or(c.Message, "its slice is no longer published by the driver"), ".") + "."
 }
 
+// poolRemovedHold says why a reservation cannot become a Lifetime when the
+// controller saw that its pool is being removed; empty otherwise.
+func poolRemovedHold(a *v1alpha1.GPUReservation) string {
+	c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionPoolEnabled)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonPoolBeingRemoved {
+		return ""
+	}
+	return "its pool is being removed"
+}
+
 // cardUnhealthyText is the condition's words when the driver reports the
 // reservation's card unhealthy (CardHealthy False), ending with a period;
 // empty otherwise, and for Gone, which deviceGoneText says already.
@@ -829,7 +829,7 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
 			row.Generation = strconv.FormatInt(o.Generation, 10)
-			row.Enabled, row.Default, row.WholeCard = o.Spec.Enabled, o.Spec.Default, o.Spec.IsWholeCard()
+			row.Enabled, row.Default, row.WholeCard = o.Spec.SwitchedOn(cp.Managed), o.Spec.OpenToEveryTeam(cp.Managed), o.Spec.IsWholeCard()
 			row.StrictOrder = o.Spec.StrictOrder
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
 			row.Level, row.LifetimeField = o.Spec.Level, gbField(o.Spec.LifetimeLimit)
@@ -1024,7 +1024,10 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	}
 	next := gp.DeepCopy()
 	next.Spec.DisplayName = strings.TrimSpace(r.PostForm.Get(formDisplayName))
-	next.Spec.Enabled = r.PostForm.Get(formEnabled) != ""
+	// A switch left out of the object stays so while the form says what it means
+	// (keepLeftOut): an edit of something else writes nothing about it.
+	managed := s.managed(name)
+	next.Spec.Enabled = keepLeftOut(gp.Spec.Enabled, gp.Spec.SwitchedOn(managed), r.PostForm.Get(formEnabled) != "")
 	var err error
 	if err = validDisplayName(next.Spec.DisplayName); err == nil {
 		next.Spec.TeamQuota, err = parseGBKeep(r.PostForm.Get(formTeamQuota), gp.Spec.TeamQuota)
@@ -1069,7 +1072,12 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 				return
 			}
 		}
-		next.Spec.Default, next.Spec.Level, err = parseServiceLevel(v[0], levels, gp.Spec.Level)
+		var everyTeam bool
+		everyTeam, next.Spec.Level, err = parseServiceLevel(v[0], levels, gp.Spec.Level)
+		next.Spec.Default = keepLeftOut(gp.Spec.Default, gp.Spec.OpenToEveryTeam(managed), everyTeam)
+		if next.Spec.Level != "" {
+			next.Spec.Default = &everyTeam // the API server wants it written beside a level
+		}
 	}
 	if _, ok := r.PostForm[formLifetimeLimit]; ok && err == nil {
 		if next.Spec.LifetimeLimit, err = parseGBKeep(r.PostForm.Get(formLifetimeLimit), gp.Spec.LifetimeLimit); err != nil {
@@ -1095,7 +1103,7 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		back: routeAdminPools + "#pool-" + name, effects: s.poolReductions(r.Context(), name, title, gp.Spec, next.Spec)}) {
 		return
 	}
-	what := poolChange(title, gp.Spec, next.Spec)
+	what := poolChange(title, gp.Spec, next.Spec, managed)
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return
@@ -1105,21 +1113,34 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	redirectDone(w, r, done, "pool-saved")
 }
 
+// managed tells whether the pool has a GPUPoolClass (--managed-pools).
+func (s *Server) managed(pool string) bool { return slices.Contains(s.cfg.ManagedPools, pool) }
+
+// keepLeftOut is a switch of a pool as a form leaves it: stored when the form
+// asks for what it means already (is), also when it is left out, else asked.
+func keepLeftOut(stored *bool, is, asked bool) *bool {
+	if asked == is {
+		return stored
+	}
+	return &asked
+}
+
 // poolReductions says what a save of pool takes away (the rule of 5 Dec
 // 2026): the pool disabled, or its quota or lifetime limit per team lowered
 // below what a team holds in it.
 func (s *Server) poolReductions(ctx context.Context, pool, title string, old, next v1alpha1.GPUPoolSpec) []string {
 	var out []string
-	if old.Enabled && !next.Enabled {
+	managed := s.managed(pool)
+	if old.SwitchedOn(managed) && !next.SwitchedOn(managed) {
 		out = append(out, "Pool "+title+" is disabled: no new reservation in it for any team; running reservations keep running.")
 	}
-	if old.Default && !next.Default {
+	if old.OpenToEveryTeam(managed) && !next.OpenToEveryTeam(managed) {
 		out = append(out, "Pool "+title+" is no longer open to every team: a team without a grant on it (or below its level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
 	}
 	if !old.StrictOrder && next.StrictOrder {
 		out = append(out, "Pool "+title+" serves its waiting list in strict first come, first served: small requests may wait behind an older larger one while free cards stay idle. Undo: switch it off.")
 	}
-	if s.narrowsAccess(ctx, old, next) {
+	if s.narrowsAccess(ctx, old, next, managed) {
 		out = append(out, "Pool "+title+" opens at a higher level or by grant only: a team without a grant on it (or below the level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
 	}
 	// The most a team holds in the pool, and the most by active Lifetime
@@ -1157,9 +1178,9 @@ func (s *Server) poolReductions(ctx context.Context, pool, title string, old, ne
 // narrowsAccess tells that a pool that opened at a level now opens at a
 // higher one or by grant only (a default pool that stops being one has its
 // own sentence). Levels that cannot be read count as narrowing.
-func (s *Server) narrowsAccess(ctx context.Context, old, next v1alpha1.GPUPoolSpec) bool {
+func (s *Server) narrowsAccess(ctx context.Context, old, next v1alpha1.GPUPoolSpec, managed bool) bool {
 	switch {
-	case old.Default || next.Default || old.Level == "" || old.Level == next.Level:
+	case old.OpenToEveryTeam(managed) || next.OpenToEveryTeam(managed) || old.Level == "" || old.Level == next.Level:
 		return false
 	case next.Level == "":
 		return true
@@ -1194,16 +1215,16 @@ func clusterRef(kind string, obj client.Object) *corev1.ObjectReference {
 }
 
 // poolChange says what a save changed in pool, for the trail and the event.
-func poolChange(pool string, old, next v1alpha1.GPUPoolSpec) string {
+func poolChange(pool string, old, next v1alpha1.GPUPoolSpec, managed bool) string {
 	var parts []string
 	if old.DisplayName != next.DisplayName {
 		parts = append(parts, fmt.Sprintf("display name %q", next.DisplayName))
 	}
-	if old.Enabled != next.Enabled {
-		parts = append(parts, "enabled "+strconv.FormatBool(next.Enabled))
+	if on := next.SwitchedOn(managed); on != old.SwitchedOn(managed) {
+		parts = append(parts, "enabled "+strconv.FormatBool(on))
 	}
-	if old.Default != next.Default || old.Level != next.Level {
-		parts = append(parts, "service level "+serviceText(next.Default, next.Level)+" (was "+serviceText(old.Default, old.Level)+")")
+	if was, is := old.OpenToEveryTeam(managed), next.OpenToEveryTeam(managed); was != is || old.Level != next.Level {
+		parts = append(parts, "service level "+serviceText(is, next.Level)+" (was "+serviceText(was, old.Level)+")")
 	}
 	if !equality.Semantic.DeepEqual(old.TeamQuota, next.TeamQuota) {
 		parts = append(parts, "team quota "+gbText(next.TeamQuota)+" (was "+gbText(old.TeamQuota)+")")

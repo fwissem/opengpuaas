@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/priorityqueue"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -28,6 +29,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/poolguard"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // AnnotationUsedPoolNames, on the policy that guards the GPUPoolClasses and
@@ -88,13 +90,36 @@ func lookAtPoolClasses(q poolClassesQueue) {
 // for absent: then nothing is judged, and only what needs no more than the
 // classes and the policy is refused (refusePoolClasses). Each write is made on
 // the version read, in this order: the names now used, on the policy and then
-// on its binding; the verdicts, in the order of the judgement. What stands
-// behind a failed write is not written.
+// on its binding; the verdicts, in the order of the judgement, each behind the
+// finalizer of its pool. What stands behind a failed write is not written.
+//
+// The pools being removed come first (removePools): what each still waits for
+// is part of its verdict. Whatever came of all that, the names of the managed
+// pools then go into the policies that refuse them (writePoolNames).
 func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, error) {
+	removals, removeErr := r.removePools(ctx)
+	res, err := r.judgePoolClasses(ctx, removals)
+	err = errors.Join(removeErr, err, r.writePoolNames(ctx))
+	if removals.next == 0 {
+		return res, err
+	}
+	if err != nil {
+		// An error returned would put off the next look by the growing wait of
+		// the queue, and with it a removal that has nothing to do with it.
+		ctrl.LoggerFrom(ctx).Error(err, "a look at the GPUPoolClasses failed, and the next one comes soon, as a pool is being removed", "next", removals.next)
+	}
+	if res.RequeueAfter == 0 || removals.next < res.RequeueAfter {
+		res.RequeueAfter = removals.next
+	}
+	return res, nil
+}
+
+func (r *Reconciler) judgePoolClasses(ctx context.Context, removals poolRemovals) (ctrl.Result, error) {
 	protectErr := r.ProtectPoolClasses(ctx)
 	// The policy is read after the classes: gone or changed meanwhile, it tells
 	// that what was read may have been written without it.
 	in, inputErr := r.poolClassInput(ctx)
+	in.Removing, in.Released = removals.texts, removals.released
 	guard, err := r.readPoolClassGuard(ctx)
 	if err != nil {
 		return ctrl.Result{}, errors.Join(protectErr, inputErr, err)
@@ -113,9 +138,15 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 		}
 	}
 	names := guard.usedPoolNames()
+	used := names.used
 	in.Used, in.UsedListFound = names.used, names.found
 	in.NoUsedList = !names.found && !names.garbled && !names.confirmed
 	in.UsedListGarbled = !names.found && names.garbled && !names.confirmed
+	if inputErr == nil && in.BeingPublished != "" && !names.found {
+		// The first list has the pools in use on it, and they are noted with
+		// their driver. A verdict before it would look like a list that was lost.
+		inputErr = errors.New(in.BeingPublished)
+	}
 	if err := errors.Join(protectErr, inputErr); err != nil || !vouched {
 		if err == nil {
 			err = fmt.Errorf("%s was changed while the operator looked", PoolClassProtectionPolicy)
@@ -138,21 +169,37 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 			// is noted for ever.
 			note = slices.DeleteFunc(note, func(u UsedPoolName) bool { return u.UID == "" })
 		}
-		if err := r.writeUsedPoolNames(ctx, guard, slices.Concat(names.used, note)); err != nil {
+		used = slices.Concat(used, note)
+		if err := r.writeUsedPoolNames(ctx, guard, used); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	r.poolNamesLost = judgement.NamesLost
 
+	var errs []error
 	for _, v := range judgement.Verdicts {
-		err := r.writePoolClassVerdict(ctx, classNamed(in.Classes, v.Name), v)
+		c := classNamed(in.Classes, v.Name)
+		var err error
+		if !in.NoInstall && needsPoolFinalizer(c, v, used) {
+			err = r.setPoolFinalizer(ctx, c, true)
+		}
+		if err == nil {
+			err = r.writePoolClassVerdict(ctx, c, v)
+		}
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			// Changed or gone since it was read: look again.
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("write the status of GPUPoolClass %s: %w", v.Name, err)
+			errs = append(errs, fmt.Errorf("write GPUPoolClass %s: %w", v.Name, err))
+			if in.BeingPublished == "" {
+				break
+			}
+			// No node goes to another pool now, so no refusal waits for another.
 		}
+	}
+	if len(errs) > 0 {
+		return ctrl.Result{}, errors.Join(errs...)
 	}
 
 	next := resyncPeriod
@@ -166,6 +213,15 @@ func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, err
 	return ctrl.Result{RequeueAfter: next}, nil
 }
 
+// needsPoolFinalizer tells whether the operator's finalizer is missing on a
+// pool that has nodes, or gets them with this verdict: before it says so, and
+// again when it was lost. A name that is not noted as this class's is no pool
+// of ours, and its removal could never end; with the list lost, none is noted.
+func needsPoolFinalizer(c *v1alpha1.GPUPoolClass, v PoolClassVerdict, used []UsedPoolName) bool {
+	return v.Nodes != nil && c.DeletionTimestamp.IsZero() && !controllerutil.ContainsFinalizer(c, PoolClassFinalizer) &&
+		slices.ContainsFunc(used, func(u UsedPoolName) bool { return u.Name == c.Name && u.UID == c.UID })
+}
+
 // refusePoolClasses takes Accepted off the classes that must not keep it, when
 // a look cannot judge: a stranger may have written it, and what cannot be read
 // may stay unreadable for days. The nodes stay. Another refusal there may be
@@ -177,7 +233,7 @@ func (r *Reconciler) refusePoolClasses(ctx context.Context, in PoolClassInput) e
 	var errs []error
 	for _, v := range RefusePoolClasses(in) {
 		c := classNamed(in.Classes, v.Name)
-		if c.Status.ObservedGeneration == 0 && len(c.Status.Conditions) == 0 && c.Status.Accepted == nil {
+		if !everJudged(*c) {
 			continue
 		}
 		if err := r.writePoolClassVerdict(ctx, c, v); client.IgnoreNotFound(err) != nil {
@@ -196,26 +252,33 @@ func classNamed(classes []v1alpha1.GPUPoolClass, name string) *v1alpha1.GPUPoolC
 // classes, unless they could not be read.
 func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err error) {
 	var classes v1alpha1.GPUPoolClassList
-	if err := r.Kube.List(ctx, &classes); err != nil {
+	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
 		return in, fmt.Errorf("list the GPUPoolClasses: %w", err)
 	}
 	in.Classes = classes.Items
-	handMade, product, trusted, err := r.handMadePools(ctx)
+	// Read after the classes, and in every look: an uninstall that begins
+	// later counts the pools accepted here.
+	cr, err := r.installObject(ctx)
+	if err != nil {
+		return in, fmt.Errorf("read the OpenGPUaaS: %w", err)
+	}
+	in.NoInstall = cr == nil || !cr.DeletionTimestamp.IsZero() || cr.Status.AppliedSpec == nil
+	handMade, product, trusted, err := r.handMadePools(ctx, cr)
 	if err != nil {
 		return in, err
 	}
-	in.HandMade, in.InstallUntrusted = handMade, !trusted
+	in.HandMade, in.InstallUntrusted, in.Listed = handMade, !trusted, listedClasses(cr)
 	var deviceClasses resourcev1.DeviceClassList
 	if err := r.Kube.List(ctx, &deviceClasses); err != nil {
 		return in, fmt.Errorf("list DeviceClasses: %w", err)
 	}
+	in.DeviceClasses = map[string]types.UID{}
 	var byHand []resourcev1.DeviceClass
 	for _, c := range deviceClasses.Items {
-		switch {
-		case slices.Contains(handMade, c.Name):
+		if slices.Contains(handMade, c.Name) {
 			byHand = append(byHand, c)
-		case !IsManaged(c.Labels):
-			in.ForeignClasses = append(in.ForeignClasses, c.Name)
+		} else {
+			in.DeviceClasses[c.Name] = madeFor(&c)
 		}
 	}
 	if len(in.Classes) == 0 {
@@ -228,22 +291,60 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 		return in, fmt.Errorf("list ResourceSlices: %w", err)
 	}
 	models, err := inventory.NodeModels(ctx, byHand, published.Items, product)
+	var being *inventory.BeingPublishedError
+	if errors.As(err, &being) {
+		where := "node " + being.Node
+		if being.Node == "" {
+			where = "resource pool " + being.Pool
+		}
+		in.BeingPublished = "Driver " + being.Driver + " is still publishing the cards of " + where + "."
+		return in, nil
+	}
 	if err != nil {
 		return in, err
 	}
+	tried := map[[2]string]string{}
 	for _, m := range models {
-		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, HandMadePools: m.Classes})
+		key := [2]string{m.Driver, m.Model}
+		i := slices.IndexFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool { return c.Spec.Model == m.Model })
+		if _, done := tried[key]; !done && i >= 0 {
+			class, err := pools.ManagedPool{Name: in.Classes[i].Name, UID: in.Classes[i].UID, Driver: m.Driver, Attribute: product, Model: m.Model}.DeviceClass()
+			if err == nil {
+				err = inventory.TrySelector(ctx, class, published.Items, m.Driver)
+			}
+			if ctx.Err() != nil {
+				return in, ctx.Err() // cut short: no answer
+			}
+			if err != nil {
+				tried[key] = err.Error()
+			} else {
+				tried[key] = ""
+			}
+		}
+		in.Published = append(in.Published, PublishedCards{Model: m.Model, Node: m.Node, Driver: m.Driver, HandMadePools: m.Classes, NoSelector: tried[key]})
 	}
 	return in, nil
+}
+
+// listedClasses are the DeviceClasses in the two lists of the install object,
+// those of the spec and those the application still runs with.
+func listedClasses(cr *v1alpha1.OpenGPUaaS) []string {
+	if cr == nil {
+		return nil
+	}
+	names := slices.Concat(cr.Spec.ProtectedDeviceClasses, cr.Spec.AcknowledgedDeviceClasses)
+	if last := cr.Status.AppliedSpec; last != nil {
+		names = slices.Concat(names, last.ProtectedDeviceClasses, last.AcknowledgedDeviceClasses)
+	}
+	return names
 }
 
 // handMadePools are the pools of the install object, those of the spec and
 // those the application still runs with, and the device attribute that holds
 // the card model. Without an OpenGPUaaS there are none.
-func (r *Reconciler) handMadePools(ctx context.Context) (names []string, product string, trusted bool, err error) {
-	var cr v1alpha1.OpenGPUaaS
-	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, &cr); err != nil {
-		return nil, DefaultProductAttribute, true, client.IgnoreNotFound(err)
+func (r *Reconciler) handMadePools(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (names []string, product string, trusted bool, err error) {
+	if cr == nil {
+		return nil, DefaultProductAttribute, true, nil
 	}
 	record, err := CheckWriteProtection(ctx, r.Kube, r.identity())
 	var notGuarding *NotGuardingError
@@ -255,13 +356,40 @@ func (r *Reconciler) handMadePools(ctx context.Context) (names []string, product
 		_, untrusted := r.checkTrust(cr.DeepCopy(), record)
 		trusted = !untrusted
 	}
-	applied := cr.Spec
-	if cr.Status.AppliedSpec != nil {
-		applied = *cr.Status.AppliedSpec
+	return handMadeNames(cr), productAttribute(cr), trusted, nil
+}
+
+// productAttribute is the device attribute that holds the card model, as the
+// application runs with it.
+func productAttribute(cr *v1alpha1.OpenGPUaaS) string {
+	if cr == nil {
+		return DefaultProductAttribute
 	}
-	names = slices.Concat(cr.Spec.Pools, applied.Pools)
-	slices.Sort(names)
-	return slices.Compact(names), cmp.Or(applied.Attributes.Product, DefaultProductAttribute), trusted, nil
+	applied := &cr.Spec
+	if cr.Status.AppliedSpec != nil {
+		applied = cr.Status.AppliedSpec
+	}
+	return cmp.Or(applied.Attributes.Product, DefaultProductAttribute)
+}
+
+// installObject reads the OpenGPUaaS from the API server; nil: there is none.
+func (r *Reconciler) installObject(ctx context.Context) (*v1alpha1.OpenGPUaaS, error) {
+	var cr v1alpha1.OpenGPUaaS
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, &cr); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return &cr, nil
+}
+
+// handMadeNames are the pools of the spec and of the spec last applied.
+func handMadeNames(cr *v1alpha1.OpenGPUaaS) []string {
+	if cr == nil {
+		return nil
+	}
+	if cr.Status.AppliedSpec == nil {
+		return sortedNames(cr.Spec.Pools)
+	}
+	return sortedNames(cr.Spec.Pools, cr.Status.AppliedSpec.Pools)
 }
 
 // usedPoolNames is what the policy and its binding say about the used names.
@@ -294,19 +422,33 @@ func (g poolClassGuard) usedPoolNames() usedPoolNames {
 		}
 		n.found = true
 		for _, name := range list {
-			if !slices.Contains(n.used, name) {
-				n.used = append(n.used, name)
-			}
+			n.used = joinUsedPoolName(n.used, name)
 		}
 	}
 	return n
 }
 
+// joinUsedPoolName adds an entry to the list. An entry is known by its name
+// and UID: a second one only fills in what the first does not say. Where the
+// two say different things, both stay, for the reader to see.
+func joinUsedPoolName(list []UsedPoolName, u UsedPoolName) []UsedPoolName {
+	agree := func(a, b string) bool { return a == "" || b == "" || a == b }
+	i := slices.IndexFunc(list, func(o UsedPoolName) bool {
+		return o.Name == u.Name && o.UID == u.UID && agree(o.Model, u.Model) && agree(o.Driver, u.Driver)
+	})
+	if i < 0 {
+		return append(list, u)
+	}
+	list[i].Model, list[i].Driver = cmp.Or(list[i].Model, u.Model), cmp.Or(list[i].Driver, u.Driver)
+	return list
+}
+
 // usedPoolName is a UsedPoolName in the annotation.
 type usedPoolName struct {
-	Name  string    `json:"name"`
-	UID   types.UID `json:"uid,omitempty"`
-	Model string    `json:"model,omitempty"`
+	Name   string    `json:"name"`
+	UID    types.UID `json:"uid,omitempty"`
+	Model  string    `json:"model,omitempty"`
+	Driver string    `json:"driver,omitempty"`
 }
 
 // parseUsedPoolNames reads the annotation, all or nothing: an entry left out
@@ -337,7 +479,7 @@ func usedPoolNamesText(names []UsedPoolName) (string, error) {
 		list = append(list, usedPoolName(u))
 	}
 	slices.SortFunc(list, func(a, b usedPoolName) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Model, b.Model))
+		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Model, b.Model), cmp.Compare(a.Driver, b.Driver))
 	})
 	text, err := json.Marshal(list)
 	return string(text), err
@@ -376,8 +518,11 @@ func (r *Reconciler) writeUsedPoolNames(ctx context.Context, g poolClassGuard, n
 func (r *Reconciler) writePoolClassVerdict(ctx context.Context, c *v1alpha1.GPUPoolClass, v PoolClassVerdict) error {
 	judged := c.DeepCopy()
 	status := metav1.ConditionFalse
-	if v.Accepted {
+	switch {
+	case v.Accepted:
 		status = metav1.ConditionTrue
+	case v.Unknown:
+		status = metav1.ConditionUnknown
 	}
 	c.Status.ObservedGeneration, c.Status.Accepted = c.Generation, v.Nodes
 	c.Status.Conditions = slices.DeleteFunc(c.Status.Conditions, func(o metav1.Condition) bool { return o.Type != ConditionPoolAccepted })

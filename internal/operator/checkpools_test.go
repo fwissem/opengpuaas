@@ -62,7 +62,7 @@ func TestCheckPools(t *testing.T) {
 		cr := &v1alpha1.OpenGPUaaS{Status: status}
 		// The carried pools are those of the live policies; here the
 		// status stands for them.
-		ok, err := (&Reconciler{Kube: kube}).checkPools(context.Background(), cr, s, status.PolicySettings)
+		ok, err := (&Reconciler{Kube: kube}).checkPools(context.Background(), cr, s, status.PolicySettings, nil)
 		return cr, ok, err
 	}
 	reason := func(cr *v1alpha1.OpenGPUaaS, typ string) *metav1.Condition {

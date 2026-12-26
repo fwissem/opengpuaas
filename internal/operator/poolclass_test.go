@@ -294,7 +294,7 @@ func TestJudgePoolClassesNames(t *testing.T) {
 	})
 	t.Run("another DeviceClass has the name", func(t *testing.T) {
 		w := newPoolWorld()
-		w.in.ForeignClasses = []string{"a"}
+		w.in.DeviceClasses = map[string]types.UID{"a": ""}
 		w.create("a", cardA, every)
 		checkOutcome(t, "", outcome(w.judge()), map[string]string{"a": ReasonPoolNameTaken + " nothing"})
 	})
@@ -315,6 +315,95 @@ func TestJudgePoolClassesNames(t *testing.T) {
 		w.judge()
 		w.create("a", cardA, every)
 		checkOutcome(t, "", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " nothing"})
+	})
+	for _, alive := range []int{0, 1} {
+		t.Run(fmt.Sprintf("noted for two classes, number %d is alive", alive), func(t *testing.T) {
+			w := newPoolWorld()
+			w.create("a", cardA, "n1")
+			two := []UsedPoolName{{Name: "a", UID: "uid-other", Model: cardA}, {Name: "a", UID: "uid-other", Model: cardA}}
+			two[alive].UID = w.class("a").UID
+			w.in.Used = slices.Clone(two)
+			j := w.judge()
+			checkOutcome(t, "new", outcome(j), map[string]string{"a": ReasonPoolNameUsedBefore + " nothing"})
+			if m := verdictOf(t, j, "a").Message; !strings.Contains(m, "two different pools") || !strings.Contains(m, AnnotationUsedPoolNames) {
+				t.Errorf("message %q", m)
+			}
+			w.class("a").Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n1"}}
+			checkOutcome(t, "in use", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " n1"})
+			w.choose("a", "n2")
+			checkOutcome(t, "changed", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " n1"})
+			if !slices.Equal(w.in.Used, two) {
+				t.Errorf("the names are %+v, want both as they were", w.in.Used)
+			}
+			corrected := w.copy()
+			corrected.in.Used = two[alive : alive+1]
+			checkOutcome(t, "corrected", outcome(corrected.judge()), map[string]string{"a": ReasonPoolAccepted + " n2"})
+			w.remove("a")
+			checkOutcome(t, "deleted", outcome(w.judge()), map[string]string{"a": ReasonPoolBeingRemoved + " n1"})
+		})
+	}
+	for i, two := range [][2]string{{cardA, cardB}, {cardB, cardA}} {
+		t.Run(fmt.Sprintf("noted with two models, order %d", i), func(t *testing.T) {
+			w := newPoolWorld()
+			w.create("a", cardA, "n1")
+			used := []UsedPoolName{{Name: "a", UID: "uid-1", Model: two[0]}, {Name: "a", UID: "uid-1", Model: two[1]}}
+			w.in.Used = slices.Clone(used)
+			checkOutcome(t, "new", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " nothing"})
+			w.class("a").Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n1"}}
+			for _, model := range []string{cardA, cardB} {
+				w.class("a").Spec.Model = model
+				j := w.judge()
+				checkOutcome(t, "in use, the spec says "+model, outcome(j), map[string]string{"a": ReasonPoolNameUsedBefore + " n1"})
+				m := verdictOf(t, j, "a").Message
+				if !strings.Contains(m, "two different card models") || !strings.Contains(m, "in one command") || strings.Contains(m, "Set it back") {
+					t.Errorf("message %q", m)
+				}
+			}
+			w.class("a").Spec.Model = cardA
+			w.choose("a", "n2")
+			checkOutcome(t, "changed", outcome(w.judge()), map[string]string{"a": ReasonPoolNameUsedBefore + " n1"})
+			if !slices.Equal(w.in.Used, used) {
+				t.Errorf("the names are %+v, want both as they were", w.in.Used)
+			}
+			// Nobody knows which model its nodes are of, so nobody gets them.
+			w.create("b", cardA, "n1")
+			w.create("c", cardB, "n1")
+			held := map[string]string{"a": ReasonPoolNameUsedBefore + " n1", "b": ReasonPoolNodeTaken + " nothing", "c": ReasonPoolNodeTaken + " nothing"}
+			checkOutcome(t, "its nodes", outcome(w.judge()), held)
+			corrected := w.copy()
+			corrected.in.Used = []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA}}
+			checkOutcome(t, "corrected", outcome(corrected.judge()), map[string]string{
+				"a": ReasonPoolAccepted + " n2", "b": ReasonPoolAccepted + " n1", "c": ReasonPoolAccepted + " n1",
+			})
+			w.remove("a")
+			held["a"] = ReasonPoolBeingRemoved + " n1"
+			checkOutcome(t, "deleted", outcome(w.judge()), held)
+		})
+	}
+	t.Run("another pool in use beside one noted with two models", func(t *testing.T) {
+		w := newPoolWorld()
+		w.create("a", cardA, "n1")
+		w.create("b", cardB, "n1")
+		w.judge()
+		want := map[string]string{"a": ReasonPoolNameUsedBefore + " n1", "b": ReasonPoolAccepted + " n1"}
+		wrong := UsedPoolName{Name: "a", UID: "uid-1", Model: cardB}
+		used := w.in.Used
+		w.in.Used = slices.Concat(used, []UsedPoolName{wrong})
+		checkOutcome(t, "the wrong entry last", outcome(w.judge()), want)
+		w.in.Used = slices.Concat([]UsedPoolName{wrong}, used)
+		checkOutcome(t, "the wrong entry first", outcome(w.judge()), want)
+	})
+	t.Run("two entries, one class", func(t *testing.T) {
+		for what, second := range map[string]UsedPoolName{
+			"once made by hand": {Name: "a"}, "two drivers": {Name: "a", UID: "uid-1", Model: cardA, Driver: "other"},
+			"without a model": {Name: "a", UID: "uid-1", Driver: "other"},
+		} {
+			w := newPoolWorld()
+			w.in.Published = driverCards("one/n1", "other/n1")
+			w.create("a", cardA, "n1")
+			w.in.Used = []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA, Driver: "one"}, second}
+			checkOutcome(t, what, outcome(w.judge()), map[string]string{"a": ReasonPoolAccepted + " n1"})
+		}
 	})
 	t.Run("never accepted, so never used", func(t *testing.T) {
 		w := newPoolWorld()
@@ -395,6 +484,50 @@ func TestJudgePoolClassesNames(t *testing.T) {
 			t.Errorf("notes %v", j.Note)
 		}
 	})
+	t.Run("the driver of the cards the pool gets is noted, when there is one", func(t *testing.T) {
+		cards := func(driver, node string) PublishedCards {
+			return PublishedCards{Model: cardA, Node: node, Driver: driver}
+		}
+		for _, tc := range []struct {
+			name      string
+			published []PublishedCards
+			nodes     []string
+			second    []PublishedCards // that comes while the pool is in use
+			want      string
+		}{
+			{"one driver", []PublishedCards{cards("d", "n1"), cards("d", "n2")}, []string{every}, nil, "d"},
+			{"the other driver for another model", []PublishedCards{cards("d", "n1"), {Model: cardB, Node: "n1", Driver: "e"}}, []string{"n1"}, nil, "d"},
+			{"none on its nodes yet", []PublishedCards{cards("d", "n1")}, []string{"n2"}, nil, "d"},
+			{"cards published for several nodes", []PublishedCards{cards("d", "")}, []string{every}, nil, "d"},
+			{"later the other driver on a node of another pool", []PublishedCards{cards("d", "n2")}, []string{"n2"}, []PublishedCards{cards("e", "n1")}, "d"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newPoolWorld()
+				w.in.Published = tc.published
+				w.create("a", cardA, tc.nodes...)
+				want := []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA, Driver: tc.want}}
+				if j := w.judge(); !slices.Equal(j.Note, want) {
+					t.Errorf("accepted: notes %+v, want %+v", j.Note, want)
+				}
+				w.in.Used, w.in.Published = nil, slices.Concat(w.in.Published, tc.second)
+				if j := w.judge(); !slices.Equal(j.Note, want) {
+					t.Errorf("in use and noted again: notes %+v, want %+v", j.Note, want)
+				}
+			})
+		}
+	})
+	t.Run("in use and noted again, with two drivers on its nodes", func(t *testing.T) {
+		w := newPoolWorld()
+		w.in.Published = driverCards("d/n1")
+		w.create("a", cardA, "n1")
+		w.judge()
+		w.in.Used, w.in.Published = nil, driverCards("d/n1", "e/n1")
+		j := w.judge()
+		if want := []UsedPoolName{{Name: "a", UID: "uid-1", Model: cardA}}; !slices.Equal(j.Note, want) {
+			t.Errorf("notes %+v, want %+v", j.Note, want)
+		}
+		checkOutcome(t, "", outcome(j), map[string]string{"a": ReasonPoolAccepted + " n1"})
+	})
 	t.Run("without any class", func(t *testing.T) {
 		w := newPoolWorld()
 		w.in.HandMade = []string{"y", "x"}
@@ -440,9 +573,32 @@ func TestJudgePoolClassesLimits(t *testing.T) {
 		w.in.HandMade = append(w.in.HandMade, "hand-30", "hand-31")
 		checkOutcome(t, "the hand-made list grows: nobody loses a pool", outcome(w.judge()), want)
 	})
+	t.Run("the DeviceClass of a pool that is gone keeps its place", func(t *testing.T) {
+		full := map[string]string{"pool-00": ReasonPoolAccepted + " n0", "pool-01": ReasonPoolTooMany + " nothing"}
+		room := map[string]string{"pool-00": ReasonPoolAccepted + " n0", "pool-01": ReasonPoolAccepted + " n1"}
+		for name, tc := range map[string]struct {
+			classes map[string]types.UID
+			want    map[string]string
+		}{
+			"orphan":                    {map[string]types.UID{"old": "uid-old"}, full},
+			"a stranger's":              {map[string]types.UID{"old": ""}, room},
+			"names another pool class":  {map[string]types.UID{"old": "uid-forged"}, room},
+			"of a pool that is counted": {map[string]types.UID{"pool-00": "uid-0"}, room},
+			"none, the name is used up": {nil, room},
+		} {
+			w := crowd(30, 2)
+			w.in.Used = append(w.in.Used, UsedPoolName{Name: "old", UID: "uid-old", Model: cardA}, UsedPoolName{Name: "old"})
+			w.in.DeviceClasses = tc.classes
+			if name == "of a pool that is counted" {
+				w.in.DeviceClasses = map[string]types.UID{"pool-00": w.class("pool-00").UID}
+				w.in.Used = append(w.in.Used, UsedPoolName{Name: "pool-00", UID: w.class("pool-00").UID, Model: cardA})
+			}
+			checkOutcome(t, name, outcome(w.judge()), tc.want)
+		}
+	})
 	t.Run("a refused pool takes no place", func(t *testing.T) {
 		w := crowd(31, 2)
-		w.in.ForeignClasses = []string{"pool-00"}
+		w.in.DeviceClasses = map[string]types.UID{"pool-00": ""}
 		checkOutcome(t, "", outcome(w.judge()), map[string]string{
 			"pool-00": ReasonPoolNameTaken + " nothing", "pool-01": ReasonPoolAccepted + " n1",
 		})
@@ -675,7 +831,7 @@ func TestJudgePoolClassesFirstList(t *testing.T) {
 	}
 	t.Run("only refused pools, second look", func(t *testing.T) {
 		w := newPoolWorld()
-		w.in.NoUsedList, w.in.ForeignClasses = true, []string{"a"}
+		w.in.NoUsedList, w.in.DeviceClasses = true, map[string]types.UID{"a": ""}
 		w.create("a", cardA, every)
 		for _, look := range []string{"first", "second"} {
 			j := w.judge()

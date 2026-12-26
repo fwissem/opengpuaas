@@ -28,11 +28,15 @@ func TestValidate(t *testing.T) {
 	if err := FromSpec(valid(), Images{}).Validate("opengpuaas-operator", domain); err != nil {
 		t.Fatalf("valid spec refused: %v", err)
 	}
+	none := valid()
+	none.Pools = []string{}
+	if err := FromSpec(none, Images{}).Validate("opengpuaas-operator", domain); err != nil {
+		t.Errorf("a spec without a pool made by hand is refused: %v", err)
+	}
 	cases := map[string]struct {
 		mutate func(*v1alpha1.OpenGPUaaSSpec)
 		want   string
 	}{
-		"no pool":            {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = nil }, "at least one pool"},
 		"duplicate pool":     {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{"a.example.com", "a.example.com"} }, "listed twice"},
 		"pool not subdomain": {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{"GPU_A"} }, "not a DNS subdomain"},
 		"pool with quote":    {func(s *v1alpha1.OpenGPUaaSSpec) { s.Pools = []string{`a"] || true || ["b`} }, "not a DNS subdomain"},
@@ -332,6 +336,41 @@ func TestWithFallbacks(t *testing.T) {
 	got := WithFallbacks(*carried, desired)
 	if got.TeamLabel != desired.TeamLabel || got.AllocationPodImage != desired.AllocationPodImage || !slices.Equal(got.Pools, desired.Pools) {
 		t.Errorf("WithFallbacks = %+v, want the spec's label, image and pools", got)
+	}
+	// An empty list that was read stays empty: a held install gets no new
+	// name. A literal that nobody can read is not an empty one.
+	withPools := func(policy, expr string) {
+		u := r.Find("ValidatingAdmissionPolicy", policy)
+		vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables")
+		for _, v := range vars {
+			if m := v.(map[string]any); m["name"] == "pools" {
+				m["expression"] = expr
+			}
+		}
+		if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		one, others string
+		want        []string
+	}{
+		{"[]", "[]", []string{}},
+		{"variables.other", "[]", []string{}},
+		{"variables.other", "variables.other", desired.Pools},
+		{`["a"]`, "[]", []string{"a"}},
+		{"[]", `["a"]`, []string{"a"}},
+		{`["not a name!"]`, `["not a name!"]`, desired.Pools},
+	} {
+		for _, u := range live {
+			if vars, _, _ := unstructured.NestedSlice(u.Object, "spec", "variables"); slices.ContainsFunc(vars, func(v any) bool { return v.(map[string]any)["name"] == "pools" }) {
+				withPools(u.GetName(), tc.others)
+			}
+		}
+		withPools("gpu-claim-write-protection", tc.one)
+		if held := heldPolicySettings(CarriedPolicySettings(live), desired); !slices.Equal(held.Pools, tc.want) {
+			t.Errorf("one policy %s, the others %s: held pools %q, want %q", tc.one, tc.others, held.Pools, tc.want)
+		}
 	}
 	if empty := WithFallbacks(v1alpha1.OpenGPUaaSSettings{}, desired); !SamePolicySettings(empty, v1alpha1.OpenGPUaaSSettings{
 		Pools: desired.Pools, TeamLabel: desired.TeamLabel, AllocationPodImage: desired.AllocationPodImage,
