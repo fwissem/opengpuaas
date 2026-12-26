@@ -460,3 +460,38 @@ func testPoolNamesStay(t *testing.T) {
 	reconcile(t)
 	want("the next install pass")
 }
+
+// testUsedNameRefused: a new pool with the name of a managed pool refuses the
+// whole spec, and the install goes on with the last one. The names are those
+// of testPoolNamesStay; poolA is on the list too and stays in force.
+func testUsedNameRefused(t *testing.T) {
+	before := getCR(t)
+	if before.Status.AppliedSpec == nil {
+		t.Fatal("no spec was applied")
+	}
+	last := before.Status.AppliedSpec.Pools
+	setPools := func(pools []string) {
+		t.Helper()
+		review(t, func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = pools })
+	}
+	setPools(append(slices.Clone(last), "gone.example.com"))
+	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: "controller-restrictions-pods"}}); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	c := condition(t, operator.ConditionSpecValid)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonInvalidSpec || !strings.Contains(c.Message, "gone.example.com belonged to a managed pool") {
+		t.Fatalf("SpecValid %+v", c)
+	}
+	if applied := getCR(t).Status.AppliedSpec; applied == nil || !slices.Equal(applied.Pools, last) {
+		t.Errorf("applied %+v, want the pools %q", applied, last)
+	}
+	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "controller-restrictions-pods"}) {
+		t.Error("nothing is repaired while the spec is refused")
+	}
+	setPools(last)
+	reconcile(t)
+	if c := condition(t, operator.ConditionSpecValid); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("SpecValid %+v after the name was taken out", c)
+	}
+}

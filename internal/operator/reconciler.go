@@ -54,8 +54,9 @@ const (
 	ReasonNamespaceChanged = "NamespaceChanged"
 )
 
-// ReasonPoolNamesUnknown: a policy that must hold the names of the managed
-// pools is missing, and the names cannot be read: it is not made without them.
+// ReasonPoolNamesUnknown: the names of the managed pools cannot be read. A
+// policy that must hold them is then not made without them, and a new pool of
+// the spec is not accepted.
 const ReasonPoolNamesUnknown = "PoolNamesUnknown"
 
 // Reasons of the PoolsAvailable condition (and of Ready, for those that
@@ -522,7 +523,8 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 }
 
 // install validates the spec and applies it. An invalid spec, or one that
-// names another namespace than the one installed into, is not applied:
+// names another namespace than the one installed into, or gives a new pool the
+// name of a managed one, is not applied:
 // the operator keeps repairing drift with the last valid spec
 // (status.appliedSpec) on every resync and reports why the current one is
 // refused.
@@ -544,6 +546,10 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	}
 	s := FromSpec(cr.Spec, r.Images)
 	refused, refusal := check(s)
+	var namesErr error
+	if refused == "" {
+		refused, refusal, namesErr = r.refuseManagedNames(ctx, cr)
+	}
 	if refused == "" {
 		setCondition(cr, ConditionSpecValid, true, "Valid", "the spec is valid")
 		st.AppliedSpec = cr.Spec.DeepCopy()
@@ -552,19 +558,19 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	setCondition(cr, ConditionSpecValid, false, refused, refusal)
 	if st.AppliedSpec == nil {
 		notReady(cr, refused, "the spec is refused and no earlier spec was applied; nothing was applied")
-		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	last := FromSpec(*st.AppliedSpec, r.Images)
 	if again, why := check(last); again != "" {
 		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied")
-		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	res, err := r.apply(ctx, cr, last)
 	notReady(cr, refused, "the spec is refused; the application is kept in step with the last valid spec")
 	if err == nil && (res.RequeueAfter == 0 || res.RequeueAfter > resyncPeriod) {
 		res = ctrl.Result{RequeueAfter: resyncPeriod}
 	}
-	return res, err
+	return res, errors.Join(err, namesErr)
 }
 
 // apply applies valid settings: the application, then the OpenShift AI

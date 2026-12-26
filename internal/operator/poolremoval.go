@@ -82,26 +82,61 @@ var (
 // poolNameLists reads both lists of names from the API server, by variable:
 // the used names first, then the classes and the install object (closedNames).
 func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, error) {
-	guard, err := r.readPoolClassGuard(ctx)
+	used, classes, err := r.readUsedPoolNames(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", errPoolNames, err)
-	}
-	var classes v1alpha1.GPUPoolClassList
-	if err := r.Kube.List(ctx, &classes); err != nil {
-		return nil, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, err)
-	}
-	names := guard.usedPoolNames()
-	if names.lost(classes.Items) {
-		return nil, errPoolNamesLost
+		return nil, err
 	}
 	cr, err := r.installObject(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: get the OpenGPUaaS: %w", errPoolNames, err)
 	}
 	return map[string][]string{
-		managedNamesList: managedNames(names.used),
-		closedNamesList:  closedNames(names.used, classes.Items, handMadeNames(cr)),
+		managedNamesList: managedNames(used),
+		closedNamesList:  closedNames(used, classes, handMadeNames(cr)),
 	}, nil
+}
+
+// readUsedPoolNames reads the used names and then the classes from the API
+// server. Its errors are errPoolNames or errPoolNamesLost.
+func (r *Reconciler) readUsedPoolNames(ctx context.Context) ([]UsedPoolName, []v1alpha1.GPUPoolClass, error) {
+	guard, err := r.readPoolClassGuard(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", errPoolNames, err)
+	}
+	var classes v1alpha1.GPUPoolClassList
+	if err := r.Kube.List(ctx, &classes); err != nil {
+		return nil, nil, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, err)
+	}
+	names := guard.usedPoolNames()
+	if names.lost(classes.Items) {
+		return nil, nil, errPoolNamesLost
+	}
+	return names.used, classes.Items, nil
+}
+
+// refuseManagedNames refuses a spec with a pool made by hand that has the name
+// of a managed pool, of now or ever; "": it is not refused. A pool of the last
+// applied spec is no new one. The policies refuse such a name for good, so the
+// pool would give nobody a GPU.
+func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (reason, message string, err error) {
+	added := cr.Spec.Pools
+	if last := cr.Status.AppliedSpec; last != nil {
+		added = slices.DeleteFunc(slices.Clone(added), func(p string) bool { return slices.Contains(last.Pools, p) })
+	}
+	if len(added) == 0 {
+		return "", "", nil
+	}
+	used, _, err := r.readUsedPoolNames(ctx)
+	if err != nil {
+		return ReasonPoolNamesUnknown, "The spec has a new pool, and the operator cannot check whether its name belonged to a managed pool. It tries again.", err
+	}
+	managed := managedNames(used)
+	for _, p := range added {
+		if slices.Contains(managed, p) {
+			return ReasonInvalidSpec, "The name " + p + " belonged to a managed pool and cannot be used again. Choose another name.", nil
+		}
+	}
+	return "", "", nil
 }
 
 // lost tells whether there was a list of used names that nobody can read now.

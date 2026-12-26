@@ -742,6 +742,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"the names of managed pools stay in the policies", testPoolNamesStay},
+		{"the name of a managed pool is refused in spec.pools", testUsedNameRefused},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
 	}
