@@ -383,7 +383,7 @@ type typeErrorKube struct {
 const (
 	typeErrorPolicy = "gpu-extended-resource-protection"
 	// typeErrorVariable is the index of its variable containers.
-	typeErrorVariable = 6
+	typeErrorVariable = 7
 )
 
 func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
@@ -741,6 +741,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
 		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
+		{"the names of managed pools stay in the policies", testPoolNamesStay},
 		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
 	}

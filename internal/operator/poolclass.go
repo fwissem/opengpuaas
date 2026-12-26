@@ -194,6 +194,12 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	return out
 }
 
+// everJudged tells whether the class has an answer of the operator.
+func everJudged(c v1alpha1.GPUPoolClass) bool {
+	s := &c.Status
+	return s.ObservedGeneration != 0 || len(s.Conditions) > 0 || s.Accepted != nil
+}
+
 // nodesNotVouched tells whether the nodes in the status may be a stranger's.
 // The review of a class vouches for its spec only, so this lasts until a spec
 // is accepted: the last verdict says so, or somebody took it away, since the
@@ -265,10 +271,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// A first install has no list at all and no verdict yet. Else the write protection
 	// that held the list was gone, and a status may be forged: it must not
 	// start the new list.
-	j.namesLost = in.UsedListGarbled || in.NoUsedList && slices.ContainsFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool {
-		s := &c.Status
-		return s.ObservedGeneration != 0 || len(s.Conditions) > 0 || s.Accepted != nil
-	})
+	j.namesLost = in.UsedListGarbled || in.NoUsedList && slices.ContainsFunc(in.Classes, everJudged)
 	if j.namesLost {
 		return j
 	}

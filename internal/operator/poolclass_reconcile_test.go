@@ -130,9 +130,13 @@ func (a *poolAPI) apply(obj *unstructured.Unstructured) error {
 	if err := a.request("apply", key); err != nil {
 		return err
 	}
+	old := a.objs[key]
+	if rv := obj.GetResourceVersion(); rv != "" && (old == nil || rv != old.GetResourceVersion()) {
+		return apierrors.NewConflict(schema.GroupResource{Resource: obj.GetKind()}, obj.GetName(), errors.New("changed meanwhile"))
+	}
 	a.writes = append(a.writes, "apply "+key)
 	u := obj.DeepCopy()
-	if old := a.objs[key]; old != nil {
+	if old != nil {
 		u = old.DeepCopy()
 		u.Object["spec"] = obj.DeepCopy().Object["spec"]
 		notes := u.GetAnnotations()
@@ -212,8 +216,19 @@ func (k poolKube) Get(ctx context.Context, key client.ObjectKey, obj client.Obje
 	return k.poolAPI.Get(ctx, key, obj)
 }
 func (k poolKube) Apply(_ context.Context, obj *unstructured.Unstructured) error { return k.apply(obj) }
-func (k poolKube) Create(context.Context, client.Object) error                   { return nil }
-func (k poolKube) TryCreate(context.Context, client.Object) error                { return nil }
+func (k poolKube) Create(_ context.Context, obj client.Object) error {
+	key := kindOf(obj) + "/" + obj.GetName()
+	if err := k.request("create", key); err != nil {
+		return err
+	}
+	if k.objs[key] != nil {
+		return apierrors.NewAlreadyExists(schema.GroupResource{Resource: kindOf(obj)}, obj.GetName())
+	}
+	k.writes = append(k.writes, "create "+key)
+	k.put(obj)
+	return nil
+}
+func (k poolKube) TryCreate(context.Context, client.Object) error { return nil }
 func (k poolKube) Delete(context.Context, client.Object, ...client.DeleteOption) error {
 	return errors.New("the judge deletes nothing")
 }

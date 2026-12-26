@@ -54,6 +54,10 @@ const (
 	ReasonNamespaceChanged = "NamespaceChanged"
 )
 
+// ReasonPoolNamesUnknown: a policy that must hold the names of the managed
+// pools is missing, and the names cannot be read: it is not made without them.
+const ReasonPoolNamesUnknown = "PoolNamesUnknown"
+
 // Reasons of the PoolsAvailable condition (and of Ready, for those that
 // stop the install).
 const (
@@ -487,6 +491,17 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 			// never applied, whose answer would carry the token.
 			if err = r.Kube.Create(ctx, u.DeepCopy()); apierrors.IsAlreadyExists(err) {
 				err = nil
+			}
+		} else if u.GetKind() == vapGVK.Kind && namePolicies[u.GetName()] != "" {
+			err = r.applyNamed(ctx, u)
+			switch {
+			case errors.Is(err, errPoolNames):
+				msg := fmt.Sprintf("the policy %s waits: %v", u.GetName(), err)
+				setCondition(cr, ConditionFor(p), false, ReasonPoolNamesUnknown, msg)
+				notReady(cr, ReasonPoolNamesUnknown, string(p)+": "+msg)
+				return errors.New(msg)
+			case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
+				return err // somebody writes it at the same time: the next pass
 			}
 		} else {
 			err = r.Kube.Apply(ctx, u)

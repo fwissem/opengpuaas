@@ -90,7 +90,15 @@ func lookAtPoolClasses(q poolClassesQueue) {
 // the version read, in this order: the names now used, on the policy and then
 // on its binding; the verdicts, in the order of the judgement. What stands
 // behind a failed write is not written.
+//
+// Whatever came of it, the names of the managed pools then go into the
+// policies that refuse them (writePoolNames).
 func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, error) {
+	res, err := r.judgePoolClasses(ctx)
+	return res, errors.Join(err, r.writePoolNames(ctx))
+}
+
+func (r *Reconciler) judgePoolClasses(ctx context.Context) (ctrl.Result, error) {
 	protectErr := r.ProtectPoolClasses(ctx)
 	// The policy is read after the classes: gone or changed meanwhile, it tells
 	// that what was read may have been written without it.
@@ -177,7 +185,7 @@ func (r *Reconciler) refusePoolClasses(ctx context.Context, in PoolClassInput) e
 	var errs []error
 	for _, v := range RefusePoolClasses(in) {
 		c := classNamed(in.Classes, v.Name)
-		if c.Status.ObservedGeneration == 0 && len(c.Status.Conditions) == 0 && c.Status.Accepted == nil {
+		if !everJudged(*c) {
 			continue
 		}
 		if err := r.writePoolClassVerdict(ctx, c, v); client.IgnoreNotFound(err) != nil {
@@ -241,9 +249,9 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 // those the application still runs with, and the device attribute that holds
 // the card model. Without an OpenGPUaaS there are none.
 func (r *Reconciler) handMadePools(ctx context.Context) (names []string, product string, trusted bool, err error) {
-	var cr v1alpha1.OpenGPUaaS
-	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, &cr); err != nil {
-		return nil, DefaultProductAttribute, true, client.IgnoreNotFound(err)
+	cr, err := r.installObject(ctx)
+	if err != nil || cr == nil {
+		return nil, DefaultProductAttribute, true, err
 	}
 	record, err := CheckWriteProtection(ctx, r.Kube, r.identity())
 	var notGuarding *NotGuardingError
@@ -259,9 +267,27 @@ func (r *Reconciler) handMadePools(ctx context.Context) (names []string, product
 	if cr.Status.AppliedSpec != nil {
 		applied = *cr.Status.AppliedSpec
 	}
-	names = slices.Concat(cr.Spec.Pools, applied.Pools)
-	slices.Sort(names)
-	return slices.Compact(names), cmp.Or(applied.Attributes.Product, DefaultProductAttribute), trusted, nil
+	return handMadeNames(cr), cmp.Or(applied.Attributes.Product, DefaultProductAttribute), trusted, nil
+}
+
+// installObject reads the OpenGPUaaS from the API server; nil: there is none.
+func (r *Reconciler) installObject(ctx context.Context) (*v1alpha1.OpenGPUaaS, error) {
+	var cr v1alpha1.OpenGPUaaS
+	if err := r.Kube.Get(ctx, client.ObjectKey{Name: v1alpha1.OpenGPUaaSName}, &cr); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return &cr, nil
+}
+
+// handMadeNames are the pools of the spec and of the spec last applied.
+func handMadeNames(cr *v1alpha1.OpenGPUaaS) []string {
+	if cr == nil {
+		return nil
+	}
+	if cr.Status.AppliedSpec == nil {
+		return sortedNames(cr.Spec.Pools)
+	}
+	return sortedNames(cr.Spec.Pools, cr.Status.AppliedSpec.Pools)
 }
 
 // usedPoolNames is what the policy and its binding say about the used names.
