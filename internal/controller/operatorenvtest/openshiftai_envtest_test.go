@@ -2,8 +2,11 @@ package operatorenvtest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,12 +14,15 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
@@ -32,31 +38,39 @@ func setOption(t *testing.T, on bool) {
 }
 
 // optionObjects returns which of the option's objects exist, by kind and
-// name, the fence apart.
+// name, the fence apart: those of the component as the operator renders it, so
+// that a new one cannot be forgotten, the copies of its policies, and whatever
+// else of these kinds carries the option's label, in any namespace.
 func optionObjects(t *testing.T) []string {
 	t.Helper()
-	const name = operator.OpenShiftAIName
-	var out []string
-	look := func(what string, obj client.Object, key client.ObjectKey) {
-		if exists(t, obj, key) {
-			out = append(out, what+"/"+key.Name)
+	spec := v1alpha1.OpenGPUaaSSpec{Namespace: appNS, Pools: []string{poolA}}
+	spec.OpenShiftAI.Enabled = true
+	rendered, err := operator.Render(operator.FromSpec(spec, operator.Images{Application: digestApp, OAuthProxy: digestProxy}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, u := range rendered[operator.PartOpenShiftAI] {
+		names := []string{u.GetName()}
+		if u.GetKind() == "ValidatingAdmissionPolicy" {
+			names = append(names, u.GetName()+"-typecheck")
+		}
+		for _, name := range names {
+			if exists(t, unstr(u.GetAPIVersion(), u.GetKind()), client.ObjectKey{Namespace: u.GetNamespace(), Name: name}) {
+				found[u.GetKind()+"/"+name] = true
+			}
+		}
+		labelled := &unstructured.UnstructuredList{}
+		labelled.SetAPIVersion(u.GetAPIVersion())
+		labelled.SetKind(u.GetKind() + "List")
+		if err := admin.List(ctx, labelled, client.MatchingLabels{"app.kubernetes.io/component": "openshift-ai"}); err != nil {
+			t.Fatal(err)
+		}
+		for i := range labelled.Items {
+			found[u.GetKind()+"/"+labelled.Items[i].GetName()] = true
 		}
 	}
-	look("MutatingWebhookConfiguration", &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: name})
-	for _, p := range []string{"openshift-ai-workbenches", "openshift-ai-model-servers", "openshift-ai-llm-services"} {
-		look("ValidatingAdmissionPolicy", &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: p})
-		look("ValidatingAdmissionPolicyBinding", &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: p})
-	}
-	look("ClusterRole", &rbacv1.ClusterRole{}, client.ObjectKey{Name: name})
-	look("ClusterRoleBinding", &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name})
-	in := func(n string) client.ObjectKey { return client.ObjectKey{Namespace: appNS, Name: n} }
-	look("ServiceAccount", &corev1.ServiceAccount{}, in(name))
-	look("Service", &corev1.Service{}, in(name))
-	look("Deployment", &appsv1.Deployment{}, in(name))
-	look("NetworkPolicy", &networkingv1.NetworkPolicy{}, in(name))
-	look("NetworkPolicy", &networkingv1.NetworkPolicy{}, in(name+"-metrics"))
-	look("ServiceMonitor", unstr("monitoring.coreos.com/v1", "ServiceMonitor"), in(name))
-	return out
+	return slices.Sorted(maps.Keys(found))
 }
 
 // installOption turns the option on and does what the cluster would: the
@@ -69,6 +83,9 @@ func installOption(t *testing.T) {
 	}
 	if exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName}) {
 		t.Fatal("the webhook was written before the helper runs")
+	}
+	if params(t)["openShiftAIProfiles"] != "false" {
+		t.Fatal("the hardware profiles are switched on before the helper runs")
 	}
 	var d appsv1.Deployment
 	if err := admin.Get(ctx, client.ObjectKey{Namespace: appNS, Name: operator.OpenShiftAIName}, &d); err != nil {
@@ -95,6 +112,10 @@ func installOption(t *testing.T) {
 	reconcile(t)
 	if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("OpenShiftAIReady %+v", c)
+	}
+	reconcile(t) // the application is applied again: the switch stays
+	if params(t)["openShiftAIProfiles"] != "true" {
+		t.Fatal("the hardware profiles are not switched on, or a pass switched them off again")
 	}
 	if err := admin.Get(ctx, client.ObjectKey{Name: operator.OpenShiftAIName}, &live); err != nil {
 		t.Fatal(err)
@@ -168,8 +189,8 @@ func testOpenShiftAI(t *testing.T) {
 	}
 
 	installOption(t)
-	if got := optionObjects(t); len(got) != 15 {
-		t.Errorf("%d objects of the option, want 15: %v", len(got), got)
+	if got := optionObjects(t); len(got) != 19 {
+		t.Errorf("%d objects of the option, want 19: %v", len(got), got)
 	}
 	ready("with the option on")
 
@@ -209,13 +230,196 @@ func testOpenShiftAI(t *testing.T) {
 		return admin.Create(ctx, again)
 	})
 
+	// Off with a reservation whose profile is still offered (no controller
+	// runs here): everything stays until its status no longer names it.
+	installOption(t)
+	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ai-profiles",
+		Labels: map[string]string{operator.DefaultTeamLabel: "ai-profiles", operator.DefaultLevelLabel: "default"}}}
+	if err := admin.Create(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	size := resource.MustParse("10Gi")
+	offered := &v1alpha1.GPUReservation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: tenant.Name, Name: "a1"},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: poolA, Memory: &size, Duration: &metav1.Duration{Duration: time.Hour}, OpenShiftAI: true},
+	}
+	if err := admin.Create(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	names := func(profile string) {
+		t.Helper()
+		offered.Status.OpenShiftAIProfile = profile
+		if err := admin.Status().Update(ctx, offered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names("gpur-a1")
 	setOption(t, false)
+	for range 2 {
+		reconcile(t)
+		if c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI)); c == nil || c.Reason != operator.ReasonDisablingProfiles {
+			t.Errorf("OpenShiftAIReady %+v, want it to wait for the profile", c)
+		}
+		if got := optionObjects(t); len(got) != 19 || params(t)["openShiftAIProfiles"] != "false" {
+			t.Errorf("%d objects of the option, want all 19; switch %q", len(got), params(t)["openShiftAIProfiles"])
+		}
+	}
+	ready("while the profiles are disabled")
+	names("")
+	if err := admin.Delete(ctx, offered); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
 	if got := optionObjects(t); len(got) > 0 || condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) != nil {
 		t.Errorf("left once the option is off: %v", got)
 	}
 	ready("with the option off again")
 
+	testLateWriter(t, tenant.Name)
+
 	installOption(t)
+}
+
+// scanKube calls late once, right after a list of the reservations.
+type scanKube struct {
+	operator.Kube
+	late func()
+}
+
+func (k *scanKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	err := k.Kube.List(ctx, list, opts...)
+	if _, ok := list.(*v1alpha1.GPUReservationList); ok && k.late != nil {
+		late := k.late
+		k.late = nil
+		late()
+	}
+	return err
+}
+
+// testLateWriter: the option goes off while a controller that has not read the
+// new setting makes a reservation's profile, with the controller's own code
+// and identity, in the moment that hurts: right after the operator looked for
+// profiles and found none. However it ends, no profile is offered once the
+// helper is gone. The second case is a write of before that arrived late,
+// which no reservation names.
+func testLateWriter(t *testing.T, namespace string) {
+	cfg := rest.CopyConfig(restCfg)
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:" + appNS + ":opengpuaas-controller",
+		Groups: []string{"system:serviceaccounts", "system:serviceaccounts:" + appNS, "system:authenticated"}}
+	controller, err := client.New(cfg, client.Options{Scheme: admin.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := resource.MustParse("10Gi")
+	reserved := func(name string) *v1alpha1.GPUReservation {
+		t.Helper()
+		r := &v1alpha1.GPUReservation{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			Spec:       v1alpha1.GPUReservationSpec{Pool: poolA, Memory: &size, Duration: &metav1.Duration{Duration: time.Hour}, OpenShiftAI: true},
+		}
+		if err := admin.Create(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		r.Status.Phase, r.Status.ClaimName = v1alpha1.PhaseReserved, "gpur-"+name
+		if err := admin.Status().Update(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	yes, no := true, false
+	keep := func(r *v1alpha1.GPUReservation, on bool) error { // one pass of the controller, its status stored
+		_, err := hwprofile.Keep(ctx, controller, r, r.Status.OpenShiftAIProfile, hwprofile.Offer{On: on, PoolOpen: &yes, Kueue: &no}, nil)
+		return errors.Join(err, admin.Status().Update(ctx, r))
+	}
+	offered := func(r *v1alpha1.GPUReservation) bool {
+		t.Helper()
+		u := unstr("infrastructure.opendatahub.io/v1", "HardwareProfile")
+		return exists(t, u, client.ObjectKey{Namespace: namespace, Name: r.Status.ClaimName}) && u.GetAnnotations()[hwprofile.DisabledAnnotation] != "true"
+	}
+	// off turns the option off and reconciles until it is gone, with what else
+	// happens after each pass; at no moment is a profile offered without help.
+	off := func(what string, r *v1alpha1.GPUReservation, after func()) {
+		t.Helper()
+		setOption(t, false)
+		for range 200 {
+			helped := exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName})
+			if offered(r) && !helped {
+				t.Fatalf("%s: OpenShift AI offers %s, and no helper attaches its GPU", what, r.Status.ClaimName)
+			}
+			if condition(t, operator.ConditionFor(operator.PartOpenShiftAI)) == nil {
+				if got := optionObjects(t); len(got) > 0 {
+					t.Errorf("%s: left %v", what, got)
+				}
+				return
+			}
+			after()
+			time.Sleep(50 * time.Millisecond)
+			reconcile(t)
+		}
+		t.Fatalf("%s: the option never went: %+v", what, condition(t, operator.ConditionFor(operator.PartOpenShiftAI)))
+	}
+	kube := rec.Kube
+	defer func() { rec.Kube = kube }()
+
+	installOption(t)
+	late := reserved("late")
+	wrote := false
+	rec.Kube = &scanKube{Kube: kube, late: func() {
+		wrote = true
+		first := keep(late, true) // the name goes into the status
+		t.Logf("the late writer: %v, %v", first, keep(late, true))
+	}}
+	off("written after the scan", late, func() {
+		if wrote { // by now it has read the setting
+			_ = keep(late, false)
+		}
+	})
+	if !wrote {
+		t.Error("the late writer never wrote")
+	}
+	rec.Kube = kube
+	if err := admin.Delete(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+
+	installOption(t)
+	lost := reserved("lost")
+	for range 2 {
+		if err := keep(lost, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lost.Spec.OpenShiftAI = false // no mark says where to look either
+	if err := admin.Update(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	lost.Status.OpenShiftAIProfile = ""
+	if err := admin.Status().Update(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
+	passes := 0
+	off("offered, and no reservation names it", lost, func() {
+		c := condition(t, operator.ConditionFor(operator.PartOpenShiftAI))
+		if passes++; passes < 20 || !offered(lost) {
+			return
+		}
+		if c.Reason != operator.ReasonDisablingProfiles || !strings.Contains(c.Message, namespace+"/gpur-lost") {
+			t.Errorf("a profile that nobody names: %+v", c)
+		}
+		u := unstr("infrastructure.opendatahub.io/v1", "HardwareProfile")
+		if err := admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "gpur-lost"}, u); err != nil {
+			t.Fatal(err)
+		}
+		a := u.GetAnnotations()
+		a[hwprofile.DisabledAnnotation] = "true"
+		u.SetAnnotations(a)
+		if err := admin.Update(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := admin.Delete(ctx, lost); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // testPolicyChangeHasNoGap: while the operator replaces the policies of an

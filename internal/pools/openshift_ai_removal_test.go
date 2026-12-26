@@ -20,6 +20,11 @@ oc() {
   case "$*" in
   "kustomize "*) kubectl kustomize "$2" ;;
   *" get servicemonitors.monitoring.coreos.com "*) grep '^ServiceMonitor/' "$cell.live" || true ;;
+  *" patch configmap opengpuaas-policy-params "*) # as with the namespace gone, which changes no answer
+    echo 'Error from server (NotFound): configmaps "opengpuaas-policy-params" not found' >&2; return 1 ;;
+  "patch validatingadmissionpolicy controller-restrictions-profiles "*) ;;
+  "-n default create --dry-run=server -f -") echo 'the hardware profiles of reservations are switched off: none may be offered' >&2; return 1 ;;
+  "get gpureservations.opengpuaas.io -A "* | "get hardwareprofiles.infrastructure.opendatahub.io -A "*) ;;
   *" get "*) grep -v '^ServiceMonitor/' "$cell.live" || true ;;
   *" delete "*) echo "$4" >> "$cell.deleted" ;;
   *) echo "unexpected: $*" >&2; return 1 ;;
@@ -119,14 +124,8 @@ func TestScriptRemovalTable(t *testing.T) {
 	}
 	var cells []cell
 	for _, c := range cases {
-		if len(c.Objects) == 2 {
-			cells = append(cells, cell{c, c.Objects})
-			continue
-		}
-		for _, o := range option {
-			if strings.HasPrefix(o, c.Objects[0]+"/") {
-				cells = append(cells, cell{c, []string{o}})
-			}
+		for _, objects := range removaltest.Subjects(cases, c, option) {
+			cells = append(cells, cell{c, objects})
 		}
 	}
 	number := 0

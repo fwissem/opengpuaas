@@ -6,6 +6,7 @@ package removaltest
 import (
 	_ "embed"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -29,7 +30,7 @@ type Answer struct {
 // Case is one object, or two, that are not as the option was installed.
 type Case struct {
 	Name    string
-	Objects []string // "Kind/name" of a pair; "Kind" of a single, for each object of the kind
+	Objects []string // "Kind/name" of a pair; "Kind" or "Kind/name" of a single (Subjects)
 	States  []State
 	Want    Answer
 }
@@ -48,6 +49,23 @@ type Install struct {
 func Cases() ([]Case, error) {
 	cases, _, err := parse()
 	return cases, err
+}
+
+// Subjects returns the objects that c, one of cases, is about, among the
+// option's ("Kind/name"): its own pair or object, or, for a single of a kind,
+// each object of the kind that has no single of its own.
+func Subjects(cases []Case, c Case, option []string) [][]string {
+	if len(c.Objects) != 1 || strings.Contains(c.Objects[0], "/") {
+		return [][]string{c.Objects}
+	}
+	var out [][]string
+	for _, o := range option {
+		own := slices.ContainsFunc(cases, func(c Case) bool { return len(c.Objects) == 1 && c.Objects[0] == o })
+		if strings.HasPrefix(o, c.Objects[0]+"/") && !own {
+			out = append(out, []string{o})
+		}
+	}
+	return out
 }
 
 // Installs returns the cases of the install.

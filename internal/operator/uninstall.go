@@ -37,8 +37,8 @@ const (
 // UninstallSteps lists the kinds removed by each step, in order
 // (docs/architecture.md, section 9): first the webhook configuration of the
 // OpenShift AI option, so that the API server stops calling a service that
-// goes with the namespace; then the bindings, so that nobody
-// who recreates the namespace and the ServiceAccounts inherits the
+// goes with the namespace; then the bindings, those of the rights before
+// those of the policies that narrow them, so that nobody who recreates the namespace and the ServiceAccounts inherits the
 // controller's rights and exemptions; then the namespace with everything in
 // it, Secrets included; then the remaining cluster-scoped objects. The CRD
 // of GPUReservation stays: OLM owns it, and deleting it would delete the
@@ -48,7 +48,7 @@ const (
 // namespace, a pool's with its GPUPool, and all of them with their CRDs.
 var UninstallSteps = [][]string{
 	{"MutatingWebhookConfiguration"},
-	{"ValidatingAdmissionPolicyBinding", "ClusterRoleBinding"},
+	{"ClusterRoleBinding", "ValidatingAdmissionPolicyBinding"},
 	{"Namespace"},
 	{"ValidatingAdmissionPolicy", "OAuthClient", "ClusterRole"},
 }

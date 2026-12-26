@@ -78,6 +78,40 @@ func TestFromCluster(t *testing.T) {
 	}
 }
 
+// TestFromClusterOffered: offered is what the controller last said twice, the
+// profile's name in the status and the condition: the name alone stays until
+// the profile could be disabled.
+func TestFromClusterOffered(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"", "gpur-x", "gpur-old"} {
+		for _, status := range []metav1.ConditionStatus{"", metav1.ConditionFalse, metav1.ConditionUnknown, metav1.ConditionTrue} {
+			for _, condition := range []string{v1alpha1.ConditionOpenShiftAIReady, "Reserved"} {
+				r := reservation(true, v1alpha1.PhaseReserved)
+				r.Status.OpenShiftAIProfile = name
+				if status != "" {
+					r.Status.Conditions = []metav1.Condition{{Type: condition, Status: status}}
+				}
+				got, err := FromCluster(&lister{items: []v1alpha1.GPUReservation{r}}, time.Minute)(t.Context(), "a", "gpur-x")
+				if err != nil || len(got) != 1 {
+					t.Fatalf("%+v, %v", got, err)
+				}
+				want := name == "gpur-x" && status == metav1.ConditionTrue && condition == v1alpha1.ConditionOpenShiftAIReady
+				if got[0].Offered != want {
+					t.Errorf("name %q, condition %s %q: offered %t, want %t", name, condition, status, got[0].Offered, want)
+				}
+			}
+		}
+	}
+	// Neither a claim nor a name: nothing is offered.
+	none := reservation(true, v1alpha1.PhasePending)
+	none.Status.ClaimName = ""
+	none.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionOpenShiftAIReady, Status: metav1.ConditionTrue}}
+	got, err := FromCluster(&lister{items: []v1alpha1.GPUReservation{none}}, time.Minute)(t.Context(), "a", "gpur-x")
+	if err != nil || len(got) != 1 || got[0].Offered {
+		t.Errorf("no claim: %+v, %v", got, err)
+	}
+}
+
 func TestFromClusterFails(t *testing.T) {
 	t.Parallel()
 	if got, err := FromCluster(&lister{err: errors.New("no")}, time.Minute)(t.Context(), "a", "gpur-x"); err == nil || got != nil {

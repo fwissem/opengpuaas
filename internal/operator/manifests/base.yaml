@@ -681,6 +681,15 @@ spec:
                 - Sliced
                 - WholeCard
                 type: string
+              openshiftAI:
+                description: |-
+                  OpenShiftAI opens the pool to OpenShift AI: while the OpenShift AI option
+                  is on, a reservation of the pool may be marked for it (its
+                  spec.openshiftAI) and OpenShift AI offers its hardware profile. Absent or
+                  false: a mark is refused and nothing is offered, the option on or off. It
+                  is an offer, not a lock: any pod may use a reservation's claim. Taken
+                  back, running work keeps its GPU until its reservation ends.
+                type: boolean
               pricing:
                 description: |-
                   Pricing are the pool's weights, each from its date. An hour is priced
@@ -1554,9 +1563,10 @@ spec:
                   model server of this namespace whose hardware profile has the name of
                   the reservation's claim (status.claimName) gets its GPU. It has an
                   effect only while an administrator has switched the OpenShift AI option
-                  on. It may change at any time; clearing it stops new use only, and is
-                  no access control: work that has the claim keeps it until it names
-                  another hardware profile or the reservation ends.
+                  on. It can be set only in a pool that is open to OpenShift AI (GPUPool
+                  spec.openshiftAI), and cleared at any time; clearing it stops new use
+                  only, and is no access control: work that has the claim keeps it until
+                  it names another hardware profile or the reservation ends.
                 type: boolean
               pool:
                 description: |-
@@ -1813,6 +1823,15 @@ spec:
                   from.
                 format: int64
                 type: integer
+              openshiftAIProfile:
+                description: |-
+                  OpenShiftAIProfile names the OpenShift AI hardware profile, in this
+                  namespace, that the controller keeps enabled for the reservation. It
+                  is set before the profile is made or enabled and cleared after it is
+                  disabled: a reservation without it has no enabled profile. Whether
+                  OpenShift AI offers the profile is condition OpenShiftAIReady.
+                maxLength: 253
+                type: string
               pendingCloses:
                 description: |-
                   PendingCloses are the holds that ended (condition Reserved turned from
@@ -4104,6 +4123,7 @@ data:
   migMode: Static
   migTechnologyPreviewAcknowledged: "false"
   newPoolsDefault: "true"
+  openShiftAIProfiles: "false"
   organisationLabel: ""
   pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
@@ -5773,10 +5793,11 @@ spec:
       || object.spec.strictOrder == false) && (!has(object.spec.displayName) || object.spec.displayName
       == "") && !has(object.spec.teamQuota) && !has(object.spec.level) && !has(object.spec.lifetimeLimit)
       && !has(object.spec.wholeCardOnlyCards) && !has(object.spec.maintenance) &&
-      !has(object.spec.pricing) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
+      !has(object.spec.pricing) && (!has(object.spec.openshiftAI) || object.spec.openshiftAI
+      == false) && !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))'
     message: the GPU portal controller may create a GPUPool only for a pool it offers,
       switched on, without a display name, team quota, level, lifetime limit, whole-card-only
-      cards, maintenance, pricing, owner or finalizer
+      cards, maintenance, pricing, OpenShift AI, owner or finalizer
     reason: Forbidden
   - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
     message: 'the GPU portal may not change the owner references or finalizers of
@@ -6075,6 +6096,13 @@ spec:
     message: the pool is switched off by an administrator
     messageExpression: '"pool " + object.spec.pool + " is switched off by an administrator"'
     reason: Forbidden
+  - expression: '!variables.thisPool || !variables.marks || (has(params.spec.openshiftAI)
+      && params.spec.openshiftAI)'
+    message: 'the pool is not open to OpenShift AI: ask your administrator, or leave
+      spec.openshiftAI out'
+    messageExpression: '"pool " + object.spec.pool + " is not open to OpenShift AI:
+      ask your administrator, or leave spec.openshiftAI out"'
+    reason: Forbidden
   - expression: '!variables.thisPool || !variables.memoryChanged || variables.sizes.size()
       <= variables.maxSizes'
     message: 'the sizes published for the pool are too many to check: ask an administrator
@@ -6125,6 +6153,9 @@ spec:
   - expression: '!variables.isCreate && variables.durationValid && variables.oldDurationValid
       && duration(object.spec.duration) > duration(oldObject.spec.duration)'
     name: renewal
+  - expression: has(object.spec.openshiftAI) && object.spec.openshiftAI && (variables.isCreate
+      || !has(oldObject.spec.openshiftAI) || !oldObject.spec.openshiftAI)
+    name: marks
   - expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
     name: memory
   - expression: 'variables.isCreate || variables.memory != (has(oldObject.spec.memory)

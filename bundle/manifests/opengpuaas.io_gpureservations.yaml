@@ -188,9 +188,10 @@ spec:
                   model server of this namespace whose hardware profile has the name of
                   the reservation's claim (status.claimName) gets its GPU. It has an
                   effect only while an administrator has switched the OpenShift AI option
-                  on. It may change at any time; clearing it stops new use only, and is
-                  no access control: work that has the claim keeps it until it names
-                  another hardware profile or the reservation ends.
+                  on. It can be set only in a pool that is open to OpenShift AI (GPUPool
+                  spec.openshiftAI), and cleared at any time; clearing it stops new use
+                  only, and is no access control: work that has the claim keeps it until
+                  it names another hardware profile or the reservation ends.
                 type: boolean
               pool:
                 description: |-
@@ -447,6 +448,15 @@ spec:
                   from.
                 format: int64
                 type: integer
+              openshiftAIProfile:
+                description: |-
+                  OpenShiftAIProfile names the OpenShift AI hardware profile, in this
+                  namespace, that the controller keeps enabled for the reservation. It
+                  is set before the profile is made or enabled and cleared after it is
+                  disabled: a reservation without it has no enabled profile. Whether
+                  OpenShift AI offers the profile is condition OpenShiftAIReady.
+                maxLength: 253
+                type: string
               pendingCloses:
                 description: |-
                   PendingCloses are the holds that ended (condition Reserved turned from

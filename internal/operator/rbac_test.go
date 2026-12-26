@@ -170,7 +170,9 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 			"gpureservations/finalizers", "gpupools", "gpupools/status", "gpunodelayouts/status", "gputeams", "gputeams/status", "pods", "namespaces", "events", "leases",
 			"gpuusagerecords", "gpuusagehistories", "gpupoolhistories",
 			// The controller's GPU stack switch (decision 90).
-			"nodes":
+			"nodes",
+			// The controller's hardware profiles (decision 102).
+			"hardwareprofiles":
 		default:
 			return false
 		}
@@ -183,7 +185,7 @@ func grantedVerb(r rbacv1.PolicyRule) bool {
 // purpose. The names are written out, not taken from the render.
 func TestOwnRulesGolden(t *testing.T) {
 	policies := strs("allocation-pod-write-protection", "claim-label-protection", "controller-restrictions-assignments", "controller-restrictions-claims", "controller-restrictions-pods",
-		"controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpu-stack-node-writes", "gpunodelayout-write-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-static-policy", "gpureservation-team-policy", "gputeam-write-protection",
+		"controller-restrictions-profiles", "controller-restrictions-quotas", "gpu-claim-template-write-protection", "gpu-claim-write-protection", "gpu-extended-resource-protection", "gpu-stack-node-writes", "gpunodelayout-write-protection", "gpupool-write-protection", "gpureservation-ended-claim", "gpureservation-orphan-delete", "gpureservation-policy", "gpureservation-pool-policy", "gpureservation-static-policy", "gpureservation-team-policy", "gputeam-write-protection",
 		"gpuusagehistory-write-protection", "gpuusagerecord-write-protection", "managed-label-protection", "managed-node-delete-protection", "namespace-label-fence", "openshift-ai-llm-services", "openshift-ai-model-servers", "openshift-ai-workbenches", "pod-access-protection", "policy-params-protection",
 		"unmanaged-node-claims")
 	// The bindings: one per policy, and the second of gpureservation-policy (decision 79).
@@ -226,8 +228,8 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("rbac.authorization.k8s.io", strs("roles", "rolebindings", "clusterroles", "clusterrolebindings"), strs("create")),
 		rule("rbac.authorization.k8s.io", strs("roles"), strs("patch"), "opengpuaas-controller-billing", "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-billing", "opengpuaas-portal-params", "prometheus-k8s"),
 		rule("rbac.authorization.k8s.io", strs("rolebindings"), strs("patch"), "opengpuaas-controller-billing", "opengpuaas-controller-leader-election", "opengpuaas-controller-policy-params", "opengpuaas-portal-billing", "opengpuaas-portal-params", "prometheus-k8s"),
-		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-namespace-labeler", "opengpuaas-openshift-ai", "opengpuaas-portal"),
-		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-metrics-reader", "opengpuaas-openshift-ai", "opengpuaas-portal"),
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get", "patch", "delete"), "opengpuaas-admin", "opengpuaas-controller", "opengpuaas-controller-openshift-ai", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader", "opengpuaas-namespace-labeler", "opengpuaas-openshift-ai", "opengpuaas-portal"),
+		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("get", "patch", "delete"), "opengpuaas-admins", "opengpuaas-controller", "opengpuaas-controller-openshift-ai", "opengpuaas-metrics-reader", "opengpuaas-openshift-ai", "opengpuaas-portal"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), policies...),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicybindings"), strs("get", "patch", "delete"), bindings...),
@@ -241,7 +243,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("create")),
 		rule("admissionregistration.k8s.io", strs("mutatingwebhookconfigurations"), strs("get", "patch", "delete"), "opengpuaas-openshift-ai"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "operator-restrictions-webhook"),
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), "openshift-ai-llm-services-typecheck", "openshift-ai-model-servers-typecheck", "openshift-ai-workbenches-typecheck"),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies"), strs("get", "patch", "delete"), "controller-restrictions-profiles-typecheck", "openshift-ai-llm-services-typecheck", "openshift-ai-model-servers-typecheck", "openshift-ai-workbenches-typecheck"),
 		rule("datasciencecluster.opendatahub.io", strs("datascienceclusters"), strs("list")),
 		rule("", strs("serviceaccounts", "services"), strs("delete"), "opengpuaas-openshift-ai"),
 		rule("apps", strs("deployments"), strs("delete"), "opengpuaas-openshift-ai"),

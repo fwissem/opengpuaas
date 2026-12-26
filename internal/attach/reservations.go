@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -47,6 +48,9 @@ func FromCluster(reader client.Reader, timeout time.Duration) Reservations {
 				ClaimName: r.Status.ClaimName,
 				Marked:    r.Spec.OpenShiftAI,
 				Reserved:  r.Status.Phase == v1alpha1.PhaseReserved,
+				// Both: the name stays while the profile could not be disabled.
+				Offered: r.Status.ClaimName != "" && r.Status.OpenShiftAIProfile == r.Status.ClaimName &&
+					meta.IsStatusConditionTrue(r.Status.Conditions, v1alpha1.ConditionOpenShiftAIReady),
 				Deleted: !r.DeletionTimestamp.IsZero() ||
 					r.Status.Phase == v1alpha1.PhaseExpired || r.Status.Phase == v1alpha1.PhaseReleasing,
 			})

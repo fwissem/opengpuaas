@@ -67,6 +67,7 @@ var words = map[openshiftai.Refusal]string{
 	openshiftai.NoReservation:  "this hardware profile has no GPU reservation in this project: choose another hardware profile, or reserve a GPU in the GPU portal",
 	openshiftai.NotMarked:      "the GPU reservation of this hardware profile is not marked for OpenShift AI: mark it in the GPU portal, or choose another hardware profile",
 	openshiftai.NotReserved:    "the GPU reservation of this hardware profile holds no GPU: see its state in the GPU portal, or choose another hardware profile",
+	openshiftai.NotOffered:     "OpenShift AI does not offer this GPU reservation now: its page in the GPU portal says why",
 	openshiftai.Ended:          "the GPU reservation of this hardware profile has ended: choose another hardware profile",
 	openshiftai.OtherNamespace: "this hardware profile belongs to another project: choose a hardware profile of this project",
 	openshiftai.NoTargetContainer: "it is not clear which container needs the GPU: a workbench needs one container, or one with the workbench's name; " +

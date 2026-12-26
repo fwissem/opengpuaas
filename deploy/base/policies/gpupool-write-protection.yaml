@@ -8,9 +8,9 @@
 #  - the controller creates the GPUPool of a pool it offers, with the
 #    defaults only: a name in its pool list, switched on, Sliced, no display
 #    name, no team quota, level, lifetime limit, cards reserved for
-#    whole-card use or pricing (the controller never sets a limit, reserves
-#    a card, prices a pool or opens it to a level; default is either
-#    value, the newPoolsDefault setting), no owner reference (the garbage
+#    whole-card use or pricing, and not open to OpenShift AI (the controller
+#    never sets a limit, reserves a card, prices a pool or opens it to a
+#    level or to OpenShift AI; default is either value, the newPoolsDefault setting), no owner reference (the garbage
 #    collector would delete a pool switched off, which the controller
 #    recreates switched on) and no finalizer.
 #    It cannot prepare the spec of a pool it would adopt later (it may not
@@ -85,8 +85,9 @@ spec:
         !has(object.spec.teamQuota) &&
         !has(object.spec.level) && !has(object.spec.lifetimeLimit) && !has(object.spec.wholeCardOnlyCards) &&
         !has(object.spec.maintenance) && !has(object.spec.pricing) &&
+        (!has(object.spec.openshiftAI) || object.spec.openshiftAI == false) &&
         !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
-      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, owner or finalizer"
+      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on, without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, OpenShift AI, owner or finalizer"
       reason: Forbidden
     - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
       message: "the GPU portal may not change the owner references or finalizers of a GPUPool: only cluster administrators may"

@@ -7,6 +7,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 )
 
 // OperatorClusterRoleName is the ClusterRole the bundle's
@@ -101,6 +102,12 @@ func GrantedRules() []rbacv1.PolicyRule {
 		// (controller-restrictions-quotas does), and the rest by that name.
 		rule("", strs("resourcequotas"), strs("create")),
 		rule("", strs("resourcequotas"), strs("get", "list", "watch", "update", "delete"), ReservationQuotaName),
+		// The controller's right on the hardware profiles of the OpenShift AI
+		// option, bound only while the option is on (decision 102) and
+		// narrowed by controller-restrictions-profiles. The operator holds it
+		// at all times, to grant it, and uses it only while it removes the
+		// option: a dry run, and a look at the reservations' own profiles.
+		rule(hwprofile.GroupVersionKind.Group, strs("hardwareprofiles"), strs("get", "create", "update")),
 		// The portal's token scope (opengpuaas-namespace-labeler, decision
 		// 35): the install object by its only name. The write protection
 		// admits the operator's own patches only for what it writes itself.
