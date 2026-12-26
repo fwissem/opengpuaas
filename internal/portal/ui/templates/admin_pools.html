@@ -299,7 +299,7 @@
 {{end}}
 <h2>Card models without a pool</h2>
 <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
-<details class="tech"><summary>Technical details</summary><p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{end}}.</p></details>
+<details class="tech"><summary>Technical details</summary><p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{else}}none{{end}}.</p></details>
 <p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
 <div class="alert alert-warning" role="status">The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.</div>
 {{if .PoolsProblem}}<div class="alert alert-danger" role="alert">{{.PoolsProblem}}</div>{{end}}
