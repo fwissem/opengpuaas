@@ -46,17 +46,12 @@ const allocationController = "system:serviceaccount:" + appNS + ":" + operator.C
 func judgeRig(t *testing.T) {
 	t.Helper()
 	loseProtection(t)
-	node := "judge-node"
-	model := realModel
-	slice := &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "judge-slice"}}
-	slice.Spec = resourcev1.ResourceSliceSpec{Driver: "cards.example.com", NodeName: &node,
-		Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 1},
-		Devices: []resourcev1.Device{{Name: "gpu-0", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
-			operator.DefaultProductAttribute: {StringValue: &model},
-		}}}}
+	publishCards(t)
+	kube := rec.Kube
+	rec.Kube = installedKube{kube}
+	t.Cleanup(func() { rec.Kube = kube })
 	const writers = "envtest-judge-writers"
 	for _, obj := range []client.Object{
-		slice,
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: writers}, Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"gpupoolclasses", "gpupoolclasses/status"}, Verbs: []string{"*"},
 		}}},
@@ -73,6 +68,20 @@ func judgeRig(t *testing.T) {
 		t.Cleanup(func() { _ = admin.Delete(context.Background(), obj) })
 	}
 	settleJudge(t)
+}
+
+// publishCards is a node that publishes realModel.
+func publishCards(t *testing.T) {
+	t.Helper()
+	node := "judge-node"
+	model := realModel
+	slice := &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "judge-slice"}}
+	slice.Spec = resourcev1.ResourceSliceSpec{Driver: "cards.example.com", NodeName: &node,
+		Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 1},
+		Devices: []resourcev1.Device{{Name: "gpu-0", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			operator.DefaultProductAttribute: {StringValue: &model},
+		}}}}
+	installObjects(t, slice)
 }
 
 func judgeObjects() (*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding) {
@@ -528,7 +537,7 @@ func TestPoolClassManager(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	own.Client, own.Kube = mgr.GetClient(), operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())
+	own.Client, own.Kube = mgr.GetClient(), installedKube{operator.NewKube(mgr.GetClient(), mgr.GetAPIReader())}
 	if err := own.SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}

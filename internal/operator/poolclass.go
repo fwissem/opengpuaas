@@ -35,6 +35,7 @@ const (
 	ReasonPoolNodeTaken         = "NodeInAnotherPool"
 	ReasonPoolCardsInHandMade   = "CardsInHandMadePool"
 	ReasonPoolInstallUntrusted  = "InstallNotReviewed"
+	ReasonPoolWaitingForInstall = "WaitingForInstall"
 	ReasonPoolModelNotPublished = "ModelNotPublished"
 )
 
@@ -99,6 +100,9 @@ type PoolClassInput struct {
 	// written while its own protection was missing, so a pool may be missing
 	// in it.
 	InstallUntrusted bool
+	// NoInstall: there is no OpenGPUaaS, or it is being deleted. Its uninstall
+	// counts the pools, so none may be added.
+	NoInstall bool
 }
 
 // driverOf is the driver that publishes the cards of the model on these nodes;
@@ -394,6 +398,12 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 	}
 	if what, taken := j.takenByHand(p); taken {
 		return ReasonPoolCardsInHandMade, what + p.consequence()
+	}
+	if j.in.NoInstall && !p.inForce() {
+		if p.nodes != nil {
+			return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. This change is applied when it is installed. What runs goes on."
+		}
+		return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. The pool starts by itself when it is installed."
 	}
 	if j.in.InstallUntrusted && !p.inForce() {
 		return ReasonPoolInstallUntrusted, "The OpenGPUaaS may have been written while its write protection was missing, so a pool made by hand may be missing in it. " +

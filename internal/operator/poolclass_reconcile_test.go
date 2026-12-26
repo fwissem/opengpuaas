@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -88,6 +89,14 @@ func (a *poolAPI) store(key string, u *unstructured.Unstructured) {
 		}
 	case !reflect.DeepEqual(old.Object["spec"], u.Object["spec"]):
 		u.SetGeneration(old.GetGeneration() + 1)
+	}
+	if old != nil {
+		// Whoever writes an object does not change these.
+		u.SetUID(cmp.Or(u.GetUID(), old.GetUID()))
+		u.SetGeneration(cmp.Or(u.GetGeneration(), old.GetGeneration()))
+		if at := u.GetCreationTimestamp(); at.IsZero() {
+			u.SetCreationTimestamp(old.GetCreationTimestamp())
+		}
 	}
 	u.SetResourceVersion(fmt.Sprint(a.last))
 	a.objs[key] = u
@@ -289,7 +298,9 @@ func bareRig(t *testing.T) *poolRig {
 	api := &poolAPI{objs: map[string]*unstructured.Unstructured{}, now: time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)}
 	r := &Reconciler{Client: api, Kube: poolKube{api}, OperatorNamespace: "opengpuaas-operator", OperatorUID: "uid-operator", Now: func() time.Time { return api.now }}
 	api.put(publishing("n1", 1, cardA, cardB))
-	return &poolRig{poolAPI: api, t: t, r: r}
+	g := &poolRig{poolAPI: api, t: t, r: r}
+	g.install()
+	return g
 }
 
 func publishing(node string, count int64, models ...string) *resourcev1.ResourceSlice {

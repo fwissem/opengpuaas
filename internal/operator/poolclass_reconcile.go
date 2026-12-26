@@ -208,7 +208,14 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 		return in, fmt.Errorf("list the GPUPoolClasses: %w", err)
 	}
 	in.Classes = classes.Items
-	handMade, product, trusted, err := r.handMadePools(ctx)
+	// Read after the classes, and in every look: an uninstall that begins
+	// later counts the pools accepted here.
+	cr, err := r.installObject(ctx)
+	if err != nil {
+		return in, fmt.Errorf("read the OpenGPUaaS: %w", err)
+	}
+	in.NoInstall = cr == nil || !cr.DeletionTimestamp.IsZero()
+	handMade, product, trusted, err := r.handMadePools(ctx, cr)
 	if err != nil {
 		return in, err
 	}
@@ -248,10 +255,9 @@ func (r *Reconciler) poolClassInput(ctx context.Context) (in PoolClassInput, err
 // handMadePools are the pools of the install object, those of the spec and
 // those the application still runs with, and the device attribute that holds
 // the card model. Without an OpenGPUaaS there are none.
-func (r *Reconciler) handMadePools(ctx context.Context) (names []string, product string, trusted bool, err error) {
-	cr, err := r.installObject(ctx)
-	if err != nil || cr == nil {
-		return nil, DefaultProductAttribute, true, err
+func (r *Reconciler) handMadePools(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (names []string, product string, trusted bool, err error) {
+	if cr == nil {
+		return nil, DefaultProductAttribute, true, nil
 	}
 	record, err := CheckWriteProtection(ctx, r.Kube, r.identity())
 	var notGuarding *NotGuardingError
