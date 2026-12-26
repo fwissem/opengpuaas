@@ -137,6 +137,19 @@ func TestClaimOfAPoolBeingRemoved(t *testing.T) {
 		}
 	})
 
+	// It is a claim of the reservation, but not for the pool it asks for: a
+	// mismatch, which verifyClaim refuses and nobody deletes.
+	t.Run("a claim of another pool than the reservation's", func(t *testing.T) {
+		n := removedWorld(t)
+		n.ga.Spec.Pool = "another"
+		if _, again, _, err := n.nodesChanged(t.Context(), n.ga, n.claim); again || err != nil {
+			t.Errorf("again %t, %v, want the claim judged as it is", again, err)
+		}
+		if n.stored(t) == nil || reservedReason(n.ga) == v1alpha1.ReasonPoolBeingRemoved {
+			t.Errorf("claim there %t, told %q", n.stored(t) != nil, reservedReason(n.ga))
+		}
+	})
+
 	t.Run("no answer", func(t *testing.T) {
 		for name, asked := range map[string]func(client.Object) bool{
 			"to the pool":  func(o client.Object) bool { _, ok := o.(*v1alpha1.GPUPoolClass); return ok },

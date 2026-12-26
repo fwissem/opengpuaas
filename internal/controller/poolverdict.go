@@ -160,8 +160,8 @@ func (s *poolSlots) trusted(ctx context.Context, class *v1alpha1.GPUPoolClass) e
 // for the class can come back without an event.
 func (r *GPUReservationReconciler) nodesChanged(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (nodes map[string]bool, again bool, after time.Duration, err error) {
 	pool := claimClass(claim)
-	if !r.slots.manages(pool) || claim.Status.Allocation != nil {
-		return nil, false, 0, nil
+	if !r.slots.manages(pool) || pool != ga.Spec.Pool || claim.Status.Allocation != nil {
+		return nil, false, 0, nil // of another pool: verifyClaim refuses it
 	}
 	var copied v1alpha1.GPUPoolClass
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, &copied); client.IgnoreNotFound(err) != nil {
