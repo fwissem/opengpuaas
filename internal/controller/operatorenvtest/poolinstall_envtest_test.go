@@ -3,7 +3,6 @@ package operatorenvtest
 import (
 	"cmp"
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -136,13 +135,20 @@ func testPoolsHoldUninstall(t *testing.T) {
 	held("being deleted, held by the operator's finalizer", "1 managed pool is still being removed")
 	letGo(t, inUse)
 	held("its class is gone, its DeviceClass is not", "1 managed pool is still being removed")
-	eventually(t, "the operator deletes the DeviceClass that is left", func() error {
-		judge(t)
-		if exists(t, &resourcev1.DeviceClass{}, client.ObjectKey{Name: inUse}) {
-			return errors.New("still there")
+	// It is the last trace of the pool, so it goes at the end of the removal.
+	var ahead time.Duration
+	rec.Now = func() time.Time { return time.Now().Add(ahead) }
+	t.Cleanup(func() { rec.Now = nil })
+	for exists(t, &resourcev1.DeviceClass{}, client.ObjectKey{Name: inUse}) {
+		if ahead > 10*time.Minute {
+			t.Fatal("the operator does not delete the DeviceClass that is left")
 		}
-		return nil
-	})
+		judge(t)
+		ahead += 20 * time.Second
+	}
+	if ahead < 3*time.Minute {
+		t.Errorf("deleted after %s", ahead)
+	}
 }
 
 // testManagedPoolInLists: with the operator's own rights the install pass gives
