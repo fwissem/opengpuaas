@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -336,17 +337,66 @@ func oldFenceNames(ctx context.Context, names []string, policies []*unstructured
 	}), nil
 }
 
-// fenceNulls are the fields that could narrow the policy or the binding and
-// that the operator never sets. The one condition is not among them: it is
-// written with the rest.
-var fenceNulls = map[string][][]string{
-	vapGVK.Kind: {{"paramKind"}, {"matchConstraints", "excludeResourceRules"},
-		{"matchConstraints", "namespaceSelector"}, {"matchConstraints", "objectSelector"}},
-	vapGVK.Kind + "Binding": {{"paramRef"}, {"matchResources"}},
+// sameGuard tells whether a live policy or binding has the whole spec of the
+// wanted one and nothing else, but for what the API server fills in. sameRule
+// is not enough here: it knows the fields that narrow a rule, and lets pass
+// variables, audit annotations, a messageExpression and what a later
+// Kubernetes adds.
+func sameGuard(want, live *unstructured.Unstructured) bool {
+	spec, _, err := unstructured.NestedMap(live.Object, "spec")
+	if err != nil {
+		return false
+	}
+	if match, ok := spec["matchConstraints"].(map[string]any); ok {
+		for _, selector := range []string{"namespaceSelector", "objectSelector"} {
+			if emptyAt(match, selector) {
+				delete(match, selector)
+			}
+		}
+		rules, _ := match["resourceRules"].([]any)
+		for _, item := range rules {
+			if m, ok := item.(map[string]any); ok && m["scope"] == "*" {
+				delete(m, "scope")
+			}
+		}
+	}
+	return reflect.DeepEqual(spec, want.Object["spec"])
 }
 
-// putFence creates the object, or, when the live one is not the same rule,
-// replaces its spec in one patch on the version read.
+// onlyWanted is want with a null for each field of the live spec that it does
+// not have. The null of a field that want never has makes it another object than
+// the live one for sure.
+func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructured {
+	var clear func(want, live map[string]any)
+	clear = func(want, live map[string]any) {
+		for k, v := range live {
+			w, wanted := want[k]
+			if !wanted {
+				want[k] = nil
+				continue
+			}
+			wm, ok := w.(map[string]any)
+			lm, isMap := v.(map[string]any)
+			if ok && isMap {
+				clear(wm, lm)
+			}
+		}
+	}
+	out := want.DeepCopy()
+	spec, _ := out.Object["spec"].(map[string]any)
+	liveSpec, _ := live.Object["spec"].(map[string]any)
+	clear(spec, liveSpec)
+	never := "paramKind"
+	if want.GetKind() != vapGVK.Kind {
+		never = "paramRef"
+	}
+	spec[never] = nil
+	return out
+}
+
+// putFence creates the object, or, when the live one is not the same guard,
+// replaces its spec in one patch on the version read, which also takes out what
+// the operator did not write.
 func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unstructured) error {
 	log := ctrl.LoggerFrom(ctx).WithValues("kind", want.GetKind(), "name", want.GetName())
 	if live == nil {
@@ -361,21 +411,12 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 	for k, v := range want.GetLabels() {
 		labelled = labelled && labels[k] == v
 	}
-	if labelled && sameRule(want, live, "") {
+	if labelled && sameGuard(want, live) {
 		return nil
-	}
-	spec, _, err := unstructured.NestedMap(want.Object, "spec")
-	if err != nil {
-		return err
-	}
-	for _, path := range fenceNulls[want.GetKind()] {
-		if err := unstructured.SetNestedField(spec, nil, path...); err != nil {
-			return err
-		}
 	}
 	body, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{"resourceVersion": live.GetResourceVersion(), "labels": want.GetLabels()},
-		"spec":     spec,
+		"spec":     onlyWanted(want, live).Object["spec"],
 	})
 	if err != nil {
 		return err

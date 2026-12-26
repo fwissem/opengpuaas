@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -160,7 +161,7 @@ var poolClassLoose = map[string]string{
 }
 
 // ProtectPoolClasses applies the policy and binding that guard the
-// GPUPoolClasses, and takes out what could narrow them. cmd/operator calls it
+// GPUPoolClasses, and takes out what the operator did not write. cmd/operator calls it
 // at start and the reconciler on every pass: a policy deleted or loosened by
 // hand is back at the next one, within 10 minutes (resyncPeriod), or about 16
 // after failed ones (the longest back-off of the queue); ReconcilePoolClasses
@@ -186,8 +187,20 @@ func (r *Reconciler) ProtectPoolClassesFor(ctx context.Context, controller strin
 	want := PoolClassProtection(r.identity(), controller)
 	before, readErr := r.readPoolClassGuard(ctx)
 	for _, u := range want {
-		loose := client.RawPatch(types.MergePatchType, []byte(poolClassLoose[u.GetKind()]))
-		if err := r.Kube.Patch(ctx, u.DeepCopy(), loose); client.IgnoreNotFound(err) != nil {
+		loose := []byte(poolClassLoose[u.GetKind()])
+		live := before.policy
+		if u.GetKind() != vapGVK.Kind {
+			live = before.binding
+		}
+		if live != nil && !sameGuard(u, live) {
+			// Apply leaves the rest of what others wrote too, as an audit
+			// annotation, which refuses every write when it cannot be evaluated.
+			var err error
+			if loose, err = json.Marshal(map[string]any{"spec": onlyWanted(u, live).Object["spec"]}); err != nil {
+				return err
+			}
+		}
+		if err := r.Kube.Patch(ctx, u.DeepCopy(), client.RawPatch(types.MergePatchType, loose)); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("take out what narrows %s %s: %w", u.GetKind(), u.GetName(), err)
 		}
 		if err := r.Kube.Apply(ctx, u); err != nil {
