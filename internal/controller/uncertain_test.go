@@ -92,6 +92,53 @@ func TestUncertainClaimHoldsNobody(t *testing.T) {
 	})
 }
 
+// madeUnseen is a client whose first request for the claim of the reservation
+// "unseen" finds it made already, by a try that got no answer, while the copy
+// does not show it.
+type madeUnseen struct {
+	*lateReader
+	asked *atomic.Bool
+}
+
+func (m madeUnseen) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	c, ok := obj.(*resourcev1.ResourceClaim)
+	if !ok || c.Name != ClaimName("unseen") || m.asked.Load() {
+		return m.lateReader.Create(ctx, obj, opts...)
+	}
+	m.hide(client.ObjectKeyFromObject(c))
+	if err := m.lateReader.Create(ctx, c.DeepCopy(), opts...); err != nil {
+		return err
+	}
+	m.asked.Store(true)
+	return apierrors.NewAlreadyExists(resourcev1.Resource("resourceclaims"), c.Name)
+}
+
+// TestClaimMadeBeforeCountsForTheQuota: a claim that is found made already, by
+// a try whose answer was lost, counts for its team's quota from that moment,
+// also while the copy does not show it.
+func TestClaimMadeBeforeCountsForTheQuota(t *testing.T) {
+	late, asked := &lateReader{}, &atomic.Bool{}
+	testClient = func(c client.Client) client.Client {
+		late.Client = c
+		return madeUnseen{lateReader: late, asked: asked}
+	}
+	restartManager(t)
+	t.Cleanup(func() { testClient = nil; restartManager(t) })
+	_, team := newCrowdTeam(t, testDeviceClass, "20Gi", 1, 1, 1)
+	unseen := createAssignment(t, team.namespaces[0], "unseen", time.Hour)
+	eventually(t, waitTimeout, "told that the claim exists", func(context.Context) (bool, string) { return asked.Load(), "" })
+	next := createAssignment(t, team.namespaces[0], "next", time.Hour)
+	got := waitForAssignment(t, next, "judged", func(g *v1alpha1.GPUReservation) bool { return reservedCondition(g) != nil })
+	if reasonOf(got) != v1alpha1.ReasonOverQuota {
+		t.Errorf("the team's next request: %s; want it over the quota", describe(got))
+	}
+	assertNoClaim(t, next)
+	if _, err := getClaim(testCtx(t), unseen); err != nil {
+		t.Errorf("the first claim: %v", err)
+	}
+	late.show()
+}
+
 // TestUncertainClaimFreesTheWaitingList: a member of the waiting list that is
 // over its team's quota only because of a claim that may not exist keeps its
 // place, but a device that is freed goes to the next team after a minute

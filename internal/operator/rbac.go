@@ -255,10 +255,19 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// The write protection of the OpenGPUaaS, applied and checked at
 		// start-up and on every reconcile; never deleted by the operator.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), WriteProtectionPolicy),
-		// The fence of its own create on Secrets (decision 84) and the write
-		// protection of the GPUPoolClasses (decision 110), applied on every
-		// reconcile; never deleted by the operator.
-		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("patch"), SecretRestrictionPolicy, PoolClassProtectionPolicy),
+		// The fence of its own create on Secrets (decision 84), applied on
+		// every reconcile; never deleted by the operator.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("patch"), SecretRestrictionPolicy),
+		// The write protection of the GPUPoolClasses (decision 110), applied
+		// likewise. It also holds, as annotations, the pool names used so far
+		// and the record of a gap in the protection, which the operator reads
+		// (decision 115).
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), PoolClassProtectionPolicy),
+		// The verdict on every GPUPoolClass (decision 115). The administrators
+		// choose the names, so RBAC cannot narrow the write; the policy above
+		// lets the operator write its own part of the status only.
+		rule(opengpuaasGroup, strs("gpupoolclasses"), strs("list", "watch")),
+		rule(opengpuaasGroup, strs("gpupoolclasses/status"), strs("patch")),
 		// 0.1's portal-namespace-protection and portal-quota-protection,
 		// deleted on upgrade (pruneObsoletePolicies) when they carry the
 		// operator's label.

@@ -16,7 +16,8 @@ import (
 
 // Pool is a listed pool as people see it: the figures of its inventory with
 // the settings of its GPUPool, or the defaults (enabled, default as
-// CatalogOptions says, no display name) when the object is missing.
+// CatalogOptions says, no display name) when the object is missing. A managed
+// pool has no such defaults: without its settings it is closed.
 type Pool struct {
 	// Name is the DeviceClass name, the pool's identity everywhere.
 	Name string
@@ -35,6 +36,9 @@ type Pool struct {
 	Enabled bool
 	// Default opens the pool to every team that has not switched it off.
 	Default bool
+	// noSettings: a managed pool whose GPUPool is missing or names another
+	// class. Not even a grant opens it (ForTeam).
+	noSettings bool
 	// TeamQuota is the memory each team may hold; nil: no limit.
 	TeamQuota *resource.Quantity
 	// Mode is Sliced or WholeCard (an empty spec.mode is Sliced).
@@ -93,6 +97,9 @@ type CatalogOptions struct {
 	// "GPU pool <n>", n its place in the list from 1, so that the portal
 	// never shows a DeviceClass name (F15 c); the controller keeps the name.
 	NumberUntitled bool
+	// Managed are those of the listed pools that have a GPUPoolClass
+	// (Config.ManagedPools): one whose settings are missing is closed.
+	Managed []string
 }
 
 // NewCatalog builds the catalog of the listed pools, in list order. objs are
@@ -105,7 +112,12 @@ func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inven
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 {
 			spec = objs[i].Spec
 		}
+		noSettings := false
+		if slices.Contains(o.Managed, name) {
+			spec, noSettings = managedSpec(name, objs)
+		}
 		p := newPool(name, spec, invs[name])
+		p.noSettings = noSettings
 		if o.NumberUntitled && spec.DisplayName == "" && p.Model == "" {
 			p.Title, p.Numbered = "GPU pool "+strconv.Itoa(n+1), true
 			p.short = p.Title
@@ -114,6 +126,18 @@ func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inven
 		c.pools = append(c.pools, p)
 	}
 	return c
+}
+
+// managedSpec is the settings of a managed pool, closed when they are missing
+// or contradict its name (missing is true).
+func managedSpec(name string, objs []v1alpha1.GPUPool) (spec v1alpha1.GPUPoolSpec, missing bool) {
+	i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name })
+	if i < 0 {
+		spec, _ = EffectivePoolSpec(name, nil, PoolSettingsManagedNew, false)
+		return spec, true
+	}
+	spec, err := EffectivePoolSpec(name, &objs[i].Spec, PoolSettingsManagedCurrent, false)
+	return spec, err != nil // closed with any error
 }
 
 func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {

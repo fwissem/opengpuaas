@@ -168,3 +168,13 @@ spec:
           annotations:
             summary: The OpenGPUaaS controller places no new reservation
             description: The controller has started and its copy of the cluster is still behind, so new reservations wait and no Lifetime is activated; releases, renewals and expiry go on, and running pods keep their GPU. "oc -n <application namespace> logs deployment/opengpuaas-controller" names what is missing. It goes on by itself once the copy is complete; if it does not, restart the controller and check the API server.
+        # 14. A pool with a GPUPoolClass places nobody. Normal for up to two
+        # minutes after a request the API server gave no answer to.
+        - alert: OpenGPUaaSPoolRequestsHeld
+          expr: max by (pool) (opengpuaas_pool_requests_held) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Pool {{ $labels.pool }} places no new reservation
+            description: The controller cannot tell what became of a request for a GPU in this pool, or cannot read or write the pool's GPUPoolClass, or the write protection of the pools (policy gpupoolclass-write-protection) is not in place, so new reservations there wait; running ones keep their GPU. "oc get gpupoolclass {{ $labels.pool }} -o yaml" shows the request under status.allocation, and "oc -n <application namespace> logs deployment/opengpuaas-controller" the error. It goes on by itself once the API server answers or the operator has put the protection back; if it does not, restart the controller.

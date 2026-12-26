@@ -92,7 +92,7 @@ func NotOpenMessage(pool, team, why string, f LevelFacts) string {
 // ForTeam resolves a team's access to a pool for a namespace of rank nsRank
 // (teams.Levels.Rank; AnyLevel for the team-wide view). In order: no level
 // closes everything, whatever the grants; Off beats the rest; a grant beats
-// the level; a default pool opens to every level; a level pool opens to its
+// the level, but does not open a managed pool that has no settings yet; a default pool opens to every level; a level pool opens to its
 // level and every higher one; any other pool is closed.
 func ForTeam(p Pool, t teams.Policy, nsRank int) Access {
 	pp := t.Pools[p.Name]
@@ -112,7 +112,7 @@ func ForTeam(p Pool, t teams.Policy, nsRank int) Access {
 		a.Why = v1alpha1.UsageAccessNoLevel
 	case pp.Access == v1alpha1.PoolAccessOff:
 		a.Why = v1alpha1.UsageAccessSwitchedOff
-	case pp.Access == v1alpha1.PoolAccessOn:
+	case pp.Access == v1alpha1.PoolAccessOn && !p.noSettings:
 		a.Open, a.Why = true, v1alpha1.UsageAccessGranted
 	case p.Default:
 		a.Open, a.Why = true, v1alpha1.UsageAccessDefault
