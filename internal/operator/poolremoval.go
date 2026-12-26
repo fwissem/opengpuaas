@@ -75,46 +75,60 @@ var namePolicies = map[string]string{
 // change of it.
 const nameTries = 5
 
-// errPoolNames: the names for the lists are not known for certain. A list is
-// then never written from them. errPoolNamesLost: an administrator must help.
+// errPoolNames: the names for the lists are not known for certain. A list that
+// is there is then never written from them. errPoolNamesLost: an administrator
+// must help.
 var (
-	errPoolNames     = errors.New("the names of the managed pools cannot be told")
-	errPoolNamesLost = fmt.Errorf("%w: the list of the names used is lost or cannot be understood", errPoolNames)
+	errPoolNames     = errors.New("not all names of the managed pools are known")
+	errPoolNamesLost = fmt.Errorf("%w: the list of the used names is lost or cannot be understood. Check the pools, then add the annotation %s (a date or a name) to the ValidatingAdmissionPolicy %s",
+		errPoolNames, usedPoolNamesConfirmed, PoolClassProtectionPolicy)
 )
 
 // poolNameLists reads both lists of names from the API server, by variable:
 // the used names first, then the classes and the install object (closedNames).
+//
+// With an error the lists have what is certain all the same: every used name
+// that could be read, and the pools with nodes. No name is closed then unless
+// the living pools and those made by hand are known: a name that a policy has
+// is never taken out again.
 func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, error) {
 	used, classes, err := r.readUsedPoolNames(ctx)
-	if err != nil {
-		return nil, err
+	cr, crErr := r.installObject(ctx)
+	if crErr != nil {
+		return map[string][]string{managedNamesList: managedNames(used)}, errors.Join(err, fmt.Errorf("%w: get the OpenGPUaaS: %w", errPoolNames, crErr))
 	}
-	cr, err := r.installObject(ctx)
+	handMade := handMadeNames(cr)
 	if err != nil {
-		return nil, fmt.Errorf("%w: get the OpenGPUaaS: %w", errPoolNames, err)
+		for _, c := range classes {
+			if c.Status.Accepted != nil && !slices.Contains(handMade, c.Name) {
+				used = append(used, UsedPoolName{Name: c.Name, UID: c.UID})
+			}
+		}
 	}
-	return map[string][]string{
-		managedNamesList: managedNames(used),
-		closedNamesList:  closedNames(used, classes, handMadeNames(cr)),
-	}, nil
+	lists := map[string][]string{managedNamesList: managedNames(used)}
+	if err == nil || classes != nil {
+		lists[closedNamesList] = closedNames(used, classes, handMade)
+	}
+	return lists, err
 }
 
 // readUsedPoolNames reads the used names and then the classes from the API
-// server. Its errors are errPoolNames or errPoolNamesLost.
+// server. Its errors are errPoolNames or errPoolNamesLost, and it returns what
+// it could read all the same; no classes with an error: they are not known.
 func (r *Reconciler) readUsedPoolNames(ctx context.Context) ([]UsedPoolName, []v1alpha1.GPUPoolClass, error) {
 	guard, err := r.readPoolClassGuard(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%w: %w", errPoolNames, err)
-	}
-	var classes v1alpha1.GPUPoolClassList
-	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
-		return nil, nil, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, err)
+		err = fmt.Errorf("%w: %w", errPoolNames, err)
 	}
 	names := guard.usedPoolNames()
-	if names.lost(classes.Items) {
-		return nil, nil, errPoolNamesLost
+	var classes v1alpha1.GPUPoolClassList
+	if listErr := r.listServed(ctx, &classes, "GPUPoolClass"); listErr != nil {
+		return names.used, nil, errors.Join(err, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, listErr))
 	}
-	return names.used, classes.Items, nil
+	if err == nil && names.lost(classes.Items) {
+		err = errPoolNamesLost
+	}
+	return names.used, classes.Items, err
 }
 
 // refuseManagedNames refuses a spec with a pool made by hand that has the name
@@ -153,9 +167,11 @@ func (n usedPoolNames) lost(classes []v1alpha1.GPUPoolClass) bool {
 // operator takes no name out. It is read just before each write, and the write
 // holds only for the version read.
 //
-// A policy that is missing is made only from names read after it was found
-// missing, and never from names that are not known for certain. One that is
-// there keeps its list then, and is repaired all the same.
+// A policy that is missing is made at once, from names read after it was found
+// missing: without it the pools made by hand are unprotected too. When not all
+// names are known it gets those that are, and the error says so: the caller
+// comes again. A policy that is there keeps its list then, and is repaired all
+// the same.
 func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unstructured) error {
 	return retryNamed(func() error {
 		live, err := r.getPolicy(ctx, rendered.GetName())
@@ -168,14 +184,14 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 		names, namesErr := r.poolNameLists(ctx)
 		u := rendered.DeepCopy()
 		if live == nil {
-			if namesErr != nil {
-				return namesErr
-			}
 			if err := setNames(u, list, names[list]); err != nil {
 				return err
 			}
 			if err := r.Kube.Create(ctx, u); err != nil {
 				return err // it is there already: once more, from the live one
+			}
+			if namesErr != nil {
+				return namesErr // sawNames keeps the names of before, and tells of those that come back
 			}
 			r.sawNames(ctx, u.GetName(), sortedNames(names[list]), nil, true)
 			// What was created is applied at once, so that apply owns it.
@@ -184,6 +200,9 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 		old, understood := policyNames(live, list)
 		if namesErr != nil && !understood {
 			return namesErr
+		}
+		if namesErr != nil {
+			names = nil // the look adds them when all are known
 		}
 		if err := setNames(u, list, slices.Concat(old, names[list])); err != nil {
 			return err
@@ -264,7 +283,7 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 			list := namePolicies[live.GetName()]
 			old, understood := policyNames(live, list)
 			want := sortedNames(old, names[list])
-			if understood && len(want) == len(old) {
+			if understood && slices.Equal(want, old) {
 				r.sawNames(ctx, live.GetName(), want, old, false)
 				continue
 			}

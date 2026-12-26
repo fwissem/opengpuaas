@@ -79,10 +79,20 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 	// none: none is accepted while the OpenGPUaaS is being deleted.
 	left, err := r.poolsLeft(ctx, cr)
 	if err != nil {
-		setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot tell whether managed pools still exist: "+string(apierrors.ReasonForError(err)))
+		why := string(apierrors.ReasonForError(err))
+		if errors.Is(err, errPoolNamesLost) {
+			why = err.Error() // what an administrator must do
+		}
+		setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot tell whether managed pools still exist: "+why)
 		return ctrl.Result{}, err
 	}
 	if left != "" {
+		if err := r.repairPolicies(ctx, cr); err != nil {
+			left += "; the policies that a removal waits for cannot be put back: " + err.Error()
+			setCondition(cr, ConditionDeleting, false, ReasonPoolsExist, left)
+			notReady(cr, ReasonPoolsExist, left)
+			return ctrl.Result{}, err
+		}
 		setCondition(cr, ConditionDeleting, false, ReasonPoolsExist, left)
 		notReady(cr, ReasonPoolsExist, left)
 		return ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -233,6 +243,29 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 	return r.removeFinalizer(ctx, cr)
 }
 
+// repairPolicies puts the policies and bindings of the last applied spec back,
+// with the settings they had. A pool being removed waits for those that close
+// its name, and no install pass runs while the OpenGPUaaS is being deleted.
+func (r *Reconciler) repairPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS) error {
+	if cr.Status.AppliedSpec == nil {
+		return nil // there never was one
+	}
+	s := FromSpec(*cr.Status.AppliedSpec, r.Images)
+	settings := s.PolicySettings()
+	if cr.Status.PolicySettings != nil {
+		settings = *cr.Status.PolicySettings
+	}
+	want, err := Render(s.WithPolicySettings(settings))
+	if err != nil {
+		return err
+	}
+	ok, _, err := r.applyPolicies(ctx, cr, want[PartPolicies])
+	if ok {
+		cr.Status.PolicySettings = &settings
+	}
+	return err
+}
+
 // poolsLeft says which managed pools hold the uninstall; empty: none. They are
 // the GPUPoolClasses with the operator's finalizer or with nodes, and the
 // DeviceClasses of the operator.
@@ -247,7 +280,7 @@ func (r *Reconciler) poolsLeft(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (st
 	}
 	rules := removalRules{names: guard.usedPoolNames(), handMade: handMadeNames(cr)}
 	if rules.names.garbled && !rules.names.found {
-		return "", fmt.Errorf("the list of the used pool names on %s cannot be read", PoolClassProtectionPolicy)
+		return "", errPoolNamesLost
 	}
 	inUse, removing := map[string]bool{}, map[string]bool{}
 	for _, c := range classes.Items {

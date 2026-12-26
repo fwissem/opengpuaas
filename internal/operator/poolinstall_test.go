@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -194,6 +196,9 @@ func TestUninstallCannotReadPools(t *testing.T) {
 		if _, err := g.r.uninstall(t.Context(), g.cr); err == nil || errors.Is(err, errFinalizerRemoved) || len(g.kube.deleted) > 0 {
 			t.Errorf("uninstall: %v, removed %v", err, g.kube.deleted)
 		}
+		if c := meta.FindStatusCondition(g.cr.Status.Conditions, ConditionDeleting); c == nil || !strings.Contains(c.Message, "cannot be understood") || !strings.Contains(c.Message, usedPoolNamesConfirmed) {
+			t.Errorf("the condition does not say what to do: %+v", c)
+		}
 	})
 	t.Run("the kind is not served", func(t *testing.T) {
 		g := newUninstallRig(t)
@@ -216,6 +221,93 @@ func TestUninstallCannotReadPools(t *testing.T) {
 		}
 		g.proceeds("no name of a managed pool")
 	})
+}
+
+// TestUninstallRepairsPolicies: a pool being removed waits for the policies
+// that close its name, and no install pass puts them back while the
+// OpenGPUaaS is being deleted: the uninstall does, as long as a pool is left.
+func TestUninstallRepairsPolicies(t *testing.T) {
+	t.Parallel()
+	for name, breakIt := range map[string]func(*removalRig){
+		"nothing is wrong":    func(*removalRig) {},
+		"the policy is gone":  func(g *removalRig) { delete(g.objs, vap+"/"+reservationPolicy) },
+		"the binding is gone": func(g *removalRig) { delete(g.objs, vapBinding+"/"+reservationPolicy) },
+		"of another operator": func(g *removalRig) { g.setVariable(claimPolicy, "isController", "false") },
+		"a change of the settings under way": func(g *removalRig) {
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+				cr.Status.PolicySettings.Pools = append(cr.Status.PolicySettings.Pools, "leaving")
+			})
+		},
+		"no settings were kept": func(g *removalRig) { g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.PolicySettings = nil }) },
+	} {
+		g := newRemovalRig(t, "a")
+		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+			cr.Finalizers, cr.DeletionTimestamp = []string{Finalizer}, ptr(metav1.NewTime(g.now))
+		})
+		g.typeChecks()
+		breakIt(g)
+		cr := g.cr()
+		for end := g.now.Add(20 * time.Minute); g.there("a") && g.now.Before(end); g.later(removalLook) {
+			if _, err := g.r.uninstall(g.ctx, cr); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionReady); c == nil || c.Reason != ReasonPoolsExist {
+				t.Fatalf("%s: Ready is %+v", name, c)
+			}
+			g.put(cr)
+			if _, err := g.step(); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+		}
+		if g.there("a") {
+			t.Errorf("%s: the pool is never removed", name)
+		}
+		g.wantIn(name, reservationPolicy, "a")
+		if strings.HasPrefix(name, "a change") && !slices.Contains(cr.Status.PolicySettings.Pools, "leaving") {
+			t.Errorf("%s: the uninstall ended it", name)
+		}
+	}
+
+	// Nothing is made any more once no pool is left.
+	u := newUninstallRig(t, "a")
+	u.cr.Status.AppliedSpec, u.cr.Status.PolicySettings = u.cr.Spec.DeepCopy(), ptr(FromSpec(u.cr.Spec, Images{}).PolicySettings())
+	u.proceeds("no pool is left")
+	if len(u.kube.applied) > 0 {
+		t.Errorf("made without a pool: %q", u.kube.applied)
+	}
+
+	g := newRemovalRig(t, "a")
+	g.typeChecks()
+	delete(g.objs, vap+"/"+reservationPolicy)
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+		cr.Finalizers = []string{Finalizer}
+		g.failOn("create " + vap + "/" + reservationPolicy)
+	})
+	cr := g.cr()
+	if _, err := g.r.uninstall(g.ctx, cr); err == nil {
+		t.Error("a policy that cannot be made: no error")
+	}
+	if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting); c == nil || c.Reason != ReasonPoolsExist {
+		t.Errorf("a policy that cannot be made: %+v", c)
+	}
+}
+
+func (g *removalRig) changeCR(change func(*v1alpha1.OpenGPUaaS)) {
+	g.t.Helper()
+	cr := g.cr()
+	change(cr)
+	g.put(cr)
+}
+
+// typeChecks answers as the API server does when it has checked a policy.
+func (g *removalRig) typeChecks() {
+	g.before = func(r string) error {
+		if key, ok := strings.CutPrefix(r, "get "); ok && strings.HasPrefix(key, vap+"/") && g.objs[key] != nil {
+			u := g.objs[key]
+			return unstructured.SetNestedMap(u.Object, map[string]any{"observedGeneration": u.GetGeneration(), "typeChecking": map[string]any{}}, "status")
+		}
+		return nil
+	}
 }
 
 // TestPoolsWaitForInstall: without an OpenGPUaaS, or with one being deleted,

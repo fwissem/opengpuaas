@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,9 +55,9 @@ const (
 	ReasonNamespaceChanged = "NamespaceChanged"
 )
 
-// ReasonPoolNamesUnknown: the names of the managed pools cannot be read. A
-// policy that must hold them is then not made without them, and a new pool of
-// the spec is not accepted.
+// ReasonPoolNamesUnknown: not all names of the managed pools can be read. A
+// missing policy that must hold them was made with those that can, and a new
+// pool of the spec is not accepted.
 const ReasonPoolNamesUnknown = "PoolNamesUnknown"
 
 // Reasons of the PoolsAvailable condition (and of Ready, for those that
@@ -492,6 +493,7 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 }
 
 func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
+	incomplete := "" // the first policy whose pool names are not all known
 	for _, u := range objs {
 		var err error
 		switch {
@@ -505,10 +507,8 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 			err = r.applyNamed(ctx, u)
 			switch {
 			case errors.Is(err, errPoolNames):
-				msg := fmt.Sprintf("the policy %s waits: %v", u.GetName(), err)
-				setCondition(cr, ConditionFor(p), false, ReasonPoolNamesUnknown, msg)
-				notReady(cr, ReasonPoolNamesUnknown, string(p)+": "+msg)
-				return errors.New(msg)
+				incomplete = cmp.Or(incomplete, fmt.Sprintf("the policy %s: %v", u.GetName(), err))
+				err = nil // the other policies protect the pools too
 			case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
 				return err // somebody writes it at the same time: the next pass
 			}
@@ -525,6 +525,11 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 			notReady(cr, "ApplyFailed", string(p)+": "+msg)
 			return errors.New(msg)
 		}
+	}
+	if incomplete != "" {
+		setCondition(cr, ConditionFor(p), false, ReasonPoolNamesUnknown, incomplete)
+		notReady(cr, ReasonPoolNamesUnknown, string(p)+": "+incomplete)
+		return errors.New(incomplete)
 	}
 	setCondition(cr, ConditionFor(p), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
 	return nil

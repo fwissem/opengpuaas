@@ -78,6 +78,23 @@ func testPoolsHoldUninstall(t *testing.T) {
 		}
 	}
 	held("a pool in use", "1 managed pool still exists")
+	// What a removal waits for is put back, as no install pass runs now.
+	closing := client.ObjectKey{Name: "gpureservation-static-policy"}
+	for _, gone := range []client.Object{&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, &admissionregistrationv1.ValidatingAdmissionPolicy{}} {
+		gone.SetName(closing.Name)
+		if err := admin.Delete(ctx, gone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	back := func() bool {
+		return exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, closing) && exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, closing)
+	}
+	for try := 0; !back(); try++ {
+		if try == 10 {
+			t.Fatal("the uninstall does not put a policy back while a pool exists")
+		}
+		held("a policy is gone", "1 managed pool still exists")
+	}
 	createdPoolClass(t, late)
 	judge(t)
 	wantVerdict(t, "being uninstalled", late, metav1.ConditionFalse, operator.ReasonPoolWaitingForInstall)

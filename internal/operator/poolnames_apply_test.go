@@ -248,33 +248,41 @@ func TestApplyNamed(t *testing.T) {
 		}
 	})
 
-	// Names that are not known for certain: never a policy without them, and
-	// never a shorter list, but the repair of a policy goes on.
+	// Names that are not known for certain: never a shorter list in a policy
+	// that is there, and its repair goes on. A missing one is made with those
+	// that can be read, as without it the pools made by hand stand open.
 	guard := PoolClassProtectionPolicy
-	broken := map[string]func(*poolRig){
-		"the policy with the names": func(g *poolRig) { g.failOn("get " + vap + "/" + guard) },
-		"the binding":               func(g *poolRig) { g.failOn("get " + vapBinding + "/" + guard) },
-		"the classes":               func(g *poolRig) { g.failOn("list GPUPoolClass") },
-		"the install object":        func(g *poolRig) { g.failOn("get OpenGPUaaS/cluster") },
-		"a garbled list": func(g *poolRig) {
+	broken := map[string]struct {
+		breakIt         func(*poolRig)
+		managed, closed []string // in a policy made now
+	}{
+		"the policy with the names": {func(g *poolRig) { g.failOn("get " + vap + "/" + guard) }, []string{"gone", "going", "a"}, []string{"gone", "going"}},
+		"the binding":               {func(g *poolRig) { g.failOn("get " + vapBinding + "/" + guard) }, []string{"gone", "going", "a"}, []string{"gone", "going"}},
+		"the classes":               {func(g *poolRig) { g.failOn("list GPUPoolClass") }, []string{"gone", "going", "a"}, nil},
+		"the install object":        {func(g *poolRig) { g.failOn("get OpenGPUaaS/cluster") }, []string{"gone", "going", "a"}, nil},
+		"a garbled list": {func(g *poolRig) {
 			g.annotate(vap, AnnotationUsedPoolNames, ptr("[{"))
 			g.annotate(vapBinding, AnnotationUsedPoolNames, nil)
-		},
-		"a lost list": func(g *poolRig) {
+		}, []string{"going", "a"}, []string{"going"}},
+		"a lost list": {func(g *poolRig) {
 			g.annotate(vap, AnnotationUsedPoolNames, nil)
 			g.annotate(vapBinding, AnnotationUsedPoolNames, nil)
-			g.alive("a")
-		},
+		}, []string{"going", "a"}, []string{"going"}},
 	}
-	for name, breakIt := range broken {
+	for name, tc := range broken {
 		t.Run(name, func(t *testing.T) {
-			g := namesRig(t, "a")
-			breakIt(g)
-			if err := g.r.applyNamed(t.Context(), rendered(t, userPolicy)); !errors.Is(err, errPoolNames) {
-				t.Errorf("missing policy: %v, want that the names are not known", err)
-			}
-			if g.objs[vap+"/"+userPolicy] != nil {
-				t.Error("a policy was made without its names")
+			g := namesRig(t, "gone", "going", "a")
+			g.alive("a", accepted)
+			g.alive("going", accepted, g.deleted)
+			g.alive("refused")
+			g.alive("mine", accepted) // forged: the name of a pool made by hand
+			g.install("mine")
+			tc.breakIt(g)
+			for policy, want := range map[string][]string{userPolicy: tc.managed, reservationPolicy: tc.closed} {
+				if err := g.r.applyNamed(t.Context(), rendered(t, policy)); !errors.Is(err, errPoolNames) {
+					t.Errorf("missing policy: %v, want that the names are not known", err)
+				}
+				g.wantIn("made again", policy, sortedNames(want)...)
 			}
 			g.with(userPolicy, "kept")
 			g.setVariable(userPolicy, "gpuClasses", "[]")
@@ -396,6 +404,17 @@ func TestLookWritesPoolNames(t *testing.T) {
 		}
 	})
 
+	t.Run("a name twice does not hide a missing one", func(t *testing.T) {
+		g := rig(t, "a", "b")
+		for _, policy := range all {
+			g.setVariable(policy, namePolicies[policy], `["a", "a"]`)
+		}
+		g.look()
+		for _, policy := range all {
+			g.wantIn("the look", policy, "a", "b")
+		}
+	})
+
 	t.Run("only that value changes", func(t *testing.T) {
 		g := rig(t, "gone")
 		g.setVariable(reservationPolicy, "isCreate", "false")
@@ -493,14 +512,15 @@ func TestLookWritesPoolNames(t *testing.T) {
 	})
 }
 
-// A rendered policy with names not known for certain is waited for: the
-// install says so, and does not call it a failed apply. Nor a conflict.
+// A rendered policy made while the names are not known for certain: the
+// install says so, does not call it a failed apply, and makes the others in
+// the same pass. Nor is a conflict a failed apply.
 func TestInstallWaitsForPoolNames(t *testing.T) {
 	t.Parallel()
 	g := namesRig(t, "a")
 	apply := func() (*v1alpha1.OpenGPUaaS, error) {
 		cr := &v1alpha1.OpenGPUaaS{}
-		return cr, g.r.applyPart(t.Context(), cr, PartPolicies, []*unstructured.Unstructured{embeddedPolicy(t, userPolicy, nil)})
+		return cr, g.r.applyPart(t.Context(), cr, PartPolicies, []*unstructured.Unstructured{embeddedPolicy(t, userPolicy, nil), embeddedPolicy(t, reservationPolicy, nil)})
 	}
 	ready := func(cr *v1alpha1.OpenGPUaaS) metav1.Condition {
 		for _, c := range cr.Status.Conditions {
@@ -513,11 +533,26 @@ func TestInstallWaitsForPoolNames(t *testing.T) {
 	g.failOn("list GPUPoolClass")
 	cr, err := apply()
 	if err == nil {
-		t.Fatal("the policies are applied without their names")
+		t.Fatal("nothing says that the names are not known")
 	}
 	if c := ready(cr); c.Reason != ReasonPoolNamesUnknown || !strings.Contains(c.Message, userPolicy) {
 		t.Errorf("Ready is %s: %s", c.Reason, c.Message)
 	}
+	for _, name := range []string{userPolicy, reservationPolicy} {
+		if g.objs[vap+"/"+name] == nil {
+			t.Errorf("%s is still missing", name)
+		}
+	}
+	delete(g.objs, vap+"/"+userPolicy)
+	g.before = nil
+	g.annotate(vap, AnnotationUsedPoolNames, ptr("[{"))
+	g.annotate(vapBinding, AnnotationUsedPoolNames, ptr("[{"))
+	cr, _ = apply()
+	if c := ready(cr); c.Reason != ReasonPoolNamesUnknown || !strings.Contains(c.Message, usedPoolNamesConfirmed) {
+		t.Errorf("a garbled list: Ready is %s: %s", c.Reason, c.Message)
+	}
+	g.note("a")
+	delete(g.objs, vap+"/"+userPolicy)
 	g.before = func(request string) error {
 		if request == "create "+vap+"/"+userPolicy {
 			return apierrors.NewConflict(v1alpha1.GroupVersion.WithResource("x").GroupResource(), "x", errors.New("changed"))
