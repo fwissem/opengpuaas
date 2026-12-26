@@ -30,6 +30,7 @@ import (
 // CardRecovered event, and the GPUPool counts none. The driver changes the
 // taint in place, without a new generation, as drivers do.
 func TestCardHealthFlagsAndClears(t *testing.T) {
+	installedPause(t)
 	held := staticDevice("gpu-0-mig-h0", testCardA, "20Gi")
 	sibling := staticDevice("gpu-0-mig-h1", testCardA, "20Gi")
 	other := staticDevice("gpu-1-mig-h0", "GPU-A-1", "20Gi")
@@ -72,8 +73,11 @@ func TestCardHealthFlagsAndClears(t *testing.T) {
 	got := waitForAssignment(t, ga, "CardHealthy False (MemoryErrors)", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionCardHealthy, metav1.ConditionFalse, v1alpha1.ReasonCardMemoryErrors)
 	})
-	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCardHealthy); c.Message != cardUnhealthyMessage(reserved.Status.ReadableDevice, inventory.HealthMemoryErrors, false, false) {
+	if c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionCardHealthy); c.Message != cardUnhealthyMessage(reserved.Status.ReadableDevice, inventory.HealthMemoryErrors, false, true) {
 		t.Errorf("message %q", c.Message)
+	}
+	if got.Status.BillingPausedAt == nil || !got.Status.BillingPausedAt.Time.Equal(transition(t, got, v1alpha1.ConditionCardHealthy)) || !got.Status.ExpiresAt.Equal(reserved.Status.ExpiresAt) {
+		t.Errorf("health fault pause %v, expiry %v; want pause at fault and original expiry %v", got.Status.BillingPausedAt, got.Status.ExpiresAt, reserved.Status.ExpiresAt)
 	}
 	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.Device != held.Name || !got.DeletionTimestamp.IsZero() {
 		t.Errorf("reservation on the unhealthy card: %s, want kept Reserved on %s", describe(got), held.Name)
@@ -115,16 +119,28 @@ func TestCardHealthFlagsAndClears(t *testing.T) {
 	})
 }
 
+// installedPause checks that the installed parameters switch the billing pause
+// on, and waits until the controller has read them.
+func installedPause(t *testing.T) {
+	t.Helper()
+	if initialParams[billing.ParamPauseWhileCardUnhealthy] != "true" {
+		t.Fatal("expected billing pause enabled in the installed 0.3 parameters")
+	}
+	eventually(t, waitTimeout, "the installed billing pause", func(context.Context) (bool, string) {
+		return testReconciler.teamPublisher.Settings().PauseWhileCardUnhealthy, "pause not enabled"
+	})
+}
+
 // setReadSetting sets a key of the parameter ConfigMap until the test ends,
 // and waits until the controller reads it as want, then, at the end, reads
-// the installed value back (off, as both decision 85 settings install).
-func setReadSetting(t *testing.T, key, value string, read func(Settings) bool, want bool) {
+// the installed value back. The restored predicate may be true or false.
+func setReadSetting(t *testing.T, key, value string, read func(Settings) bool, want, installed bool) {
 	t.Helper()
 	// Registered first, so it runs after setParamKey's restore.
 	t.Cleanup(func() {
 		eventually(t, waitTimeout, "the controller reads the installed "+key, func(context.Context) (bool, string) {
 			got := read(testReconciler.teamPublisher.Settings())
-			return !got, fmt.Sprint(got)
+			return got == installed, fmt.Sprint(got)
 		})
 	})
 	setParamKey(t, key, value)
@@ -168,7 +184,7 @@ func taintSibling(t *testing.T, held, sibling resourcev1.Device) {
 // status.billingPausedAt, and the next opens at its stored turn to True: the
 // sick stretch is not billed. The reservation keeps its card and its expiry.
 func TestBillingPausedWhileCardUnhealthy(t *testing.T) {
-	setReadSetting(t, billing.ParamPauseWhileCardUnhealthy, "true", func(s Settings) bool { return s.PauseWhileCardUnhealthy }, true)
+	installedPause(t)
 	store := crStore(t)
 	ga, start, held, sibling := unhealthyCardHold(t, "paused")
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))
@@ -210,10 +226,11 @@ func TestBillingPausedWhileCardUnhealthy(t *testing.T) {
 	}
 }
 
-// TestBillingUnhealthySettingOff (decision 85): without the setting (the
-// default) an unhealthy card is billed as before: one interval from the
-// start to the release, through the fault and the recovery.
+// TestBillingUnhealthySettingOff (decision 85): an explicit override keeps
+// one interval from the start to release, through the fault and recovery.
 func TestBillingUnhealthySettingOff(t *testing.T) {
+	setReadSetting(t, billing.ParamPauseWhileCardUnhealthy, "false",
+		func(s Settings) bool { return s.PauseWhileCardUnhealthy }, false, true)
 	store := crStore(t)
 	ga, start, held, sibling := unhealthyCardHold(t, "not-paused")
 	waitForRecord(t, store, ga, "one open interval", intervals(1, true))

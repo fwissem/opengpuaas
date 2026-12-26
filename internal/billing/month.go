@@ -36,7 +36,7 @@ const ParamCurrency = "billingCurrency"
 const ParamPauseWhileCardUnhealthy = "billingPauseWhileCardUnhealthy"
 
 // ParsePauseWhileCardUnhealthy reads billingPauseWhileCardUnhealthy: empty
-// is false (the default); else "true" or "false", or an error naming the key.
+// is false for legacy parameter maps, otherwise "true" or "false", or an error naming the key.
 func ParsePauseWhileCardUnhealthy(v string) (bool, error) {
 	switch v {
 	case "", "false":

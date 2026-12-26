@@ -168,6 +168,9 @@ type GPUReservationReconciler struct {
 	releaseDelay, expiryDelay *atomic.Int64
 	// teamPublisher publishes the GPUTeam statuses and holds the team keys.
 	teamPublisher *TeamPublisher
+	// The queue is shared. Only the per-reconcile copy holds pool identity.
+	reservationNotices    interface{ Enqueue(notify.Event) }
+	reservationNoticePool string
 	// sizesPublisher writes the GPUPool statuses (set by SetupWithManager).
 	sizesPublisher *SizesPublisher
 	// usage is the activity poller; it holds nil with --activity-source=none.
@@ -401,11 +404,13 @@ func (r *GPUReservationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := mgr.Add(p); err != nil {
 		return fmt.Errorf("add the sizes publisher: %w", err)
 	}
-	// The maintenance webhook (decision 87): the publisher only enqueues;
-	// the notifier, leader-only like it, sends.
+	// Maintenance and opt-in reservation notices share one leader-only worker.
 	if dir := r.cfg.MaintenanceWebhookDir; dir != "" {
-		n := notify.New(dir, mgr.GetLogger().WithName("maintenance-webhook"), maintenanceWebhookFailed(mgr.GetCache(), r.recorder))
+		n := notify.New(dir, mgr.GetLogger().WithName("maintenance-webhook"), webhookFailed(mgr.GetCache(), r.recorder))
+		n.SetTestHooks(notificationTestHooks(tp, r.apiReader, r.client, r.cfg.PolicyParams, r.recorder))
+		n.SetReservationCheck(reservationCheck(r.apiReader, r.cfg.PolicyParams))
 		p.notify = n.Enqueue
+		r.reservationNotices = n
 		if err := mgr.Add(n); err != nil {
 			return fmt.Errorf("add the maintenance webhook: %w", err)
 		}
@@ -974,6 +979,10 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if wait := r.keepProfile(ctx, orig, &ga, ns); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
 		res.RequeueAfter = wait
 	}
+	if wait := recordExpiryNotice(&ga.Status, settings, time.Now()); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
+		res.RequeueAfter = wait
+	}
+	recordReservationTransitions(orig, &ga, settings)
 	err = errors.Join(err, poolErr, rules.err, lifeErr, maintErr)
 	res, err = r.finish(ctx, orig, &ga, res, err)
 	if life.activated && !r.events.committed {
@@ -1070,6 +1079,7 @@ func (r *GPUReservationReconciler) finish(ctx context.Context, orig, ga *v1alpha
 		return ctrl.Result{}, errors.Join(err, fmt.Errorf("patch status: %w", perr))
 	}
 	r.events.committed = true
+	r.enqueueReservationNotices(orig, ga)
 	if endNotKept(orig, ga) && r.backend() != nil {
 		r.holdNotRecorded(ctx, ga, holdPendingFull)
 	}
@@ -2511,7 +2521,13 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 	st.ReservedAt = &at
 	longest, _ := maintenanceBound(maximum, at.Time, m)
 	next, _ := reservation.NextExpiry(at.Time, nil, ga.Spec.Duration.Duration, longest, true)
+	const until = "runs as Timed until "
+	told := until + expiryText(ga)
 	st.ExpiresAt = &metav1.Time{Time: next}
+	// applyLifetime ran before and named the expiry that moves here.
+	if l := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionLifetime); l != nil {
+		l.Message = strings.ReplaceAll(l.Message, told, until+expiryText(ga))
+	}
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventDurationStarted,
 		"the duration %s is counted from when the GPU was reserved (%s): the reservation now expires at %s",
 		reservation.Format(ga.Spec.Duration.Duration), at.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))
@@ -2818,6 +2834,14 @@ func (r *GPUReservationReconciler) poolEnabled(ctx context.Context, pool string)
 			return !slices.Contains(r.cfg.ManagedPools, pool), v1alpha1.PoolModeSliced, false, nil
 		}
 		return false, "", false, fmt.Errorf("get GPUPool %s: %w", pool, err)
+	}
+	// An empty fallback prevents a class name from crossing the webhook
+	// boundary: the notice then says unnamedPool.
+	if r.reservationNotices != nil {
+		r.reservationNoticePool = pools.Title(gp.Spec.DisplayName, "", gp.Status.Model, gp.Status.CardMemory)
+		if r.reservationNoticePool == gp.Name {
+			r.reservationNoticePool = ""
+		}
 	}
 	if gp.Spec.IsWholeCard() {
 		return gp.Spec.Enabled, v1alpha1.PoolModeWholeCard, gp.Spec.StrictOrder, nil

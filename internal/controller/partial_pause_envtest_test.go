@@ -11,7 +11,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/billing"
 )
 
 // setCardBTaint makes the full devices of pool b carry memory errors, or
@@ -44,12 +43,12 @@ func setCardBTaint(t *testing.T, sick ...string) {
 	}
 }
 
-// TestBillingOneOfTwoCardsPaused: with the API server and the controller, one
-// of two cards that fails pauses alone: the record has an interval of two
-// cards, one of one card, and one of two cards again, without a gap, and the
-// fields of the pause survive the API server.
+// TestBillingOneOfTwoCardsPaused: with the API server, the controller and the
+// installed settings, one of two cards that fails pauses alone: the record has
+// an interval of two cards, one of one card, and one of two cards again,
+// without a gap, and the fields of the pause survive the API server.
 func TestBillingOneOfTwoCardsPaused(t *testing.T) {
-	setReadSetting(t, billing.ParamPauseWhileCardUnhealthy, "true", func(s Settings) bool { return s.PauseWhileCardUnhealthy }, true)
+	installedPause(t)
 	store := crStore(t)
 	wholeCardPoolB(t)
 	ga := createAssignment(t, newNamespace(t, true), "one-of-two", time.Hour, cardsOnPoolB(2))

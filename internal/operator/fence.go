@@ -87,20 +87,16 @@ const WriteProtectionPolicy = "opengpuaas-write-protection"
 // itself writes: the status, and updates of the main resource that leave the
 // spec unchanged (its finalizer).
 //
-// A request whose token carries the portal's role scope (decision 35: the
-// MIG switch of the Settings page, sent with the administrator's own token)
-// meets only the scoped branch, whoever its user is: an update of the main
-// resource of a trusted spec that changes spec.mig and the trail annotation
-// and nothing else, which the token itself may patch. So a portal token, the
-// portal's or one a user obtains of the portal's OAuth client himself, can
-// never change more than that, and never re-trust an untrusted spec (a spec
-// change raises the generation).
-const writeProtectionValidation = `variables.isPortalToken ? (variables.subResource == "" && request.operation == "UPDATE" && variables.trusted && variables.migOnly && ` +
+// A portal token may patch a trusted spec through one of two disjoint
+// paths. Decision 35 allows the MIG switch. Q7 also allows a cluster
+// administrator to toggle reservation events. Both allow the audit trail.
+// A spec change raises the generation, so neither may re-trust a spec.
+const writeProtectionValidation = `variables.isPortalToken ? (variables.subResource == "" && request.operation == "UPDATE" && variables.trusted && (variables.migOnly || (variables.isClusterAdmin && variables.eventsOnly)) && ` +
 	`authorizer.group("opengpuaas.io").resource("opengpuaas").name("cluster").check("patch").allowed()) : (` +
 	`variables.isClusterAdmin || (variables.isOperator && (variables.subResource == "status" || (variables.subResource == "" && request.operation == "UPDATE" && object.spec == oldObject.spec))))`
 
 const writeProtectionMessage = "the OpenGPUaaS may be written only by cluster administrators (who may escalate ClusterRoles) and by the OpenGPUaaS operator; " +
-	"a portal token may change only spec.mig and the trail of a trusted spec"
+	"a portal token may change the trail and either spec.mig or, for cluster administrators, spec.notifications.events on a trusted spec"
 
 // isPortalTokenExpression is the scope test of namespace-label-fence's match
 // condition: has() first, as an identity without extra makes reading it an
@@ -113,21 +109,32 @@ const isPortalTokenExpression = `has(request.userInfo.extra) && "scopes.authoriz
 // writes).
 const trustedExpression = `!has(oldObject.status) || !has(oldObject.status.untrustedGeneration) || oldObject.status.untrustedGeneration < oldObject.metadata.generation`
 
-// migOnlyExpression: an update that changes nothing of the object but
-// spec.mig and the trail annotation. Each field of the spec but mig is
-// compared (TestWriteProtectionMIGOnlyCoversEverySpecField keeps the list
-// whole); a property named like a CEL reserved word is escaped.
-func migOnlyExpression() string {
+// scopedChangeExpression compares all other spec fields and protects
+// metadata except for the trail. CEL escapes the reserved word namespace.
+func scopedChangeExpression(except string) string {
 	var parts []string
 	for _, f := range []string{"__namespace__", "images", "route", "pools", "acknowledgedDeviceClasses", "protectedDeviceClasses", "extendedResourceNames",
 		"devicePluginResourceNames", "attributes", "teamLabel", "organisationLabel", "newPoolsDefault", "levelLabel", "levels", "expiryGrace", "releaseStopDelay", "expiryStopDelay", "idle", "activity", "monitoring",
-		"billing", "reservations", "placement", "secrets", "maintenanceWebhook", "unmanagedNodes", "openshiftAI", "resources", "nodePlacement", "allocationPod", "reviewed"} {
+		"billing", "reservations", "placement", "secrets", "maintenanceWebhook", "notifications", "mig", "unmanagedNodes", "openshiftAI", "resources", "nodePlacement", "allocationPod", "reviewed"} {
+		if f == except {
+			continue
+		}
 		parts = append(parts, fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f))
 	}
 	for _, m := range []struct{ field, empty string }{{"labels", "{}"}, {"finalizers", "[]"}, {"ownerReferences", "[]"}} {
 		parts = append(parts, fmt.Sprintf("(has(object.metadata.%[1]s) ? object.metadata.%[1]s : %[2]s) == (has(oldObject.metadata.%[1]s) ? oldObject.metadata.%[1]s : %[2]s)", m.field, m.empty))
 	}
 	return strings.Join(append(parts, trailOnlyExpression), " && ")
+}
+
+// The first opt-in can create notifications. The lead time must retain
+// both its presence and value. Clearing the selection writes an empty list.
+func eventsOnlyExpression() string {
+	return scopedChangeExpression("notifications") +
+		` && object.metadata.name == "cluster" && has(object.spec.notifications) && has(object.spec.notifications.events)` +
+		` && object.spec.notifications.events.all(e, e in ["expiry_soon", "stop_time", "request_served", "idle_warning"])` +
+		` && has(object.spec.notifications.expiryNoticeHours) == (has(oldObject.spec.notifications) && has(oldObject.spec.notifications.expiryNoticeHours))` +
+		` && (!has(object.spec.notifications.expiryNoticeHours) || object.spec.notifications.expiryNoticeHours == oldObject.spec.notifications.expiryNoticeHours)`
 }
 
 // trailOnlyExpression: no annotation but the trail is added, changed or
@@ -333,7 +340,8 @@ func WriteProtection(id Identity, record *FenceRecord) []*unstructured.Unstructu
 				map[string]any{"name": "trusted", "expression": trustedExpression},
 				map[string]any{"name": "newAnnotations", "expression": "has(object.metadata.annotations) ? object.metadata.annotations : {}"},
 				map[string]any{"name": "oldAnnotations", "expression": "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"},
-				map[string]any{"name": "migOnly", "expression": migOnlyExpression()},
+				map[string]any{"name": "migOnly", "expression": scopedChangeExpression("mig")},
+				map[string]any{"name": "eventsOnly", "expression": eventsOnlyExpression()},
 			},
 			"validations": []any{map[string]any{
 				"expression": writeProtectionValidation,

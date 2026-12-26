@@ -6,7 +6,10 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 Version 0.3 is for fresh install only.
 
-- With the billing pause for unhealthy cards on (`spec.billing.pauseWhileCardUnhealthy`), only the unhealthy cards of a reservation of several whole cards are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and memory that were billed, and the reservation's message names the unhealthy cards. Not yet checked on real GPUs. (decision 113)
+- The billing pause is now on by default: a card that becomes unhealthy during a reservation is not billed until it is healthy again. The reservation keeps its end date. Timed durations and level limits now count from the first GPU hold by default. A request still waiting expires at creation plus its duration. Existing holds keep their end dates.
+- To set the initial billing pause to Off and count waiting time, set `spec.billing.pauseWhileCardUnhealthy: false` and `spec.reservations.durationFrom: Creation`. For a manifest install, set `billingPauseWhileCardUnhealthy: "false"` and `reservationDurationFrom: Creation` in the policy parameters.
+- With the billing pause on, only the unhealthy cards of a reservation of several whole cards are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and memory that were billed, and the reservation's message names the unhealthy cards. Not yet checked on real GPUs. (decision 113)
+- Reservation notices, off by default: a reservation that ends soon, pods stopped at the stop time, a waiting request that got its GPU, an idle reservation. They show on My reservations and go, signed, to the webhook of the maintenance warnings. An administrator chooses them in Settings, with a test message. The metric `opengpuaas_maintenance_webhook_deliveries_total` has the new events and the result `withdrawn`.
 
 ## 0.2.1 (unreleased)
 

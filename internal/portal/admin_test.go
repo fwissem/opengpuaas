@@ -86,7 +86,7 @@ func TestAdminRoutesAreNotFoundForOthers(t *testing.T) {
 	reads, writes := adminRoutePaths(s)
 	// The 21 existing reads, eight administrator guide topics, the five
 	// Observe pages and their ten files.
-	if len(reads) != 44 || len(writes) != 15 {
+	if len(reads) != 44 || len(writes) != 17 {
 		t.Fatalf("admin routes: reads %v writes %v", reads, writes)
 	}
 	form := url.Values{fieldUID: {string(ga.UID)}, fieldGeneration: {"1"}, fieldDuration: {"2h"}, fieldConfirm: {confirmYes},
@@ -1581,7 +1581,7 @@ func TestAdminRenewInDays(t *testing.T) {
 	ga := reservedAssignment("team-b", "used", now.Add(-time.Hour), now.Add(5*time.Hour))
 	s.kube.put(ga)
 	row := adminMainRow(t, s.do("GET", "/admin", "root").Body.String(), "team-b/used")
-	if !regexp.MustCompile(`New duration from creation: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
+	if !regexp.MustCompile(`New total duration: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
 		t.Errorf("the Renew form is not in days:\n%s", row)
 	}
 	rec := s.adminPost(t, "/admin/assignments/team-b/used/renew", "root", renewForm(s.kube.get("team-b", "used"), "5 days"), true)

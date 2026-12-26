@@ -25,6 +25,7 @@ import (
 // nonDestructiveWrites are the POST routes that free, delete, stop, refuse,
 // revoke or switch nothing off, each with the reason it is one.
 var nonDestructiveWrites = map[string]string{
+	noticePreview:         "reviews notification changes without writing",
 	routeAssign:           "creates a reservation",
 	routeExtend:           "lengthens a reservation by whole days",
 	routeLifetime:         "asks for a Lifetime; the reservation runs on as Timed until it is decided",
@@ -61,6 +62,12 @@ func teamAServer(t *testing.T, mutate ...func(*v1alpha1.GPUTeamSpec)) testServer
 }
 
 var confirmedByField = map[string]fieldProbe{
+	noticeApply: {field: fieldConfirm, code: 422, mark: "Confirm the notification changes", post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s, f := noticeSettingsServer(t, true)
+		rec := s.adminPost(t, noticeApply, "root", noticeSelection(), true)
+		_, patches := f.calls()
+		return rec, len(patches) != 0
+	}},
 	// A renewal sets any duration; the reducing variant is the shortening
 	// (the others: confirm_variants_test.go).
 	routeRenew:      {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: renewPost(routeRenew, "alice", "1h")},

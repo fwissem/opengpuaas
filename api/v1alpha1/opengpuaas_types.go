@@ -234,6 +234,10 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	MaintenanceWebhook OpenGPUaaSMaintenanceWebhook `json:"maintenanceWebhook,omitempty"`
 
+	// Notifications enables reservation notices independently of maintenance.
+	// +optional
+	Notifications OpenGPUaaSNotifications `json:"notifications,omitempty"`
+
 	// UnmanagedNodes configures the nodes outside OpenGPUaaS (feature F13).
 	// +optional
 	UnmanagedNodes OpenGPUaaSUnmanagedNodes `json:"unmanagedNodes,omitempty"`
@@ -454,8 +458,10 @@ type OpenGPUaaSBilling struct {
 	// reservation when its card turns unhealthy (close reason CardUnhealthy)
 	// and opens a new one when it recovers, so the time on a sick card is
 	// not billed; the reservation keeps its card and its end date (decision
-	// 85). Empty: false, the time on a sick card is billed. It applies from
-	// the next card that turns unhealthy. The operator writes it into the
+	// 85). Of several whole cards only the sick ones are not billed (decision
+	// 113). Omitted means true. Explicit false bills unhealthy time for holds
+	// that have not paused. Enabling during a fault can pause at the fault
+	// time or a later billing split. The operator writes it into the
 	// policy parameters (key billingPauseWhileCardUnhealthy).
 	// +optional
 	PauseWhileCardUnhealthy *bool `json:"pauseWhileCardUnhealthy,omitempty"`
@@ -497,7 +503,7 @@ type OpenGPUaaSReservations struct {
 	MinimumDuration *metav1.Duration `json:"minimumDuration,omitempty"`
 
 	// DurationFrom is where a reservation's duration and its level's
-	// maximum count from: Creation (empty, the default) or Reserved, the
+	// maximum count from: Creation or Reserved (the default), the
 	// first time it holds a GPU (status.reservedAt), so the time a request
 	// waits does not shorten it (decision 85). A waiting request still
 	// expires at its creation + duration; a reservation that held before
@@ -540,9 +546,9 @@ type ServiceLevel struct {
 	// +kubebuilder:validation:Pattern=`^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$`
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('8760h')",message="timedDefault must be between 1m and 8760h"
 	TimedDefault *metav1.Duration `json:"timedDefault,omitempty"`
-	// TimedMaximum is the longest a Timed reservation may run, counted from
-	// its creation, from 1m to 8760h. A lower value applies to new requests
-	// and extensions only: running reservations keep their end date.
+	// TimedMaximum is the longest a Timed reservation may run, counted as
+	// durationFrom says, from 1m to 8760h. A lower value applies to new
+	// requests and extensions only: running reservations keep their end date.
 	// +optional
 	// +kubebuilder:default="720h"
 	// +kubebuilder:validation:Type=string
@@ -660,6 +666,23 @@ type OpenGPUaaSSecrets struct {
 	// +kubebuilder:validation:MaxLength=253
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	OAuthClient string `json:"oauthClient,omitempty"`
+}
+
+// OpenGPUaaSNotifications selects reservation notices. With no webhook the
+// notices remain local. Webhook delivery requires a signing key.
+type OpenGPUaaSNotifications struct {
+	// Events defaults to an empty set. Maintenance notices are unaffected.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:items:Enum=expiry_soon;stop_time;request_served;idle_warning
+	Events []string `json:"events,omitempty"`
+
+	// ExpiryNoticeHours is the lead time for expiry_soon. Defaults to 24.
+	// +optional
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=168
+	ExpiryNoticeHours *int32 `json:"expiryNoticeHours,omitempty"`
 }
 
 // OpenGPUaaSMaintenanceWebhook names the Secret of the maintenance webhook,

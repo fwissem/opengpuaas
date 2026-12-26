@@ -17,7 +17,7 @@ const MaxWholeCards = 8
 type ReservationKind string
 
 const (
-	// KindTimed runs to its creation plus spec.duration.
+	// KindTimed runs for spec.duration, counted as spec.duration says.
 	KindTimed ReservationKind = "Timed"
 	// KindLifetime is a request for a reservation that never expires: it
 	// runs as Timed until an administrator approves it and it fits the
@@ -103,8 +103,11 @@ type GPUReservationSpec struct {
 	// +kubebuilder:default=Timed
 	Kind ReservationKind `json:"kind,omitempty"`
 
-	// Duration is how long the assignment is valid, counted from its
-	// creation, for example 72h. The limits of the namespace apply. A longer
+	// Duration is how long the assignment is valid, for example 72h, counted
+	// from the first time it holds a GPU, or from its creation when the
+	// administrator set reservationDurationFrom to Creation. A request still
+	// waiting expires at its creation plus the duration in both cases. The
+	// limits of the namespace apply. A longer
 	// value renews the assignment, a shorter one shortens it. Required for
 	// both kinds (a rule on the spec); ignored once a Lifetime is active.
 	// +optional
@@ -222,7 +225,7 @@ const (
 	// before the request became active.
 	ConditionLifetime = "Lifetime"
 	// ConditionDurationAllowed tells whether the reservation's end date is
-	// within its creation plus the maximum of the namespace's level. True
+	// within the maximum of the namespace's level, counted as its duration. True
 	// (WithinMaximum); False (MaximumLowered: the maximum was lowered below
 	// it, so the reservation keeps its end date and cannot be extended);
 	// Unknown (SettingsUnreadable: no level, or its maximum not known). Set
@@ -698,6 +701,14 @@ type GPUReservationStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=128
 	ReadableDevice string `json:"readableDevice,omitempty"`
+
+	// Notified holds up to eight local notice markers, oldest
+	// first. The served marker, latest idle stretch and current stop markers
+	// survive eviction. A marker records its cause, not a webhook delivery result.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	Notified []string `json:"notified,omitempty"`
 
 	// ExpiresAt is when the assignment ends.
 	// +optional

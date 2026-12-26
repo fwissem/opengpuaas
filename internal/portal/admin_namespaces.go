@@ -65,20 +65,16 @@ const (
 type NamespacePatcher func(ctx context.Context, token, name string, patch []byte) error
 
 // UserNamespacePatcher patches through a client made for each call from
-// base without any of its credentials (rest.AnonymousClientConfig keeps the
-// server and its CA; it drops the token, the token file, which would win
-// over a token, the client certificate and any impersonation), carrying
-// token only. The token is never kept.
+// base without any of its credentials (ownTokenConfig), carrying token only.
+// The token is never kept.
 func UserNamespacePatcher(base *rest.Config) NamespacePatcher {
 	return func(ctx context.Context, token, name string, patch []byte) error {
-		if token == "" {
-			// The anonymous copy would send the patch unauthenticated.
-			return errors.New("no token for the administrator's write")
+		cfg, err := ownTokenConfig(base, token)
+		if err != nil {
+			return err
 		}
 		ctx, cancel := context.WithTimeout(ctx, patchTimeout)
 		defer cancel()
-		cfg := rest.AnonymousClientConfig(base)
-		cfg.BearerToken = token
 		c, err := corev1client.NewForConfig(cfg)
 		if err != nil {
 			return fmt.Errorf("client for the administrator's token: %w", err)

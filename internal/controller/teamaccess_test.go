@@ -342,7 +342,7 @@ func TestTeamLabelRemovedKeepsAssignment(t *testing.T) {
 	if msg := teamAccess(got).Message; msg != memberMsg {
 		t.Errorf("TeamAccess message = %q, want %q", msg, memberMsg)
 	}
-	renewed := reserved.CreationTimestamp.Add(2 * time.Hour)
+	renewed := heldDurationAnchor(t, reserved).Add(2 * time.Hour)
 	waitForAssignment(t, ga, "renewal applied once the label is back", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed)
 	})
@@ -396,7 +396,7 @@ func TestNamespaceMovedToAnotherTeam(t *testing.T) {
 	}
 
 	setTeam(t, ns, ns)
-	renewed := reserved.CreationTimestamp.Add(2 * time.Hour)
+	renewed := heldDurationAnchor(t, reserved).Add(2 * time.Hour)
 	got = waitForAssignment(t, ga, "access and renewal back once moved back", func(g *v1alpha1.GPUReservation) bool {
 		return hasCondition(g, v1alpha1.ConditionTeamAccess, metav1.ConditionTrue, v1alpha1.ReasonTeamMember) &&
 			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed)

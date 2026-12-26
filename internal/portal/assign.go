@@ -1483,8 +1483,8 @@ func (s *Server) handleRenew(w http.ResponseWriter, r *http.Request, id auth.Ide
 // reservation it was made for.
 const formOutOfDate = "The form is out of date. Open the page again."
 
-// renewal names a change of the duration in a refusal: a Renew (the duration
-// from creation, an administrator's) or an Extend (days added, the user's
+// renewal names a change of the duration in a refusal: a Renew (the new
+// total duration an administrator sets) or an Extend (days added, the user's
 // "Add days"): the title of the refusal, what cannot be done and why there
 // is nothing to do for an active Lifetime.
 type renewal struct{ title, verb, cannot, nothing string }
