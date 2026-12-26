@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -242,17 +243,17 @@ func TestClaimByHandAtTheLastWord(t *testing.T) {
 func TestLongerAtTheLastWord(t *testing.T) {
 	n := opening(t, openSettings(slotModelPool))
 	n.ga.Status.Device = "gpu-0"
-	open := poolRulesState{access: pools.Access{Open: true}, team: "t"}
+	open := poolRulesState{settings: n.teamPublisher.Settings(), access: pools.Access{Open: true}, team: "t", facts: pools.LevelFacts{Level: teams.DefaultLevels()[0]}}
 	closed := open
 	closed.gate.closed = v1alpha1.ReasonNoPriceInForce
-	if got := n.longerHold(t.Context(), n.ga, &open); got != "" {
+	if got := n.longerHold(t.Context(), n.ga, open); got != "" {
 		t.Errorf("open: held by %q", got)
 	}
 	n.settings(priced())
-	if got, want := n.longerHold(t.Context(), n.ga, &open), "pool "+slotModelPool+" has no price in force"; got != want {
+	if got, want := n.longerHold(t.Context(), n.ga, open), "pool "+slotModelPool+" has no price in force"; got != want {
 		t.Errorf("held by %q, want %q", got, want)
 	}
-	if got := n.longerHold(t.Context(), n.ga, &closed); got != "" {
+	if got := n.longerHold(t.Context(), n.ga, closed); got != "" {
 		t.Errorf("closed in the copy: held by %q too", got)
 	}
 	n.live.fail = func(obj client.Object) error {
@@ -261,7 +262,7 @@ func TestLongerAtTheLastWord(t *testing.T) {
 		}
 		return nil
 	}
-	if got := n.longerHold(t.Context(), n.ga, &open); got != poolUncheckedHold {
+	if got := n.longerHold(t.Context(), n.ga, open); got != poolUncheckedHold {
 		t.Errorf("not read: held by %q", got)
 	}
 	rules := poolRulesState{gate: poolGate{closed: v1alpha1.ReasonNoPriceInForce}, access: pools.Access{Open: true}}
@@ -271,6 +272,50 @@ func TestLongerAtTheLastWord(t *testing.T) {
 	rules.access, rules.team = pools.Access{Why: v1alpha1.UsageAccessNotGranted}, "t"
 	if got := renewalBlocker("p", teamAccessState{status: metav1.ConditionTrue}, false, rules); got != "pool p is not open to team t (NotGranted)" {
 		t.Errorf("of a team without access a Lifetime waits because %q", got)
+	}
+}
+
+// deadlinesReader keeps the deadlines of the reads.
+type deadlinesReader struct {
+	client.Reader
+	reads int
+	ends  map[time.Time]bool
+}
+
+func (d *deadlinesReader) note(ctx context.Context) {
+	end, _ := ctx.Deadline()
+	d.reads++
+	d.ends[end] = true
+}
+
+func (d *deadlinesReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	d.note(ctx)
+	return d.Reader.Get(ctx, key, obj, opts...)
+}
+
+func (d *deadlinesReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	d.note(ctx)
+	return d.Reader.List(ctx, list, opts...)
+}
+
+// TestLongerHasOneDeadline: the pool's lock is held for one slotTimeout at the
+// most, however many reads the last word takes.
+func TestLongerHasOneDeadline(t *testing.T) {
+	n := opening(t, openSettings(slotModelPool))
+	n.ga.Status.Device = "gpu-0"
+	reads := &deadlinesReader{Reader: n.slots.live, ends: map[time.Time]bool{}}
+	n.slots.live = reads
+	open := poolRulesState{settings: n.teamPublisher.Settings(), access: pools.Access{Open: true}, team: "t", facts: pools.LevelFacts{Level: teams.DefaultLevels()[0]}}
+	if got := n.longerHold(t.Context(), n.ga, open); got != "" {
+		t.Errorf("held by %q", got)
+	}
+	if reads.reads < 4 || len(reads.ends) != 1 {
+		t.Errorf("%d reads with %d deadlines, want one", reads.reads, len(reads.ends))
+	}
+	for end := range reads.ends {
+		if end.IsZero() || time.Until(end) > slotTimeout {
+			t.Errorf("the deadline is %s", end)
+		}
 	}
 }
 

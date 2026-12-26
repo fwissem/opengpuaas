@@ -108,13 +108,12 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 	}
 	var err error
 	look.rules, err = r.readRemovalRules(ctx)
-	read("what refuses new requests", err)
+	read("the names of the pools", err)
 	var deviceClasses resourcev1.DeviceClassList
 	read("the DeviceClasses", r.Kube.List(ctx, &deviceClasses))
 	look.deviceClasses = deviceClasses.Items
 
-	// What was begun is ended: after its DeviceClass is gone, an orphan has
-	// nothing else that names it.
+	// What was begun is ended, also when nothing else names the pool any more.
 	for name := range r.removals {
 		if slices.Contains(look.rules.handMade, name) && look.deviceClass(name) == DeviceClassAbsent {
 			delete(r.removals, name) // the name is a pool made by hand now
@@ -141,7 +140,7 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 		}
 	}
 	if len(look.removing) > 0 {
-		read("what the policies must say", look.rules.compare(r.Images))
+		read("what refuses new requests", r.readDenial(ctx, &look.rules))
 		var reservations v1alpha1.GPUReservationList
 		read("the reservations", r.listServed(ctx, &reservations, "GPUReservation"))
 		var claims resourcev1.ResourceClaimList
@@ -178,7 +177,7 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 	r.removals[name] = memory
 	if d.Step == RemovalConfirm {
 		rules, err := r.readRemovalRules(ctx)
-		if err = errors.Join(err, rules.compare(r.Images)); err != nil {
+		if err = errors.Join(err, r.readDenial(ctx, &rules)); err != nil {
 			return removalWait(""), err
 		}
 		// What is in place now is known to be so since now, not since the
@@ -240,31 +239,29 @@ func (r *Reconciler) setPoolFinalizer(ctx context.Context, c *v1alpha1.GPUPoolCl
 	return r.Kube.Patch(ctx, c, client.RawPatch(types.MergePatchType, body))
 }
 
-// removalRules is what refuses new requests in the pools being removed, and
-// what that is decided on.
+// removalRules is what refuses new requests in the pools being removed (after
+// readDenial), and what that is decided on.
 type removalRules struct {
 	guard    poolClassGuard
 	names    usedPoolNames
 	classes  []v1alpha1.GPUPoolClass
 	handMade []string
 	install  *v1alpha1.OpenGPUaaS
-	// closing are the policies with the closed names and their bindings, by
-	// kind and name; nil: missing.
-	closing map[[2]string]*unstructured.Unstructured
+	// denial are the policies with a list of pool names (namePolicies), those
+	// for the users' own claims too, and their bindings, by kind and name; nil:
+	// missing.
+	denial map[[2]string]*unstructured.Unstructured
 	// notInPlace says what of them is missing or changed; id identifies them
-	// all. Both are known after compare.
+	// all.
 	notInPlace, id string
 }
 
-// readRemovalRules reads them from the API server, the classes also when
-// something before them could not be read.
-func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error) {
-	rules := removalRules{closing: map[[2]string]*unstructured.Unstructured{}}
+// readDenial reads the policies and bindings from the API server and compares
+// them. It comes before the count that relies on them.
+func (r *Reconciler) readDenial(ctx context.Context, rules *removalRules) error {
+	rules.denial = map[[2]string]*unstructured.Unstructured{}
 	var errs []error
-	for _, name := range slices.Sorted(maps.Keys(namePolicies)) {
-		if namePolicies[name] != closedNamesList {
-			continue
-		}
+	for name := range namePolicies {
 		for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
 			u := &unstructured.Unstructured{}
 			u.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(kind))
@@ -275,9 +272,17 @@ func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("get %s %s: %w", kind, name, err))
 			}
-			rules.closing[[2]string{kind, name}] = u
+			rules.denial[[2]string{kind, name}] = u
 		}
 	}
+	return errors.Join(append(errs, rules.compare(r.Images))...)
+}
+
+// readRemovalRules reads the rest of them from the API server, the classes also
+// when something before them could not be read.
+func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error) {
+	rules := removalRules{}
+	var errs []error
 	var err error
 	if rules.guard, err = r.readPoolClassGuard(ctx); err != nil {
 		errs = append(errs, err)
@@ -295,7 +300,7 @@ func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error)
 	return rules, errors.Join(errs...)
 }
 
-// compare finds what of the policies and bindings that close the names is
+// compare finds what of the policies and bindings that refuse the names is
 // missing, or not as the operator applies it.
 func (u *removalRules) compare(images Images) error {
 	cr := u.install
@@ -308,14 +313,14 @@ func (u *removalRules) compare(images Images) error {
 		return err
 	}
 	var ids []string
-	for _, key := range slices.SortedFunc(maps.Keys(u.closing), func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[1], b[1]), cmp.Compare(a[0], b[0])) }) {
-		what, live := "the "+key[0]+" "+key[1], u.closing[key]
+	for _, key := range slices.SortedFunc(maps.Keys(u.denial), func(a, b [2]string) int { return cmp.Or(cmp.Compare(a[1], b[1]), cmp.Compare(a[0], b[0])) }) {
+		what, live := "the "+key[0]+" "+key[1], u.denial[key]
 		if live == nil {
 			u.notInPlace = cmp.Or(u.notInPlace, what+" is missing")
 			continue
 		}
 		ids = append(ids, fmt.Sprintf("%s/%d", live.GetUID(), live.GetGeneration()))
-		if !sameRule(want.Find(key[0], key[1]), live) {
+		if !sameRule(want.Find(key[0], key[1]), live, namePolicies[key[1]]) {
 			u.notInPlace = cmp.Or(u.notInPlace, what+" is not as the operator applies it")
 		}
 	}
@@ -330,11 +335,12 @@ func (u *removalRules) say(s *RemovalState, name string) {
 	s.NotedTwice = notedOn(u.guard.policy, name) && notedOn(u.guard.binding, name)
 	s.NotInPlace, s.Denial = u.notInPlace, u.id
 	s.Listed = true
-	for key, p := range u.closing {
-		if p == nil || key[0] != vapGVK.Kind || errors.Is(setNames(p.DeepCopy(), closedNamesList, nil), errNoNameList) {
+	for key, p := range u.denial {
+		list := namePolicies[key[1]]
+		if p == nil || key[0] != vapGVK.Kind || errors.Is(setNames(p.DeepCopy(), list, nil), errNoNameList) {
 			continue // not in place, and not for the list to repair
 		}
-		if names, understood := policyNames(p, closedNamesList); !understood || !slices.Contains(names, name) {
+		if names, understood := policyNames(p, list); !understood || !slices.Contains(names, name) {
 			s.Listed = false
 		}
 	}
@@ -369,15 +375,15 @@ func notedOn(object *unstructured.Unstructured, name string) bool {
 }
 
 // sameRule tells whether a live policy or binding refuses what the rendered
-// one refuses, but for the closed names. Nothing may be added that narrows it:
+// one refuses, but for the names in list. Nothing may be added that narrows it:
 // apply leaves in place what somebody else wrote.
-func sameRule(want, live *unstructured.Unstructured) bool {
+func sameRule(want, live *unstructured.Unstructured, list string) bool {
 	if want == nil {
 		return false
 	}
 	spec := func(u *unstructured.Unstructured) map[string]any {
 		u = u.DeepCopy()
-		_ = setNames(u, closedNamesList, nil) // a binding has none; a policy without them does not match
+		_ = setNames(u, list, nil) // a binding has none; a policy without them does not match
 		s, _, _ := unstructured.NestedMap(u.Object, "spec")
 		return s
 	}

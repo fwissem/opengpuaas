@@ -711,7 +711,15 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 
 	desired := s.PolicySettings()
 	if !poolsOK {
-		res, err := r.repairGated(ctx, cr, s, want, carriedLive, desired)
+		var likely []string
+		if managedErr != nil {
+			if likely, err = r.likelyManaged(ctx); err != nil {
+				// Nothing says for certain which settings a policy must protect.
+				return ctrl.Result{}, errors.Join(listErr, err)
+			}
+		}
+		kept := heldPolicySettings(carriedLive, st.PolicySettings, desired, likely...)
+		res, err := r.repairGated(ctx, cr, s, want, kept, desired)
 		if listErr != nil {
 			return ctrl.Result{}, errors.Join(err, listErr)
 		}
@@ -876,12 +884,22 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 // holds a change: those the live policies carry (desired on a first
 // install), but for the protected classes, which are those of both lists,
 // carried first: a newly listed class only tightens the users' side
-// (decision 48), so it is applied at once, and one being removed stays.
-func heldPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGPUaaSSettings {
-	if carried == nil {
-		return desired
+// (decision 48), so it is applied at once, and one being removed stays; and
+// but for the managed pools, which are also those of desired, those written last
+// (recorded, nil: none) and those there may be while they are not known (likely),
+// in both lists and without the names made by hand: a policy that was lost or
+// changed keeps protecting their settings, and a new pool is protected before
+// it is offered.
+func heldPolicySettings(carried, recorded *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings, likely ...string) v1alpha1.OpenGPUaaSSettings {
+	kept := desired
+	if carried != nil {
+		kept = WithFallbacks(*carried, desired)
 	}
-	kept := WithFallbacks(*carried, desired)
+	if recorded != nil {
+		likely = slices.Concat(recorded.ManagedPools, likely)
+	}
+	handMade := slices.DeleteFunc(slices.Clone(desired.Pools), func(name string) bool { return slices.Contains(desired.ManagedPools, name) })
+	kept = withManaged(kept, handMade, slices.Concat(desired.ManagedPools, likely)...)
 	for _, c := range desired.ProtectedDeviceClasses {
 		if !slices.Contains(kept.ProtectedDeviceClasses, c) {
 			kept.ProtectedDeviceClasses = append(kept.ProtectedDeviceClasses, c)
@@ -894,7 +912,7 @@ func heldPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.O
 // system. It applies what the normal flow applies before the Route and the
 // Deployments, so that nothing of it drifts during the hold: the namespace
 // with its install marker and the ServiceAccounts; the policies with the
-// settings the live policies carry (carried), so that a change of the
+// settings the live policies carry (heldPolicySettings), so that a change of the
 // settings neither loosens nor tightens anything while it is held, and
 // their bindings only once the API server has type-checked them; the
 // roles; the parameter ConfigMap with the same settings (read by
@@ -904,8 +922,8 @@ func heldPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.O
 // (status.routeHost with RouteAdmitted true), since the Route is not
 // checked during the hold. The Deployments and the OAuthClient wait until
 // the DeviceClasses are fixed.
-func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, carried *v1alpha1.OpenGPUaaSSettings, desired v1alpha1.OpenGPUaaSSettings) (ctrl.Result, error) {
-	applied, kept := want, heldPolicySettings(carried, desired)
+func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, kept, desired v1alpha1.OpenGPUaaSSettings) (ctrl.Result, error) {
+	applied := want
 	if !SamePolicySettings(kept, desired) {
 		var err error
 		if applied, err = Render(s.WithPolicySettings(kept)); err != nil {
@@ -1546,8 +1564,9 @@ func DeploymentRolledOut(d *appsv1.Deployment) bool {
 // pools, so the removal is held before anything is loosened while its
 // DeviceClass could bypass the remaining pools, and the message asks to
 // delete or disable it first. The name of a managed pool, of now or ever, is
-// judged elsewhere: the live policies protect it, so its DeviceClass never
-// holds the pools made by hand, whatever its state. It runs on every
+// judged elsewhere: every live policy for them protects it, or it was written as
+// a managed pool, now or last, so its DeviceClass never holds the pools made by
+// hand, whatever its state. It runs on every
 // reconcile, so the install resumes once the classes are fixed. A list
 // error is returned with false, and sets Ready only on a first install.
 func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, carried *v1alpha1.OpenGPUaaSSettings, live []*unstructured.Unstructured) (bool, error) {
@@ -1561,6 +1580,9 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		return false, fmt.Errorf("list DeviceClasses: %w", err)
 	}
 	managed := append(liveManagedNames(live), s.managedPoolNames()...)
+	if last := cr.Status.PolicySettings; last != nil {
+		managed = append(managed, last.ManagedPools...) // while they are not known
+	}
 	classes.Items = slices.DeleteFunc(classes.Items, func(c resourcev1.DeviceClass) bool {
 		return slices.Contains(managed, c.Name) && !slices.Contains(s.Pools, c.Name)
 	})

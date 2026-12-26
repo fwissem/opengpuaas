@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -100,63 +99,6 @@ func PoolEditorBindingGuard() []*unstructured.Unstructured {
 	}
 }
 
-// sameGuard tells whether a live policy or binding has the whole spec of the
-// wanted one and nothing else, but for what the API server fills in. sameRule
-// is not enough here: it knows the fields that narrow a rule, and lets pass
-// variables, audit annotations, a messageExpression and what a later
-// Kubernetes adds.
-func sameGuard(want, live *unstructured.Unstructured) bool {
-	spec, _, err := unstructured.NestedMap(live.Object, "spec")
-	if err != nil {
-		return false
-	}
-	if match, ok := spec["matchConstraints"].(map[string]any); ok {
-		for _, selector := range []string{"namespaceSelector", "objectSelector"} {
-			if emptyAt(match, selector) {
-				delete(match, selector)
-			}
-		}
-		rules, _ := match["resourceRules"].([]any)
-		for _, item := range rules {
-			if m, ok := item.(map[string]any); ok && m["scope"] == "*" {
-				delete(m, "scope")
-			}
-		}
-	}
-	return reflect.DeepEqual(spec, want.Object["spec"])
-}
-
-// onlyWanted is want with a null for each field of the live spec that it does
-// not have. putFence writes no object that sameRule finds the same; the null of
-// a field that want never has makes it write.
-func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructured {
-	var nullOthers func(want, live map[string]any)
-	nullOthers = func(want, live map[string]any) {
-		for k, v := range live {
-			w, wanted := want[k]
-			if !wanted {
-				want[k] = nil
-				continue
-			}
-			wm, ok := w.(map[string]any)
-			lm, isMap := v.(map[string]any)
-			if ok && isMap {
-				nullOthers(wm, lm)
-			}
-		}
-	}
-	out := want.DeepCopy()
-	spec, _ := out.Object["spec"].(map[string]any)
-	liveSpec, _ := live.Object["spec"].(map[string]any)
-	nullOthers(spec, liveSpec)
-	never := "paramKind"
-	if want.GetKind() != vapGVK.Kind {
-		never = "paramRef"
-	}
-	spec[never] = nil
-	return out
-}
-
 // KeepPoolEditorGuard makes the guard, or puts back what somebody changed, each
 // object in one write on the version read. cmd/operator calls it at start, and
 // the reconciler at every pass and every look at the pools. An uninstall keeps
@@ -171,12 +113,7 @@ func (r *Reconciler) KeepPoolEditorGuard(ctx context.Context) error {
 		}
 		for _, want := range PoolEditorBindingGuard() {
 			u := live[want.GetKind()]
-			if u == nil {
-				wrote = true
-			} else if !sameGuard(want, u) {
-				wrote = true
-				want = onlyWanted(want, u)
-			}
+			wrote = wrote || u == nil || !sameGuard(want, u)
 			if err := r.putFence(ctx, want, u); err != nil {
 				return fmt.Errorf("write %s %s: %w", want.GetKind(), want.GetName(), err)
 			}

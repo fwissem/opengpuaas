@@ -235,7 +235,8 @@ func TestJudgePoolClassesBeingPublished(t *testing.T) {
 // TestJudgePoolClassesOwnDeviceClass: a DeviceClass is the operator's for the
 // pool only with the UID that is noted with the name.
 func TestJudgePoolClassesOwnDeviceClass(t *testing.T) {
-	const foreign = "A DeviceClass with this name exists and was not made by OpenGPUaaS. An administrator must delete it."
+	const foreign = "A DeviceClass with this name exists and was not made by OpenGPUaaS; a GPU driver or another product may own it. For a new pool choose another name; the name shown to users can stay the same. " +
+		"Delete the DeviceClass only when you know that nothing uses it."
 	for _, tc := range []struct {
 		name string
 		uid  types.UID

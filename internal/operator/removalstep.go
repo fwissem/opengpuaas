@@ -63,7 +63,8 @@ type RemovalState struct {
 	NotedTwice bool
 	// HandMade: the name is in spec.pools, or in the spec last applied.
 	HandMade bool
-	// Listed: the name is closed in every policy of the list that exists.
+	// Listed: the name is in every policy that has a list of pool names
+	// (namePolicies) and exists.
 	Listed bool
 	// NotInPlace says what of the denial is missing or does not deny; empty:
 	// everything is in place.
@@ -85,8 +86,8 @@ type RemovalMemory struct {
 	Denial string
 	// Since when the denial is known to be in place, unchanged.
 	Since time.Time
-	// EmptySince when the pool is known to have no claim, no reservation and
-	// no DeviceClass, with the denial in place.
+	// EmptySince when the pool is known to have no claim, no reservation and,
+	// with our finalizer, no DeviceClass, with the denial in place.
 	EmptySince time.Time
 }
 
@@ -105,6 +106,14 @@ type RemovalDecision struct {
 // place, and removalLearn after the pool was seen empty: a time starts at the
 // end of the look that saw it, and is measured to the start of the look that
 // counts.
+//
+// While the class has our finalizer its DeviceClass goes at the first count of
+// zero, before that wait and not after it: from then on a request admitted
+// before the denial finds no card, the scheduler has the whole wait to forget
+// the DeviceClass, and what runs needs it no more. The class remembers the pool,
+// so the final count is made also after a restart. Without the finalizer (the
+// class is gone, or lost it) only the DeviceClass tells of the pool: it goes at
+// the very end, or a restart would forget the final count.
 func NextRemovalStep(s RemovalState, m RemovalMemory) (RemovalDecision, RemovalMemory) {
 	switch {
 	case s.Unread != "":
@@ -127,11 +136,11 @@ func NextRemovalStep(s RemovalState, m RemovalMemory) (RemovalDecision, RemovalM
 	switch {
 	case s.Count.Held():
 		return removalWait(removalCountText(s.Count)), m
-	case s.DeviceClass == DeviceClassOurs:
+	case s.DeviceClass == DeviceClassOurs && s.Finalizer:
 		return RemovalDecision{Step: RemovalDeleteClass}, m
 	case s.DeviceClass == DeviceClassForeign:
-		return removalWait("There is a DeviceClass of this name that the operator did not make: an administrator must delete it."), m
-	case s.DeviceClass != DeviceClassAbsent:
+		return removalWait("There is a DeviceClass of this name that the operator did not make; a GPU driver or another product may own it. The removal goes on when it is gone: an administrator deletes it only after a check that nothing uses it."), m
+	case s.DeviceClass != DeviceClassAbsent && s.DeviceClass != DeviceClassOurs:
 		return removalWait("The operator cannot read its DeviceClass and tries again."), m
 	}
 	m.EmptySince = empty
@@ -152,6 +161,8 @@ func NextRemovalStep(s RemovalState, m RemovalMemory) (RemovalDecision, RemovalM
 		return removalWait("Its name is not noted on both the policy and the binding that keep the used names. " + noteAfterReview), m
 	case !s.Confirmed:
 		return RemovalDecision{Step: RemovalConfirm}, m
+	case s.DeviceClass == DeviceClassOurs:
+		return RemovalDecision{Step: RemovalDeleteClass}, m
 	case s.Finalizer:
 		return RemovalDecision{Step: RemovalRelease}, m
 	}

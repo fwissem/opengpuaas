@@ -1936,7 +1936,9 @@ else
     *) pc_ack_ok=1 ;;
   esac
   if [ -z "$pc_pools" ]; then
-    fail "cannot read the controller's --pools (Deployment labelled app.kubernetes.io/component: controller) from the rendered overlay to check the DeviceClasses outside the pools"
+    # An overlay with an empty list ends here too: only the operator makes
+    # managed pools, and it checks its own list.
+    fail "cannot read the controller's --pools (Deployment labelled app.kubernetes.io/component: controller) from the rendered overlay to check the DeviceClasses outside the pools, or the list is empty: an overlay needs at least one pool, and an installation with managed pools only (GPUPoolClass) needs the operator"
   elif [ "$pc_ack_ok" -ne 1 ]; then
     fail "PREFLIGHT_ACKNOWLEDGED_CLASSES ($pc_ack) is not a comma-separated list of DeviceClass names"
   elif [ -n "$(printf '%s' "$pc_protected" | tr -d 'a-z0-9.,-')" ]; then
@@ -2035,7 +2037,7 @@ ad_fail=0
 ad_ns="$(oc get namespaces -l resource.kubernetes.io/admin-access=true -o 'jsonpath={.items[*].metadata.name}' 2>/dev/null)" || { ad_fail=1; ad_ns=""; }
 ad_ns="$(printf '%s' "$ad_ns" | tr -d '\r' | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')"
 if [ -z "$pc_pools" ]; then
-  warn "existing ResourceClaimTemplates and ResourceClaims not checked (the pools were not read: see check 14)"
+  warn "existing ResourceClaimTemplates and ResourceClaims not checked (the pools were not read, or the overlay has none: see check 14)"
 else
   ec_tmpl='{range .items[*]}{"template|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[*].kind}{"|"}{range .spec.spec.devices.requests[*]}{.exactly.deviceClassName}{"+"}{.exactly.adminAccess}{" "}{.firstAvailable[*].deviceClassName}{" "}{end}{"\n"}{end}'
   ec_claim='{range .items[*]}{"claim|"}{.metadata.namespace}{"/"}{.metadata.name}{"|"}{.metadata.labels.app\.kubernetes\.io/part-of}{"|"}{.metadata.ownerReferences[?(@.controller==true)].kind}{"/"}{.metadata.ownerReferences[?(@.controller==true)].name}{"/"}{.metadata.ownerReferences[?(@.controller==true)].uid}{"|"}{range .spec.devices.requests[*]}{.exactly.deviceClassName}{"+"}{.exactly.adminAccess}{" "}{.firstAvailable[*].deviceClassName}{" "}{end}{"\n"}{end}'

@@ -368,7 +368,7 @@ func TestWithFallbacks(t *testing.T) {
 			}
 		}
 		withPools("gpu-claim-write-protection", tc.one)
-		if held := heldPolicySettings(CarriedPolicySettings(live), desired); !slices.Equal(held.Pools, tc.want) {
+		if held := heldPolicySettings(CarriedPolicySettings(live), nil, desired); !slices.Equal(held.Pools, tc.want) {
 			t.Errorf("one policy %s, the others %s: held pools %q, want %q", tc.one, tc.others, held.Pools, tc.want)
 		}
 	}

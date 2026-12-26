@@ -247,7 +247,9 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 
 // repairPolicies puts the policies and bindings of the last applied spec back,
 // with the settings they had. A pool being removed waits for those that close
-// its name, and no install pass runs while the OpenGPUaaS is being deleted.
+// its name, and no install pass runs while the OpenGPUaaS is being deleted. The
+// managed pools of now, or while they are not known those there may be, and those
+// that the live policies have are protected with them.
 func (r *Reconciler) repairPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS) error {
 	if cr.Status.AppliedSpec == nil {
 		return nil // there never was one
@@ -257,8 +259,29 @@ func (r *Reconciler) repairPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS
 	if cr.Status.PolicySettings != nil {
 		settings = *cr.Status.PolicySettings
 	}
-	want, err := Render(s.WithPolicySettings(settings))
+	want, err := Render(s)
 	if err != nil {
+		return err
+	}
+	live, err := r.livePolicies(ctx, want)
+	if err != nil {
+		return err
+	}
+	var names []string
+	managed, err := r.managedPools(ctx, cr, s.Pools, live)
+	if err != nil {
+		if names, err = r.likelyManaged(ctx); err != nil {
+			return err
+		}
+	}
+	for _, p := range managed {
+		names = append(names, p.Name)
+	}
+	if carried := CarriedPolicySettings(live); carried != nil {
+		names = append(names, carried.ManagedPools...)
+	}
+	settings = withManaged(settings, handMadeNames(cr), names...)
+	if want, err = Render(s.WithPolicySettings(settings)); err != nil {
 		return err
 	}
 	ok, _, err := r.applyPolicies(ctx, cr, want[PartPolicies])

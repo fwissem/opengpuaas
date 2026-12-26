@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,18 +82,29 @@ func TestCheckPoolsManagedNames(t *testing.T) {
 	if c, _, ok := run(t, named, []string{"hand"}, hand); !ok || c.Status != metav1.ConditionTrue {
 		t.Errorf("absent: ok %v, %+v", ok, c)
 	}
-	// The list counts from any policy that has it. A name in none, or in a
-	// value that is no list of names, protects nothing.
+	// The name counts when every policy has it: one that a hand wrote into a
+	// single list, or a value that is no list of names, protects nothing.
 	for name := range namePolicies {
-		_, _, ok := run(t, namedPolicies(t, `["pool"]`, name), []string{"hand"}, hand, made)
-		if want := namePolicies[name] == managedNamesList; ok != want {
-			t.Errorf("the name in %s only: ok %v, want %v", name, ok, want)
+		if _, _, ok := run(t, namedPolicies(t, `["pool"]`, name), []string{"hand"}, hand, made); ok {
+			t.Errorf("the name in %s only: the class passed", name)
+		}
+		if namePolicies[name] != managedNamesList {
+			continue
+		}
+		without := slices.DeleteFunc(namedPolicies(t, `["pool"]`), func(u *unstructured.Unstructured) bool { return u.GetName() == name })
+		if _, _, ok := run(t, without, []string{"hand"}, hand, made); ok {
+			t.Errorf("%s is missing: the class passed", name)
 		}
 	}
 	for _, expression := range []string{`[]`, `variables.pools`, `["pool", 1]`, `["other"]`} {
 		if c, _, ok := run(t, namedPolicies(t, expression), []string{"hand"}, hand, made); ok || c.Reason != ReasonUnprotectedDeviceClasses {
 			t.Errorf("managedNames %s: ok %v, %+v", expression, ok, c)
 		}
+	}
+	// One written last as a managed pool counts while the lists are lost.
+	last := &v1alpha1.OpenGPUaaS{Status: v1alpha1.OpenGPUaaSStatus{Namespace: DefaultNamespace, PolicySettings: &v1alpha1.OpenGPUaaSSettings{ManagedPools: []string{"pool"}}}}
+	if ok, err := (&Reconciler{Kube: &classKube{classes: []resourcev1.DeviceClass{hand, made}}}).checkPools(t.Context(), last, Settings{Pools: []string{"hand"}}, nil, nil); !ok || err != nil {
+		t.Errorf("a managed pool of the last pass: ok %v, %v, %+v", ok, err, last.Status.Conditions)
 	}
 	// A pool made by hand is one, whatever else its name is on.
 	if c, missing, _ := run(t, namedPolicies(t, `["hand"]`), []string{"hand"}, hand); len(missing) > 0 || c.Status != metav1.ConditionTrue {

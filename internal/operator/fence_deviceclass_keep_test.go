@@ -153,6 +153,18 @@ func TestFenceLeavesHandMade(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.wantFenceWrites("a refused spec")
+
+	g.setVariable(DeviceClassProtectionPolicy, managedNamesList, `["a", "mine"]`)
+	g.setVariable(userPolicy, managedNamesList, `["a", "mine"]`)
+	u = g.objs["OpenGPUaaS/"+v1alpha1.OpenGPUaaSName].DeepCopy()
+	if err := unstructured.SetNestedStringSlice(u.Object, []string{"mine"}, "status", "appliedSpec", "pools"); err != nil {
+		t.Fatal(err)
+	}
+	g.store("OpenGPUaaS/"+v1alpha1.OpenGPUaaSName, u)
+	if err := g.r.keepDeviceClassFence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.wantFence("a pool made by hand in the lists", DeviceClassFence{Names: []string{"a"}, Pools: []pools.ManagedPool{g.poolA()}})
 }
 
 // Whatever was changed by hand is put back at the next look, each time in one
@@ -194,7 +206,6 @@ func TestFencePutBack(t *testing.T) {
 		{"no delete", spec(fenceKey, func(s map[string]any) { resourceRule(s)["operations"] = []any{"CREATE", "UPDATE"} }), []string{policy}},
 		{"no rule", spec(fenceKey, func(s map[string]any) { s["validations"] = s["validations"].([]any)[:1] }), []string{policy}},
 		{"the name taken out", variable(managedNamesList, "[]"), []string{policy}},
-		{"names nobody can read", variable(managedNamesList, "dyn(1)"), []string{policy}},
 		{"the pool taken out", variable("poolClasses", "{}"), []string{policy}},
 		{"the names' variable taken out", variable(managedNamesList, ""), []string{policy}},
 		{"its label gone", func(g *poolRig) {
@@ -346,13 +357,23 @@ func TestDeviceClassFenceOf(t *testing.T) {
 	}
 }
 
-// A name in the fence is never taken out, by whomever it came in; the pool that
-// is gone can no longer be made; the selectors follow the settings.
+// A name in the fence is never taken out while another list of the operator has
+// it; the pool that is gone can no longer be made; the selectors follow the
+// settings. One that only the fence has came by hand: it may be another
+// product's, and goes.
 func TestFenceFollows(t *testing.T) {
 	t.Parallel()
 	g := fenceRig(t)
 	uid := g.class("a").UID
-	g.setVariable(DeviceClassProtectionPolicy, managedNamesList, `["a", "", "old"]`)
+	for policy := range namePolicies {
+		g.with(policy)
+	}
+	g.setVariable(DeviceClassProtectionPolicy, managedNamesList, `["a", "vendor.example.com"]`)
+	g.look()
+	g.wantFence("another product's name", DeviceClassFence{Names: []string{"a"}, Pools: []pools.ManagedPool{g.poolA()}})
+
+	g.setVariable(userPolicy, managedNamesList, `["a", "old"]`) // the used names were lost and confirmed since
+	g.setVariable(DeviceClassProtectionPolicy, managedNamesList, `["a", "", "old", "vendor.example.com"]`)
 	g.look()
 	g.wantFence("a name of before", DeviceClassFence{Names: []string{"a", "old"}, Pools: []pools.ManagedPool{g.poolA()}})
 
@@ -424,6 +445,7 @@ func TestFenceFailures(t *testing.T) {
 		g.setVariable(DeviceClassProtectionPolicy, "poolClasses", "{}")
 		g.once("patch "+fenceKey, func() error {
 			g.setVariable(DeviceClassProtectionPolicy, managedNamesList, `["a", "late"]`)
+			g.setVariable(userPolicy, managedNamesList, `["a", "late"]`)
 			return nil
 		})
 		g.look()
@@ -445,6 +467,17 @@ func TestFenceFailures(t *testing.T) {
 		g.once("patch "+fenceKey, func() error { delete(g.objs, fenceKey); return nil })
 		g.look()
 		g.wantFence("the look", DeviceClassFence{Names: []string{"a"}, Pools: []pools.ManagedPool{g.poolA()}})
+	})
+	t.Run("the other lists cannot be read", func(t *testing.T) {
+		t.Parallel()
+		g := fenceRig(t)
+		g.setVariable(DeviceClassProtectionPolicy, managedNamesList, `["a", "old"]`)
+		g.writes = nil
+		g.failOn("get " + vap + "/" + userPolicy)
+		if err := g.r.keepDeviceClassFence(t.Context()); err == nil {
+			t.Error("no error")
+		}
+		g.wantFenceWrites("not read")
 	})
 	t.Run("the used names are lost", func(t *testing.T) {
 		t.Parallel()

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -234,8 +235,11 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 //
 // The rules come from what the API server says now, read after the policy, and
 // the write holds only for the version read. If anything cannot be read,
-// nothing is written. No name is taken out: one of a pool long gone may be only
-// here. The policy is written in one step, never first without its condition,
+// nothing is written. A name of before stays, as when the used names were lost
+// and confirmed, and one that every other list has comes back; one that only the
+// fence has came by hand, may be another product's, and goes (oldFenceNames). So
+// does the name of a pool made by hand. With no name left a fence that is there
+// refuses nobody, and none is made. The policy is written in one step, never first without its condition,
 // and before its binding.
 func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 	return retryNamed(func() error {
@@ -255,17 +259,34 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 		if err := r.Kube.List(ctx, &deviceClasses); err != nil {
 			return fmt.Errorf("list DeviceClasses: %w", err)
 		}
+		var handMade []string
 		if cr != nil && cr.Status.AppliedSpec != nil {
 			// The class of a pool made by hand stays its administrators'.
-			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(cr.Status.AppliedSpec.Pools, u.Name) })
+			handMade = cr.Status.AppliedSpec.Pools
+			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(handMade, u.Name) })
 		}
 		fence := deviceClassFence(used, classes, deviceClasses.Items, productAttribute(cr))
-		if policy := live[vapGVK.Kind]; policy != nil {
-			names, _ := policyNames(policy, managedNamesList)
-			fence.Names = slices.DeleteFunc(sortedNames(fence.Names, names), func(name string) bool { return name == "" })
+		policies, readErr := r.readNamePolicies(ctx)
+		notNew := func(name string) bool {
+			return name == "" || slices.Contains(fence.Names, name) || slices.Contains(handMade, name)
 		}
-		if len(fence.Names) == 0 {
-			return nil
+		fence.Names = append(fence.Names, slices.DeleteFunc(liveManagedNames(policies), notNew)...)
+		if policy := live[vapGVK.Kind]; policy != nil {
+			names, understood := policyNames(policy, managedNamesList)
+			if !understood {
+				return fmt.Errorf("the names in %s %s cannot be understood: delete it, and it is made again", vapGVK.Kind, DeviceClassProtectionPolicy)
+			}
+			if names = slices.DeleteFunc(names, notNew); len(names) > 0 {
+				if readErr != nil {
+					return readErr
+				}
+				if names, err = oldFenceNames(ctx, names, policies); err != nil {
+					return err
+				}
+				fence.Names = append(fence.Names, names...)
+			}
+		} else if len(fence.Names) == 0 {
+			return readErr
 		}
 		wanted, err := DeviceClassProtection(r.identity(), fence)
 		if err != nil {
@@ -276,7 +297,7 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 				return fmt.Errorf("write %s %s: %w", want.GetKind(), want.GetName(), err)
 			}
 		}
-		return nil
+		return readErr
 	})
 }
 
@@ -298,16 +319,94 @@ func (r *Reconciler) livePolicyAndBinding(ctx context.Context, name string) (map
 	return live, nil
 }
 
-// fenceNulls are the fields that could narrow the policy or the binding:
-// putFence takes out each that the operator does not write itself.
-var fenceNulls = map[string][][]string{
-	vapGVK.Kind: {{"matchConditions"}, {"paramKind"}, {"matchConstraints", "excludeResourceRules"},
-		{"matchConstraints", "namespaceSelector"}, {"matchConstraints", "objectSelector"}},
-	vapGVK.Kind + "Binding": {{"paramRef"}, {"matchResources"}},
+// oldFenceNames are those of the names in the fence that stay: all of them,
+// but for one that no policy with a list of pool names has while every such list
+// is there. One that is missing is made again soon, and then tells; one that
+// cannot be understood is an error.
+func oldFenceNames(ctx context.Context, names []string, policies []*unstructured.Unstructured) ([]string, error) {
+	var others []string
+	complete := true
+	for policy, list := range namePolicies {
+		i := slices.IndexFunc(policies, func(u *unstructured.Unstructured) bool { return u.GetName() == policy })
+		if i < 0 || errors.Is(setNames(policies[i].DeepCopy(), list, nil), errNoNameList) {
+			complete = false
+			continue
+		}
+		held, understood := policyNames(policies[i], list)
+		if !understood {
+			return nil, fmt.Errorf("the names in %s %s cannot be understood", vapGVK.Kind, policy)
+		}
+		others = append(others, held...)
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
+		if !complete || slices.Contains(others, name) {
+			return false
+		}
+		ctrl.LoggerFrom(ctx).Info("a name that no other list has is taken out of the protection of the DeviceClasses", "name", name)
+		return true
+	}), nil
 }
 
-// putFence creates the object, or, when the live one is not the same rule,
-// replaces its spec in one patch on the version read.
+// sameGuard tells whether a live policy or binding has the whole spec of the
+// wanted one and nothing else, but for what the API server fills in. sameRule
+// is not enough here: it knows the fields that narrow a rule, and lets pass
+// variables, audit annotations, a messageExpression and what a later
+// Kubernetes adds.
+func sameGuard(want, live *unstructured.Unstructured) bool {
+	spec, _, err := unstructured.NestedMap(live.Object, "spec")
+	if err != nil {
+		return false
+	}
+	if match, ok := spec["matchConstraints"].(map[string]any); ok {
+		for _, selector := range []string{"namespaceSelector", "objectSelector"} {
+			if emptyAt(match, selector) {
+				delete(match, selector)
+			}
+		}
+		rules, _ := match["resourceRules"].([]any)
+		for _, item := range rules {
+			if m, ok := item.(map[string]any); ok && m["scope"] == "*" {
+				delete(m, "scope")
+			}
+		}
+	}
+	return reflect.DeepEqual(spec, want.Object["spec"])
+}
+
+// onlyWanted is want with a null for each field of the live spec that it does
+// not have. The null of a field that want never has makes it another object than
+// the live one for sure.
+func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructured {
+	var nullOthers func(want, live map[string]any)
+	nullOthers = func(want, live map[string]any) {
+		for k, v := range live {
+			w, wanted := want[k]
+			if !wanted {
+				want[k] = nil
+				continue
+			}
+			wm, ok := w.(map[string]any)
+			lm, isMap := v.(map[string]any)
+			if ok && isMap {
+				nullOthers(wm, lm)
+			}
+		}
+	}
+	out := want.DeepCopy()
+	spec, _ := out.Object["spec"].(map[string]any)
+	liveSpec, _ := live.Object["spec"].(map[string]any)
+	nullOthers(spec, liveSpec)
+	never := "paramKind"
+	if want.GetKind() != vapGVK.Kind {
+		never = "paramRef"
+	}
+	spec[never] = nil
+	return out
+}
+
+// putFence creates the object, or, when the live one is not the same guard,
+// replaces its spec in one patch on the version read, which also takes out what
+// the operator did not write.
 func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unstructured) error {
 	log := ctrl.LoggerFrom(ctx).WithValues("kind", want.GetKind(), "name", want.GetName())
 	if live == nil {
@@ -322,24 +421,12 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 	for k, v := range want.GetLabels() {
 		labelled = labelled && labels[k] == v
 	}
-	if labelled && sameRule(want, live) {
+	if labelled && sameGuard(want, live) {
 		return nil
-	}
-	spec, _, err := unstructured.NestedMap(want.Object, "spec")
-	if err != nil {
-		return err
-	}
-	for _, path := range fenceNulls[want.GetKind()] {
-		if !emptyAt(spec, path...) {
-			continue
-		}
-		if err := unstructured.SetNestedField(spec, nil, path...); err != nil {
-			return err
-		}
 	}
 	body, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{"resourceVersion": live.GetResourceVersion(), "labels": want.GetLabels()},
-		"spec":     spec,
+		"spec":     onlyWanted(want, live).Object["spec"],
 	})
 	if err != nil {
 		return err
