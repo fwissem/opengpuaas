@@ -19,11 +19,13 @@ import (
 const MaxIntervals = v1alpha1.MaxUsageIntervals
 
 // Weights are the weights of an interval; From is when they took effect.
-// A nil weight is not set. Currency is their unit; "": cost units.
+// A nil weight is not set. Currency is their unit; "": cost units. Factor
+// multiplies them for the interval's level; nil: 1.
 type Weights struct {
 	PerGBHour, PerCardHour *Weight
 	From                   time.Time
 	Currency               string
+	Factor                 *Weight
 }
 
 // Attrs are what an interval is billed as; a change of any of them splits it.
@@ -320,7 +322,7 @@ func (r *Record) closeHold(h Hold, o Observation) (changed, blocked bool) {
 		return changed, true
 	}
 	a := o.Attrs
-	a.Weights, _ = o.Tariff.At(o.pricedAt(start))
+	a.Weights, _ = o.Tariff.At(o.pricedAt(start), a)
 	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: start, ClaimCreated: h.ClaimCreated, Undated: h.Undated,
 		PausedCards: h.PausedCards, GPUSecondsAtStart: o.GPUSeconds})
 	r.closeAt(end, h.Reason, o)
@@ -449,7 +451,7 @@ func (r *Record) start(o Observation) bool {
 		return false // a stale observation of a stretch already recorded
 	}
 	a := o.Attrs
-	a.Weights, _ = o.Tariff.At(o.pricedAt(at))
+	a.Weights, _ = o.Tariff.At(o.pricedAt(at), a)
 	r.Intervals = append(r.Intervals, Interval{Attrs: a, Start: at, ClaimCreated: o.ClaimCreated, Undated: o.Undated,
 		PausedCards: o.PausedCards, GPUSecondsAtStart: o.GPUSeconds})
 	return true
@@ -492,25 +494,29 @@ func (r *Record) split(i int, o Observation, now time.Time) bool {
 	}
 	add(cur.Team != want.Team, now, v1alpha1.UsageCloseTeamChanged, func(a *Attrs) { a.Team = want.Team })
 	add(cur.Organisation != want.Organisation, now, v1alpha1.UsageCloseOrganisationChanged, func(a *Attrs) { a.Organisation = want.Organisation })
-	add(cur.Level != want.Level, now, v1alpha1.UsageCloseLevelChanged, func(a *Attrs) { a.Level = want.Level })
+	add(cur.Level != want.Level, now, v1alpha1.UsageCloseLevelChanged, func(a *Attrs) {
+		a.Level = want.Level
+		// The price it has, for its new level: that can be another number, not
+		// only another factor (forHolding). Of one that is no longer in the
+		// lists, as after a wrong clock, the lower counts.
+		kept := a.Weights
+		w, _ := o.Tariff.At(kept.From, *a)
+		kept.Factor = w.Factor
+		if w.From.Equal(kept.From) || !w.From.IsZero() && r.paysLess(w, kept) {
+			w.From = kept.From
+			kept = w
+		}
+		a.Weights = kept
+	})
 	add(cur.Kind != want.Kind, atOrNow(o.KindSince), v1alpha1.UsageCloseKindChanged, func(a *Attrs) { a.Kind = want.Kind })
-	prices := priceChanges(o.Tariff, cur.Weights, now.Add(time.Second)) // one effective now counts
-	known, _ := o.Tariff.At(cur.Weights.From)
+	prices := o.Tariff.changesAfter(cur, now.Add(time.Second)) // one effective now counts
+	known, _ := o.Tariff.At(cur.Weights.From, cur)
 	if len(prices) == 0 && !cur.Weights.From.IsZero() && known.From.IsZero() {
 		changes = append(changes, change{at: now, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) { a.Weights = Weights{} }})
 	}
 	changes = append(changes, prices...)
 	slices.SortStableFunc(changes, func(a, b change) int { return a.at.Compare(b.at) })
 	return r.splitAt(changes, now, o.GPUSeconds)
-}
-
-// priceChanges are the prices of t later than w and before to, as changes.
-func priceChanges(t *Tariff, w Weights, to time.Time) []change {
-	var changes []change
-	for _, p := range t.After(w, to) {
-		changes = append(changes, change{at: p.From, reason: v1alpha1.UsageClosePriceChanged, apply: func(a *Attrs) { a.Weights = p }})
-	}
-	return changes
 }
 
 // splitAt closes the open interval and opens the next at each of changes,
@@ -567,7 +573,7 @@ func (r *Record) splitAt(changes []change, hi time.Time, gpuSeconds *int64) bool
 func (r *Record) closeAt(end time.Time, reason v1alpha1.UsageCloseReason, o Observation) {
 	start := r.Intervals[len(r.Intervals)-1].Start
 	wrong := end.Before(start)
-	changes := priceChanges(o.Tariff, r.Intervals[len(r.Intervals)-1].Weights, end) // until the end as stored: none to come
+	changes := o.Tariff.changesAfter(r.Intervals[len(r.Intervals)-1].Attrs, end) // until the end as stored: none to come
 	if wrong {
 		end = start
 	}

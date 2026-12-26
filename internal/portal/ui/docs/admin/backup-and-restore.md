@@ -62,7 +62,7 @@ Only a cluster administrator can. These steps only add records that are missing.
 
 4. Only when pools or teams are lost too, and then before anything else: the controller has made a lost pool again, open and without its price and quota. The script closes such a pool, puts its settings and the missing teams back, checks them, and opens the pool last. While a pool is closed its running reservations go on, and new requests are refused or wait. A pool or team that was not lost, or that somebody has changed since, is kept; "DIFFERENT" says that it is not as in the backup. A price counts again from the moment the script puts it back, while the pool is still closed; step 10 lists the hours without one.
 
-   The prices come back in their own currency, whatever currency is set now, and also while the controller does not run. The script writes them where the controller keeps the prices it has applied (`status.appliedPricing`), which only a cluster administrator and the controller may do, and then the settings. It opens a pool only when it charges the same numbers in the same currency as at the backup.
+   The prices come back in their own currency, whatever currency is set now, and also while the controller does not run. The script writes them where the controller keeps the prices it has applied (`status.appliedPricing`), which only a cluster administrator and the controller may do, and then the settings. It opens a pool only when it charges the same numbers, with the same factors of the service levels, in the same currency as at the backup.
 
    ```sh
    cat > restore-pools.sh <<'EOF'
@@ -80,7 +80,9 @@ Only a cluster administrator can. These steps only add records that are missing.
    # saved <pool> <settings> <status> <output>: reads a pool of the backup as oc reads one of the cluster.
    saved() { printf '{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPool","metadata":{"name":"%s"},"spec":%s,"status":%s}\n' "$1" "$2" "$3" | oc create --dry-run=client -f - -o "$4"; }
    # The prices of a pool: P in its settings, A as the controller applied them, with their currency, S the same by the other clock.
-   COSTS='{{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}}' SEEN='{{.effectiveFrom}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{"\n"}}'
+   # A price has its two costs and the factors of the levels, as gold=1.5,free=0, or - for none.
+   COSTS='{{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{range .levelFactors}}{{.level}}={{.factor}},{{else}}-{{end}}'
+   SEEN='{{.effectiveFrom}} {{.from}} '"$COSTS"' {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{"\n"}}'
    PRICES="go-template={{range .spec.pricing}}P {{.from}} $COSTS{{\"\\n\"}}{{end}}{{with .status}}{{range .appliedPricing}}A $SEEN{{end}}{{range \$k, \$v := .}}{{if eq \$k \"pricingByServerClock\"}}S{{\"\\n\"}}{{range \$v.applied}}S $SEEN{{end}}{{end}}{{end}}{{end}}"
    # plan <prices> <A or S> <currency>: what holds from now on, as the controller does it: "0 date numbers currency" for a price
    # that is over, 1 for the one in force, 2 for one to come. An applied price stays, unless it is still to come and the settings
@@ -90,11 +92,14 @@ Only a cluster administrator can. These steps only add records that are missing.
    # them too, is since when: "~" is from now.
    plan() {
      awk -v list="$2" -v cur="$3" -v now="$NOW" '
+       function sorted(f, a, n, i, j, x) { n = split(f, a, ",") - 1; if (n < 1) return f
+         for (i = 2; i <= n; i++) for (j = i; j > 1 && a[j] < a[j - 1]; j--) { x = a[j]; a[j] = a[j - 1]; a[j - 1] = x }
+         f = ""; for (i = 1; i <= n; i++) f = f a[i] ","; return f }
        function before(top, i, k) { k = 0; for (i = 1; i <= n; i++) if (from[i] <= now && (!top || at[i] < at[top] || at[i] == at[top] && i < top) && (!k || at[i] >= at[k])) k = i; return k }
-       function price(i, s) { s = cost[i]; sub(" ", "/", s); return s }
+       function price(i, s) { s = cost[i]; gsub(" ", "/", s); return s }
        BEGIN { full = sub(/:full$/, "", cur) }
-       $1 == "P" { p[$2] = $3 " " $4 }
-       $1 == list && NF == 6 { n++; key[n] = $2; from[n] = $3; cost[n] = $4 " " $5; waits[n] = $6 == "?"; unit[n] = waits[n] ? cur : $6; seen[$3] = $3 <= now || p[$3] == cost[n] }
+       $1 == "P" { p[$2] = $3 " " $4 " " sorted($5) }
+       $1 == list && NF == 7 { n++; key[n] = $2; from[n] = $3; cost[n] = $4 " " $5 " " sorted($6); waits[n] = $7 == "?"; unit[n] = waits[n] ? cur : $7; seen[$3] = $3 <= now || p[$3] == cost[n] }
        END {
          for (f in p) if (!seen[f] && p[f] != "") { n++; key[n] = "~"; from[n] = f; cost[n] = p[f]; unit[n] = cur; add[n] = waits[n] = 1 }
          for (i = 1; i <= n; i++) at[i] = key[i] " " from[i]
@@ -110,14 +115,15 @@ Only a cluster administrator can. These steps only add records that are missing.
    # order <plan> <plan of the other clock>: " two" when the prices in force are in two currencies, and " two first" with a mark for
    # each two of them when the older one by the other clock is charged. As the product: no price is the least, then the lower amount,
    # and 0 is lower than any other in any currency. Only two amounts above 0 in two currencies are not compared: the older price is
-   # charged, and that of the first list when they are as old. By the GB and by the card each has its own answer.
+   # charged, and that of the first list when they are as old. By the GB and by the card each has its own answer. A factor of 0 is no matter here: the
+   # holdings of the other levels need the age.
    order() {
      awk '
        function above(x) { return x != "none" && x + 0 > 0 }
        function add(gb, card, since) { m[n]++; g[n, m[n]] = gb; c[n, m[n]] = card == "none" ? gb : card; t[n, m[n]] = since }
-       $1 == 1 { n++; unit[n] = $5; many = split($5, e, ";")
-         for (i = 2; i <= many; i++) { split(e[i], p, "/"); if (i == 2) unit[n] = p[3]; add(p[1], p[2], i == 2 ? p[4] : p[3]) }
-         add($3, $4, $6) }
+       $1 == 1 { n++; unit[n] = $6; many = split($6, e, ";")
+         for (i = 2; i <= many; i++) { split(e[i], p, "/"); if (i == 2) unit[n] = p[4]; add(p[1], p[2], i == 2 ? p[5] : p[4]) }
+         add($3, $4, $7) }
        END { if (n != 2 || unit[1] == unit[2]) exit
          if (unit[1] == "?" || unit[2] == "?") { print " two"; exit } # nothing was charged by that one
          for (i = 1; i <= m[1]; i++) for (j = 1; j <= m[2]; j++)
@@ -138,25 +144,32 @@ Only a cluster administrator can. These steps only add records that are missing.
    }
    show() {
      awk -v what="$1" '
+       function by_level(f, a, i, n, t, x) { n = split(f, a, ",") - 1; for (i = 1; i <= n; i++) { split(a[i], x, "="); t = t ", x " x[2] " for level " x[1] }; return t }
        function price(gb, card) { return gb " a GB-hour, " card " a card-hour" }
        function name(unit) { return ", in " (unit == "?" ? "a currency that is not known" : unit == "units" ? "cost units" : unit) }
        function since(key) { return key ~ /^20/ ? " since " key : "" }
        !NF || $1 == 0 { next } $1 == "clock" { if (!n) print "             " what ": no price"; n = 0; what = what ", by the other clock"; next }
-       { n++; text = price($3, $4) name($5) since($6); less = " where that costs less"; many = split($5, c, ";")
-         if (many > 1) { split(c[2], p, "/"); text = price(p[1], p[2]) name(p[3]) since(p[4]); for (i = 3; i <= many; i++) { split(c[i], p, "/"); text = text ", or " price(p[1], p[2]) since(p[3]) less }; text = text ", or " price($3, $4) since($6) less }
+       { n++; text = price($3, $4) name($6) since($7) by_level($5); less = " where that costs less"; many = split($6, c, ";")
+         if (many > 1) { split(c[2], p, "/"); text = price(p[1], p[2]) name(p[4]) since(p[5]) by_level(p[3]); for (i = 3; i <= many; i++) { split(c[i], p, "/"); text = text ", or " price(p[1], p[2]) since(p[4]) by_level(p[3]) less }; text = text ", or " price($3, $4) since($7) by_level($5) less }
          print "             " what ": " ($1 == 1 ? "in force" : "from " $2) ": " text }
        END { if (!n) print "             " what ": no price" }' <<< "$2"
    }
-   # choice <pool> <plan>: what the product charged where the older one of two currencies counted, and which answer keeps that.
+   # choice <pool> <plan>: what the product charged where the older one of two currencies counted, and which answer keeps that. A
+   # level is named where one of the two factors is 0: it can pay by the other list then.
    choice() {
      awk -v pool="$1" '
        function pick(a, b) { return a == "none" || b == "none" ? 0 : a + 0 > 0 && b + 0 > 0 ? (since[2] < since[1] ? 2 : 1) : b + 0 < a + 0 ? 2 : 1 }
        function charged(a, b, i, k) { k = pick(a, b); for (i = 1; i <= 2; i++) if (k != i && (k ? a + 0 > 0 || b + 0 > 0 : (i == 1 ? a : b) != "none")) other[i] = 1; return k }
-       function text(i, amount) { return i ? amount " in " (unit[i] == "units" ? "cost units" : unit[i]) : "no price" }
+       function times(price, i, level) { return price == "none" ? price : price * ((i, level) in factor ? factor[i, level] : 1) }
+       function text(i, level, amount) { return i ? amount ((i, level) in factor ? " x " factor[i, level] : "") " in " (unit[i] == "units" ? "cost units" : unit[i]) : "no price" }
+       function sizes(level, i, j) {
+         i = charged(times(g[1], 1, level), times(g[2], 2, level)); j = charged(times(c[1] == "none" ? g[1] : c[1], 1, level), times(c[2] == "none" ? g[2] : c[2], 2, level))
+         return "for a slice " text(i, level, g[i] " a GB-hour") ", and for a whole card " text(j, level, c[j] == "none" ? g[j] " a GB-hour" : c[j] " a card-hour") }
        function run(i) { return "bash restore-pools.sh " pool "=" (unit[i] == "units" ? "none" : unit[i]) }
-       $1 == 1 { n++; g[n] = $3; c[n] = $4; unit[n] = $5; since[n] = $6 }
-       END { i = charged(g[1], g[2]); j = charged(c[1] == "none" ? g[1] : c[1], c[2] == "none" ? g[2] : c[2])
-         print "The product charged for a slice " text(i, g[i] " a GB-hour") ", and for a whole card " text(j, c[j] == "none" ? g[j] " a GB-hour" : c[j] " a card-hour") ". Put back together, both prices would count from now, and the older one would not be charged any more. " \
+       $1 == 1 { n++; g[n] = $3; c[n] = $4; unit[n] = $6; since[n] = $7
+         many = split($5, f, ",") - 1; for (i = 1; i <= many; i++) { split(f[i], x, "="); factor[n, x[1]] = x[2]; if (x[2] + 0 == 0 && !(x[1] in free)) { free[x[1]]; level[++levels] = x[1] } } }
+       END { said = sizes(""); for (l = 1; l <= levels; l++) said = said "; of level " level[l] " " sizes(level[l])
+         print "The product charged " said ". Put back together, both prices would count from now, and the older one would not be charged any more. " \
            (other[1] && other[2] ? "Neither currency alone charges all of that: choose one, correct the bills of the rest by hand, and run it again with it: " run(1) " or " run(2) : "The prices of one clock alone do: run it again with their currency: " run(other[1] ? 2 : 1)) }' <<< "$2"
    }
    # charged <prices> <currency> <time>: what these prices charge at that time, by the other clock too when that differs, and after
@@ -185,14 +198,14 @@ Only a cluster administrator can. These steps only add records that are missing.
        fi
        from=$to
      done < <({ sed 's/^/is /' <<< "$3"; sed 's/^/was /' <<< "$2"; } | awk -v now="$NOW" '
-       $1 == "is" && NF == 7 && ($3 < now || $4 < now) { at[$3]; if (first == "" || $3 < first) first = $3; if ($3 > now) ahead = 1 }
-       $1 == "was" && NF == 7 && $3 < now { at[$3] }
+       $1 == "is" && NF == 8 && ($3 < now || $4 < now) { at[$3]; if (first == "" || $3 < first) first = $3; if ($3 > now) ahead = 1 }
+       $1 == "was" && NF == 8 && $3 < now { at[$3] }
        END { if (first == "") exit; for (t in at) if (t >= first) print t; print ahead ? "the restore" : now }' | sort)
      if [ -n "$wrong" ]; then echo "CHECK      pool $1 was billed at other prices than those of the backup. All it was billed at until now:"; printf '%s' "$all"; fi
    }
    # past <prices> <time>: what the product charged by the applied prices at that time.
    past() {
-     charged "$(awk -v t="$2" 'NF == 1 || NF == 6 && $2 <= t' <<< "$1")" '?' "$2" | sed -E 's/[^ ]+ a GB-hour, [^ ]+ a card-hour, in a currency that is not known( since 20[0-9TZ:-]*)?/no price/g'
+     charged "$(awk -v t="$2" 'NF == 1 || NF == 7 && $2 <= t' <<< "$1")" '?' "$2" | sed -E 's/[^ ]+ a GB-hour, [^ ]+ a card-hour, in a currency that is not known( since 20[0-9TZ:-]*)?(, x [^ ,]+ for level [^ ,]+)*/no price/g'
    }
    # wanted <pool> <saved prices>: what the pool needs, in WANT, the same with since when in SAID, and of the saved prices those
    # that it comes from, in KEPT.
@@ -202,7 +215,7 @@ Only a cluster administrator can. These steps only add records that are missing.
      local keep=''
      currency "$1"
      KEPT=$2 WANT=$(prices "$2" "$UNIT$FULL")
-     if [[ "$WANT" == *' first'* ]]; then keep=$(awk -v unit="$UNIT" '$1 == "clock" { other = 1 } $1 == 1 && $5 == unit { print other ? "/^A/d; s/^S/A/" : "/^S/d" }' <<< "$WANT"); fi
+     if [[ "$WANT" == *' first'* ]]; then keep=$(awk -v unit="$UNIT" '$1 == "clock" { other = 1 } $1 == 1 && $6 == unit { print other ? "/^A/d; s/^S/A/" : "/^S/d" }' <<< "$WANT"); fi
      if [ -n "$keep" ]; then KEPT=$(sed "$keep" <<< "$2") WANT=$(prices "$KEPT" "$UNIT$FULL"); fi
      SAID=$WANT WANT=$(bare "$WANT")
    }
@@ -221,8 +234,10 @@ Only a cluster administrator can. These steps only add records that are missing.
    }
    # as_status <plan>: the plan as a status holds it. What has begun counts from now; the last of them is in force.
    as_status() {
-     awk -v now="$NOW" '/^[012] / { printf "%s{\"from\":\"%s\",\"effectiveFrom\":\"%s\"%s%s%s}", (n++ ? "," : ""), $2, ($1 == 2 ? $2 : now), ($3 == "none" ? "" : ",\"costPerGBHour\":\"" $3 "\""),
-       ($4 == "none" ? "" : ",\"costPerCardHour\":\"" $4 "\""), ($5 == "?" ? ",\"currencyUnread\":true" : $5 == "units" ? "" : ",\"currency\":\"" $5 "\"") }' <<< "$1"
+     awk -v now="$NOW" 'function levels(f, a, i, n, t, x) { n = split(f, a, ",") - 1; if (n < 1) return ""
+         for (i = 1; i <= n; i++) { split(a[i], x, "="); t = t (i > 1 ? "," : "") "{\"level\":\"" x[1] "\",\"factor\":\"" x[2] "\"}" }; return ",\"levelFactors\":[" t "]" }
+       /^[012] / { printf "%s{\"from\":\"%s\",\"effectiveFrom\":\"%s\"%s%s%s%s}", (n++ ? "," : ""), $2, ($1 == 2 ? $2 : now), ($3 == "none" ? "" : ",\"costPerGBHour\":\"" $3 "\""),
+       ($4 == "none" ? "" : ",\"costPerCardHour\":\"" $4 "\""), levels($5), ($6 == "?" ? ",\"currencyUnread\":true" : $6 == "units" ? "" : ",\"currency\":\"" $6 "\"") }' <<< "$1"
    }
    # restored: WANT as the status of the pool.
    restored() {
@@ -318,12 +333,12 @@ Only a cluster administrator can. These steps only add records that are missing.
 
    - **"the backup does not say the currency of its prices"**: the controller had not seen a price yet, or could not read the currency. Find the currency in the last export of **Usage and billing**, and check the prices shown "at the backup". Then name it for each such pool, for example `bash restore-pools.sh gpu-a=EUR gpu-b=none`; `none` is for cost units. The currency setting stays as it is.
    - **"the currency of its price in force was not known"**: until the controller can read the currency, such a price costs an hour only where that is less than by the price before it. "at the backup" shows both. A price that is put back with a currency counts in full, so a rise would cost more from the restore on. Choose one: when the new price is right from now on, run it again with the currency and `:full`, for example `bash restore-pools.sh gpu-a=EUR:full`. Or keep the price before: take the entry with the date of the new price out of the line of the pool in your copy of `pools.txt`, everywhere it is in that line, and out of your Git tool.
-   - **"it had prices in two currencies"**: the currency was changed while two clocks differed. The line says what the product charged for a slice and for a whole card, and "at the backup" shows both prices, each with the time since when it counted. When one of the two lists has no price for a size, the product charges nothing for it. Otherwise it charges the lower price, and 0 is lower than any other amount, in any currency. It does not compare two amounts above 0 in two currencies: there it charged the older price. After a restore both would count from the same moment, so the script does not put such a pair back together; it puts both lists back without a question wherever the bill stays the same. The line names the currency that keeps the bill, or says that none does. Only the prices of the clock with that currency come back, for slices and for whole cards, those to come too; a price to come whose currency the backup does not say gets the one you name.
+   - **"it had prices in two currencies"**: the currency was changed while two clocks differed. The line says what the product charged for a slice and for a whole card, and for a service level where a factor of 0 makes it free, and "at the backup" shows both prices, each with the time since when it counted. When one of the two lists has no price for a size, the product charges nothing for it. Otherwise it charges the lower price, and 0 is lower than any other amount, in any currency. It does not compare two amounts above 0 in two currencies: there it charged the older price. After a restore both would count from the same moment, so the script does not put such a pair back together; it puts both lists back without a question wherever the bill stays the same. The line names the currency that keeps the bill, or says that none does. Only the prices of the clock with that currency come back, for slices and for whole cards, those to come too; a price to come whose currency the backup does not say gets the one you name.
    - **"take the prices of these dates out of its settings"**: a price with an older date had replaced them. Take exactly these entries out of the line of the pool in your copy of `pools.txt`; keep the original file.
 
    "CHECK" says that running reservations are, or were, billed at other prices than those of the backup. Keep what the script shows, also when you run it again: a later run does not repeat the periods of a pool it has put back. When you gave an answer for a pool, give the same one each time: without it, a later run shows the hours since the restore as billed at other prices, and these are right at the prices you chose.
 
-   - "was billed at other prices than those of the backup": something gave the new pool prices before the restore, for example a Git tool, and they had the currency of that day. Below it is each period, with the price that was billed and the one "at the backup" for that same period. In your billing system, correct the hours of each period to the price "at the backup" of that period, and leave those with "the same" as they are. Step 10 does not list these hours, because they have a price; but a period "billed no price" is in step 10, so correct it only there. "at the backup no price" says that the product charged nothing then: take these hours out of the bill. "or ... where that costs less" is a price whose currency was not known: it was charged only where it is lower, for the size of that reservation, than the price before it. A price "in a currency that is not known" was not charged. Where "by the other clock" is shown too, there were two lists of prices. Find the price of each list for the size of that reservation: whole cards pay the card price when there is one, all else the GB price. When one list has no price for it, nothing was charged. Otherwise the lower one was charged, and 0 is lower than any other amount, in any currency. Only of two amounts above 0 in two currencies the older one was charged, that with the earlier time after "since", and the first one shown when both have the same time. "to the restore" is a period whose start the clock of the controller put later than now: look for its hours in the export. A lost pool has its saved prices again from the time where the last period ends.
+   - "was billed at other prices than those of the backup": something gave the new pool prices before the restore, for example a Git tool, and they had the currency of that day. Below it is each period, with the price that was billed and the one "at the backup" for that same period. In your billing system, correct the hours of each period to the price "at the backup" of that period, and leave those with "the same" as they are. An hour of a service level that is named costs the price times the number after "x", also where the prices of two clocks are compared; when only that number differs, correct only the hours of that level. Step 10 does not list these hours, because they have a price; but a period "billed no price" is in step 10, so correct it only there. "at the backup no price" says that the product charged nothing then: take these hours out of the bill, unless the price was in the settings only (step 10 names it as "NOT USED"): then decide which is right. "or ... where that costs less" is a price whose currency was not known: it was charged only where it is lower, for the size of that reservation, than the price before it. A price "in a currency that is not known" was not charged. Where "by the other clock" is shown too, there were two lists of prices. Find the price of each list for the size of that reservation: whole cards pay the card price when there is one, all else the GB price. When one list has no price for it, nothing was charged. Otherwise the lower one was charged, and 0 is lower than any other amount, in any currency. Only of two amounts above 0 in two currencies the older one was charged, that with the earlier time after "since", and the first one shown when both have the same time. "to the restore" is a period whose start the clock of the controller put later than now: look for its hours in the export. A lost pool has its saved prices again from the time where the last period ends.
    - "made again since the backup, does not charge the same": somebody has changed the new pool, so it is kept as it is, in service. Its running reservations are billed at the prices shown "now"; read two prices by two clocks as above. If these are wrong, add a new price from now on, and correct the hours before it in your billing system: those of the periods as above, and those since the script ran.
 5. Add the records that had ended. It must say "DONE". Records that are in the cluster are kept as they are. `--validate=strict` stops the restore when this version does not know a field of the backup.
 
@@ -342,10 +357,10 @@ Only a cluster administrator can. These steps only add records that are missing.
    R=gpuusagerecords.opengpuaas.io END=$(cat backup-time.txt) NOW=$(oc auth whoami -o jsonpath='{.metadata.creationTimestamp}')
    if [[ ! "$END" =~ ^20[0-9-]{8}T[0-9:]{8}Z$ || "$END" > "$NOW" ]]; then echo "STOPPED: the time of the backup, '$END', is wrong or later than now, $NOW"; exit 1; fi
    # All that decides an amount. An end is final: an interval without one can have ended since.
-   INTERVALS='size {{.spec.memory}} {{or .spec.cards 0}}{{"\n"}}{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}} {{.currency}} {{or .pausedCards 0}}{{"\n"}}{{if .end}}end {{.start}} {{.end}} {{.claimCreated}} {{.undated}} {{.wrongEnd}}{{"\n"}}{{end}}{{if .undated}}undated {{.start}}{{"\n"}}{{end}}{{end}}{{range .spec.overruns}}over {{.start}}{{"\n"}}{{end}}'
+   INTERVALS='size {{.spec.memory}} {{or .spec.cards 0}}{{"\n"}}{{range .spec.intervals}}{{.start}} {{.team}} {{.organisation}} {{.level}} {{.kind}} {{.costPerGBHour}} {{.costPerCardHour}} {{.currency}} {{.levelFactor}} {{or .pausedCards 0}}{{"\n"}}{{if .end}}end {{.start}} {{.end}} {{.claimCreated}} {{.undated}} {{.wrongEnd}}{{"\n"}}{{end}}{{if .undated}}undated {{.start}}{{"\n"}}{{end}}{{end}}{{range .spec.overruns}}over {{.start}}{{"\n"}}{{end}}'
    by_hand() {
      echo "BY HAND  $rns/$rname: $1"
-     oc create --dry-run=client -f one.json -o go-template='{{$r := .spec}}{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{if or .costPerGBHour .costPerCardHour}}, in {{or .currency "cost units"}}{{end}}{{if .undated}}, NOT CHARGED: undated{{end}}{{if .wrongEnd}}, NOT CHARGED: wrong end{{end}}{{if and .pausedCards $r.cards}} PAUSED {{$r.memory}} {{$r.cards}} {{.pausedCards}}{{end}}{{"\n"}}{{end}}{{range .spec.overruns}}  NOT CHARGED after {{.possibleEnd}}: the hours that start {{.start}}{{"\n"}}{{end}}' |
+     oc create --dry-run=client -f one.json -o go-template='{{$r := .spec}}{{.spec.reservation.namespace}}/{{.spec.reservation.name}}: memory {{.spec.memory}}{{with .spec.cards}}, {{.}} whole cards{{end}}{{"\n"}}{{range .spec.intervals}}  {{.start}} to {{if .end}}{{.end}}{{else}}the backup{{end}}, team {{.team}}, price {{or .costPerGBHour "none"}} a GB-hour, {{or .costPerCardHour "none"}} a card-hour{{if or .costPerGBHour .costPerCardHour}}, in {{or .currency "cost units"}}{{end}}{{if .levelFactor}}, x {{.levelFactor}} for level {{.level}}{{end}}{{if .undated}}, NOT CHARGED: undated{{end}}{{if .wrongEnd}}, NOT CHARGED: wrong end{{end}}{{if and .pausedCards $r.cards}} PAUSED {{$r.memory}} {{$r.cards}} {{.pausedCards}}{{end}}{{"\n"}}{{end}}{{range .spec.overruns}}  NOT CHARGED after {{.possibleEnd}}: the hours that start {{.start}}{{"\n"}}{{end}}' |
        awk '# Cards whose billing was paused: the size without them.
          match($0, / PAUSED .*$/) { split(substr($0, RSTART + 1), p, " "); n = p[4] + 0 < p[3] + 0 ? p[3] - p[4] : 0; unit = p[2]; sub(/^[0-9.]+/, "", unit)
            $0 = substr($0, 1, RSTART - 1) ", ONLY FOR memory " p[2] / p[3] * n unit ", " n " whole cards" }
@@ -398,7 +413,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    ```
 
    Keep what it shows: the records it "added" or "closed". If you find later that the backup was the wrong one, leave these records as they are: they can hold new hours by then. Compare them with the right backup in the export of **Usage and billing**, and correct the amounts in your billing system.
-7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team, price and currency. Cost units are not money. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. Where it shows two prices, whole cards pay the card price and all else the GB price, never both. Bill the hours of a line with "ONLY FOR" for the size it shows, not for the whole reservation: the billing of the other cards was paused. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price. In the export, cut a row that began before that time.
+7. Lines with "BY HAND" are reservations whose hours the cluster cannot get back without risk. `by-hand.txt` has their size and their hours up to the backup, with team, price and currency. Cost units are not money. Do not bill the hours it calls "NOT CHARGED": the product had set them aside. Where it shows two prices, whole cards pay the card price and all else the GB price, never both. An hour costs that price times the number after "x", when there is one. Bill the hours of a line with "ONLY FOR" for the size it shows, not for the whole reservation: the billing of the other cards was paused. In your billing system, take the hours **before** the time in `backup-time.txt` from `by-hand.txt`, and the hours **after** it from the export of **Usage and billing**. Never add both for the same hours: the export can show the whole hold again, at today's team and price. In the export, cut a row that began before that time.
 8. Restart the controller, so that the metrics count the records:
 
    ```sh
@@ -431,14 +446,14 @@ Only a cluster administrator can. These steps only add records that are missing.
      if [ -z "$status" ]; then status='{}'; fi
      echo "L $name"
      printf '{"apiVersion":"opengpuaas.io/v1alpha1","kind":"GPUPool","metadata":{"name":"%s"},"spec":%s,"status":%s}\n' "$name" "$saved" "$status" |
-       oc create --dry-run=client -f - -o go-template='{{$n := .metadata.name}}{{with .status}}{{range .appliedPricing}}A {{$n}} {{.effectiveFrom}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{"\n"}}{{end}}{{range $k, $v := .}}{{if eq $k "pricingByServerClock"}}N {{$n}}{{"\n"}}{{range $v.applied}}S {{$n}} {{.effectiveFrom}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{"\n"}}{{end}}{{end}}{{end}}{{end}}{{range .spec.pricing}}P {{$n}} {{.from}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} ?{{"\n"}}{{end}}'
+       oc create --dry-run=client -f - -o go-template='{{$n := .metadata.name}}{{with .status}}{{range .appliedPricing}}A {{$n}} {{.effectiveFrom}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{range .levelFactors}} {{.level}}={{.factor}}{{end}}{{"\n"}}{{end}}{{range $k, $v := .}}{{if eq $k "pricingByServerClock"}}N {{$n}}{{"\n"}}{{range $v.applied}}S {{$n}} {{.effectiveFrom}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} {{if .currencyUnread}}?{{else}}{{or .currency "units"}}{{end}}{{range .levelFactors}} {{.level}}={{.factor}}{{end}}{{"\n"}}{{end}}{{end}}{{end}}{{end}}{{range .spec.pricing}}P {{$n}} {{.from}} {{.from}} {{or .costPerGBHour "none"}} {{or .costPerCardHour "none"}} ?{{range .levelFactors}} {{.level}}={{.factor}}{{end}}{{"\n"}}{{end}}'
    done < pools.txt > applied.txt
    other=$(awk '$1 == "P" && $3 !~ /^20[0-9-]+T[0-9:]+Z$/ { printf " %s %s", $2, $3 }' applied.txt)
    if [ -n "$other" ]; then echo "STOPPED: write these dates of pools.txt in UTC, as 2026-12-31T00:00:00Z, and run it again:$other"; exit 1; fi
    awk '$1 != "P" { seen[$1, $2, $4]; if ($1 == "N") two[$2]; print; next }
      !(("A", $2, $4) in seen) || ($2 in two) && !(("S", $2, $4) in seen) { print "U", $2, $4, ($2 in two) && ((("A", $2, $4) in seen) || (("S", $2, $4) in seen)) }' applied.txt | LC_ALL=C sort -s -k 1,4 > prices.txt
    # The intervals without a price, but not those that are set aside.
-   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o go-template='{{range .items}}{{$r := .spec}}{{range .spec.intervals}}{{$start := .start}}{{$no := or .costPerGBHour .costPerCardHour .undated .wrongEnd}}{{range $r.overruns}}{{if eq .start $start}}{{$no = true}}{{end}}{{end}}{{if not $no}}I {{$r.pool}} {{.start}} {{or .end "open"}} {{$r.reservation.namespace}}/{{$r.reservation.name}} {{.team}} {{$r.memory}} {{or $r.cards 0}} {{or .pausedCards 0}}{{"\n"}}{{end}}{{end}}{{end}}' > intervals.txt
+   oc get gpuusagerecords.opengpuaas.io -n opengpuaas -o go-template='{{range .items}}{{$r := .spec}}{{range .spec.intervals}}{{$start := .start}}{{$no := or .costPerGBHour .costPerCardHour .undated .wrongEnd}}{{range $r.overruns}}{{if eq .start $start}}{{$no = true}}{{end}}{{end}}{{if not $no}}I {{$r.pool}} {{.start}} {{or .end "open"}} {{$r.reservation.namespace}}/{{$r.reservation.name}} {{.team}} {{$r.memory}} {{or $r.cards 0}} {{or .level "-"}} {{or .pausedCards 0}}{{"\n"}}{{end}}{{end}}{{end}}' > intervals.txt
    cat prices.txt intervals.txt | awk -v backup="$END" -v now="$NOW" '
      function sec(t, a, y, m) { split(t, a, /[-T:Z]/); y = a[1]; m = a[2] - 3; if (m < 0) { m += 12; y-- }
        return (365 * y + int(y / 4) - int(y / 100) + int(y / 400) + int((153 * m + 2) / 5) + a[3]) * 86400 + a[4] * 3600 + a[5] * 60 + a[6] }
@@ -450,6 +465,7 @@ Only a cluster administrator can. These steps only add records that are missing.
        unread[l] = "~"
        for (i = 1; i <= n[l, $2]; i++) {
          cost = $8 > 0 && card[l, $2, i] != "none" ? $8 * card[l, $2, i] : gb[l, $2, i] != "none" ? gi($7) * gb[l, $2, i] : "none"
+         if (cost != "none" && (l, $2, i, $9) in factor) cost *= factor[l, $2, i, $9]
          if (waits[l, $2, i]) {
            if (!k) { if (unread[l] == "~") unread[l] = from[l, $2, i]; continue }
            if (least == "none" || cost != "none" && cost + 0 >= least + 0) continue }
@@ -466,11 +482,12 @@ Only a cluster administrator can. These steps only add records that are missing.
      $1 == "L" { lost[$2]; next }
      $1 == "N" { two[$2]; next }
      $1 == "U" { if ($3 < now) unused = unused "NOT USED  pool " $2 ": the price from " $3 ", because the controller had not applied it at the backup" ($4 ? " by one of its two clocks" : "") "\n"; next }
-     $1 != "I" { i = ++n[$1, $2]; from[$1, $2, i] = $3; gb[$1, $2, i] = $5; card[$1, $2, i] = $6; waits[$1, $2, i] = $7 == "?"; unit[$1, $2, i] = $7 == "units" ? "cost units" : $7; next }
+     $1 != "I" { i = ++n[$1, $2]; from[$1, $2, i] = $3; gb[$1, $2, i] = $5; card[$1, $2, i] = $6; waits[$1, $2, i] = $7 == "?"; unit[$1, $2, i] = $7 == "units" ? "cost units" : $7
+       for (j = 8; j <= NF; j++) { split($j, f, "="); factor[$1, $2, i, f[1]] = f[2] }; next }
      !($2 in lost) { next }
-     $8 > 0 && $9 > 0 { # cards whose billing was paused: the size without them
-         if ($9 >= $8) next
-         size = $7; sub(/^[0-9.]+/, "", size); $7 = $7 / $8 * ($8 - $9) size; $8 -= $9 }
+     $8 > 0 && $10 > 0 { # cards whose billing was paused: the size without them
+         if ($10 >= $8) next
+         size = $7; sub(/^[0-9.]+/, "", size); $7 = $7 / $8 * ($8 - $10) size; $8 -= $10 }
      { a = $3 < backup ? backup : $3; b = $4 == "open" ? now : $4
        # The steps: from start[j] on, the price which[j] of the list by[j], "" for nothing, and why.
        settle("A"); since["S", 1] = "~"; if ($2 in two) settle("S")
@@ -490,6 +507,7 @@ Only a cluster administrator can. These steps only add records that are missing.
          # As the product: whole cards pay the card price when there is one, all else the GB price; never both.
          if ($8 > 0 && card[l, $2, i] != "none") what = $8 " whole cards, saved price " card[l, $2, i] " a card-hour"
          else what = "memory " $7 ", saved price " gb[l, $2, i] " a GB-hour"
+         if ((l, $2, i, $9) in factor) what = what ", x " factor[l, $2, i, $9] " for level " $9
          print "BY HAND  " hours ", " what ", in " in_[l, which[j]]
        } }
      END { printf "%s", unused; print wait ? "STOPPED: give these pools their price, or wait a minute, and run it again" : "DONE"; exit wait }' | tee unpriced.txt
@@ -500,7 +518,7 @@ Only a cluster administrator can. These steps only add records that are missing.
    bash unpriced.sh
    ```
 
-   When it says "DONE", bill exactly these hours by hand, at the saved price and in the currency shown, and no others: from the end of each line on, the product bills the hold itself. A price whose currency was not known is listed only where it costs less than the price before it, in the currency of that one, as the product charges it. Do not bill the hours of a "NOT CHARGED" line: the product charged nothing for them, and the line says why. A price that nobody could read, with none before it, and a price that only the settings have do not prove what was owed; "NOT USED" names the second kind. The amount of a line is its hours times its whole cards, or its memory in Gi (one GB of the bill is 1 Gi), times the price. Cards whose billing was paused are already left out of it. "NOT YET" can stay for a reservation with the warning `SplitsExhausted`: its record is full and takes no price any more, so bill its hours without a price by hand once it has ended. The export has the same hours as rows without a price. When the prices of a pool were stored by two clocks that differed, its lines are what the product charges by both: nothing where one of the two lists has no price for that size, else the lower price, and 0 is lower than any other amount, in any currency; of two amounts above 0 in two currencies the one that counts since longer. Leave a line out when its row in the export says `impossible_hours` or `wrong_dates`.
+   When it says "DONE", bill exactly these hours by hand, at the saved price and in the currency shown, and no others: from the end of each line on, the product bills the hold itself. A price whose currency was not known is listed only where it costs less than the price before it, in the currency of that one, as the product charges it. Do not bill the hours of a "NOT CHARGED" line: the product charged nothing for them, and the line says why. A price that nobody could read, with none before it, and a price that only the settings have do not prove what was owed; "NOT USED" names the second kind. The amount of a line is its hours times its whole cards, or its memory in Gi (one GB of the bill is 1 Gi), times the price, times the number after "x" when there is one. Cards whose billing was paused are already left out of it. "NOT YET" can stay for a reservation with the warning `SplitsExhausted`: its record is full and takes no price any more, so bill its hours without a price by hand once it has ended. The export has the same hours as rows without a price. When the prices of a pool were stored by two clocks that differed, its lines are what the product charges by both: nothing where one of the two lists has no price for that size, else the lower price for that size and level, and 0 is lower than any other amount, in any currency; of two amounts above 0 in two currencies the one that counts since longer. Leave a line out when its row in the export says `impossible_hours` or `wrong_dates`.
 11. Export the last closed month from **Usage and billing** and compare it with the file you kept. They differ only by reservations that were still held at the backup, and by the column `flag`: it says `not_checked` for a restored record, because the time its bill was closed is not kept. Its hours are charged as recorded. **A row that said `impossible_hours` in the file you kept can be charged now: leave it out in your billing system.** What the record itself says (undated, a wrong end, a finding kept in it) stays not charged.
 
    One hold can have several parts with a gap of time between them, when the clocks of two controllers differed. The hours of the gap belong to nobody. The restore keeps the parts as they are; do not join them or fill the gap in your billing system either.

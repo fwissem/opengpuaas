@@ -251,7 +251,17 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 		}
 		return string(b)
 	}
+	factors := func(p v1alpha1.PriceWeight, levelFactors ...v1alpha1.LevelFactor) v1alpha1.PriceWeight {
+		p.LevelFactors = levelFactors
+		return p
+	}
+	gold, free := v1alpha1.LevelFactor{Level: "gold", Factor: "0.1"}, v1alpha1.LevelFactor{Level: "free.tier", Factor: "0"}
 	gap := unpricedPart("08:30", "10:00")
+	atLevel := func(level string) Interval {
+		iv := gap
+		iv.Level = level
+		return iv
+	}
 	paused := func(cards int32, start, end string) Interval {
 		iv := unpricedPart(start, end)
 		iv.PausedCards = cards
@@ -298,6 +308,18 @@ func TestUnpricedHoursOfARestore(t *testing.T) {
 		{"set aside: undated", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 0, undated), []string{"DONE"}},
 		{"set aside: wrong end", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 0, wrongEnd), []string{"DONE"}},
 		{"set aside: more hours than possible", text(spec(price(from, "0.5", ""))), flagged, []string{"DONE"}},
+		{"a price with factors alone", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, atLevel("gold")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour, x 0.1 for level gold"), "DONE"}},
+		{"a level that is free", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, atLevel("free.tier")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour, x 0 for level free.tier"), "DONE"}},
+		{"a level without a factor", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, atLevel("golden")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
+		{"no level", text(spec(factors(price(from, "0.5", ""), free, gold))), unpricedRecord("r", "lost", 0, gap),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour"), "DONE"}},
+		{"a price with factors after one without", text(spec(price(from, "5", ""), factors(price("2026-02-01T00:00:00Z", "0.5", ""), gold))), unpricedRecord("r", "lost", 0, atLevel("gold")),
+			[]string{line("08:30", "10:00", "1.5000", "memory 20Gi", "0.5 a GB-hour, x 0.1 for level gold"), "DONE"}},
+		{"factors that end in the gap, whole cards", text(spec(factors(price(from, "0.5", "3"), gold), price("2026-12-20T09:30:00Z", "0.5", "4"))), unpricedRecord("r", "lost", 2, atLevel("gold")),
+			[]string{line("08:30", "09:30", "1.0000", "2 whole cards", "3 a card-hour, x 0.1 for level gold"), line("09:30", "10:00", "0.5000", "2 whole cards", "4 a card-hour"), "DONE"}},
 		{"one of two cards paused, card price", text(spec(price(from, "0.5", "3"))), unpricedRecord("r", "lost", 2, paused(1, "08:30", "10:00")),
 			[]string{line("08:30", "10:00", "1.5000", "1 whole cards", "3 a card-hour"), "DONE"}},
 		{"one of two cards paused, GB price", text(spec(price(from, "0.5", ""))), unpricedRecord("r", "lost", 2, paused(1, "08:30", "10:00")),
@@ -350,6 +372,8 @@ func TestUnpricedCurrency(t *testing.T) {
 		return `{"costPerGBHour":"` + gb + `","from":"` + from + `","effectiveFrom":"` + effective + `"` + unit + `}`
 	}
 	const january, june, today = "2026-01-01T00:00:00Z", "2026-06-01T00:00:00Z", "2026-12-20T09:30:00Z"
+	held := unpricedPart("08:30", "10:00")
+	held.Level = "gold"
 	const eur, usd = `,"currency":"EUR"`, `,"currency":"USD"`
 	whole := func(price string) string {
 		return "BY HAND  ns/r, team red: 2026-12-20T08:30:00Z to 2026-12-20T10:00:00Z, 1.5000 hours, memory 20Gi, saved price " + price + "\n"
@@ -360,6 +384,7 @@ func TestUnpricedCurrency(t *testing.T) {
 	const notUsed = "NOT USED  pool lost: the price from 2026-01-01T00:00:00Z, because the controller had not applied it at the backup"
 	tests := []struct{ name, spec, applied, other, want string }{
 		{"in a currency", spec, applied(january, january, "0.5", eur), "", whole("0.5 a GB-hour, in EUR")},
+		{"with a factor", spec, applied(january, january, "0.5", eur+`,"levelFactors":[{"level":"free","factor":"0"},{"level":"gold","factor":"0.1"}]`), "", whole("0.5 a GB-hour, x 0.1 for level gold, in EUR")},
 		{"in cost units", spec, applied(january, january, "0.5", ""), "", whole("0.5 a GB-hour, in cost units")},
 		{"not read", spec, applied(january, january, "0.5", `,"currencyUnread":true`), "", notCharged("a price whose currency was not read, and none before it")},
 		{"only in the settings", spec, "", "", notCharged("no price") + notUsed + "\n"},
@@ -385,7 +410,7 @@ func TestUnpricedCurrency(t *testing.T) {
 			}
 			got, failed := unpricedRun{
 				backup: "2026-12-20T08:00:00Z", now: "2026-12-20T13:00:00Z", pools: map[string]string{"lost": tt.spec}, status: status + "}",
-				records: []Record{unpricedRecord("r", "lost", 0, unpricedPart("08:30", "10:00"))},
+				records: []Record{unpricedRecord("r", "lost", 0, held)},
 			}.run(t)
 			if out := strings.Join(got, "\n"); failed || out != tt.want+"DONE" {
 				t.Errorf("failed = %v, unpriced.sh says:\n%s\nwant:\n%sDONE", failed, out, tt.want)
@@ -401,6 +426,12 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 	t.Parallel()
 	gb, both, cardless := func(cost string) v1alpha1.PriceWeight { return v1alpha1.PriceWeight{CostPerGBHour: cost} },
 		v1alpha1.PriceWeight{CostPerGBHour: "1", CostPerCardHour: "30"}, v1alpha1.PriceWeight{CostPerCardHour: "25"}
+	factor := func(p v1alpha1.PriceWeight, x string) v1alpha1.PriceWeight { // for level gold
+		p.LevelFactors = []v1alpha1.LevelFactor{{Level: "gold", Factor: x}}
+		return p
+	}
+	golden := unpricedPart("08:00", "10:00")
+	golden.Level = "gold"
 	at := func(clock string, p v1alpha1.PriceWeight, currency string) v1alpha1.AppliedPriceWeight {
 		p.From = metav1.NewTime(restoreTime(clock))
 		return v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: p.From, Currency: strings.Trim(currency, "?"), CurrencyUnread: currency == "?"}
@@ -432,10 +463,14 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 		"read since":                       {at("06:00", gb("1"), "EUR"), at("07:00", gb("3"), "?"), seenLater},
 		"cards by the memory, then not":    {at("06:00", both, "EUR"), at("09:00", gb("1.2"), "?")},
 		"no price for a slice":             {at("06:00", both, "EUR"), at("09:00", cardless, "?"), at("09:30", gb("0.1"), "?")},
+		"only the level pays less":         {at("06:00", factor(gb("2"), "3"), "EUR"), at("09:00", factor(gb("3"), "1"), "?")},
+		"only the level pays more":         {at("06:00", factor(gb("3"), "1"), "EUR"), at("09:00", factor(gb("2"), "3"), "?"), at("09:30", gb("2.5"), "?")},
+		"free for the level":               {at("06:00", factor(gb("3"), "0"), "EUR"), at("09:00", gb("1"), "?")},
 		"the same amount in another place": {at("06:00", gb("1.0"), "EUR"), at("09:00", gb("1"), "?")},
 	} {
 		for kind, rec := range map[string]Record{
 			"a slice": unpricedRecord("r", "lost", 0, unpricedPart("08:00", "10:00")), "a card": unpricedRecord("r", "lost", 1, unpricedPart("08:00", "10:00")),
+			"a slice of level gold": unpricedRecord("r", "lost", 0, golden),
 		} {
 			t.Run(name+", "+kind, func(t *testing.T) {
 				t.Parallel()
@@ -454,16 +489,20 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 					t.Fatalf("it fails:\n%s", strings.Join(got, "\n"))
 				}
 				for now := restoreTime("08:05"); now.Before(restoreTime("10:00")); now = now.Add(15 * time.Minute) {
-					w, _ := PoolTariff(pool).forHolding(rec).At(now)
+					w, _ := PoolTariff(pool).forHolding(rec).At(now, rec.Intervals[0].Attrs)
 					want := "no price"
 					currency := w.Currency
 					if currency == "" {
 						currency = "cost units"
 					}
+					level := ""
+					if w.Factor != nil {
+						level = fmt.Sprintf(", x %v for level gold", w.Factor)
+					}
 					if rec.Cards > 0 && w.PerCardHour != nil {
-						want = fmt.Sprintf("saved price %v a card-hour, in %s", w.PerCardHour, currency)
+						want = fmt.Sprintf("saved price %v a card-hour%s, in %s", w.PerCardHour, level, currency)
 					} else if w.PerGBHour != nil {
-						want = fmt.Sprintf("saved price %v a GB-hour, in %s", w.PerGBHour, currency)
+						want = fmt.Sprintf("saved price %v a GB-hour%s, in %s", w.PerGBHour, level, currency)
 					}
 					listed := "no price"
 					for _, line := range got {
@@ -471,7 +510,7 @@ func TestUnpricedWaitingPrice(t *testing.T) {
 							listed = strings.TrimSuffix(line[strings.Index(line, "saved price"):], "\n")
 						}
 					}
-					if strings.Replace(listed, "1.0 a", "1 a", 1) != want {
+					if strings.NewReplacer("1.0 a", "1 a", ", x 1 for level gold", "").Replace(listed) != want {
 						t.Errorf("at %s it lists %q, the product bills %q:\n%s", now.Format("15:04"), listed, want, strings.Join(got, "\n"))
 					}
 				}
@@ -489,14 +528,59 @@ func TestUnpricedNeverDoneOnMissingData(t *testing.T) {
 		pools:   map[string]string{"lost": `{"pricing":[{"costPerGBHour":"0.5","from":"2026-01-01T00:00:00Z"}]}`},
 		records: []Record{unpricedRecord("r", "lost", 0, unpricedPart("08:30", "10:00"))},
 	}
-	noBackup, noNow, noRecords := good, good, good
+	noBackup, noNow, noRecords, damaged := good, good, good, good
+	damaged.pools = map[string]string{"lost": `{"pricing":[{"costPerGBHour":"0.5",`}
 	noBackup.backup, noNow.now, noRecords.fail = "", "", true
-	for name, r := range map[string]unpricedRun{"no time of the backup": noBackup, "no time now": noNow, "records not read": noRecords} {
+	for name, r := range map[string]unpricedRun{"no time of the backup": noBackup, "no time now": noNow, "records not read": noRecords, "settings of the pool cut off": damaged} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			got, failed := r.run(t)
 			if out := strings.Join(got, "\n"); !failed || strings.Contains(out, "DONE") || strings.Contains(out, "BY HAND") {
 				t.Errorf("failed = %v, says:\n%s", failed, out)
+			}
+		})
+	}
+}
+
+// TestRestoreOpenComparesTheFactor runs the page's restore-open.sh on a record
+// that is in the cluster again: it is kept only when its hours cost the same,
+// and by-hand.txt has everything that an hour's cost comes from.
+func TestRestoreOpenComparesTheFactor(t *testing.T) {
+	t.Parallel()
+	weight, _ := ParseWeight("2")
+	factor, _ := ParseFactor("0.1")
+	other, _ := ParseFactor("1.5")
+	saved := unpricedPart("06:00", "")
+	saved.Level = "gold"
+	saved.Weights = Weights{PerGBHour: &weight, From: restoreTime("05:00"), Currency: "EUR", Factor: &factor}
+	tests := []struct {
+		name   string
+		change func(*Weights)
+		kept   bool
+	}{
+		{"the same", func(*Weights) {}, true},
+		{"another factor", func(w *Weights) { w.Factor = &other }, false},
+		{"no factor", func(w *Weights) { w.Factor = nil }, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			now := saved
+			tt.change(&now.Weights)
+			dir, lines, failed := runPageScript(t, "restore-open.sh", map[string]string{
+				"backup-time.txt": "2026-12-20T08:00:00Z", "stub-now": "2026-12-20T13:00:00Z",
+				"billing-records.yaml": recordList(t, unpricedRecord("r", "p", 0, saved)), "stub-records": recordList(t, unpricedRecord("r", "p", 0, now)),
+			})
+			want, wantFile := "kept     ns/r\nDONE", ""
+			if !tt.kept {
+				want = "BY HAND  ns/r: its record was written again and lacks hours of the backup, or has them with another price or size\nDONE"
+				wantFile = "ns/r: memory 20Gi\n  2026-12-20T06:00:00Z to the backup, team red, price 2 a GB-hour, none a card-hour, in EUR, x 0.1 for level gold\n"
+			}
+			if got := strings.Join(lines, "\n"); failed || got != want {
+				t.Errorf("failed = %v, restore-open.sh says:\n%s\nwant:\n%s", failed, got, want)
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, "by-hand.txt")); err != nil || string(got) != wantFile {
+				t.Errorf("by-hand.txt (err %v):\n%s\nwant:\n%s", err, got, wantFile)
 			}
 		})
 	}

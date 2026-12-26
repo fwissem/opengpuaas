@@ -347,7 +347,7 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 		logf.FromContext(ctx).Error(err, "the billing record waits for the prices of its pool", "assignment", ga.Name,
 			"namespace", ga.Namespace, "retryIn", billingRetry.String())
 		wait = billingRetry
-	} else if _, next := o.Tariff.At(now); !next.IsZero() {
+	} else if _, next := o.Tariff.At(now, o.Attrs); !next.IsZero() {
 		wait = next.Sub(now)
 	}
 	rec, found, err := be.record(ctx, ga.UID)

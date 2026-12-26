@@ -20,6 +20,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // The publisher also keeps one GPUPool per listed pool: it creates the
@@ -364,11 +365,14 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 		}
 	}
 	var date time.Time // of the answer that brought the currency
-	currency := func() (string, bool) { return "", true }
+	var site pricingSite
 	if p.currency != nil {
-		currency = sync.OnceValues(func() (string, bool) { return p.currency(context.WithValue(ctx, dateKey{}, &date)) })
+		site.currency = sync.OnceValues(func() (string, bool) { return p.currency(context.WithValue(ctx, dateKey{}, &date)) })
 	}
-	waits := applyPricing(obj, &want, latest(now, taken), currency) > 0
+	if p.levels != nil {
+		site.levels = p.levels()
+	}
+	waits := applyPricing(obj, &want, latest(now, taken), site) > 0
 	want.PricingByServerClock = nil
 	if other := obj.Status.PricingByServerClock; p.serverDate != nil && (other != nil ||
 		!equality.Semantic.DeepEqual(obj.Status.AppliedPricing, want.AppliedPricing) ||
@@ -388,7 +392,7 @@ func (p *SizesPublisher) writePricedStatus(ctx context.Context, obj *v1alpha1.GP
 			if date.IsZero() {
 				waits = true // no event says when it is known: the publisher tries again
 			} else {
-				waits = applyPricing(byServer, &st, latest(date, taken), currency) > 0 || waits
+				waits = applyPricing(byServer, &st, latest(date, taken), site) > 0 || waits
 			}
 			twoLists(&want, st, obj)
 		}
@@ -484,6 +488,23 @@ func (t *pricesTaken) last(pool string) time.Time {
 	return t.at[pool]
 }
 
+// pricingSite is what the prices take from the settings of the site.
+type pricingSite struct {
+	// currency gives the currency of the prices added now; known false: not
+	// read yet. Nil: cost units.
+	currency func() (currency string, known bool)
+	// levels are the configured service levels; nil: not known.
+	levels teams.Levels
+}
+
+// unit is the currency of the prices added now, unless it is not known.
+func (s pricingSite) unit() (currency string, known bool) {
+	if s.currency == nil {
+		return "", true
+	}
+	return s.currency()
+}
+
 // applyPricing sets st.appliedPricing from obj's spec.pricing and the stored
 // applied entries, seen at now, and the PricingApplied condition (only for a
 // pool that has or had pricing). An entry is effective from the later of its
@@ -500,13 +521,14 @@ func (t *pricesTaken) last(pool string) time.Time {
 //
 // An entry gets the currency of the site when it is first seen, and again
 // when it is edited before it is in force: another currency later never
-// renames a number. While currency does not know it, a new or edited entry is
-// marked currencyUnread, and an hour costs it only where that is less than the
-// price before (Tariff.settled); waits counts them. Once it is known the entry
-// follows the spec if it is not in force yet; the one in force is frozen like
-// any other, and its price counts in full from then on, by an entry of the same
-// date.
-func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, currency func() (string, bool)) (waits int) {
+// renames a number. While the site's currency is not known, a new or edited
+// entry is marked currencyUnread, and an hour costs it only where that is less
+// than the price before (Tariff.settled); waits counts them. Once it is known
+// the entry follows the spec if it is not in force yet; the one in force is
+// frozen like any other, and its price counts in full from then on, by an entry
+// of the same date. A factor for a level the site does not have prices nothing:
+// the condition says so.
+func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Time, site pricingSite) (waits int) {
 	now = toSecond(now)
 	inSpec := func(a v1alpha1.AppliedPriceWeight) int {
 		return slices.IndexFunc(obj.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return toSecond(p.From.Time).Equal(toSecond(a.From.Time)) })
@@ -554,7 +576,7 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		i := slices.IndexFunc(obj.Status.AppliedPricing, func(s v1alpha1.AppliedPriceWeight) bool { return toSecond(s.From.Time).Equal(p.From.Time) })
 		if i >= 0 && samePrice(obj.Status.AppliedPricing[i].PriceWeight, p) && !obj.Status.AppliedPricing[i].CurrencyUnread {
 			a.Currency = obj.Status.AppliedPricing[i].Currency
-		} else if c, known := currency(); known {
+		} else if c, known := site.unit(); known {
 			a.Currency = c
 		} else {
 			a.CurrencyUnread = true
@@ -564,7 +586,7 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	}
 	// Unless another price takes its place right now.
 	if inForce.CurrencyUnread && !slices.ContainsFunc(out, func(a v1alpha1.AppliedPriceWeight) bool { return a.EffectiveFrom.Time.Equal(first) }) {
-		if c, known := currency(); known {
+		if c, known := site.unit(); known {
 			out = append(out, v1alpha1.AppliedPriceWeight{PriceWeight: inForce.PriceWeight, EffectiveFrom: metav1.NewTime(first), Currency: c})
 		} else {
 			waits++
@@ -588,6 +610,12 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 		"spec.pricing edits or removes a weight already in force; the change is ignored, the past keeps its price: "+
 			"restore the entry, and add one with a later date for a new price",
 		obj.Generation)
+	if level := unknownLevel(obj.Spec.Pricing, site.levels); level != "" && !ignored {
+		c = poolCondition(v1alpha1.PoolConditionPricingApplied, false, "", v1alpha1.PoolReasonPriceOfUnknownLevel,
+			fmt.Sprintf("the prices are applied, but the service level %q of a factor is not configured, so the factor prices nothing: "+
+				"correct the name in an entry not in force yet, or in a new one", level),
+			obj.Generation)
+	}
 	if waits > 0 {
 		c = poolCondition(v1alpha1.PoolConditionPricingApplied, false, "", v1alpha1.PoolReasonCurrencyUnread,
 			fmt.Sprintf("%d new or edited weights of spec.pricing wait: billingCurrency cannot be read from the policy parameters, or is no currency; "+
@@ -609,7 +637,29 @@ func setPricingApplied(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, c meta
 
 // samePrice tells whether two entries of one date price the same.
 func samePrice(a, b v1alpha1.PriceWeight) bool {
-	return a.CostPerGBHour == b.CostPerGBHour && a.CostPerCardHour == b.CostPerCardHour
+	return a.CostPerGBHour == b.CostPerGBHour && a.CostPerCardHour == b.CostPerCardHour && sameFactors(a.LevelFactors, b.LevelFactors)
+}
+
+// sameFactors tells whether a and b, one entry per level each, are the same
+// factors in any order.
+func sameFactors(a, b []v1alpha1.LevelFactor) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(a, func(f v1alpha1.LevelFactor) bool { return !slices.Contains(b, f) })
+}
+
+// unknownLevel is a level that a factor of pricing names and the site does
+// not have; "" when there is none, or the levels are not known.
+func unknownLevel(pricing []v1alpha1.PriceWeight, levels teams.Levels) string {
+	if levels == nil {
+		return ""
+	}
+	for _, p := range pricing {
+		for _, f := range p.LevelFactors {
+			if !slices.Contains(levels, f.Level) {
+				return f.Level
+			}
+		}
+	}
+	return ""
 }
 
 // maxAppliedPricing bounds status.appliedPricing (the CRD's MaxItems).

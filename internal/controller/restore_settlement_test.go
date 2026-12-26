@@ -3,6 +3,7 @@ package controller
 import (
 	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,10 @@ func settlements() []settlement {
 	next := func(gb, currency string) v1alpha1.AppliedPriceWeight {
 		a := seenAt("08:00", gbPrice(january, gb), currency)
 		a.EffectiveFrom = a.From
+		return a
+	}
+	with := func(a v1alpha1.AppliedPriceWeight, factors ...string) v1alpha1.AppliedPriceWeight {
+		a.PriceWeight = withFactors(a.PriceWeight, factors...)
 		return a
 	}
 	type list = []v1alpha1.AppliedPriceWeight
@@ -75,8 +80,25 @@ func settlements() []settlement {
 	add("not read: to come by the server only", list{at("08:00", "3", "", "USD")}, list{at("08:20", "2", "", "EUR"), next("9", "EUR")})
 	add("not read: none in force by the server", list{at("08:20", "2", "", "USD")}, list{next("9", "EUR")})
 	add("not read, the server's older", list{at("08:20", "2", "", "USD"), later("09:00", "1", "")}, list{at("08:30", "3", "", "EUR"), later("08:50", "1", "")})
+	// A level that is free, in one list or in both: the age counts for the others.
+	for _, f := range [][2]string{{"gold=2", "free.tier=0"}, {"free.tier=0", "gold=0.5"}, {"free.tier=0", "free.tier=0"}, {"gold=0", "free.tier=0"}} {
+		add(fmt.Sprintf("factors %q", f), list{with(at("08:20", "2", "7", "USD"), f[0])}, list{with(at("08:00", "3", "8", "EUR"), f[1])})
+	}
+	add("a free level, no slice price by the node", list{with(at("08:20", "", "7", "USD"), "free.tier=0")}, list{at("08:00", "3", "", "EUR")})
+	add("a free level, the node's older", list{at("08:00", "2", "", "USD")}, list{with(at("08:20", "3", "", "EUR"), "free.tier=0")})
+	add("a free level, one currency", list{at("08:20", "2", "7", "EUR")}, list{with(at("08:00", "3", "8", "EUR"), "free.tier=0")})
+	add("not read: a fall for a level only", list{at("08:20", "2", "", "USD"), with(later("09:00", "2.5", ""), "gold=0.1")}, list{with(at("08:00", "3", "", "EUR"), "gold=2"), with(later("09:00", "2.5", ""), "gold=0.1")})
+	// Two in a row, the first of them lower for a level only: its factor must be shown too.
+	last := later("09:10", "1.5", "")
+	last.From = metav1.NewTime(autumn.AddDate(0, 0, 14))
+	middle := with(later("09:00", "2.5", ""), "gold=0.1")
+	add("not read: two in a row", list{at("08:20", "2", "", "USD"), middle, last}, list{at("08:00", "3", "", "EUR"), middle, last})
 	return all
 }
+
+// settledLevels are the service levels that settlements are read for: none, one with
+// a factor and one that is free.
+var settledLevels = []string{"", "gold", "free.tier"}
 
 // begunTogether is p after a restore of both lists: all that has begun counts from
 // one moment, so which price is older is lost, and nothing else.
@@ -139,21 +161,31 @@ func TestRestorePoolsSettlesAsTheProduct(t *testing.T) {
 				if isOpen := slices.Contains(open, name); isOpen != keeps[name] || isOpen != (question == "") {
 					t.Errorf("%s: %s: open %v, want %v, the question is %q", name, row.name, isOpen, keeps[name], question)
 				}
-				slice, card := billedAt(l.charged[name], aSlice, l.c.Now), billedAt(l.charged[name], aCard, l.c.Now)
-				if says := fmt.Sprintf("The product charged for a slice %s, and for a whole card %s.", asRead(slice, false), asRead(card, true)); strings.HasPrefix(question, "it had prices in two currencies") && !strings.Contains(question, says) {
-					t.Errorf("%s: it asks %q, want %q", row.name, question, says)
+				of := func(p *v1alpha1.GPUPool, level string) string { // as the question says it
+					return fmt.Sprintf("for a slice %s, and for a whole card %s", asRead(billedAt(p, aSlice, level, l.c.Now), false), asRead(billedAt(p, aCard, level, l.c.Now), true))
 				}
 				if row.name == "not read: to come, in two currencies" && !strings.HasPrefix(question, "it had prices in two currencies") {
 					t.Errorf("%s: one answer is taken for two questions: %q", row.name, question)
 				}
-				if strings.HasPrefix(question, "it had prices in two currencies") { // it names the list that alone charges the same now, when there is one
-					alone := func(list []v1alpha1.AppliedPriceWeight) bool {
-						p := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: list}}
-						return free(asRead(billedAt(p, aSlice, l.c.Now), false)) == free(asRead(slice, false)) && free(asRead(billedAt(p, aCard, l.c.Now), true)) == free(asRead(card, true))
-					}
-					answer := "Neither currency alone"
+				if strings.HasPrefix(question, "it had prices in two currencies") {
+					said := "The product charged " + of(l.charged[name], "")
 					for _, list := range [][]v1alpha1.AppliedPriceWeight{row.node, row.server} {
-						if alone(list) {
+						for _, f := range list[0].LevelFactors {
+							if level := "; of level " + f.Level + " " + of(l.charged[name], f.Level); f.Factor == "0" && !strings.Contains(said, level) {
+								said += level
+							}
+						}
+					}
+					if !strings.Contains(question, said+". ") {
+						t.Errorf("%s: it asks %q, want %q", row.name, question, said)
+					}
+					answer := "Neither currency alone" // else it names the list that alone charges the same now
+					for _, list := range [][]v1alpha1.AppliedPriceWeight{row.node, row.server} {
+						alone, same := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: list}}, true
+						for _, level := range settledLevels {
+							same = same && free(of(alone, level)) == free(of(l.charged[name], level))
+						}
+						if same {
 							answer = "their currency: bash restore-pools.sh " + name + "=" + cmp.Or(list[0].Currency, "none")
 						}
 					}
@@ -162,11 +194,12 @@ func TestRestorePoolsSettlesAsTheProduct(t *testing.T) {
 					}
 				}
 				shown := shownPrices(out, name)
-				if got, want := pagescript.ReadPrices(shown, false), asRead(slice, false); got != want {
-					t.Errorf("%s: %s: for a slice the page's rule makes %q of %q, the product charged %q", name, row.name, got, shown, want)
-				}
-				if got, want := pagescript.ReadPrices(shown, true), asRead(card, true); got != want {
-					t.Errorf("%s: %s: for a card the page's rule makes %q of %q, the product charged %q", name, row.name, got, shown, want)
+				for _, level := range settledLevels {
+					for i, hold := range []billing.Record{aSlice, aCard} {
+						if got, want := pagescript.ReadPrices(shown, level, i == 1), asRead(billedAt(l.charged[name], hold, level, l.c.Now), i == 1); got != want {
+							t.Errorf("%s: %s: for %s of level %q the page's rule makes %q of %q, the product charged %q", name, row.name, []string{"a slice", "a card"}[i], level, got, shown, want)
+						}
+					}
 				}
 			}
 			if t.Failed() {
@@ -197,25 +230,27 @@ func shownPrices(out, name string) string {
 	return of
 }
 
-// free is price without the currency when it is 0: that is 0 in any.
-func free(price string) string {
-	if strings.HasPrefix(price, "0 ") {
-		return "0"
-	}
-	return price
+// free is prices without the currency where they are 0: that is 0 in any.
+func free(prices string) string {
+	return freePrice.ReplaceAllString(prices, "0")
 }
 
-// asRead is the price w of a billing record as readPrices writes it.
+var freePrice = regexp.MustCompile(`\b0 a [A-Za-z]+-hour(?: x \S+)? in (?:cost units|[A-Z]{3})|\S+ a [A-Za-z]+-hour x 0 in (?:cost units|[A-Z]{3})`)
+
+// asRead is the price w of a billing record as ReadPrices writes it.
 func asRead(w billing.Weights, whole bool) string {
-	currency := w.Currency
-	if currency == "" {
-		currency = "cost units"
+	in := " in cost units"
+	if w.Currency != "" {
+		in = " in " + w.Currency
+	}
+	if w.Factor != nil {
+		in = " x " + w.Factor.String() + in
 	}
 	switch {
 	case whole && w.PerCardHour != nil:
-		return w.PerCardHour.String() + " a card-hour in " + currency
+		return w.PerCardHour.String() + " a card-hour" + in
 	case w.PerGBHour != nil:
-		return w.PerGBHour.String() + " a GB-hour in " + currency
+		return w.PerGBHour.String() + " a GB-hour" + in
 	}
 	return "no price"
 }

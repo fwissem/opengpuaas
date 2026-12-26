@@ -81,8 +81,9 @@ const (
 	// It is missing while the DeviceClass is.
 	PoolConditionSharingSafe = "SharingSafe"
 	// PoolConditionPricingApplied is false while spec.pricing edits an
-	// entry that is already effective: the edit is ignored, the past keeps
-	// its price.
+	// entry that is already effective (the edit is ignored, the past keeps
+	// its price), or gives a factor to a service level that is not
+	// configured (the price is applied, the factor prices nothing).
 	PoolConditionPricingApplied = "PricingApplied"
 	// PoolConditionCardsHealthy is false while the driver reports one of the
 	// pool's cards unhealthy (status.unhealthyCards); the message names at
@@ -103,6 +104,7 @@ const (
 	PoolReasonSharedDevices        = "SharedDevices"
 	PoolReasonPricingApplied       = "PricingApplied"
 	PoolReasonAppliedWeightChanged = "AppliedWeightChanged"
+	PoolReasonPriceOfUnknownLevel  = "PriceOfUnknownLevel"
 	PoolReasonCurrencyUnread       = "CurrencyUnread"
 	PoolReasonCardsHealthy         = "Healthy"
 	PoolReasonCardsUnhealthy       = "Unhealthy"
@@ -255,6 +257,28 @@ type PriceWeight struct {
 	// +kubebuilder:validation:MaxLength=16
 	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$`
 	CostPerCardHour string `json:"costPerCardHour,omitempty"`
+	// LevelFactors multiply the costs for the namespaces of a service level,
+	// from the same date. A level not listed pays the cost as it is.
+	// +optional
+	// +listType=map
+	// +listMapKey=level
+	// +kubebuilder:validation:MaxItems=8
+	LevelFactors []LevelFactor `json:"levelFactors,omitempty"`
+}
+
+// LevelFactor is what the hours of one service level cost, as a multiple of
+// the price.
+type LevelFactor struct {
+	// Level is the value of the level label.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`
+	Level string `json:"level"`
+	// Factor multiplies the costs, from 0 (free) to 999.999999.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=10
+	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$`
+	Factor string `json:"factor"`
 }
 
 // CardMaintenance puts one card in maintenance from a date.

@@ -66,10 +66,10 @@ func (c restoreCluster) control(name string) error {
 		return err
 	}
 	st := v1alpha1.GPUPoolStatus{Conditions: p.Status.Conditions, PricingByServerClock: p.Status.PricingByServerClock}
-	applyPricing(p, &st, c.Now, func() (string, bool) { // as liveCurrency
+	applyPricing(p, &st, c.Now, pricingSite{currency: func() (string, bool) { // as liveCurrency
 		currency, err := billing.ParseCurrency(c.Currency)
 		return currency, err == nil && !c.Unread
-	})
+	}})
 	b, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -424,22 +424,26 @@ func (l *lostPools) sameCharge(name, out string) {
 	}
 }
 
-// charge is what an hour of a slice and of a card costs on p at the time at, as
-// the product writes it in a billing record: by both clocks, and by the rule of a
-// price whose currency was not known.
+// charge is what an hour of a slice and of a card costs on p at the time at, for
+// a namespace of no level and of each level that the tests name, as the product
+// writes it in a billing record: by both clocks, and by the rule of a price whose
+// currency was not known.
 func charge(p *v1alpha1.GPUPool, at time.Time) string {
 	var held []string
 	for i, hold := range []billing.Record{aSlice, aCard} {
-		w := billedAt(p, hold, at)
-		held = append(held, fmt.Sprintf("%s: %v a GB-hour, %v a card-hour in %q", []string{"a slice", "a card"}[i], w.PerGBHour, w.PerCardHour, w.Currency))
+		for _, level := range []string{"", "gold", "free.tier"} {
+			w := billedAt(p, hold, level, at)
+			held = append(held, fmt.Sprintf("%s of level %q: %v a GB-hour, %v a card-hour x %v in %q",
+				[]string{"a slice", "a card"}[i], level, w.PerGBHour, w.PerCardHour, w.Factor, w.Currency))
+		}
 	}
 	return strings.Join(held, "; ")
 }
 
-// billedAt is the price in the billing record of hold on p at the time at.
-func billedAt(p *v1alpha1.GPUPool, hold billing.Record, at time.Time) billing.Weights {
+// billedAt is the price in the billing record of hold, of level, on p at the time at.
+func billedAt(p *v1alpha1.GPUPool, hold billing.Record, level string, at time.Time) billing.Weights {
 	r, _ := billing.Next(hold, billing.Observation{Now: at, Holding: true, HeldSince: at, AttrsKnown: true,
-		Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}, Tariff: billing.PoolTariff(p)})
+		Attrs: billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed, Level: level}, Tariff: billing.PoolTariff(p)})
 	return r.Intervals[len(r.Intervals)-1].Weights
 }
 
@@ -488,6 +492,16 @@ func asJSON(v any) (m map[string]any) {
 
 func gbPrice(from time.Time, gb string) v1alpha1.PriceWeight {
 	return v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: gb}
+}
+
+// withFactors is p with factors, as gold=1.5.
+func withFactors(p v1alpha1.PriceWeight, factors ...string) v1alpha1.PriceWeight {
+	p.LevelFactors = nil
+	for _, f := range factors {
+		level, factor, _ := strings.Cut(f, "=")
+		p.LevelFactors = append(p.LevelFactors, v1alpha1.LevelFactor{Level: level, Factor: factor})
+	}
+	return p
 }
 
 func (l *lostPools) says(out string, want ...string) {
@@ -561,7 +575,18 @@ func TestRestorePoolsPrices(t *testing.T) {
 		},
 		"one in force, one before, to come": func(l *lostPools) { l.edit("gpu", gbPrice(january, "4"), gbPrice(summer, "3"), gbPrice(autumn, "2")) },
 		"only one to come":                  func(l *lostPools) { l.edit("gpu", gbPrice(january, "4")) },
-		"one that came since":               func(l *lostPools) { l.edit("gpu", gbPrice(summer, "3"), gbPrice(poolTime("10:30"), "2")) },
+		"factors, one free": func(l *lostPools) {
+			l.edit("gpu", withFactors(gbPrice(summer, "3"), "gold=2"), withFactors(card, "gold=1.5", "free.tier=0"), withFactors(gbPrice(january, "4"), "gold=0.5"))
+		},
+		"a price to come, for its factors alone": func(l *lostPools) {
+			l.edit("gpu", withFactors(gbPrice(autumn, "2"), "gold=1.5"), withFactors(gbPrice(january, "2"), "gold=2"))
+		},
+		"factors taken away by the price in force": func(l *lostPools) { l.edit("gpu", withFactors(gbPrice(summer, "2"), "gold=1.5"), gbPrice(autumn, "2")) },
+		"an edit of the factors in force, ignored": func(l *lostPools) {
+			l.edit("gpu", withFactors(gbPrice(summer, "2"), "gold=1.5"))
+			l.edit("gpu", withFactors(gbPrice(summer, "2"), "gold=3"))
+		},
+		"one that came since": func(l *lostPools) { l.edit("gpu", gbPrice(summer, "3"), gbPrice(poolTime("10:30"), "2")) },
 		"two currencies": func(l *lostPools) {
 			l.edit("gpu", gbPrice(summer, "2"))
 			l.c.Currency = "GBP"
@@ -700,6 +725,7 @@ func TestRestorePoolsOfTwoClocks(t *testing.T) {
 	t.Parallel()
 	for name, other := range map[string][]v1alpha1.AppliedPriceWeight{
 		"the same from now on": {{PriceWeight: gbPrice(autumn, "2"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "EUR"}},
+		"another factor":       {{PriceWeight: withFactors(gbPrice(autumn, "2"), "gold=2"), EffectiveFrom: metav1.NewTime(poolTime("08:20")), Currency: "EUR"}},
 		"no price by one":      {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -733,6 +759,7 @@ func TestRestorePoolsOfTwoClocksInTwoCurrencies(t *testing.T) {
 	t.Parallel()
 	free, card, next := gbPrice(autumn, "0"), gbPrice(autumn, "3"), gbPrice(january, "9")
 	free.CostPerCardHour, card.CostPerCardHour = "8", "7"
+	card = withFactors(card, "gold=1.5", "free.tier=0")
 	node := []v1alpha1.AppliedPriceWeight{seenAt("08:20", free, "USD"), seenAt("08:00", next, "USD")}
 	server := []v1alpha1.AppliedPriceWeight{seenAt("08:00", card, ""), seenAt("08:00", next, "")}
 	node[1].EffectiveFrom, server[1].EffectiveFrom = next.From, next.From
@@ -744,7 +771,7 @@ func TestRestorePoolsOfTwoClocksInTwoCurrencies(t *testing.T) {
 	if p := l.pool("gpu"); len(open) != 0 || len(p.Status.AppliedPricing) != 0 || len(p.Spec.Pricing) != 0 {
 		t.Fatalf("a price is written, and what the product charged is not kept, open: %v:\n%s", open, out)
 	}
-	l.says(out, "pool gpu stays closed", "for a slice 0 a GB-hour in USD, and for a whole card 7 a card-hour in cost units", "Neither currency alone charges all of that", "gpu=USD or bash restore-pools.sh gpu=none")
+	l.says(out, "pool gpu stays closed", "for a slice 0 a GB-hour in USD, and for a whole card 7 a card-hour in cost units; of level free.tier for a slice 0 a GB-hour in USD, and for a whole card 7 a card-hour x 0 in cost units.", "Neither currency alone charges all of that", "gpu=USD or bash restore-pools.sh gpu=none")
 	for name, one := range map[string][]v1alpha1.AppliedPriceWeight{"USD": node, "none": server} {
 		named := l.again(v1alpha1.GPUPoolStatus{AppliedPricing: one})
 		if out, open := named.restore("gpu=" + name); len(open) != 1 || named.pool("gpu").Status.PricingByServerClock != nil {
@@ -801,6 +828,8 @@ func waitingPrices() []waiting {
 			"1" + eur + ", or 0.5 a GB-hour, none a card-hour where that costs less" + orThree, false},
 		{"only cards pay less", list{seenAt("08:00", cards, "EUR"), seenAt("09:00", dear, "?")}, nil, nil,
 			"1 a GB-hour, 10 a card-hour, in EUR, or 3 a GB-hour, 5 a card-hour where that costs less", false},
+		{"only a level pays less", list{seenAt("08:00", withFactors(gbPrice(summer, "2"), "gold=3"), "EUR"), seenAt("09:00", withFactors(three, "gold=1"), "?")}, nil, nil,
+			"2 a GB-hour, none a card-hour, in EUR, x 3 for level gold, or 3 a GB-hour, none a card-hour, x 1 for level gold where that costs less", false},
 		{"the controller never saw it", list{seenAt("08:00", one, "EUR")}, nil, []v1alpha1.PriceWeight{three}, "1" + eur + orThree, true},
 		{"by both clocks", list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, list{seenAt("08:20", one, "EUR"), seenAt("09:00", three, "?")}, nil, "1" + eur + orThree, false},
 		{"by both clocks, in two currencies", list{seenAt("08:20", one, "USD"), seenAt("09:00", three, "?")}, list{seenAt("08:00", one, "EUR"), seenAt("09:00", three, "?")}, nil,
@@ -957,6 +986,22 @@ func TestRestorePoolsNamesTheWrongHours(t *testing.T) {
 			period("11:00", "11:30", "2", "USD", "2", "EUR") + period("11:30", "12:00", "2", "USD", "4", "EUR")},
 		{"an older date, seen later", []v1alpha1.PriceWeight{two}, older, false, olderWant},
 		{"an older date, seen later, in a pool that is kept", []v1alpha1.PriceWeight{two}, older, true, olderWant},
+		{"only a factor is wrong", []v1alpha1.PriceWeight{withFactors(two, "gold=1.5", "free.tier=0")}, func(l *lostPools) {
+			l.c.Currency = "EUR"
+			l.edit("gpu", withFactors(two, "gold=2", "free.tier=0"))
+		}, false, strings.NewReplacer("EUR; at", "EUR, x 0 for level free.tier, x 2 for level gold; at", "EUR\n", "EUR, x 0 for level free.tier, x 1.5 for level gold\n").
+			Replace(period("11:00", "12:00", "2", "EUR", "2", "EUR"))},
+		{"the factors are gone for a while", []v1alpha1.PriceWeight{withFactors(two, "gold=1.5")}, func(l *lostPools) {
+			l.c.Currency = "EUR"
+			l.edit("gpu", two)
+			l.c.Now = half
+			l.edit("gpu", two, withFactors(gbPrice(half, "2"), "gold=1.5"))
+		}, true, strings.Replace(period("11:00", "11:30", "2", "EUR", "2", "EUR"), "EUR\n", "EUR, x 1.5 for level gold\n", 1) +
+			strings.Replace(period("11:30", "12:00", "2", "EUR", "", ""), "; at", ", x 1.5 for level gold; at", 1)},
+		{"the same factors in another order", []v1alpha1.PriceWeight{withFactors(two, "gold=1.5", "free.tier=0")}, func(l *lostPools) {
+			l.c.Currency = "EUR"
+			l.edit("gpu", withFactors(two, "free.tier=0", "gold=1.5"))
+		}, false, ""},
 		{"no price yet at the backup", []v1alpha1.PriceWeight{four}, func(l *lostPools) { l.edit("gpu", two) }, false,
 			strings.Replace(period("11:00", "11:30", "2", "USD", "2", "EUR"), "backup 2 a GB-hour, none a card-hour, in EUR", "backup no price", 1) +
 				period("11:30", "12:00", "2", "USD", "4", "EUR")},

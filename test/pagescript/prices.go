@@ -7,11 +7,12 @@ import (
 	"strings"
 )
 
-var shownPrice = regexp.MustCompile(`^(\S+) a GB-hour, (\S+) a card-hour(?:, in (.+?))?(?: since (\S+))?( where that costs less)?(?: by the other clock)?$`)
+var shownPrice = regexp.MustCompile(`^(\S+) a GB-hour, (\S+) a card-hour(?:, in (.+?))?(?: since (\S+?))?((?:, x \S+ for level \S+?)*)( where that costs less)?(?: by the other clock)?$`)
 
 // ReadPrices reads the prices that restore-pools.sh shows by the rule of the page, for
-// an hour of a whole card of 20 GB, or of a slice: what was charged.
-func ReadPrices(shown string, whole bool) string {
+// an hour of a whole card of 20 GB, or of a slice, at the service level level: what
+// was charged.
+func ReadPrices(shown, level string, whole bool) string {
 	type price struct {
 		cost                  float64 // of one hour; -1: none
 		text, currency, since string
@@ -43,8 +44,16 @@ func ReadPrices(shown string, whole bool) string {
 				return err.Error()
 			}
 			p.cost, p.text = f*size, amount+unit
+			if x := regexp.MustCompile(", x (\\S+) for level " + regexp.QuoteMeta(level) + "(?:,|$)").FindStringSubmatch(m[5]); x != nil {
+				if f, err = strconv.ParseFloat(x[1], 64); err != nil {
+					return err.Error()
+				}
+				if p.cost *= f; f != 1 {
+					p.text += " x " + x[1]
+				}
+			}
 		}
-		if m[5] == "" {
+		if m[6] == "" {
 			lists = append(lists, p)
 			continue
 		}

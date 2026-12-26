@@ -39,8 +39,13 @@ type timeCase struct {
 	Holds       []struct{ Start, End *time.Time }
 	Pricing     []struct {
 		v1alpha1.PriceWeight
-		Currency  *string
-		FirstSeen *time.Time
+		Currency     *string
+		FirstSeen    *time.Time
+		LevelFactors map[string]string `json:"levelFactors"`
+	}
+	Levels []struct {
+		At    time.Time
+		Level string
 	}
 	Now             *time.Time
 	NoWritesBetween []time.Time
@@ -103,6 +108,9 @@ func (c timeCase) applied() []v1alpha1.AppliedPriceWeight {
 		if p.FirstSeen != nil && p.FirstSeen.After(p.From.Time) {
 			a.EffectiveFrom = metav1.NewTime(*p.FirstSeen)
 		}
+		for level, factor := range p.LevelFactors {
+			a.LevelFactors = append(a.LevelFactors, v1alpha1.LevelFactor{Level: level, Factor: factor})
+		}
 		out = append(out, a)
 	}
 	return out
@@ -111,6 +119,11 @@ func (c timeCase) applied() []v1alpha1.AppliedPriceWeight {
 // observe is the reservation at the instant at.
 func (c timeCase) observe(at time.Time) Observation {
 	o := Observation{Now: at, Attrs: redAttrs(), AttrsKnown: true, Tariff: NewTariff(c.applied()), Released: true}
+	for _, l := range c.Levels {
+		if !l.At.After(at) {
+			o.Attrs.Level = l.Level
+		}
+	}
 	for _, h := range c.Holds {
 		if h.Start.After(at) {
 			break
@@ -137,6 +150,9 @@ func (c timeCase) record(t *testing.T) (r Record, last time.Time) {
 	}
 	for _, p := range c.applied() {
 		at = append(at, p.EffectiveFrom.Time)
+	}
+	for _, l := range c.Levels {
+		at = append(at, l.At)
 	}
 	if c.Now != nil {
 		at = append(at, *c.Now)
@@ -277,6 +293,7 @@ func TestPriceInputs(t *testing.T) {
 	parse := map[string]func(string) error{
 		"price":    func(s string) error { _, err := ParseWeight(s); return err },
 		"currency": func(s string) error { _, err := ParseCurrency(s); return err },
+		"factor":   func(s string) error { _, err := ParseFactor(s); return err },
 	}
 	for _, c := range readCases(t).Inputs {
 		if err := parse[c.Field](c.Value); (err == nil) != c.Valid {

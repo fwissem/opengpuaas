@@ -2,6 +2,7 @@ package billing
 
 import (
 	"fmt"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -28,6 +29,18 @@ const weightScale = 1_000_000
 // weightPattern is the pattern of the CRD's costPerGBHour and costPerCardHour.
 var weightPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$`)
 
+// factorPattern is the pattern of the CRDs' level factor.
+var factorPattern = regexp.MustCompile(`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$`)
+
+// ParseFactor reads the factor of a service level: at most 3 integer digits
+// and 6 decimals; 0 is free.
+func ParseFactor(s string) (Weight, error) {
+	if !factorPattern.MatchString(s) {
+		return 0, fmt.Errorf("factor %q is not a decimal from 0 to 999.999999 with at most 6 decimals", s)
+	}
+	return ParseWeight(s)
+}
+
 // ParseWeight reads a weight as GPUPool spec.pricing writes it: at most 9
 // integer digits and 6 decimals, no sign, exponent or suffix.
 func ParseWeight(s string) (Weight, error) {
@@ -40,6 +53,9 @@ func ParseWeight(s string) (Weight, error) {
 	f, _ := strconv.ParseInt(frac, 10, 64)
 	return Weight(w*weightScale + f), nil
 }
+
+// rat is w, exact.
+func (w Weight) rat() *big.Rat { return big.NewRat(int64(w), weightScale) }
 
 // String is the shortest decimal that parses back to w.
 func (w Weight) String() string {

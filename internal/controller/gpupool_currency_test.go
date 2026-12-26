@@ -41,7 +41,7 @@ func (w *currencyWorld) price(from time.Time, gb string) {
 func (w *currencyWorld) pass(now time.Time) map[time.Time]string {
 	w.t.Helper()
 	st := listedStatus(w.pool, nil)
-	applyPricing(w.pool, &st, now, func() (string, bool) { return w.currency, !w.unread })
+	applyPricing(w.pool, &st, now, pricingSite{currency: func() (string, bool) { return w.currency, !w.unread }})
 	raw, err := json.Marshal(st)
 	if err != nil {
 		w.t.Fatal(err)
@@ -124,7 +124,7 @@ func TestAppliedPricingWaitsForTheCurrency(t *testing.T) {
 			t.Errorf("once it is read: %+v", w.pool.Status.AppliedPricing)
 		}
 	}
-	if at, _ := billing.NewTariff(w.pool.Status.AppliedPricing).At(hour(4)); !at.From.Equal(hour(4)) || at.Currency != "EUR" {
+	if at, _ := billing.NewTariff(w.pool.Status.AppliedPricing).At(hour(4), billing.Attrs{}); !at.From.Equal(hour(4)) || at.Currency != "EUR" {
 		t.Errorf("once it is read: the price in force is %+v, want the edited one from now", at)
 	}
 }

@@ -26,21 +26,21 @@ func TestTariffAt(t *testing.T) {
 		}
 	}
 	tariff := NewTariff([]v1alpha1.AppliedPriceWeight{entry(-time.Hour, "0.5", ""), entry(-2*time.Hour, "0.25", "3"), entry(time.Hour, "1", "")})
-	w, next := tariff.At(now)
+	w, next := tariff.At(now, redAttrs())
 	if w.PerGBHour == nil || w.PerGBHour.String() != "0.5" || w.PerCardHour != nil || !w.From.Equal(now.Add(-time.Hour)) {
 		t.Errorf("weights now = %+v", w)
 	}
 	if !next.Equal(now.Add(time.Hour)) {
 		t.Errorf("next = %s, want %s", next, now.Add(time.Hour))
 	}
-	w, _ = tariff.At(now.Add(-90 * time.Minute))
+	w, _ = tariff.At(now.Add(-90*time.Minute), redAttrs())
 	if w.PerCardHour == nil || w.PerCardHour.String() != "3" {
 		t.Errorf("weights 90 min ago = %+v", w)
 	}
-	if w, next := tariff.At(now.Add(-3 * time.Hour)); w.PerGBHour != nil || !next.Equal(now.Add(-2*time.Hour)) {
+	if w, next := tariff.At(now.Add(-3*time.Hour), redAttrs()); w.PerGBHour != nil || !next.Equal(now.Add(-2*time.Hour)) {
 		t.Errorf("before every entry: %+v, next %s", w, next)
 	}
-	if w, next := (&Tariff{}).At(now); w != (Weights{}) || !next.IsZero() {
+	if w, next := (&Tariff{}).At(now, redAttrs()); w != (Weights{}) || !next.IsZero() {
 		t.Errorf("no price: %+v, next %s", w, next)
 	}
 }
@@ -68,13 +68,49 @@ func TestTariffWithAnUnreadCurrency(t *testing.T) {
 		if tc.server != nil {
 			pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: tc.server}
 		}
-		w, _ := PoolTariff(pool).forHolding(Record{Memory: 1 << 30}).At(t0.Add(2 * time.Hour))
+		w, _ := PoolTariff(pool).forHolding(Record{Memory: 1 << 30}).At(t0.Add(2*time.Hour), Attrs{})
 		got := "none"
 		if w.PerGBHour != nil {
 			got = w.PerGBHour.String() + " " + w.Currency
 		}
 		if got != tc.want {
 			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+// TestTariffWithAnUnreadCurrencyByLevel: an unread price counts for the levels
+// that pay less by it, the others keep the price before, by either clock.
+func TestTariffWithAnUnreadCurrencyByLevel(t *testing.T) {
+	entry := func(h int, gb string, unread bool, gold string) v1alpha1.AppliedPriceWeight {
+		at := metav1.NewTime(t0.Add(time.Duration(h) * time.Hour))
+		a := v1alpha1.AppliedPriceWeight{PriceWeight: v1alpha1.PriceWeight{From: at, CostPerGBHour: gb}, EffectiveFrom: at, CurrencyUnread: unread}
+		if gold != "" {
+			a.LevelFactors = []v1alpha1.LevelFactor{{Level: "gold", Factor: gold}}
+		}
+		return a
+	}
+	type list = []v1alpha1.AppliedPriceWeight
+	for name, tc := range map[string]struct {
+		node, server          list
+		gold, silver, without string // what an hour costs by level
+	}{
+		"less for gold alone":       {list{entry(0, "1", false, ""), entry(1, "2", true, "0.1")}, nil, "1/5", "1", "1"},
+		"less for all but gold":     {list{entry(0, "1", false, "0.1"), entry(1, "0.5", true, "")}, nil, "1/10", "1/2", "1/2"},
+		"more for all":              {list{entry(0, "1", false, "0.1"), entry(1, "2", true, "0.2")}, nil, "1/10", "1", "1"},
+		"by the server's list only": {list{entry(0, "9", false, "")}, list{entry(0, "1", false, ""), entry(1, "2", true, "0.1")}, "1/5", "1", "1"},
+	} {
+		pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: tc.node}}
+		if tc.server != nil {
+			pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: tc.server}
+		}
+		held := Record{Memory: 1 << 30}
+		tariff := PoolTariff(pool).forHolding(held)
+		for level, want := range map[string]string{"gold": tc.gold, "silver": tc.silver, "": tc.without} {
+			w, _ := tariff.At(t0.Add(2*time.Hour), Attrs{Level: level})
+			if got := cost(held, Interval{Attrs: Attrs{Weights: w}}, 3600); got == nil || got.RatString() != want {
+				t.Errorf("%s: level %q pays %v, want %s", name, level, got, want)
+			}
 		}
 	}
 }
@@ -299,6 +335,7 @@ type priceWorld struct {
 	holds   [][2]int // [start, end), at most to end
 	answers []bool   // by hour: the store takes a write
 	nsKnown []bool   // by hour: the namespace is read
+	levels  []string // by hour, the end included: the level of the namespace
 	end     int
 }
 
@@ -308,8 +345,20 @@ func randomPriceWorld(rng *rand.Rand) priceWorld {
 	w := priceWorld{end: 24}
 	at := -4 + rng.IntN(8) // hours before the first price are unpriced
 	for range 1 + rng.IntN(6) {
-		w.prices = append(w.prices, in([]string{"", "EUR", "USD"}[rng.IntN(3)], fmt.Sprint(1+rng.IntN(9)), w.hour(at)))
+		p := in([]string{"", "EUR", "USD"}[rng.IntN(3)], fmt.Sprint(1+rng.IntN(9)), w.hour(at))
+		for _, level := range []string{"default", "gold"} {
+			if f := rng.IntN(5); f < 4 {
+				p = withFactor(p, level, []string{"0", "0.5", "1", "3"}[f])
+			}
+		}
+		w.prices = append(w.prices, p)
 		at += 1 + rng.IntN(7)
+	}
+	for level := rng.IntN(3); len(w.levels) <= w.end; {
+		w.levels = append(w.levels, []string{"default", "gold", ""}[level])
+		if rng.IntN(8) == 0 {
+			level = rng.IntN(3)
+		}
 	}
 	for range w.end {
 		w.answers = append(w.answers, rng.IntN(4) == 0)
@@ -325,7 +374,10 @@ func randomPriceWorld(rng *rand.Rand) priceWorld {
 
 // observe is the reservation at hour now, with the ends of pending.
 func (w priceWorld) observe(now int, pending []Hold) Observation {
-	o := Observation{Now: w.hour(now), Attrs: redAttrs(), AttrsKnown: now == w.end || w.nsKnown[now], Tariff: NewTariff(w.prices), PendingCloses: pending}
+	o := Observation{Now: w.hour(now), AttrsKnown: now == w.end || w.nsKnown[now], Tariff: NewTariff(w.prices), PendingCloses: pending}
+	if o.Attrs = (Attrs{Kind: v1alpha1.KindTimed}); o.AttrsKnown {
+		o.Attrs = levelAttrs(w.levels[now])
+	}
 	for _, h := range w.holds {
 		if h[0] <= now {
 			o.Holding, o.HeldSince = h[1] > now, w.hour(h[0])
@@ -362,10 +414,33 @@ func (w priceWorld) record(t *testing.T) Record {
 				t.Fatalf("hour %d rewrites the closed interval %+v as %+v", now, iv, n.Intervals[i])
 			}
 		}
-		r = n
+		r = stored(t, n)
+		if !reflect.DeepEqual(r.Intervals, n.Intervals) {
+			t.Fatalf("hour %d: read back %+v, want %+v", now, r.Intervals, n.Intervals)
+		}
+		if _, changed := Next(r, o); changed {
+			t.Fatalf("hour %d: the record read back is written again: %+v", now, r.Intervals)
+		}
 		pending = slices.DeleteFunc(slices.Clone(pending), func(h Hold) bool { return Settled(r, o, h) })
 	}
 	return r
+}
+
+// seen is the hour whose labels hour x of a hold from start is billed with:
+// the last one at which they were written, or the first one after when the
+// hold was not in the record yet. Labels have no stored time of their own.
+func (w priceWorld) seen(start, x int) int {
+	written := func(k int) bool { return k == w.end || w.answers[k] && w.nsKnown[k] }
+	for k := x; k >= start; k-- {
+		if written(k) {
+			return k
+		}
+	}
+	for k := x + 1; ; k++ {
+		if written(k) {
+			return k
+		}
+	}
 }
 
 // cost is the cost by definition, by currency, and the held hours without a
@@ -374,21 +449,28 @@ func (w priceWorld) cost() (sums map[string]*big.Rat, unpriced time.Duration) {
 	sums = map[string]*big.Rat{}
 	for _, h := range w.holds {
 		for x := h[0]; x < h[1]; x++ {
-			var gb *Weight
-			currency := ""
+			amount, currency := new(big.Rat), ""
 			for _, p := range w.prices { // in time order
-				if !p.EffectiveFrom.After(w.hour(x)) {
-					gb, currency = parsedWeight(p.CostPerGBHour), p.Currency
+				if p.EffectiveFrom.After(w.hour(x)) {
+					continue
+				}
+				amount.SetString(p.CostPerGBHour)
+				currency = p.Currency
+				for _, f := range p.LevelFactors {
+					if f.Level == w.levels[w.seen(h[0], x)] {
+						factor, _ := new(big.Rat).SetString(f.Factor)
+						amount.Mul(amount, factor)
+					}
 				}
 			}
-			if gb == nil {
+			if w.prices[0].EffectiveFrom.After(w.hour(x)) {
 				unpriced += time.Hour
 				continue
 			}
 			if sums[currency] == nil {
 				sums[currency] = new(big.Rat)
 			}
-			sums[currency].Add(sums[currency], new(big.Rat).SetFrac64(20*int64(*gb), weightScale))
+			sums[currency].Add(sums[currency], amount.Mul(amount, big.NewRat(20, 1)))
 		}
 	}
 	return sums, unpriced
@@ -433,7 +515,7 @@ func TestNextPricesRandomWorlds(t *testing.T) {
 
 // TestLowerOfTwoPlans: of the prices by two clocks each hour has the one by
 // which the holding pays less, against every hour of random lists: slices, and
-// cards with and without a card price. No price is the least.
+// cards with and without a card price, at each level. No price is the least.
 func TestLowerOfTwoPlans(t *testing.T) {
 	hour := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Hour) }
 	for seed := range uint64(300) {
@@ -447,6 +529,9 @@ func TestLowerOfTwoPlans(t *testing.T) {
 				if p.CostPerGBHour == "" || rng.IntN(2) == 0 {
 					p.CostPerCardHour = fmt.Sprint(rng.IntN(100))
 				}
+				if rng.IntN(2) == 0 {
+					p = withFactor(p, []string{"gold", "silver"}[rng.IntN(2)], fmt.Sprint(rng.IntN(4)))
+				}
 				list = append(list, p)
 			}
 			return list
@@ -457,9 +542,10 @@ func TestLowerOfTwoPlans(t *testing.T) {
 			costAt := func(w Weights) string { return decimal(cost(held, Interval{Attrs: Attrs{Weights: w}}, 3600)) }
 			one := PoolTariff(pool).forHolding(held)
 			for h := range 70 {
-				x, _ := NewTariff(a).At(hour(h))
-				y, _ := NewTariff(b).At(hour(h))
-				got, _ := one.At(hour(h))
+				level := Attrs{Level: []string{"default", "gold", "silver"}[rng.IntN(3)]}
+				x, _ := NewTariff(a).At(hour(h), level)
+				y, _ := NewTariff(b).At(hour(h), level)
+				got, _ := one.At(hour(h), level)
 				want := costAt(x)
 				if w := costAt(y); w == "" || want != "" && rat(t, w).Cmp(rat(t, want)) < 0 {
 					want = w
@@ -467,7 +553,7 @@ func TestLowerOfTwoPlans(t *testing.T) {
 				if costAt(got) != want {
 					t.Fatalf("seed %d, hour %d, %d cards: %q, want %q of %q and %q", seed, h, held.Cards, costAt(got), want, costAt(x), costAt(y))
 				}
-				if _, next := PoolTariff(pool).At(hour(h)); !next.Equal(nextDate(hour(h), a, b)) {
+				if _, next := PoolTariff(pool).At(hour(h), level); !next.Equal(nextDate(hour(h), a, b)) {
 					t.Fatalf("seed %d, hour %d: looks again at %s, want %s", seed, h, next, nextDate(hour(h), a, b))
 				}
 			}
@@ -475,7 +561,7 @@ func TestLowerOfTwoPlans(t *testing.T) {
 	}
 	eurs, usds := []v1alpha1.AppliedPriceWeight{eur("5", hour(1))}, []v1alpha1.AppliedPriceWeight{in("USD", "1", hour(3))}
 	pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: append(slices.Clone(eurs), usds...), PricingByServerClock: &v1alpha1.PricingByClock{Applied: eurs}}}
-	if w, _ := PoolTariff(pool).forHolding(Record{Memory: gi}).At(hour(9)); w.Currency != "EUR" {
+	if w, _ := PoolTariff(pool).forHolding(Record{Memory: gi}).At(hour(9), Attrs{}); w.Currency != "EUR" {
 		t.Errorf("of 5 EUR and 1 USD: %+v, want the older price", w)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,9 +89,9 @@ var (
 )
 
 // bill is what the holding costs from from to to at the prices of the pool.
-func (c *clockedPool) bill(held billing.Record, from, to time.Time) float64 {
+func (c *clockedPool) bill(held billing.Record, from, to time.Time, level ...string) float64 {
 	c.t.Helper()
-	cost := billOf(billing.PoolTariff(c.s.pool), held, from, to)
+	cost := billOf(billing.PoolTariff(c.s.pool), held, from, to, level...)
 	if cost == "" {
 		return 0
 	}
@@ -102,9 +103,9 @@ func (c *clockedPool) bill(held billing.Record, from, to time.Time) float64 {
 }
 
 // billOf is what a hold of held from from to to costs at tariff; "" without a
-// price.
-func billOf(tariff *billing.Tariff, held billing.Record, from, to time.Time) string {
-	attrs := billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed}
+// price. The level is none unless given.
+func billOf(tariff *billing.Tariff, held billing.Record, from, to time.Time, level ...string) string {
+	attrs := billing.Attrs{Team: "red", Kind: v1alpha1.KindTimed, Level: strings.Join(level, "")}
 	r, _ := billing.Next(held, billing.Observation{Now: from, Holding: true, HeldSince: from, AttrsKnown: true, Attrs: attrs, Tariff: tariff})
 	r, _ = billing.Next(r, billing.Observation{Now: to, HeldSince: to, Released: true, AttrsKnown: true, Attrs: attrs, Tariff: tariff})
 	return billing.Decimal(billing.Figures([]billing.Record{r}, billing.MonthOf(from), to, nil)[0].Cost)
@@ -174,6 +175,30 @@ func TestPricesByTwoClocks(t *testing.T) {
 			if got := c.bill(tc.held, hour(8), hour(20)); got > tc.right || clock == "right" && got != tc.right {
 				t.Errorf("%s, %s: bill %g, with right clocks %g; %+v by the server %+v", clock, tc.name, got, tc.right,
 					c.s.pool.Status.AppliedPricing, c.s.pool.Status.PricingByServerClock)
+			}
+		}
+	}
+}
+
+// TestFactorsByTwoClocks: a price that is a cut for one level and a rise for
+// another, started at 11:00 and taken back too late, at 12:00 (review of the
+// levels, P2): neither level pays more than with right clocks.
+func TestFactorsByTwoClocks(t *testing.T) {
+	day := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	hour := func(h int) time.Time { return day.Add(time.Duration(h) * time.Hour) }
+	old := v1alpha1.PriceWeight{From: metav1.NewTime(hour(-9)), CostPerGBHour: "1"}
+	mixed := v1alpha1.PriceWeight{From: metav1.NewTime(hour(11)), CostPerGBHour: "0.5", LevelFactors: factors("gold", "3")}
+	for clock, wrong := range wrongClocks {
+		c := newClockedPool(t, old, mixed)
+		c.pass(hour(7))
+		c.twoClocks = wrong
+		c.edit([]v1alpha1.PriceWeight{old})
+		c.pass(hour(12))
+		c.twoClocks = twoClocks{}
+		c.pass(hour(14))
+		for level, right := range map[string]float64{"default": 7.5, "gold": 16.5} {
+			if got := c.bill(aSlice, hour(8), hour(20), level); got > right {
+				t.Errorf("%s, level %s: bill %g, with right clocks %g", clock, level, got, right)
 			}
 		}
 	}

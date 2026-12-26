@@ -276,11 +276,20 @@ func cost(r Record, iv Interval, secs int64) *big.Rat {
 	w := iv.Weights
 	switch {
 	case r.Cards > 0 && w.PerCardHour != nil:
-		return price(big.NewInt(int64(r.Cards)), secs, secondsPerH, *w.PerCardHour)
+		return w.effective(price(big.NewInt(int64(r.Cards)), secs, secondsPerH, *w.PerCardHour))
 	case w.PerGBHour != nil:
-		return price(big.NewInt(r.Memory), secs, byteSecPerGB, *w.PerGBHour)
+		return w.effective(price(big.NewInt(r.Memory), secs, byteSecPerGB, *w.PerGBHour))
 	}
 	return nil
+}
+
+// effective is list, a price or a cost at the weights of w, with what
+// multiplies them. It changes list.
+func (w Weights) effective(list *big.Rat) *big.Rat {
+	if w.Factor != nil {
+		list.Mul(list, w.Factor.rat())
+	}
+	return list
 }
 
 // price is amount held for secs at w per unit-hour, unit-hours being

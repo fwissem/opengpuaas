@@ -43,7 +43,8 @@ type generated struct {
 
 // generatedPools are all combinations: the state of each list, the second list also
 // absent as a whole; its prices older, as old, newer, or first there in the gap; in
-// the same currency or another.
+// the same currency or another. Level gold pays twice the first price of a list, and a
+// quarter of a later one: so a later one can be lower for one level only.
 func generatedPools() []generated {
 	const second = "none"
 	var all []generated
@@ -87,7 +88,11 @@ func (g *generated) list(state string, later time.Duration, currency string, sca
 		amount := func(n int64) string {
 			return strings.TrimRight(strings.TrimRight(new(big.Rat).Mul(big.NewRat(n*factor, 4), scale).FloatString(6), "0"), ".")
 		}
-		p := v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: amount(2), CostPerCardHour: amount(30)}
+		p := v1alpha1.PriceWeight{From: metav1.NewTime(from), CostPerGBHour: amount(2), CostPerCardHour: amount(30),
+			LevelFactors: []v1alpha1.LevelFactor{{Level: "gold", Factor: "2"}}}
+		if from.Equal(restoreTime("07:00").Add(later)) {
+			p.LevelFactors[0].Factor = "0.25"
+		}
 		if factor == 0 {
 			p.CostPerGBHour, p.CostPerCardHour = "0", "0"
 		}
@@ -147,6 +152,9 @@ func randomPools(seed uint64, n int) []generated {
 				if p.CostPerGBHour+p.CostPerCardHour == "" { // the API refuses it
 					p.CostPerGBHour = "1"
 				}
+				if x := one("", "0", "0.25", "1", "3"); x != "" {
+					p.LevelFactors = []v1alpha1.LevelFactor{{Level: "gold", Factor: x}}
+				}
 				a := v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: metav1.NewTime(at), Currency: one("", "EUR", "USD")}
 				if rnd.IntN(3) == 0 {
 					a.Currency, a.CurrencyUnread, g.unclear = "", true, true
@@ -204,19 +212,23 @@ func comparedPools(t *testing.T, first, every int, pairs bool) []generated {
 }
 
 // generatedHolds are the reservations that each pool is billed for: they had no price
-// from the backup, at 08:00, to 11:00.
+// from the backup, at 08:00, to 11:00. Of the cards of level gold one of two is paused.
 func generatedHolds(pool string) []Record {
 	hold := func(name string, cards int32) Record {
 		return unpricedRecord(name+"-"+pool, pool, cards, unpricedPart("07:00", "11:00"))
 	}
-	return []Record{hold("slice", 0), hold("card", 1)}
+	gold := []Record{hold("gold-slice", 0), hold("gold-cards", 2)}
+	gold[0].Intervals[0].Level, gold[1].Intervals[0].Level = "gold", "gold"
+	gold[1].Intervals[0].PausedCards, gold[1].Memory = 1, 40<<30
+	return append(gold, hold("slice", 0), hold("card", 1))
 }
 
 // hourAt is what an hour of rec costs on pool at the time at, by the billing code, and
 // in which currency; nil: it has no price.
 func hourAt(pool *v1alpha1.GPUPool, rec Record, at time.Time) (*big.Rat, string) {
-	w, _ := PoolTariff(pool).forHolding(rec).At(at)
-	return cost(rec, Interval{Attrs: Attrs{Weights: w}}, 3600), strings.TrimSpace(w.Currency)
+	iv := rec.Intervals[0]
+	iv.Weights, _ = PoolTariff(pool).forHolding(rec).At(at, iv.Attrs)
+	return cost(rec.billed(iv), iv, 3600), iv.Weights.Currency
 }
 
 const generatedRuns = 8 // at a time
@@ -264,7 +276,7 @@ func TestUnpricedBillsWhatTheProductCharged(t *testing.T) {
 
 var (
 	listedHold = regexp.MustCompile(`^(?:BY HAND |NOT CHARGED) +ns/([^,]+), team`)
-	listedLine = regexp.MustCompile(`^(BY HAND |NOT CHARGED) +ns/[^,]+, team [^:]+: (\S+) to (\S+), (\S+) hours[,:] (?:(?:memory (\S+)Gi|(\d+) whole cards), saved price (\S+) a \S+, in (.+))?`)
+	listedLine = regexp.MustCompile(`^(BY HAND |NOT CHARGED) +ns/[^,]+, team [^:]+: (\S+) to (\S+), (\S+) hours[,:] (?:(?:memory (\S+)Gi|(\d+) whole cards), saved price (\S+) a [^,]+(?:, x (\S+) for level gold)?, in (.+))?`)
 )
 
 // gapMoments are one in each quarter of an hour of the gap.
@@ -305,7 +317,14 @@ func wrongHours(pool *v1alpha1.GPUPool, rec Record, lines []string) string {
 			if !okAmount || !okSize {
 				return "it cannot be read: " + line
 			}
-			got = append(got, new(big.Rat).Mul(amount, size).FloatString(6)+" an hour in "+m[8])
+			if m[8] != "" {
+				factor, ok := new(big.Rat).SetString(m[8])
+				if !ok {
+					return "it cannot be read: " + line
+				}
+				amount.Mul(amount, factor)
+			}
+			got = append(got, new(big.Rat).Mul(amount, size).FloatString(6)+" an hour in "+m[9])
 		}
 		if text := strings.Join(got, " and "); text != want {
 			differs := fmt.Sprintf("it says %q, the product charged %q", text, want)
@@ -349,7 +368,7 @@ while IFS=$'\t' read -r name at saved status; do
   wanted "$name" "$BACK"
   asks=$(question "$name")
   printf '%s\t%s\t%s' "$name" "$(restored)" "${asks:0:60}"
-  printf '\t%s\n' "$(billed "$name" "$BACK" "A $at 2026-01-01T00:00:00Z 9 none XXX" | grep "$at to")"
+  printf '\t%s\n' "$(billed "$name" "$BACK" "A $at 2026-01-01T00:00:00Z 9 none - XXX" | grep "$at to")"
 done < generated.txt
 `
 	all := comparedPools(t, 14, 25, false)
@@ -391,7 +410,7 @@ done < generated.txt
 						t.Errorf("DIFFERS %s; %s: the restored pool charges %s, the lost one charged %s", g.name, size, got, want)
 					}
 					_, shown, _ := strings.Cut(f[3], "; at the backup ")
-					if got, want := pagescript.ReadPrices(shown, rec.Cards > 0), shownHour(&g.pool, rec, checkedAt(i)); got != want {
+					if got, want := pagescript.ReadPrices(shown, rec.Intervals[0].Level, rec.Cards > 0), shownHour(&g.pool, rec, checkedAt(i)); got != want {
 						t.Errorf("DIFFERS %s; %s: CHECK shows %q at %s, which is %q; the product charged %q", g.name, size, shown, checkedAt(i).Format("15:04"), got, want)
 					}
 				}
@@ -440,15 +459,19 @@ func hourText(pool *v1alpha1.GPUPool, rec Record, at time.Time) string {
 
 // shownHour is the price of an hour as ReadPrices gives it.
 func shownHour(pool *v1alpha1.GPUPool, rec Record, at time.Time) string {
-	w, _ := PoolTariff(pool).forHolding(rec).At(at)
+	w, _ := PoolTariff(pool).forHolding(rec).At(at, rec.Intervals[0].Attrs)
+	in := " in " + w.Currency
 	if w.Currency == "" {
-		w.Currency = "cost units"
+		in = " in cost units"
+	}
+	if w.Factor != nil {
+		in = " x " + w.Factor.String() + in
 	}
 	switch {
 	case rec.Cards > 0 && w.PerCardHour != nil:
-		return w.PerCardHour.String() + " a card-hour in " + w.Currency
+		return w.PerCardHour.String() + " a card-hour" + in
 	case w.PerGBHour != nil:
-		return w.PerGBHour.String() + " a GB-hour in " + w.Currency
+		return w.PerGBHour.String() + " a GB-hour" + in
 	}
 	return "no price"
 }

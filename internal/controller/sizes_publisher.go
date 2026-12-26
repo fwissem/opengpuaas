@@ -24,6 +24,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/notify"
 	poolcatalog "github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // The sizes each pool offers are published in the status of the pool's
@@ -100,6 +101,9 @@ type SizesPublisher struct {
 	// known false: not read yet, and a new price
 	// is marked so (applyPricing). Nil: cost units.
 	currency func(context.Context) (currency string, known bool)
+	// levels gives the configured service levels (the TeamPublisher's), which
+	// the factors of the prices name; nil, or none: not known.
+	levels func() teams.Levels
 	// serverDate is the API server's time, zero when its answer had none: while
 	// this node's clock differs from it, prices are seen by both (writePricedStatus).
 	// Nil: one clock (tests).
@@ -261,6 +265,7 @@ func (r *GPUReservationReconciler) newSizesPublisher(c cache.Cache) *SizesPublis
 	p, tp := NewSizesPublisher(c, r.client, r.cfg), r.teamPublisher
 	p.newPoolsDefault = tp.NewPoolsDefault
 	p.currency = liveCurrency(r.apiReader, tp.params)
+	p.levels = func() teams.Levels { return tp.Settings().Levels }
 	if r.serverTime != nil {
 		p.serverDate = func(ctx context.Context) (time.Time, error) { return r.serverTime(ctx, tp.params) }
 	}
