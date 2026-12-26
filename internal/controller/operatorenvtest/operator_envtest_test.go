@@ -1044,11 +1044,12 @@ func testTypeErrorLeavesNoBinding(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	// But for the operator's own: the write protection of its resource, and
+	// But for the operator's own: the write protection of its resources, the
+	// guard of the pool editor role, which judges the bindings of that role only, and
 	// the fence of its right on webhook configurations, which judges no one
 	// but the operator and does not wait for the application's policies.
 	for _, b := range bindings.Items {
-		if b.Name != operator.WriteProtectionPolicy && b.Name != operator.PoolClassProtectionPolicy && b.Name != operator.WebhookRestrictionPolicy {
+		if b.Name != operator.WriteProtectionPolicy && b.Name != operator.PoolClassProtectionPolicy && b.Name != operator.PoolEditorGuardPolicy && b.Name != operator.WebhookRestrictionPolicy {
 			t.Errorf("ValidatingAdmissionPolicyBinding %s exists although %s does not type-check", b.Name, typeErrorPolicy)
 		}
 	}

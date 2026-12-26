@@ -45,11 +45,15 @@ const (
 	ConditionRouteAdmitted   = "RouteAdmitted"
 	// ConditionPoolLogin tells whether the login asks for the right to change
 	// pools (askPoolScope). Ready does not wait for it.
-	ConditionPoolLogin      = "PoolLoginReady"
-	ConditionPermissions    = "PermissionsReady"
-	ConditionPoolsAvailable = "PoolsAvailable"
-	ConditionReady          = "Ready"
-	ConditionDeleting       = "Deleting"
+	ConditionPoolLogin = "PoolLoginReady"
+	// ConditionPoolRoleUnbound tells whether nobody is bound to the role that
+	// limits a portal token for the pools (reportPoolRole). Ready does not wait
+	// for it.
+	ConditionPoolRoleUnbound = "PoolRoleUnbound"
+	ConditionPermissions     = "PermissionsReady"
+	ConditionPoolsAvailable  = "PoolsAvailable"
+	ConditionReady           = "Ready"
+	ConditionDeleting        = "Deleting"
 )
 
 // Reasons of the SpecValid condition that leave the application running
@@ -240,6 +244,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	if err := r.Kube.Get(ctx, req.NamespacedName, &cr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	r.reportPoolRole(ctx, &cr)
 	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
 	// Nor while the spec may have been written when it was not protected.
 	if res, untrusted := r.checkTrust(&cr, record); untrusted {
@@ -806,7 +811,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// 8. The OAuthClient with the client secret.
 	oauthOK := r.applyOAuthClient(ctx, cr, s, want, actual)
 	// 9. The Deployments, with the new settings.
-	ask, askAgain, err := r.askPoolScope(ctx, cr, s.Namespace)
+	ask, askAgain, err := r.askPoolScope(ctx, cr, s.Namespace, oauthOK)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -815,7 +820,11 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 			return ctrl.Result{}, err
 		}
 	}
-	if err := r.applyPart(ctx, cr, PartDeployments, want[PartDeployments]); err != nil {
+	deployments := want[PartDeployments]
+	if !ask {
+		deployments = proxyFirst(deployments)
+	}
+	if err := r.applyPart(ctx, cr, PartDeployments, deployments); err != nil {
 		return ctrl.Result{}, err
 	}
 	// 10. Wait for the rollout before tightening the policies.
@@ -825,6 +834,9 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		setCondition(cr, ConditionFor(PartDeployments), false, "RollingOut", msg)
 		notReady(cr, "RollingOut", msg)
 		return ctrl.Result{RequeueAfter: waitRollout}, nil
+	}
+	if ask {
+		poolScopeAsked(cr)
 	}
 	st.ObservedPools = s.allPools()
 	setCondition(cr, ConditionFor(PartDeployments), true, "Available", "the three Deployments are rolled out")

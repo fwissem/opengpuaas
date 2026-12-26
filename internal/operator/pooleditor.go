@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -51,7 +52,8 @@ const PoolEditorGuardPolicy = "pool-editor-binding-guard"
 
 // PoolEditorBindingGuard returns the policy and its binding. They judge every
 // ClusterRoleBinding of the cluster, so they must never refuse one of another
-// role, also when half written or changed by hand:
+// role, also when half written or when what they depend on is broken. Somebody
+// who rewrites the rule itself can make it refuse any, until the next pass:
 //   - the role is asked in the validation, never in a match condition, without
 //     which the rest would refuse every binding;
 //   - failurePolicy is Ignore: what cannot be evaluated passes, as with a
@@ -98,18 +100,84 @@ func PoolEditorBindingGuard() []*unstructured.Unstructured {
 	}
 }
 
+// sameGuard tells whether a live policy or binding has the whole spec of the
+// wanted one and nothing else, but for what the API server fills in. sameRule
+// is not enough here: it knows the fields that narrow a rule, and lets pass
+// variables, audit annotations, a messageExpression and what a later
+// Kubernetes adds.
+func sameGuard(want, live *unstructured.Unstructured) bool {
+	spec, _, err := unstructured.NestedMap(live.Object, "spec")
+	if err != nil {
+		return false
+	}
+	if match, ok := spec["matchConstraints"].(map[string]any); ok {
+		for _, selector := range []string{"namespaceSelector", "objectSelector"} {
+			if emptyAt(match, selector) {
+				delete(match, selector)
+			}
+		}
+		rules, _ := match["resourceRules"].([]any)
+		for _, item := range rules {
+			if m, ok := item.(map[string]any); ok && m["scope"] == "*" {
+				delete(m, "scope")
+			}
+		}
+	}
+	return reflect.DeepEqual(spec, want.Object["spec"])
+}
+
+// onlyWanted is want with a null for each field of the live spec that it does
+// not have. putFence writes no object that sameRule finds the same; the null of
+// a field that want never has makes it write.
+func onlyWanted(want, live *unstructured.Unstructured) *unstructured.Unstructured {
+	var clear func(want, live map[string]any)
+	clear = func(want, live map[string]any) {
+		for k, v := range live {
+			w, wanted := want[k]
+			if !wanted {
+				want[k] = nil
+				continue
+			}
+			wm, ok := w.(map[string]any)
+			lm, isMap := v.(map[string]any)
+			if ok && isMap {
+				clear(wm, lm)
+			}
+		}
+	}
+	out := want.DeepCopy()
+	spec, _ := out.Object["spec"].(map[string]any)
+	liveSpec, _ := live.Object["spec"].(map[string]any)
+	clear(spec, liveSpec)
+	never := "paramKind"
+	if want.GetKind() != vapGVK.Kind {
+		never = "paramRef"
+	}
+	spec[never] = nil
+	return out
+}
+
 // KeepPoolEditorGuard makes the guard, or puts back what somebody changed, each
 // object in one write on the version read. cmd/operator calls it at start, and
 // the reconciler at every pass and every look at the pools. An uninstall keeps
-// it: the role stays as long as the operator.
+// it: the role stays as long as the operator. After a write it looks for a
+// binding made meanwhile (reportPoolRole).
 func (r *Reconciler) KeepPoolEditorGuard(ctx context.Context) error {
+	wrote := false
 	err := retryNamed(func() error {
 		live, err := r.livePolicyAndBinding(ctx, PoolEditorGuardPolicy)
 		if err != nil {
 			return err
 		}
 		for _, want := range PoolEditorBindingGuard() {
-			if err := r.putFence(ctx, want, live[want.GetKind()]); err != nil {
+			u := live[want.GetKind()]
+			if u == nil {
+				wrote = true
+			} else if !sameGuard(want, u) {
+				wrote = true
+				want = onlyWanted(want, u)
+			}
+			if err := r.putFence(ctx, want, u); err != nil {
 				return fmt.Errorf("write %s %s: %w", want.GetKind(), want.GetName(), err)
 			}
 		}
@@ -118,8 +186,47 @@ func (r *Reconciler) KeepPoolEditorGuard(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = r.seeGuard(ctx)
-	return err
+	if _, err := r.seeGuard(ctx); err != nil || !wrote {
+		return err
+	}
+	cr, err := r.installObject(ctx)
+	if err != nil || cr == nil {
+		return err
+	}
+	r.reportPoolRole(ctx, cr)
+	return r.updateStatus(ctx, cr)
+}
+
+// boundToPoolRole are the names of the ClusterRoleBindings of PoolEditorRole.
+func (r *Reconciler) boundToPoolRole(ctx context.Context) ([]string, error) {
+	var bindings rbacv1.ClusterRoleBindingList
+	if err := r.Kube.List(ctx, &bindings); err != nil {
+		return nil, err
+	}
+	var bound []string
+	for _, b := range bindings.Items {
+		if b.RoleRef.Kind == "ClusterRole" && b.RoleRef.Name == auth.PoolEditorRole {
+			bound = append(bound, b.Name)
+		}
+	}
+	slices.Sort(bound)
+	return bound, nil
+}
+
+// reportPoolRole says in the status whether somebody is bound to the role. The
+// guard stops no binding made before it, while it was missing or not yet
+// enforced, or that it could not judge. It is only said: the binding is an
+// administrator's to delete, and the login stays as it is.
+func (r *Reconciler) reportPoolRole(ctx context.Context, cr *v1alpha1.OpenGPUaaS) {
+	bound, err := r.boundToPoolRole(ctx)
+	switch {
+	case err != nil:
+		setCondition(cr, ConditionPoolRoleUnbound, false, "Unreadable", fmt.Sprintf("cannot tell whether somebody is bound to the ClusterRole %s: the ClusterRoleBindings cannot be listed: %s", auth.PoolEditorRole, apierrors.ReasonForError(err)))
+	case len(bound) > 0:
+		setCondition(cr, ConditionPoolRoleUnbound, false, "RoleBound", fmt.Sprintf("whoever these ClusterRoleBindings name can change pools with a portal token. The ClusterRole %s must be bound to nobody: oc delete clusterrolebinding %s", auth.PoolEditorRole, strings.Join(bound, " ")))
+	default:
+		setCondition(cr, ConditionPoolRoleUnbound, true, "Unbound", "no ClusterRoleBinding names the ClusterRole "+auth.PoolEditorRole)
+	}
 }
 
 // guardSight is a policy and binding this process has seen in force, and since
@@ -140,7 +247,7 @@ func (r *Reconciler) seeGuard(ctx context.Context) (string, error) {
 	version, why := "", ""
 	for _, want := range PoolEditorBindingGuard() {
 		u := live[want.GetKind()]
-		if u == nil || !sameRule(want, u) {
+		if u == nil || !sameGuard(want, u) {
 			why = "it is missing or was changed"
 			break
 		}
@@ -162,25 +269,35 @@ func (r *Reconciler) seeGuard(ctx context.Context) (string, error) {
 }
 
 // askPoolScope decides whether the login asks for the scope of PoolEditorRole.
-// A scope that the OAuth client does not list would lock everybody out, so each
-// time the role must exist and the live client must list it; else the login goes
-// back to the scopes without it, which the portal always accepts.
+// Asking for a scope that the OAuth client or the portal refuses would lock
+// everybody out. So each time, also while it is asked for already:
+//   - the role must exist;
+//   - the client must have been written in this pass (clientWritten), and the
+//     live one must permit the scope;
+//   - the live portal must accept the scopes with it.
 //
-// To ask for the first time also needs the guard in force for fenceSettle,
-// seen twice without a change, and then no binding of the role in the cluster:
-// in that order, as one made between the two would be missed. Whether it is
-// asked for already is read from the proxy's Deployment, so it outlives this
-// process. Later neither the guard nor a binding takes it back: preflight.sh
-// reports a binding.
+// Else the login goes back to the scopes without it, which the portal always
+// accepts.
 //
-// It returns when to look again, where only time is missing.
-func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, ns string) (bool, time.Duration, error) {
-	asked, err := r.proxyAsksPoolScope(ctx, ns)
-	if err != nil {
-		return false, 0, err
+// To ask for the first time also needs every replica of the portal to accept
+// them, the guard in force for fenceSettle, seen twice without a change, and
+// then no binding of the role in the cluster: in that order, as one made
+// between the two would be missed. Whether it is asked for already is read from
+// the proxy's Deployment, so it outlives this process. Later neither the guard
+// nor a binding takes it back: reportPoolRole tells of a binding.
+//
+// It returns when to look again, where only time is missing. The condition says
+// what is chosen, and is true once the proxy has rolled out with it.
+func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, ns string, clientWritten bool) (bool, time.Duration, error) {
+	proxy, portal := &appsv1.Deployment{}, &appsv1.Deployment{}
+	for name, d := range map[string]*appsv1.Deployment{ProxyDeployment: proxy, PortalDeployment: portal} {
+		if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, d); client.IgnoreNotFound(err) != nil {
+			return false, 0, fmt.Errorf("get the Deployment %s: %w", name, err)
+		}
 	}
+	asked := hasArg(proxy, "--scope="+proxyScope(true))
 	no := func(reason string, again time.Duration, format string, args ...any) (bool, time.Duration, error) {
-		setCondition(cr, ConditionPoolLogin, false, reason, "the login does not ask for the right to change pools, and everything else works: "+fmt.Sprintf(format, args...))
+		setCondition(cr, ConditionPoolLogin, false, reason, "the login is set to ask for no right to change pools: "+fmt.Sprintf(format, args...))
 		return false, again, nil
 	}
 	unreadable := func(what string, err error) (bool, time.Duration, error) {
@@ -193,12 +310,18 @@ func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 	} else if err != nil {
 		return unreadable("the ClusterRole "+auth.PoolEditorRole, err)
 	}
+	if !clientWritten {
+		return no("ClientNotReady", waitAssignment, "the OAuthClient %s could not be written (%s)", OAuthClientName, ConditionFor(PartOAuthClient))
+	}
 	oauthClient := &unstructured.Unstructured{}
 	oauthClient.SetGroupVersionKind(schema.GroupVersionKind{Group: "oauth.openshift.io", Version: "v1", Kind: "OAuthClient"})
 	if err := r.Kube.Get(ctx, client.ObjectKey{Name: OAuthClientName}, oauthClient); client.IgnoreNotFound(err) != nil {
 		return unreadable("the OAuthClient "+OAuthClientName, err)
-	} else if err != nil || !clientListsPoolRole(oauthClient) {
-		return no("ClientNotReady", 0, "the OAuthClient %s does not list the role %s yet", OAuthClientName, auth.PoolEditorRole)
+	} else if err != nil || !clientPermitsPoolScope(oauthClient) {
+		return no("ClientNotReady", waitAssignment, "the OAuthClient %s does not permit the role %s in every namespace", OAuthClientName, auth.PoolEditorRole)
+	}
+	if !hasArg(portal, alsoAcceptedArg) || (!asked && !DeploymentRolledOut(portal)) {
+		return no("PortalNotReady", waitRollout, "not every replica of the portal accepts a login with it yet")
 	}
 
 	if !asked {
@@ -212,42 +335,51 @@ func (r *Reconciler) askPoolScope(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 		if left := r.fenceSettle() - r.now().Sub(r.guardSeen.since); left > 0 {
 			return no("GuardSettling", max(left, time.Second), "the policy %s is new or was written again, and is looked at once more", PoolEditorGuardPolicy)
 		}
-		var bindings rbacv1.ClusterRoleBindingList
-		if err := r.Kube.List(ctx, &bindings); err != nil {
+		bound, err := r.boundToPoolRole(ctx)
+		if err != nil {
 			return unreadable("the ClusterRoleBindings", err)
 		}
-		var bound []string
-		for _, b := range bindings.Items {
-			if b.RoleRef.Kind == "ClusterRole" && b.RoleRef.Name == auth.PoolEditorRole {
-				bound = append(bound, b.Name)
-			}
-		}
 		if len(bound) > 0 {
-			slices.Sort(bound)
 			return no("RoleBound", 0, "the ClusterRole %s must be bound to nobody. Delete what binds it: oc delete clusterrolebinding %s", auth.PoolEditorRole, strings.Join(bound, " "))
 		}
 	}
-	setCondition(cr, ConditionPoolLogin, true, "Asked", "the login asks for the right to change pools, which a cluster administrator uses in the portal")
+	if asked && DeploymentRolledOut(proxy) {
+		poolScopeAsked(cr)
+	} else {
+		setCondition(cr, ConditionPoolLogin, false, "RollingOut", "the login is set to ask for the right to change pools, once the proxy has rolled out")
+	}
 	return true, 0, nil
 }
 
-// proxyAsksPoolScope tells whether the live proxy asks for the scope.
-func (r *Reconciler) proxyAsksPoolScope(ctx context.Context, ns string) (bool, error) {
-	var d appsv1.Deployment
-	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: ProxyDeployment}, &d); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	want := "--scope=" + proxyScope(true)
-	return slices.ContainsFunc(d.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return slices.Contains(c.Args, want) }), nil
+// poolScopeAsked: the proxy that asks for the scope has rolled out.
+func poolScopeAsked(cr *v1alpha1.OpenGPUaaS) {
+	setCondition(cr, ConditionPoolLogin, true, "Asked", "the login asks for the right to change pools, which a cluster administrator uses in the portal")
 }
 
-// clientListsPoolRole tells whether an OAuthClient allows the scope of the role.
-func clientListsPoolRole(oauthClient *unstructured.Unstructured) bool {
+// alsoAcceptedArg is the argument with which the portal accepts the scopes with
+// the pool scope too.
+const alsoAcceptedArg = "--also-accepted-token-scopes=" + auth.PoolScopes
+
+func hasArg(d *appsv1.Deployment, arg string) bool {
+	return slices.ContainsFunc(d.Spec.Template.Spec.Containers, func(c corev1.Container) bool { return slices.Contains(c.Args, arg) })
+}
+
+// proxyFirst puts the proxy before the others. A login that no longer asks for
+// the scope must not wait for a portal that cannot be written.
+func proxyFirst(objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	isProxy := func(u *unstructured.Unstructured) bool { return u.GetName() == ProxyDeployment }
+	return slices.Concat(slices.DeleteFunc(slices.Clone(objs), func(u *unstructured.Unstructured) bool { return !isProxy(u) }), slices.DeleteFunc(slices.Clone(objs), isProxy))
+}
+
+// clientPermitsPoolScope tells whether an OAuthClient permits the scope of the
+// role as the proxy asks for it: for every namespace, in one restriction.
+func clientPermitsPoolScope(oauthClient *unstructured.Unstructured) bool {
 	restrictions, _, _ := unstructured.NestedSlice(oauthClient.Object, "scopeRestrictions")
 	return slices.ContainsFunc(restrictions, func(item any) bool {
 		m, _ := item.(map[string]any)
 		roles, _, _ := unstructured.NestedStringSlice(m, "clusterRole", "roleNames")
-		return slices.Contains(roles, auth.PoolEditorRole)
+		namespaces, _, _ := unstructured.NestedStringSlice(m, "clusterRole", "namespaces")
+		return slices.Contains(roles, auth.PoolEditorRole) && slices.Contains(namespaces, "*")
 	})
 }
 

@@ -14,7 +14,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -732,7 +731,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		}
 	}
 	if u.GetName() == PortalDeployment {
-		setArg("--also-accepted-token-scopes", auth.PoolScopes)
+		flag, value, _ := strings.Cut(alsoAcceptedArg, "=")
+		setArg(flag, value)
 	}
 	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && len(s.ManagedPools) > 0 {
 		setArg("--managed-pools", managedPoolsArg(s.ManagedPools))

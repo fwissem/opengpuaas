@@ -275,6 +275,14 @@ type poolStatus struct {
 	api *poolAPI
 }
 
+func (s poolStatus) Update(_ context.Context, obj client.Object, _ ...client.SubResourceUpdateOption) error {
+	if err := s.api.request("status", kindOf(obj)+"/"+obj.GetName()); err != nil {
+		return err
+	}
+	s.api.put(obj)
+	return nil
+}
+
 func (s poolStatus) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
 	return s.api.merge("status", kindOf(obj)+"/"+obj.GetName(), obj, patch)
 }

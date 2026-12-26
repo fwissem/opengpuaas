@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -233,6 +235,7 @@ func TestPoolEditorGuardNeverBlocksOthers(t *testing.T) {
 		{"a match condition", `{"spec":{"matchConditions":[{"name":"own","expression":"true"}]}}`, ""},
 		{"a match condition that fails", `{"spec":{"matchConditions":[{"name":"own","expression":"object.nothing == 1"}]}}`, ""},
 		{"more kinds", `{"spec":{"matchConstraints":{"resourceRules":[{"apiGroups":["","rbac.authorization.k8s.io"],"apiVersions":["*"],"operations":["*"],"resources":["clusterrolebindings","configmaps"]}]}}}`, ""},
+		{"a variable and an audit annotation that fail", `{"spec":{"variables":[{"name":"own","expression":"object.nothing"}],"auditAnnotations":[{"key":"own","valueExpression":"string(variables.own)"}]}}`, ""},
 		{"only a warning", "", `{"spec":{"validationActions":["Warn"]}}`},
 	} {
 		if tt.policy != "" {
@@ -259,6 +262,16 @@ func TestPoolEditorGuardNeverBlocksOthers(t *testing.T) {
 		}
 		others(tt.name + ", repaired")
 	}
+}
+
+// failingClientKube fails the write of the OAuthClient.
+type failingClientKube struct{ operator.Kube }
+
+func (f failingClientKube) Apply(c context.Context, u *unstructured.Unstructured) error {
+	if u.GetKind() == "OAuthClient" {
+		return apierrors.NewServiceUnavailable("injected failure")
+	}
+	return f.Kube.Apply(c, u)
 }
 
 // testPoolLogin: with its own rights the operator lets the login ask for the
@@ -316,19 +329,87 @@ func testPoolLogin(t *testing.T) {
 	if now := proxy("bound", today); now != first {
 		t.Errorf("the proxy was written: generation %d, then %d", first, now)
 	}
+	noted := func(when string, status metav1.ConditionStatus, says string) {
+		t.Helper()
+		if c := condition(t, operator.ConditionPoolRoleUnbound); c == nil || c.Status != status || !strings.Contains(c.Message, says) {
+			t.Errorf("%s: %+v, want %s, %q", when, c, status, says)
+		}
+	}
+	noted("bound", metav1.ConditionFalse, mistake.Name)
+
+	// An upgrade: the running portal does not accept the scope, and the one
+	// that does rolls out slowly. The proxy waits for the last old replica.
+	var old appsv1.Deployment
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: appNS, Name: operator.PortalDeployment}, &old); err != nil {
+		t.Fatal(err)
+	}
+	c := &old.Spec.Template.Spec.Containers[0]
+	c.Args = slices.DeleteFunc(c.Args, func(a string) bool { return strings.HasPrefix(a, "--also-accepted-token-scopes=") })
+	if err := admin.Update(ctx, &old); err != nil {
+		t.Fatal(err)
+	}
 	if err := admin.Delete(ctx, mistake); err != nil {
 		t.Fatal(err)
 	}
+	for range 3 {
+		until("PortalNotReady")
+		if now := proxy("the portal rolls out", today); now != first {
+			t.Errorf("the proxy was written: generation %d, then %d", first, now)
+		}
+	}
+	noted("the binding is deleted", metav1.ConditionTrue, "")
+	activate := func(when string) int64 {
+		t.Helper()
+		markRolledOut(t)
+		until("RollingOut")
+		generation := proxy(when, more)
+		markRolledOut(t)
+		until("Asked")
+		if now := proxy(when+", later", more); now != generation {
+			t.Errorf("%s: generations %d and %d", when, generation, now)
+		}
+		if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+			t.Errorf("%s: Ready %+v", when, c)
+		}
+		return generation
+	}
+	if asked := activate("everything in place"); asked != first+1 {
+		t.Errorf("generations %d and %d, want one roll-out", first, asked)
+	}
+
+	// A binding made while the guard is away is named, and takes nothing back.
+	losePoolGuard(t)
+	late := bindingOf(mistake.Name, auth.PoolEditorRole, person("a"))
+	if err := admin.Create(ctx, late); err != nil {
+		t.Fatal(err)
+	}
 	until("Asked")
-	asked := proxy("everything in place", more)
-	markRolledOut(t)
-	reconcile(t)
-	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
-		t.Errorf("Ready %+v", c)
+	noted("a late binding", metav1.ConditionFalse, late.Name)
+	if !exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKeyFromObject(late)) {
+		t.Error("the operator deleted the binding")
 	}
-	if now := proxy("later", more); now != asked || asked != first+1 {
-		t.Errorf("generations %d, %d, %d, want one roll-out", first, asked, now)
+	if err := admin.Delete(ctx, late); err != nil {
+		t.Fatal(err)
 	}
+	until("Asked")
+	noted("the late binding is deleted", metav1.ConditionTrue, "")
+
+	// The client permits the role in one namespace only and cannot be repaired.
+	oauthClient := unstr("oauth.openshift.io/v1", "OAuthClient")
+	oauthClient.SetName(operator.OAuthClientName)
+	if err := admin.Patch(ctx, oauthClient, client.RawPatch(types.MergePatchType, []byte(`{"scopeRestrictions":[{"literals":["user:info","user:check-access"]},`+
+		`{"clusterRole":{"roleNames":["`+auth.LabelerRole+`"],"namespaces":["*"],"allowEscalation":false}},`+
+		`{"clusterRole":{"roleNames":["`+auth.PoolEditorRole+`"],"namespaces":["team-a"],"allowEscalation":false}}]}`))); err != nil {
+		t.Fatal(err)
+	}
+	kube := rec.Kube
+	rec.Kube = failingClientKube{kube}
+	func() {
+		defer func() { rec.Kube = kube }()
+		until("ClientNotReady")
+		proxy("the client cannot be repaired", today)
+	}()
+	asked := activate("the client is repaired")
 
 	if err := admin.Delete(ctx, role); err != nil {
 		t.Fatal(err)

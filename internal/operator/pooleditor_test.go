@@ -205,6 +205,22 @@ func TestPoolEditorGuardKept(t *testing.T) {
 			s["matchConstraints"].(map[string]any)["excludeResourceRules"] = []any{map[string]any{"resources": []any{"*"}}}
 		}},
 		{"only a warning", editorBindingKey, func(s map[string]any) { s["validationActions"] = []any{"Warn"} }},
+		{"a variable", editorKey, func(s map[string]any) {
+			s["variables"] = []any{map[string]any{"name": "a", "expression": "1"}}
+		}},
+		{"an audit annotation", editorKey, func(s map[string]any) {
+			s["auditAnnotations"] = []any{map[string]any{"key": "a", "valueExpression": "string(object.nothing)"}}
+		}},
+		{"another message", editorKey, func(s map[string]any) {
+			s["validations"].([]any)[0].(map[string]any)["messageExpression"] = `"no"`
+		}},
+		{"some names only", editorKey, func(s map[string]any) {
+			s["matchConstraints"].(map[string]any)["resourceRules"].([]any)[0].(map[string]any)["resourceNames"] = []any{"a"}
+		}},
+		{"namespaced ones only", editorKey, func(s map[string]any) {
+			s["matchConstraints"].(map[string]any)["resourceRules"].([]any)[0].(map[string]any)["scope"] = "Namespaced"
+		}},
+		{"a field of a later Kubernetes", editorKey, func(s map[string]any) { s["later"] = "x" }},
 		{"a paramRef", editorBindingKey, func(s map[string]any) { s["paramRef"] = map[string]any{"name": "x"} }},
 		{"match resources", editorBindingKey, func(s map[string]any) {
 			s["matchResources"] = map[string]any{"objectSelector": map[string]any{"matchLabels": map[string]any{"a": "b"}}}
@@ -223,6 +239,18 @@ func TestPoolEditorGuardKept(t *testing.T) {
 	g.look()
 	wantGuard("deleted")
 
+	// What the API server fills in is no change.
+	g.changeSpec(editorKey, func(s map[string]any) {
+		m := s["matchConstraints"].(map[string]any)
+		m["namespaceSelector"], m["objectSelector"] = map[string]any{}, map[string]any{}
+		m["resourceRules"].([]any)[0].(map[string]any)["scope"] = "*"
+	})
+	g.writes = nil
+	g.look()
+	if i := slices.IndexFunc(g.writes, func(w string) bool { return strings.HasSuffix(w, PoolEditorGuardPolicy) }); i >= 0 {
+		t.Errorf("only defaults, and written: %q", g.writes[i])
+	}
+
 	// A guard that cannot be kept is said, and holds back no pool.
 	g.add("a", cardA)
 	g.before = func(r string) error {
@@ -240,6 +268,10 @@ func TestPoolEditorGuardKept(t *testing.T) {
 type loginRig struct {
 	*poolRig
 	cr v1alpha1.OpenGPUaaS
+	// asking: the live proxy asks for the scope.
+	asking bool
+	// clientFails: the OAuth client could not be written in the pass.
+	clientFails bool
 }
 
 func newLoginRig(t *testing.T) *loginRig {
@@ -248,6 +280,7 @@ func newLoginRig(t *testing.T) *loginRig {
 	g.put(PoolEditorRole())
 	g.client(auth.LabelerRole, auth.PoolEditorRole)
 	g.proxy(proxyScope(false))
+	g.portal(true, true)
 	g.checked()
 	g.look() // seen in force for the first time
 	g.later(DefaultFenceSettle)
@@ -271,9 +304,37 @@ func (g *loginRig) client(roles ...any) {
 	g.store("OAuthClient/"+OAuthClientName, u)
 }
 
+// portal is the live portal: whether it accepts the second set, and whether
+// all its replicas are of that kind.
+func (g *loginRig) portal(accepts, rolledOut bool) {
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: PortalDeployment, Namespace: "opengpuaas"}}
+	c := corev1.Container{Name: "portal", Args: []string{"--listen=:8443"}}
+	if accepts {
+		c.Args = append(c.Args, "--also-accepted-token-scopes="+auth.PoolScopes)
+	}
+	d.Spec.Template.Spec.Containers = []corev1.Container{c}
+	d.Status = appsv1.DeploymentStatus{ObservedGeneration: 99, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
+	if !rolledOut {
+		d.Status.Replicas = 2 // one of them is an old one
+	}
+	g.put(d)
+}
+
+// restricted is a client that allows the scope of the role in one namespace.
+func (g *loginRig) restricted() {
+	g.client(auth.LabelerRole)
+	key := "OAuthClient/" + OAuthClientName
+	u := g.objs[key].DeepCopy()
+	u.Object["scopeRestrictions"] = append(u.Object["scopeRestrictions"].([]any),
+		map[string]any{"clusterRole": map[string]any{"roleNames": []any{auth.PoolEditorRole}, "namespaces": []any{"team-a"}}})
+	g.store(key, u)
+}
+
 func (g *loginRig) proxy(scope string) {
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: ProxyDeployment, Namespace: "opengpuaas"}}
 	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "proxy", Args: []string{"--provider=openshift", "--scope=" + scope}}}
+	d.Status = appsv1.DeploymentStatus{ObservedGeneration: 99, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
+	g.asking = scope == proxyScope(true)
 	g.put(d)
 }
 
@@ -284,7 +345,17 @@ func (g *loginRig) bind(name, role string) {
 // wantAsk is one decision; the proxy then has the scope it says.
 func (g *loginRig) wantAsk(when string, want bool, reason string, says ...string) time.Duration {
 	g.t.Helper()
-	ask, again, err := g.r.askPoolScope(g.t.Context(), &g.cr, "opengpuaas")
+	if want && !g.asking {
+		// The setting comes first, and is not called done before the roll-out.
+		if ask, _, err := g.r.askPoolScope(g.t.Context(), &g.cr, "opengpuaas", true); err != nil || !ask {
+			g.t.Fatalf("%s: ask %v, %v", when, ask, err)
+		}
+		if c := meta.FindStatusCondition(g.cr.Status.Conditions, ConditionPoolLogin); c.Status != metav1.ConditionFalse || c.Reason != "RollingOut" {
+			g.t.Errorf("%s: before the roll-out: %+v", when, c)
+		}
+		g.proxy(proxyScope(true))
+	}
+	ask, again, err := g.r.askPoolScope(g.t.Context(), &g.cr, "opengpuaas", !g.clientFails)
 	if err != nil {
 		g.t.Fatalf("%s: %v", when, err)
 	}
@@ -355,6 +426,11 @@ func TestLoginNeedsEachPart(t *testing.T) {
 		{"role unreadable", unread, fail("get ClusterRole/" + auth.PoolEditorRole)},
 		{"no client", "ClientNotReady", func(g *loginRig) { delete(g.objs, "OAuthClient/"+OAuthClientName) }},
 		{"client without the role", "ClientNotReady", func(g *loginRig) { g.client(auth.LabelerRole) }},
+		{"client allows the role in one namespace only", "ClientNotReady", (*loginRig).restricted},
+		{"no portal yet", "PortalNotReady", func(g *loginRig) { delete(g.objs, "Deployment/"+PortalDeployment) }},
+		{"a portal that does not accept it", "PortalNotReady", func(g *loginRig) { g.portal(false, true) }},
+		{"an old replica of the portal left", "PortalNotReady", func(g *loginRig) { g.portal(true, false) }},
+		{"client not written", "ClientNotReady", func(g *loginRig) { g.clientFails = true }},
 		{"client unreadable", unread, fail("get OAuthClient/" + OAuthClientName)},
 		{"no policy", "GuardNotInForce", func(g *loginRig) { delete(g.objs, editorKey) }},
 		{"no binding", "GuardNotInForce", func(g *loginRig) { delete(g.objs, editorBindingKey) }},
@@ -404,11 +480,91 @@ func TestLoginNeedsEachPart(t *testing.T) {
 		fail(request)(g)
 		g.wantAsk(request, false, unread)
 	}
-	// Whether it is asked for already is never guessed.
+	// Nor does it stay with a client or a portal that would refuse it; a
+	// portal that rolls out from one that accepts it to another is none.
+	for name, change := range map[string]func(*loginRig){
+		"ClientNotReady": func(g *loginRig) { g.restricted(); g.clientFails = true },
+		"PortalNotReady": func(g *loginRig) { g.portal(false, true) },
+	} {
+		g := newLoginRig(t)
+		g.wantAsk("in place", true, "Asked")
+		change(g)
+		g.wantAsk(name, false, name)
+	}
 	g := newLoginRig(t)
+	g.wantAsk("in place", true, "Asked")
+	g.portal(true, false)
+	g.wantAsk("the portal rolls out", true, "Asked")
+	// Whether it is asked for already is never guessed.
+	g = newLoginRig(t)
 	fail("get Deployment/" + ProxyDeployment)(g)
-	if _, _, err := g.r.askPoolScope(t.Context(), &g.cr, "opengpuaas"); err == nil {
+	if _, _, err := g.r.askPoolScope(t.Context(), &g.cr, "opengpuaas", true); err == nil {
 		t.Error("the proxy cannot be read, and no error")
+	}
+}
+
+// TestPoolRoleBindingsReported: at any pass, and at the look that repairs the
+// guard, a binding of the role is named; a list that cannot be read is not
+// called clean; no binding is written.
+func TestPoolRoleBindingsReported(t *testing.T) {
+	t.Parallel()
+	g := newLoginRig(t)
+	want := func(when string, cr *v1alpha1.OpenGPUaaS, status metav1.ConditionStatus, reason, says string) {
+		t.Helper()
+		c := meta.FindStatusCondition(cr.Status.Conditions, ConditionPoolRoleUnbound)
+		if c == nil || c.Status != status || c.Reason != reason || !strings.Contains(c.Message, says) {
+			t.Errorf("%s: %+v, want %s, %s, %q", when, c, status, reason, says)
+		}
+	}
+	live := func() *v1alpha1.OpenGPUaaS {
+		t.Helper()
+		cr, err := g.r.installObject(t.Context())
+		if err != nil || cr == nil {
+			t.Fatal(cr, err)
+		}
+		return cr
+	}
+	g.r.reportPoolRole(t.Context(), &g.cr)
+	want("nobody", &g.cr, metav1.ConditionTrue, "Unbound", auth.PoolEditorRole)
+
+	delete(g.objs, "ClusterRole/"+auth.PoolEditorRole) // a binding outlives it
+	g.bind("late", auth.PoolEditorRole)
+	g.look()
+	want("the guard was in place", live(), metav1.ConditionTrue, "Unbound", "")
+	g.r.reportPoolRole(t.Context(), &g.cr)
+	want("a pass", &g.cr, metav1.ConditionFalse, "RoleBound", "oc delete clusterrolebinding late")
+	delete(g.objs, editorBindingKey)
+	g.writes = nil
+	g.look()
+	want("the look that repairs the guard", live(), metav1.ConditionFalse, "RoleBound", "late")
+	if i := slices.IndexFunc(g.writes, func(w string) bool { return strings.Contains(w, "ClusterRoleBinding/") }); i >= 0 {
+		t.Errorf("written: %q", g.writes[i])
+	}
+	g.before = func(r string) error {
+		if r == "list ClusterRoleBinding" {
+			return apierrors.NewServiceUnavailable("injected")
+		}
+		return nil
+	}
+	g.r.reportPoolRole(t.Context(), &g.cr)
+	want("unreadable", &g.cr, metav1.ConditionFalse, "Unreadable", "cannot tell")
+}
+
+// TestProxyFirst: the way back is written before a portal that may fail.
+func TestProxyFirst(t *testing.T) {
+	t.Parallel()
+	var objs []*unstructured.Unstructured
+	for _, name := range []string{ControllerDeployment, PortalDeployment, ProxyDeployment} {
+		u := &unstructured.Unstructured{}
+		u.SetName(name)
+		objs = append(objs, u)
+	}
+	got := []string{}
+	for _, u := range proxyFirst(objs) {
+		got = append(got, u.GetName())
+	}
+	if want := []string{ProxyDeployment, ControllerDeployment, PortalDeployment}; !slices.Equal(got, want) || objs[0].GetName() != ControllerDeployment {
+		t.Errorf("%q, want %q and the list as it was", got, want)
 	}
 }
 
@@ -452,7 +608,7 @@ func TestScopesHaveOneSource(t *testing.T) {
 				listed = append(listed, "role:"+role+":*")
 			}
 		}
-		if !slices.Equal(listed, more) || !clientListsPoolRole(client) {
+		if !slices.Equal(listed, more) || !clientPermitsPoolScope(client) {
 			t.Errorf("ask %v: the client allows %q, want %q", ask, listed, more)
 		}
 	}
