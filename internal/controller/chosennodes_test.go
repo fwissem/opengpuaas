@@ -158,6 +158,7 @@ func newNodesWorld(t *testing.T, class *v1alpha1.GPUPoolClass, claimNodes ...str
 	}
 	ga := w.request(0)
 	claim := buildClaim(ga, slotModelPool, slotModelPool, nil)
+	nameCards(claim, slotConfig.namedCards()[slotModelPool].text)
 	claim.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ga, v1alpha1.GroupVersion.WithKind("GPUReservation"))}
 	if len(claimNodes) > 0 {
 		claim.Annotations = map[string]string{AnnotationNodes: nodesText(claimNodes)}

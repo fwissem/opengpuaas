@@ -280,7 +280,10 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 		err        error
 		want       []string
 		problem    string
+		noClass    bool
 	}{
+		{name: "its device class is absent", class: accepted(&v1alpha1.PoolClassNodes{AllNodes: true}), noClass: true, problem: problemPreparing},
+		{name: "a pool made by hand without its device class", notManaged: true, noClass: true, problem: problemNoClass},
 		{name: "one node, two asked for", class: accepted(&v1alpha1.PoolClassNodes{Nodes: []string{"node-1"}}, "node-1", "node-2"), want: []string{"node-1"}},
 		{name: "every node", class: accepted(&v1alpha1.PoolClassNodes{AllNodes: true}), want: []string{"node-1", "node-2"}},
 		{name: "nothing accepted yet", class: accepted(nil, "node-1")},
@@ -298,6 +301,9 @@ func TestInventoryOfChosenNodes(t *testing.T) {
 			}
 			r := twoNodes("node-1")
 			r.poolClassErr = tt.err
+			if tt.noClass {
+				r.classes = nil
+			}
 			if tt.class != nil {
 				r.poolClasses = map[string]*v1alpha1.GPUPoolClass{"pool-a": tt.class}
 			}

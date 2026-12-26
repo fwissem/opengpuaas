@@ -95,6 +95,7 @@ const (
 const (
 	PoolReasonDeviceClassFound     = "DeviceClassFound"
 	PoolReasonDeviceClassNotFound  = "DeviceClassNotFound"
+	PoolReasonDeviceClassPreparing = "DeviceClassPreparing"
 	PoolReasonSlicesSeen           = "SlicesSeen"
 	PoolReasonNoDevices            = "NoDevices"
 	PoolReasonInPoolList           = "InPoolList"

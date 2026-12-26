@@ -230,7 +230,7 @@ func NewGPUReservationReconciler(mgr ctrl.Manager, cfg Config) (*GPUReservationR
 		cfg:      cfg,
 		warned:   &sync.Map{},
 		queues:   newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
-		slots:    newPoolSlots(cfg.ManagedPools, mgr.GetClient(), mgr.GetAPIReader()),
+		slots:    newPoolSlots(cfg, mgr.GetClient(), mgr.GetAPIReader()),
 		fresh:    newFreshCopy(mgr.GetClient(), mgr.GetAPIReader()),
 		wakes:    newWakeSet(),
 		wakeNext: make(chan event.GenericEvent),
@@ -1454,7 +1454,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if class == nil || err != nil {
 			return nil, false, retry, err
 		}
-		className := class.Name
+		className, driver := class.Name, r.driverOf(class)
 		// The pool's inventory, as the driver publishes it: a size the pool
 		// does not offer is refused. Cards reserved for whole-card use offer
 		// only their full size. Cards in maintenance before the request's end
@@ -1486,7 +1486,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			nodes, _ = acceptedNodes(inForce)
 			opts.Nodes = nodeSet(nodes)
 		}
-		pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
+		pool, err := inventory.Read(ctx, r.client, class, driver, opts)
 		if err != nil {
 			return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 		}
@@ -1536,7 +1536,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if whole {
 			selected = *cardMemory
 		}
-		want, err := r.claimFor(ga, class, selected)
+		want, err := r.claimFor(ga, driver, selected)
 		if err != nil {
 			return nil, false, 0, err
 		}
@@ -1632,7 +1632,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// 4. A claim of the pool in flight may have been allocated since
 		// the inventory was read: then place against the current one.
 		if len(v.InFlight) > 0 {
-			if pool, err = inventory.Read(ctx, r.client, class, DriverName(class), opts); err != nil {
+			if pool, err = inventory.Read(ctx, r.client, class, driver, opts); err != nil {
 				return nil, false, 0, fmt.Errorf("read the inventory of pool %s: %w", className, err)
 			}
 			if record {
@@ -1686,13 +1686,20 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			r.unnamedCardOutside(ga, className, n)
 			return nil, false, markingTooLargeRequeue, nil
 		}
-		if _, tooLarge := exclusionTooLarge(pool, ruledOut, DriverName(class), r.cfg.CardAttribute); tooLarge {
+		if _, tooLarge := exclusionTooLarge(pool, ruledOut, driver, r.cfg.CardAttribute); tooLarge {
 			reserved, unhealthy := excludedCounts(pool, ruledOut)
 			r.markingTooLarge(ga, className, reserved, unhealthy, maintenanceExcluded(pool, ruledOut), outsideExcluded(pool, ruledOut))
 			return nil, false, markingTooLargeRequeue, nil
 		}
 		want, preferred := r.place(ctx, ga, class, pool, want)
-		chooseNodes(want, nodes, pool, ruledOut, DriverName(class), r.cfg.CardAttribute)
+		chooseNodes(want, nodes, pool, ruledOut, driver, r.cfg.CardAttribute)
+		if r.slots.manages(className) {
+			cards, known := r.slots.cardsOf(className)
+			if !known {
+				return nil, false, 0, fmt.Errorf("the cards of managed pool %s are not known", className) // checkInForce lets none pass
+			}
+			nameCards(want, cards.text)
+		}
 		// A managed pool: the slot is stored before the claim is made, and
 		// left when the answer is certain. Without a certain one it stays, until
 		// the next request in the pool, or tendSlots, settles it (enter).
@@ -1778,25 +1785,6 @@ func isQuotaRefusal(err error) bool {
 	return strings.Contains(msg, "exceeded quota:") || strings.Contains(msg, "status unknown for quota")
 }
 
-// desiredClaim builds the claim the assignment asks for, with its owner
-// reference, to check the existing claim against, and returns it with the
-// pool's DeviceClass, read for the driver name. Whole cards are checked
-// against the card memory recorded on that claim at its creation, never the
-// pool's cards of the moment. A nil claim with a nil error means the status
-// says why and retry says when to look again.
-func (r *GPUReservationReconciler) desiredClaim(ctx context.Context, ga *v1alpha1.GPUReservation,
-	existing *resourcev1.ResourceClaim) (*resourcev1.ResourceClaim, *resourcev1.DeviceClass, time.Duration, error) {
-	class, retry, err := r.poolClass(ctx, ga)
-	if class == nil || err != nil {
-		return nil, nil, retry, err
-	}
-	want, err := r.claimFor(ga, class, recordedCardMemory(existing))
-	if err != nil {
-		return nil, nil, 0, err
-	}
-	return want, class, 0, nil
-}
-
 // place applies the packing setting to the claim about to be created: with
 // PackingLeastRemaining it returns the claim with the preferred card as its
 // first alternative (buildClaim) and that card's attribute value, after one
@@ -1825,7 +1813,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 		if excl := exclusionFor(pool, recordedCardMemory(want), r.cfg.CardAttribute); excl != nil {
 			want = want.DeepCopy()
 			sel := want.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL
-			sel.Expression += ExclusionSelector(DriverName(class), excl.Attribute, excl.Cards)
+			sel.Expression += ExclusionSelector(r.driverOf(class), excl.Attribute, excl.Cards)
 			log = log.WithValues("excludedCards", exclusionValues(excl))
 		}
 		log.Info("placement decision", "card", "",
@@ -1835,7 +1823,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 	excl := exclusionFor(pool, ga.Spec.SliceSize(), r.cfg.CardAttribute)
 	exact := want
 	if excl != nil {
-		exact = buildClaimExcluding(ga, class.Name, DriverName(class), nil, excl)
+		exact = buildClaimExcluding(ga, class.Name, r.driverOf(class), nil, excl)
 		exact.OwnerReferences = want.OwnerReferences
 	}
 	log := logf.FromContext(ctx).WithValues("assignment", ga.Name, "namespace", ga.Namespace, "pool", pool.Name, "size", requestText(ga))
@@ -1877,7 +1865,7 @@ func (r *GPUReservationReconciler) place(ctx context.Context, ga *v1alpha1.GPURe
 				fmt.Sprintf("no free device of the size on the card carries the position attribute %s; the card only", r.cfg.PositionAttribute))
 		}
 	}
-	packed := buildClaimExcluding(ga, class.Name, DriverName(class), pref, excl)
+	packed := buildClaimExcluding(ga, class.Name, r.driverOf(class), pref, excl)
 	packed.OwnerReferences = want.OwnerReferences
 	log.Info("placement decision", "card", choice.Card.Attribute, "cardID", choice.Card.ID,
 		"reason", choice.Reason, "candidates", choice.Candidates)
@@ -2132,8 +2120,9 @@ func cardsText(n int) string {
 // verifyClaim checks that an existing claim, not yet reserved by the
 // assignment, has the spec the controller would give it. On a mismatch the
 // assignment fails with NameConflict and the claim is neither allocated nor
-// reserved. A claim that only names other attributes, the setting of before, is
-// no mismatch: it is handed over with its card, and made again without one.
+// reserved. A claim that only names other attributes, or another driver, the
+// setting of before, is no mismatch: it is handed over with its card, and made
+// again without one.
 // The time is when to look again, also for a claim that is right.
 func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
 	// The nodes first: a claim of another list is no mismatch, which would end
@@ -2142,29 +2131,52 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	if again || err != nil {
 		return false, look, err
 	}
-	want, class, retry, err := r.desiredClaim(ctx, ga, claim)
-	if want == nil || err != nil {
-		return false, retry, err
-	}
+	pool, hasCard := ga.Spec.Pool, claim.Status.Allocation != nil
 	size := ga.Spec.SliceSize()
 	_, whole := ga.Spec.WholeCards()
 	if whole {
 		size = recordedCardMemory(claim)
 	}
-	if diff := claimMismatch(claim, want, DriverName(class), r.cfg.CardAttribute); diff != "" {
-		if madeForOtherAttributes(claim, want, DriverName(class), r.cfg.CardAttribute, size, whole) {
-			if claim.Status.Allocation != nil {
-				return true, look, nil
-			}
-			return false, shortRequeue, r.recreateClaim(ctx, ga, claim, "the setting of the device attributes changed")
+	// The class gives the driver of a pool made by hand, and the cards a claim
+	// may still get. A managed pool's claim that has its card asks for neither,
+	// so it is handed over whatever became of the pool.
+	var class *resourcev1.DeviceClass
+	if !r.slots.manages(pool) || !hasCard {
+		var retry time.Duration
+		if class, retry, err = r.poolClass(ctx, ga); class == nil || err != nil {
+			return false, retry, err
 		}
-		r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: %s", claim.Name, diff))
-		return false, 0, nil
 	}
-	if claim.Status.Allocation != nil {
-		// Allocated: whatever the marking, health or maintenance says now,
-		// the device is taken.
+	asked, driver, changed := claim, "", false
+	if r.slots.manages(pool) {
+		named, rest, ok := cardsNamed(claim)
+		if !ok {
+			r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: it does not name the cards of pool %s", claim.Name, pool))
+			return false, 0, nil
+		}
+		now, known := r.slots.cardsOf(pool)
+		asked, driver, changed = rest, named.driver, known && now != named
+	} else {
+		driver = DriverName(class)
+	}
+	want, err := r.claimFor(ga, driver, recordedCardMemory(claim))
+	if err != nil {
+		return false, 0, err
+	}
+	if diff := claimMismatch(asked, want, driver, r.cfg.CardAttribute); diff != "" {
+		if !madeForOtherAttributes(asked, want, driver, r.cfg.CardAttribute, size, whole) {
+			r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: %s", claim.Name, diff))
+			return false, 0, nil
+		}
+		changed = true
+	}
+	if hasCard {
+		// Allocated: whatever the settings, the marking, health or
+		// maintenance say now, the device is taken.
 		return true, look, nil
+	}
+	if changed {
+		return false, shortRequeue, r.recreateClaim(ctx, ga, claim, "the setting of the device attributes changed")
 	}
 	// Not allocated yet: if the whole-card marking changed since the claim
 	// was made so that it could now land on a reserved card, or a card it may
@@ -2183,7 +2195,7 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	if opts.UnmanagedNodes, err = unmanagedNodes(ctx, r.apiReader); err != nil {
 		return false, 0, err
 	}
-	pool, err := inventory.Read(ctx, r.client, class, DriverName(class), opts)
+	inv, err := inventory.Read(ctx, r.client, class, driver, opts)
 	switch {
 	case err != nil && len(reserved) == 0 && len(maint) == 0 && len(opts.UnmanagedNodes) == 0:
 		// Without a marking or maintenance only health could rule a card
@@ -2193,8 +2205,8 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	case err != nil:
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
-	excl := exclusionFor(pool, size, r.cfg.CardAttribute)
-	why := unsafeUnderMarking(claim, excl, claimText(DriverName(class), r.cfg.TypeAttribute, size, whole), DriverName(class), r.cfg.CardAttribute)
+	excl := exclusionFor(inv, size, r.cfg.CardAttribute)
+	why := unsafeUnderMarking(asked, excl, claimText(driver, r.cfg.TypeAttribute, size, whole), driver, r.cfg.CardAttribute)
 	if why == "" {
 		return true, look, nil
 	}

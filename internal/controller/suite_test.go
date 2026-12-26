@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -289,6 +291,15 @@ func restartManager(t *testing.T, between ...func()) {
 // manages (useManagedPool); none by default.
 var testManagedPools []string
 
+// testPoolCards are the cards the classes of the pools select
+// (createDeviceClasses).
+func testPoolCards(managed []string) map[string]PoolCards {
+	all := map[string]PoolCards{testDeviceClass: {Driver: testDriver, Model: testModelA}, testPoolB: {Driver: testDriverB, Model: testModelB},
+		testPoolC: {Driver: testDriverC, Model: testModelC}}
+	maps.DeleteFunc(all, func(pool string, _ PoolCards) bool { return !slices.Contains(managed, pool) })
+	return all
+}
+
 // testClient wraps the client of the next controller started; nil: as it is.
 var testClient func(client.Client) client.Client
 
@@ -310,6 +321,7 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	r, err := NewGPUReservationReconciler(mgr, Config{
 		Pools:              testPools,
 		ManagedPools:       testManagedPools,
+		PoolCards:          testPoolCards(testManagedPools),
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,

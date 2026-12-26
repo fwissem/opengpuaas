@@ -160,7 +160,7 @@ func newSlotController(t *testing.T, pool string) *slotController {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc := &slotController{poolSlots: newPoolSlots([]string{pool}, c, c), clock: time.Now()}
+	sc := &slotController{poolSlots: newPoolSlots(Config{ManagedPools: []string{pool}, PoolCards: map[string]PoolCards{pool: {Driver: "d.example.com", Model: "m"}}}, c, c), clock: time.Now()}
 	sc.now = func() time.Time { return sc.clock }
 	return sc
 }
@@ -637,6 +637,13 @@ func TestManagedPoolRemovedWithReservations(t *testing.T) {
 	setTeamPools(t, team, teamPool(testDeviceClass, "20Gi"))
 	ns := namespaceOfTeam(t, team)
 	running := reserve(t, createAssignment(t, ns, "running", time.Hour))
+	claim, err := getClaim(testCtx(t), running)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards, _, ok := cardsNamed(claim); !ok || cards.driver != testDriver {
+		t.Errorf("the claim the API server took names %+v, %t; want the cards of the pool", cards, ok)
+	}
 	setTeamPools(t, team, teamPool(testDeviceClass, "200Gi"))
 	setPoolEnabled(t, testDeviceClass, false)
 	waiting := createAssignment(t, ns, "waiting", time.Hour)

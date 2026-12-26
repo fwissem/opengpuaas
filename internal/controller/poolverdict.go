@@ -35,6 +35,12 @@ const (
 	poolChangingText  = "This pool is being changed by an administrator. Your request waits."
 	poolReviewText    = "An administrator must check this pool first. Your request waits."
 	poolUncheckedText = "This pool cannot be checked right now. Your request waits."
+	// The operator is making the DeviceClass of the pool, or has not told this
+	// controller its cards: nobody has to do anything.
+	poolPreparingText = "This pool is being prepared. Your request waits."
+	// The reasons of Accepted False for that.
+	poolReasonPreparing    = "Preparing"
+	poolReasonClassChanged = "DeviceClassChanged"
 	// Why a reservation is not made longer.
 	poolReviewHold    = "an administrator must check its pool first"
 	poolUncheckedHold = "its pool cannot be checked right now"
@@ -115,7 +121,14 @@ func (s *poolSlots) checkInForce(ctx context.Context, class *v1alpha1.GPUPoolCla
 		return wait(poolChangingText)
 	}
 	if _, ok := acceptedNodes(class); !ok || !poolAccepted(class) {
+		if c := meta.FindStatusCondition(class.Status.Conditions, poolguard.ConditionAccepted); c != nil && c.Status != metav1.ConditionTrue &&
+			(c.Reason == poolReasonPreparing || c.Reason == poolReasonClassChanged) {
+			return wait(poolPreparingText)
+		}
 		return wait(poolReviewText)
+	}
+	if _, known := s.cardsOf(class.Name); !known {
+		return wait(poolPreparingText)
 	}
 	switch err := s.trusted(ctx, class); {
 	case errors.Is(err, poolguard.ErrNotTrusted):

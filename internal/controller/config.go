@@ -113,6 +113,10 @@ type Config struct {
 	// made in one only with its slot (poolSlots). Empty: the controller never
 	// asks for a GPUPoolClass.
 	ManagedPools []string
+	// PoolCards are the cards of each managed pool, by name: every claim of the
+	// pool names them (cardText). A managed pool that is not here is still
+	// managed, and no claim is made in it.
+	PoolCards map[string]PoolCards
 	// ProductAttribute is the device attribute that holds the product name
 	// (status.model). Empty means DefaultProductAttribute.
 	ProductAttribute string
@@ -364,6 +368,11 @@ func (c *Config) Validate() error {
 	for _, p := range c.ManagedPools {
 		if !seen[p] {
 			errs = append(errs, fmt.Errorf("managed pool %s is not one of the pools", p))
+		}
+	}
+	for p := range c.PoolCards {
+		if !slices.Contains(c.ManagedPools, p) {
+			errs = append(errs, fmt.Errorf("pool %s has a driver and a model but is not managed", p))
 		}
 	}
 	if c.ProductAttribute == "" {

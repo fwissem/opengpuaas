@@ -70,7 +70,8 @@ func listedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool) v1alpha1.GPUPoolS
 }
 
 // protectedStatus is listedStatus for a pool inside the start-up grace, whose
-// driver has shown nothing yet: the names, generation and the DeviceClassFound
+// driver has shown nothing yet, and for a managed pool whose DeviceClass the
+// operator is making (a nil pool): the names, generation and the DeviceClassFound
 // and Listed conditions are current, the figures and SlicesSeen keep what is
 // stored, as the ConfigMap keys do.
 func protectedStatus(obj *v1alpha1.GPUPool, pool *inventory.Pool) v1alpha1.GPUPoolStatus {
@@ -107,9 +108,12 @@ func buildListedStatus(obj *v1alpha1.GPUPool, inv *inventory.Pool, keepFigures b
 	}
 	// The status holds what its CRD allows: the driver supplies the model.
 	st.Model, st.ReadableName = truncate(st.Model, maxDisplayLength), truncate(st.ReadableName, maxReadableLength)
+	missing, why := v1alpha1.PoolReasonDeviceClassNotFound, "the DeviceClass does not exist"
+	if keepFigures {
+		missing, why = v1alpha1.PoolReasonDeviceClassPreparing, "OpenGPUaaS is making the DeviceClass of the pool"
+	}
 	conds := []metav1.Condition{
-		poolCondition(v1alpha1.PoolConditionDeviceClassFound, inv != nil,
-			v1alpha1.PoolReasonDeviceClassFound, v1alpha1.PoolReasonDeviceClassNotFound, "the DeviceClass does not exist", gen),
+		poolCondition(v1alpha1.PoolConditionDeviceClassFound, inv != nil, v1alpha1.PoolReasonDeviceClassFound, missing, why, gen),
 		poolCondition(v1alpha1.PoolConditionSlicesSeen, len(st.Sizes) > 0,
 			v1alpha1.PoolReasonSlicesSeen, v1alpha1.PoolReasonNoDevices, "the driver publishes no device with a size for the pool", gen),
 		poolCondition(v1alpha1.PoolConditionListed, true, v1alpha1.PoolReasonInPoolList, "", "", gen),

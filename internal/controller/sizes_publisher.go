@@ -90,6 +90,9 @@ type SizesPublisher struct {
 	// managed are those of pools with a GPUPoolClass: their settings are created
 	// closed, and they have the accepted nodes of the class.
 	managed []string
+	// preparing are the managed pools whose DeviceClass the operator is making,
+	// as the last pass saw them: absent, and the pool is not being removed.
+	preparing map[string]bool
 	// pricing is held for writing while the applied prices of a pool are
 	// dated and written, for reading while a billing record reads them from
 	// the API server (writePricedStatus, livePrices). unsettled, under it, is
@@ -512,7 +515,8 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 	// no size yet, inside the grace: an empty inventory is no evidence there;
 	// and the pools seen with sizes whose inventories have been empty for
 	// less than sizesEmptyConfirm (decision 82). A missing DeviceClass is
-	// evidence, and a pool outside the configuration is not in pools at all.
+	// evidence, but in a managed pool, where the operator makes it again: its
+	// renewals and the sizes it takes follow from the figures. A pool outside the configuration is not in pools at all.
 	protected := map[string]bool{}
 	for name, pool := range pools {
 		hasSizes := pool != nil && len(pool.Sizes) > 0
@@ -520,7 +524,7 @@ func (p *SizesPublisher) publish(ctx context.Context) error {
 			p.seen[name] = true
 			delete(p.emptySince, name)
 		}
-		if pool != nil && (!p.seen[name] && inGrace || !hasSizes && p.emptyUnconfirmed(name)) {
+		if p.preparing[name] || pool != nil && (!p.seen[name] && inGrace || !hasSizes && p.emptyUnconfirmed(name)) {
 			protected[name] = true
 			// Keep its series.
 			continue
@@ -689,12 +693,18 @@ func (p *SizesPublisher) inventories(ctx context.Context, reserved map[string][]
 	// The nodes outside OpenGPUaaS count in no pool's figures.
 	unmanaged := p.nodesOutside(ctx)
 	p.outsideCards = map[string][]inventory.Card{}
+	p.preparing = map[string]bool{}
 	drivers := map[string]bool{}
 	for _, name := range p.pools {
 		var class resourcev1.DeviceClass
 		if err := p.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
 			if apierrors.IsNotFound(err) {
 				out[name] = nil
+				gone, err := managedGone(ctx, p.reader, p.managed, name)
+				if err != nil {
+					errs = append(errs, err)
+				}
+				p.preparing[name] = slices.Contains(p.managed, name) && !gone
 				continue
 			}
 			errs = append(errs, fmt.Errorf("get device class %s: %w", name, err))

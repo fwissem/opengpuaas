@@ -123,6 +123,8 @@ var problemHints = map[string]problemHint{
 	// Pools.
 	v1alpha1.PoolReasonDeviceClassNotFound: {Level: levelError, What: "The pool's device class is missing from the cluster",
 		Fix: "Create the device class again as the installation guide says. To drop the pool instead, end its reservations first, then take it off the installation's pool list."},
+	v1alpha1.PoolReasonDeviceClassPreparing: {Level: levelWarning, What: "The pool is being prepared",
+		Fix: "OpenGPUaaS is preparing this pool. If it lasts more than ten minutes, read the pool with oc describe gpupoolclass."},
 	v1alpha1.PoolReasonNoDevices: {Level: levelError, What: "The pool has no card",
 		Fix: "Check that the pool's GPU nodes are up, then restart the GPU driver's plugin pod on a node that shows no card."},
 	v1alpha1.PoolReasonNotInPoolList: {Level: levelWarning, What: "The pool is not in the installation's pool list, so it is ignored",

@@ -202,9 +202,9 @@ func TestProtectedPoolStatus(t *testing.T) {
 	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionTrue, v1alpha1.PoolReasonDeviceClassFound)
 	condition(t, st, v1alpha1.PoolConditionListed, metav1.ConditionTrue, v1alpha1.PoolReasonInPoolList)
 
-	// The class vanished meanwhile: that is evidence, and says so.
+	// Only a managed pool comes here without a class: the operator makes it.
 	st = protectedStatus(obj, nil)
-	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionFalse, v1alpha1.PoolReasonDeviceClassNotFound)
+	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionFalse, v1alpha1.PoolReasonDeviceClassPreparing)
 }
 
 // withConditions keeps the five known types and each one's transition time

@@ -441,6 +441,9 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		if err := i.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
 			if apierrors.IsNotFound(err) {
 				problems[name] = problemNoClass
+				if slices.Contains(i.managed, name) {
+					problems[name] = problemPreparing
+				}
 				continue
 			}
 			return nil, fmt.Errorf("get device class %s: %w", name, err)
@@ -620,6 +623,7 @@ func poolView(cp pools.Pool) PoolView {
 // administrator read them.
 const (
 	problemNoClass         = "The device class does not exist."
+	problemPreparing       = "The device class is being made by OpenGPUaaS." // of a managed pool
 	problemClassUnreadable = "The pool's device class cannot be evaluated."
 	// problemPoolClassUnreadable: of a managed pool.
 	problemPoolClassUnreadable = "The nodes of the pool (its GPUPoolClass) cannot be read."
@@ -631,6 +635,8 @@ func (v PoolView) UserProblem() string {
 	switch v.Problem {
 	case problemNoClass:
 		return "This pool is not set up yet."
+	case problemPreparing:
+		return "This pool is being prepared."
 	case problemClassUnreadable, problemPoolClassUnreadable:
 		return "This pool cannot be read now."
 	}

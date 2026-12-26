@@ -86,7 +86,9 @@ func recordedCardMemory(claim *resourcev1.ResourceClaim) resource.Quantity {
 
 // poolClass reads the pool's DeviceClass, the reservation's spec.pool. A
 // nil class with a nil error means the status says why and retry says when
-// to look again.
+// to look again. The operator makes the class of a managed pool: while it is
+// absent the request is told what the pool says of itself (inForce), and that
+// it is prepared when that is nothing.
 func (r *GPUReservationReconciler) poolClass(ctx context.Context, ga *v1alpha1.GPUReservation) (*resourcev1.DeviceClass, time.Duration, error) {
 	// Admission checked that the pool is offered; check again in case the
 	// controller was restarted with fewer pools.
@@ -97,6 +99,17 @@ func (r *GPUReservationReconciler) poolClass(ctx context.Context, ga *v1alpha1.G
 	}
 	var class resourcev1.DeviceClass
 	if err := r.client.Get(ctx, client.ObjectKey{Name: className}, &class); err != nil {
+		if apierrors.IsNotFound(err) && r.slots.manages(className) {
+			_, err := r.slots.inForce(ctx, className)
+			if err == nil {
+				err = &slotWaitError{after: missingClassRequeue, why: poolPreparingText}
+			}
+			held, after := r.slotHeld(ga, err)
+			if !held {
+				return nil, 0, err
+			}
+			return nil, after, nil
+		}
 		if apierrors.IsNotFound(err) {
 			r.setPending(ga, v1alpha1.ReasonDeviceClassNotFound, fmt.Sprintf("device class %s does not exist", className))
 			return nil, missingClassRequeue, nil
@@ -106,15 +119,16 @@ func (r *GPUReservationReconciler) poolClass(ctx context.Context, ga *v1alpha1.G
 	return &class, 0, nil
 }
 
-// claimFor builds the claim the reservation asks for in the class, with its
-// owner reference: a size, or whole cards of cardMemory.
-func (r *GPUReservationReconciler) claimFor(ga *v1alpha1.GPUReservation, class *resourcev1.DeviceClass,
+// claimFor builds the claim the reservation asks for in its pool, with its
+// owner reference: a size, or whole cards of cardMemory. The cards of a managed
+// pool are not named yet (nameCards).
+func (r *GPUReservationReconciler) claimFor(ga *v1alpha1.GPUReservation, driver string,
 	cardMemory resource.Quantity) (*resourcev1.ResourceClaim, error) {
 	var want *resourcev1.ResourceClaim
 	if _, whole := ga.Spec.WholeCards(); whole {
-		want = buildWholeCardClaim(ga, class.Name, DriverName(class), r.cfg.TypeAttribute, cardMemory)
+		want = buildWholeCardClaim(ga, ga.Spec.Pool, driver, r.cfg.TypeAttribute, cardMemory)
 	} else {
-		want = buildClaim(ga, class.Name, DriverName(class), nil)
+		want = buildClaim(ga, ga.Spec.Pool, driver, nil)
 	}
 	if err := controllerutil.SetControllerReference(ga, want, r.client.Scheme()); err != nil {
 		return nil, fmt.Errorf("set owner of claim %s: %w", want.Name, err)
