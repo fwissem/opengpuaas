@@ -140,6 +140,7 @@ func TestClaimAtTheLastWord(t *testing.T) {
 		fail         bool
 		access       v1alpha1.PoolAccess
 		noTeams      bool
+		teamOff      bool
 		reason, says string
 	}{
 		{name: "open", live: openSettings(slotModelPool)},
@@ -149,6 +150,7 @@ func TestClaimAtTheLastWord(t *testing.T) {
 		{name: "not read", fail: true, reason: v1alpha1.ReasonQueued, says: poolUncheckedText},
 		{name: "whole cards only since, a size has no price", live: whole, reason: v1alpha1.ReasonQueued, says: poolChangingText},
 		{name: "access withdrawn since", live: openSettings(slotModelPool), access: v1alpha1.PoolAccessOff, reason: v1alpha1.ReasonPoolNotOpen, says: "switched it off for the team"},
+		{name: "team switched off since", live: openSettings(slotModelPool), teamOff: true, reason: v1alpha1.ReasonTeamDisabled, says: "until it is switched on again"},
 		{name: "access not read", live: openSettings(slotModelPool), noTeams: true, reason: v1alpha1.ReasonQueued, says: poolUncheckedText},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -156,6 +158,9 @@ func TestClaimAtTheLastWord(t *testing.T) {
 			n.live.teams = func() error {
 				if tt.noTeams {
 					return errNoAnswer
+				}
+				if tt.teamOff {
+					n.team(false, v1alpha1.PoolAccessOn)
 				}
 				if tt.access != "" {
 					n.access(tt.access) // changed just before; the copy does not know
@@ -193,14 +198,17 @@ func TestClaimAtTheLastWord(t *testing.T) {
 func TestLongerAtTheLastWord(t *testing.T) {
 	n := opening(t, openSettings(slotModelPool))
 	n.ga.Status.Device = "gpu-0"
-	if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != "" {
+	open := poolRulesState{access: pools.Access{Open: true}, team: "t"}
+	closed := open
+	closed.gate.closed = v1alpha1.ReasonNoPriceInForce
+	if got := n.longerHold(t.Context(), n.ga, open); got != "" {
 		t.Errorf("open: held by %q", got)
 	}
 	n.settings(priced())
-	if got, want := n.longerHold(t.Context(), n.ga, poolRulesState{}), "pool "+slotModelPool+" has no price in force"; got != want {
+	if got, want := n.longerHold(t.Context(), n.ga, open), "pool "+slotModelPool+" has no price in force"; got != want {
 		t.Errorf("held by %q, want %q", got, want)
 	}
-	if got := n.longerHold(t.Context(), n.ga, poolRulesState{gate: poolGate{closed: v1alpha1.ReasonNoPriceInForce}}); got != "" {
+	if got := n.longerHold(t.Context(), n.ga, closed); got != "" {
 		t.Errorf("closed in the copy: held by %q too", got)
 	}
 	n.live.fail = func(obj client.Object) error {
@@ -209,7 +217,7 @@ func TestLongerAtTheLastWord(t *testing.T) {
 		}
 		return nil
 	}
-	if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != poolUncheckedHold {
+	if got := n.longerHold(t.Context(), n.ga, open); got != poolUncheckedHold {
 		t.Errorf("not read: held by %q", got)
 	}
 	rules := poolRulesState{gate: poolGate{closed: v1alpha1.ReasonNoPriceInForce}, access: pools.Access{Open: true}}

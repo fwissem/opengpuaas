@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/record"
@@ -18,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -154,18 +157,39 @@ func TestHandOverKeepsStoredTime(t *testing.T) {
 	}
 }
 
+// TestHandOverKeepsStoredTimeByHand: the same holds in a pool made by hand that
+// is switched off, a deliberate change of 0.3: before, the time came with the GPU.
+func TestHandOverKeepsStoredTimeByHand(t *testing.T) {
+	n := running(t, 10*time.Minute, false)
+	n.slots, n.cfg.ManagedPools = nil, nil
+	off := openSettings(slotModelPool)
+	off.Spec.Enabled = new(false)
+	n.settings(off)
+	n.longer(t, 20*time.Hour)
+	ga := n.reconciled(t)
+	if !isReserved(ga) || ga.Status.ExpiresAt.After(time.Now().Add(time.Hour)) {
+		t.Fatalf("reserved %v, ends %s; want an hour from now", isReserved(ga), ga.Status.ExpiresAt)
+	}
+	n.settings(openSettings(slotModelPool))
+	if ga = n.reconciled(t); !ga.Status.ExpiresAt.Time.Equal(ga.Status.ReservedAt.Add(20 * time.Hour).Truncate(time.Second)) {
+		t.Errorf("switched on it ends %s, want 20 hours from %s", ga.Status.ExpiresAt, ga.Status.ReservedAt)
+	}
+}
+
 // TestHandOverAfterTheEnd: a request that ended with more time stored, and whose
 // GPU comes late, has no more than was granted.
 func TestHandOverAfterTheEnd(t *testing.T) {
 	n := running(t, 61*time.Minute, false)
-	n.settings(priced())
+	doubted := acceptedClass(slotModelPool, 1)
+	refuse(doubted, poolguard.ReasonWrittenUnprotected)
+	n.put(doubted) // holds more time, and lets the claim wait on
 	n.longer(t, 20*time.Hour)
 	claim := n.stored(t)
 	allocation := claim.Status.Allocation
 	claim.Status.Allocation = nil
 	n.put(claim)
 	n.reconciled(t)
-	n.settings(openSettings(slotModelPool))
+	n.put(acceptedClass(slotModelPool, 1))
 	n.reconciled(t) // the stored time is given up
 	claim = n.stored(t)
 	claim.Status.Allocation = allocation
@@ -288,5 +312,219 @@ func TestLooksAgainWhenThePriceStarts(t *testing.T) {
 	res, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)})
 	if err != nil || res.RequeueAfter < 9*time.Minute || res.RequeueAfter > 11*time.Minute {
 		t.Errorf("looks again in %s, %v; want when the price starts, in 10 minutes", res.RequeueAfter, err)
+	}
+}
+
+// asking is running with a request whose claim and allocation pod its
+// controller has made, and that has no GPU yet.
+func asking(t *testing.T) *nodesWorld {
+	t.Helper()
+	n := running(t, time.Minute, false)
+	n.drop(n.claim)
+	n.reconciled(t)
+	n.reconciled(t)
+	if n.stored(t) == nil || n.pod(t) == nil {
+		t.Fatalf("claim made %v, pod made %v: %+v", n.stored(t) != nil, n.pod(t) != nil, n.asStored(t).Status.Conditions)
+	}
+	return n
+}
+
+// allocated gives the claim its GPU at the API server.
+func (n *nodesWorld) allocated(t *testing.T) {
+	t.Helper()
+	c := n.stored(t)
+	c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+		Results: []resourcev1.DeviceRequestAllocationResult{{Request: c.Spec.Devices.Requests[0].Name, Driver: slotModelPool, Pool: "a", Device: "gpu-0"}}}}
+	c.Status.ReservedFor = []resourcev1.ResourceClaimConsumerReference{reservationEntry(n.ga)}
+	n.put(c)
+}
+
+func (n *nodesWorld) team(enabled bool, a v1alpha1.PoolAccess) {
+	n.put(&v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: "t"}, Spec: v1alpha1.GPUTeamSpec{Team: "t", Enabled: enabled,
+		Pools: []v1alpha1.TeamPool{{Pool: slotModelPool, Access: a}}}})
+}
+
+func (n *nodesWorld) namespace(team string) {
+	n.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: team, teams.DefaultLevelKey: teams.DefaultLevels()[0]}}})
+}
+
+// closings are the ways a managed pool closes to a request, and what it is told.
+var closings = []struct {
+	name   string
+	close  func(*nodesWorld)
+	reason string
+}{
+	{"no price", func(n *nodesWorld) { n.settings(priced()) }, v1alpha1.ReasonNoPriceInForce},
+	{"a price for whole cards only", func(n *nodesWorld) {
+		gp := priced(priceFrom(time.Now().Add(-time.Hour), "", "1"))
+		gp.Spec.Mode = v1alpha1.PoolModeWholeCard
+		n.settings(gp)
+	}, v1alpha1.ReasonNoPriceInForce},
+	{"switched off", func(n *nodesWorld) {
+		gp := openSettings(slotModelPool)
+		gp.Spec.Enabled = new(false)
+		n.settings(gp)
+	}, v1alpha1.ReasonPoolDisabled},
+	{"no access", func(n *nodesWorld) { n.team(true, v1alpha1.PoolAccessOff) }, v1alpha1.ReasonPoolNotOpen},
+	{"team switched off", func(n *nodesWorld) { n.team(false, v1alpha1.PoolAccessOn) }, v1alpha1.ReasonTeamDisabled},
+	{"another team", func(n *nodesWorld) { n.namespace("u") }, v1alpha1.ReasonTeamChanged},
+}
+
+func (n *nodesWorld) reopen() {
+	n.settings(openSettings(slotModelPool))
+	n.team(true, v1alpha1.PoolAccessOn)
+	n.namespace("t")
+}
+
+// TestClaimTakenBackWhenThePoolCloses: a claim that has no GPU when its pool
+// closes gets none: it goes with its allocation pod, the request waits and says
+// why, and starts again when the pool opens. Also after a restart.
+func TestClaimTakenBackWhenThePoolCloses(t *testing.T) {
+	for _, tt := range closings {
+		for _, restarted := range []bool{false, true} {
+			t.Run(tt.name, func(t *testing.T) {
+				n := asking(t)
+				tt.close(n)
+				if restarted {
+					n.slots.id, n.fresh = "b", newFreshCopy(n.slotProcess.client, n.slotWorld.memCluster)
+				}
+				ga := n.reconciled(t)
+				if n.stored(t) != nil || n.pod(t) != nil {
+					t.Fatalf("claim there %v, pod there %v: %+v", n.stored(t) != nil, n.pod(t) != nil, ga.Status.Conditions)
+				}
+				if got := reservedReason(ga); got != tt.reason || ga.Status.Phase != v1alpha1.PhasePending {
+					t.Errorf("%s, %s; want it waiting for %s", ga.Status.Phase, got, tt.reason)
+				}
+				if ga.Status.ReservedAt != nil || ga.Status.BilledSince != nil {
+					t.Errorf("reserved at %v, billed since %v", ga.Status.ReservedAt, ga.Status.BilledSince)
+				}
+				events, told := n.recorder.(*record.FakeRecorder).Events, false
+				for len(events) > 0 {
+					told = strings.Contains(<-events, eventClaimDeleted) || told
+				}
+				if !told {
+					t.Error("no event tells that the claim is gone")
+				}
+				if n.slot() != "" {
+					t.Error("the slot is taken")
+				}
+				n.reopen()
+				n.reconciled(t)
+				if n.reconciled(t); n.stored(t) == nil || n.pod(t) == nil {
+					t.Errorf("open again: claim %v, pod %v; %+v", n.stored(t) != nil, n.pod(t) != nil, n.asStored(t).Status.Conditions)
+				}
+			})
+		}
+	}
+}
+
+// TestCardThatCameWhileThePoolClosed: a claim that got its GPU before it could
+// be taken back is kept, with its pod, and handed over.
+func TestCardThatCameWhileThePoolClosed(t *testing.T) {
+	for _, tt := range closings {
+		for name, when := range map[string]func(*nodesWorld, func()){
+			"before the look": func(n *nodesWorld, came func()) { came() },
+			"during it": func(n *nodesWorld, came func()) {
+				n.live.teams = func() error { came(); return nil }
+			},
+		} {
+			if name == "during it" && tt.reason == v1alpha1.ReasonTeamChanged {
+				continue // reads no access
+			}
+			t.Run(tt.name+", "+name, func(t *testing.T) {
+				n := asking(t)
+				tt.close(n)
+				n.copy.catchUp(n.slotWorld.memCluster)
+				when(n, func() { n.allocated(t) })
+				if _, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)}); err != nil {
+					t.Fatal(err)
+				}
+				n.live.teams = nil
+				if c := n.stored(t); c == nil || c.Status.Allocation == nil || n.pod(t) == nil {
+					t.Fatalf("the claim with its GPU: %v, its pod there: %v", c, n.pod(t) != nil)
+				}
+				if ga := n.reconciled(t); !isReserved(ga) {
+					t.Errorf("not handed over: %+v", ga.Status.Conditions)
+				}
+			})
+		}
+	}
+}
+
+// TestClaimStaysWhileNothingIsKnown: what the API server does not tell takes no
+// claim back and makes no allocation pod.
+func TestClaimStaysWhileNothingIsKnown(t *testing.T) {
+	n := asking(t)
+	n.settings(priced())
+	n.drop(n.pod(t))
+	n.live.teams = func() error { return errNoAnswer }
+	n.reconciled(t)
+	if n.stored(t) == nil || n.pod(t) != nil {
+		t.Errorf("claim there %v, pod made %v", n.stored(t) != nil, n.pod(t) != nil)
+	}
+}
+
+// TestClaimOfAPoolByHandGoesOn: a pool made by hand that is switched off keeps
+// the claims it has, as before.
+func TestClaimOfAPoolByHandGoesOn(t *testing.T) {
+	n := running(t, time.Minute, false)
+	n.slots, n.cfg.ManagedPools = nil, nil
+	n.drop(n.claim)
+	n.reconciled(t)
+	n.reconciled(t)
+	off := openSettings(slotModelPool)
+	off.Spec.Enabled = new(false)
+	n.settings(off)
+	if n.reconciled(t); n.stored(t) == nil || n.pod(t) == nil {
+		t.Errorf("claim %v, pod %v", n.stored(t) != nil, n.pod(t) != nil)
+	}
+}
+
+// TestLongerNeedsAccessNow: more time and a Lifetime ask the API server who has
+// access, and are held when it was taken away or cannot be read.
+func TestLongerNeedsAccessNow(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		read func(*nodesWorld) error
+		want string
+	}{
+		{"open", func(*nodesWorld) error { return nil }, ""},
+		{"access taken away", func(n *nodesWorld) error { n.team(true, v1alpha1.PoolAccessOff); return nil }, "is not open to team t (SwitchedOff)"},
+		{"team switched off", func(n *nodesWorld) error { n.team(false, v1alpha1.PoolAccessOn); return nil }, "team t is switched off"},
+		{"not read", func(*nodesWorld) error { return errNoAnswer }, poolUncheckedHold},
+	} {
+		for _, kind := range []v1alpha1.ReservationKind{v1alpha1.KindTimed, v1alpha1.KindLifetime} {
+			t.Run(tt.name+" "+string(kind), func(t *testing.T) {
+				n := running(t, 10*time.Minute, true)
+				ends := n.ga.Status.ExpiresAt.DeepCopy()
+				n.longer(t, 5*time.Hour)
+				if kind == v1alpha1.KindLifetime {
+					limit := resource.MustParse("80Gi")
+					gp := openSettings(slotModelPool)
+					gp.Spec.LifetimeLimit = &limit
+					n.settings(gp)
+					ga := n.asStored(t)
+					ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, approvalOf(v1alpha1.DecisionApproved, "")
+					n.put(ga)
+				}
+				n.live.teams = func() error { return tt.read(n) }
+				ga := n.reconciled(t)
+				longer := reservation.LifetimeActive(ga) || !ga.Status.ExpiresAt.Equal(ends)
+				if longer != (tt.want == "") {
+					t.Errorf("made longer: %v; ends %s, %+v", longer, ga.Status.ExpiresAt, ga.Status.Conditions)
+				}
+				told := ""
+				for _, c := range ga.Status.Conditions {
+					told += c.Message + "\n"
+				}
+				events := n.recorder.(*record.FakeRecorder).Events
+				for len(events) > 0 {
+					told += <-events + "\n"
+				}
+				if !strings.Contains(told, tt.want) {
+					t.Errorf("not told %q:\n%s", tt.want, told)
+				}
+			})
+		}
 	}
 }

@@ -1306,6 +1306,13 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			return timer.result(), nil
 		}
 	}
+	if !created && claim.DeletionTimestamp.IsZero() && claim.Status.Allocation == nil {
+		if stop, retry, err := r.takeBack(ctx, ga, claim, team, poolOn, poolErr, rules); stop || err != nil {
+			r.applyExpiry(ga, expired)
+			timer.at(retry)
+			return timer.result(), err
+		}
+	}
 	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// A claim found by name is reserved or allocated only if it is the
 		// claim the assignment asks for.
@@ -1608,6 +1615,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		access, poolLevel, err := lastAccess(ctx, rules.settings, className, ga.Status.Team, rules.rank)
 		if held, after := r.slotHeld(ga, err); held {
 			return nil, false, after, nil
+		} else if errors.Is(err, errTeamOff) {
+			r.setPending(ga, v1alpha1.ReasonTeamDisabled, teamPendingMessage(ga, teamAccessState{reason: v1alpha1.ReasonTeamDisabled}))
+			return nil, false, 0, nil
 		} else if err != nil {
 			return nil, false, 0, err
 		}
@@ -1619,7 +1629,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		}
 		// Of a managed pool, its settings too: they are what opens it.
 		if turn.class != nil {
-			gate, err := r.lastGate(ctx, ga, rules.facts.Level)
+			gate, err := r.lastGate(ctx, ga, rules.facts.Level, false)
 			if held, after := r.slotHeld(ga, err); held {
 				return nil, false, after, nil
 			}

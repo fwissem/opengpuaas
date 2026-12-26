@@ -90,6 +90,19 @@ func TestManagedPoolOfChosenNodes(t *testing.T) {
 	})
 	wantDenied(t, "an allocation on another node", allocateClaimOn(testCtx(t), claimKey(ga), second, client.DryRunAll), chosenNodeDenial)
 
+	// The pool closes while the claim has no GPU: it goes with its pod, and
+	// comes back when the pool is open again.
+	setPoolEnabled(t, testPoolB, false)
+	eventually(t, waitTimeout, "the claim taken back", func(ctx context.Context) (bool, string) {
+		_, err := getClaim(ctx, ga)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	waitForPodGone(t, ga)
+	waitForAssignment(t, ga, "told that the pool is switched off", func(g *v1alpha1.GPUReservation) bool { return reasonOf(g) == v1alpha1.ReasonPoolDisabled })
+	waitForEvent(t, ga, corev1.EventTypeNormal, eventClaimDeleted)
+	setPoolEnabled(t, testPoolB, true)
+	first, _ = made(ga, testNode)
+
 	chooseClassNodes(t, testPoolB, testNode, second)
 	late := createAssignment(t, ns, "late", time.Hour, onPool(testPoolB, "40Gi"))
 	t.Cleanup(func() { releaseAssignment(t, late) })
