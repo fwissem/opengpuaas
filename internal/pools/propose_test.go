@@ -292,6 +292,10 @@ func TestProposeNoVerdict(t *testing.T) {
 			w.pool("a", true, "n1")
 			w.Slices[1].Spec.Pool.ResourceSliceCount = 2
 		}, changeTo("a", "n2"), "is still publishing the cards of node n2"},
+		{"half published, and the pool exists", t.Context(), func(w *proposeWorld) {
+			w.pool("new", true, "n1")
+			w.Slices[1].Spec.Pool.ResourceSliceCount = 2
+		}, newOn("n1"), "is still publishing the cards of node n2"},
 		{"the pool is gone", t.Context(), nil, changeTo("a", "n1"), "The pool is not there any more."},
 		{"cut short", ended, nil, newOn("n1"), "canceled"},
 	} {
@@ -319,5 +323,35 @@ func TestProposeNoDriver(t *testing.T) {
 	w.used[0].Driver = ""
 	if got, err := w.propose(changeTo("a", "n2")); err != nil || !got.Good() || got.Verdict.Reason != ReasonPoolPreparing || got.Cards != nil {
 		t.Errorf("%+v, %v", got, err)
+	}
+}
+
+// TestProposeSameNodes: the same nodes are no write, so the generation that
+// nobody reviewed stays, and the operator goes on refusing it.
+func TestProposeSameNodes(t *testing.T) {
+	t.Parallel()
+	every := PoolCandidate{UID: "uid-a", Name: "a", Nodes: v1alpha1.PoolClassNodes{AllNodes: true}}
+	for _, tt := range []struct {
+		name string
+		all  bool
+		ask  PoolCandidate
+		want string
+	}{
+		{"same list", false, changeTo("a", "n1", "n2"), ReasonPoolUnprotectedWrite},
+		{"another order", false, changeTo("a", "n2", "n1"), ReasonPoolUnprotectedWrite},
+		{"every node again", true, every, ReasonPoolUnprotectedWrite},
+		{"one node less", false, changeTo("a", "n1"), ReasonPoolAccepted},
+		{"from a list to every node", false, every, ReasonPoolAccepted},
+	} {
+		w := newProposeWorld(t)
+		c := w.pool("a", true, "n1", "n2")
+		if tt.all {
+			c.Spec.AllNodes, c.Spec.Nodes = true, nil
+			c.Status.Accepted = &v1alpha1.PoolClassNodes{AllNodes: true}
+		}
+		w.untrusted["uid-a"] = 1
+		if got, err := w.propose(tt.ask); err != nil || got.Verdict.Reason != tt.want || got.Good() != (tt.want == ReasonPoolAccepted) {
+			t.Errorf("%s: good %v, %+v, %v, want %s", tt.name, got.Good(), got.Verdict, err, tt.want)
+		}
 	}
 }

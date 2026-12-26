@@ -72,6 +72,16 @@ func wholeList(list metav1.ListInterface) error {
 	return nil
 }
 
+// wholeReader gives no list that is not whole, whoever makes it.
+type wholeReader struct{ client.Reader }
+
+func (r wholeReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := r.Reader.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	return wholeList(list)
+}
+
 // PoolProposer tells an administrator, before a write, what the operator would
 // say about a pool (pools.Propose). It reads the cluster for each question.
 type PoolProposer struct {
@@ -85,7 +95,7 @@ type PoolProposer struct {
 // with the administrator's token, the rest through own, as the portal's
 // account, which must not be a cache. opts names the attributes of the cards.
 func NewPoolProposer(classes PoolClassLister, install InstallObjectClient, own client.Reader, opts inventory.Options) *PoolProposer {
-	return &PoolProposer{classes: classes, install: install, own: own, opts: opts}
+	return &PoolProposer{classes: classes, install: install, own: wholeReader{own}, opts: opts}
 }
 
 // Propose judges c. Every error holds a *pools.NoVerdictError, whose Why is for
@@ -110,11 +120,11 @@ func (p *PoolProposer) cluster(ctx context.Context, token string) (s pools.Clust
 		return s, unread("The OpenGPUaaS", err)
 	}
 	var deviceClasses resourcev1.DeviceClassList
-	if err := p.list(ctx, &deviceClasses); err != nil {
+	if err := p.own.List(ctx, &deviceClasses); err != nil {
 		return s, unread("The DeviceClasses", err)
 	}
 	var published resourcev1.ResourceSliceList
-	if err := p.list(ctx, &published); err != nil {
+	if err := p.own.List(ctx, &published); err != nil {
 		return s, unread("The cards", err)
 	}
 	s.DeviceClasses, s.Slices, s.Options = deviceClasses.Items, published.Items, p.opts
@@ -128,14 +138,6 @@ func (p *PoolProposer) cluster(ctx context.Context, token string) (s pools.Clust
 		return s, unread("The protection of the pools", err)
 	}
 	return s, nil
-}
-
-// list reads all objects of a kind as the portal's account.
-func (p *PoolProposer) list(ctx context.Context, into client.ObjectList) error {
-	if err := p.own.List(ctx, into); err != nil {
-		return err
-	}
-	return wholeList(into)
 }
 
 // installObject is the OpenGPUaaS; nil: there is none.

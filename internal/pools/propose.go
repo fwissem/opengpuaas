@@ -74,9 +74,7 @@ func (e *NoVerdictError) Error() string { return e.Why }
 // claims, what the DeviceClass and its protection wait for, and what somebody
 // writes in between.
 func Propose(ctx context.Context, s ClusterState, c PoolCandidate) (PoolProposal, error) {
-	if c.UID == "" && slices.ContainsFunc(s.Classes, func(o v1alpha1.GPUPoolClass) bool { return o.Name == c.Name }) {
-		return PoolProposal{Verdict: PoolClassVerdict{Name: c.Name, Reason: ReasonPoolNameTaken, Message: "A pool with this technical name exists already. " + chooseAnotherName}}, nil
-	}
+	exists := c.UID == "" && slices.ContainsFunc(s.Classes, func(o v1alpha1.GPUPoolClass) bool { return o.Name == c.Name })
 	classes, class := s.with(c)
 	if class == nil {
 		return PoolProposal{}, &NoVerdictError{Why: "The pool is not there any more."}
@@ -87,6 +85,10 @@ func Propose(ctx context.Context, s ClusterState, c PoolCandidate) (PoolProposal
 	}
 	if in.BeingPublished != "" {
 		return PoolProposal{}, &NoVerdictError{Why: in.BeingPublished + judgedLater}
+	}
+	if exists {
+		// The API server would refuse it, so the operator has no words for it.
+		return PoolProposal{Verdict: PoolClassVerdict{Name: c.Name, Reason: ReasonPoolNameTaken, Message: "A pool with this technical name exists already. " + chooseAnotherName}}, nil
 	}
 
 	// Twice, as the operator does: what speaks against the pool but for its
@@ -143,8 +145,9 @@ func (s ClusterState) with(c PoolCandidate) ([]v1alpha1.GPUPoolClass, *v1alpha1.
 		classes = append(classes, *n)
 		slices.SortFunc(classes, func(a, b v1alpha1.GPUPoolClass) int { return cmp.Compare(a.Name, b.Name) })
 		i = slices.IndexFunc(classes, func(o v1alpha1.GPUPoolClass) bool { return o.UID == proposedUID })
-	} else if i >= 0 {
+	} else if i >= 0 && !SameNodes(v1alpha1.PoolClassNodes{AllNodes: classes[i].Spec.AllNodes, Nodes: classes[i].Spec.Nodes}, c.Nodes) {
 		// The write raises the generation: what was untrusted is reviewed by it.
+		// The same nodes are no write, and are judged as they stand.
 		o := classes[i].DeepCopy()
 		o.Spec.AllNodes, o.Spec.Nodes = c.Nodes.AllNodes, c.Nodes.Nodes
 		o.Generation++

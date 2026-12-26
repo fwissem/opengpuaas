@@ -263,6 +263,8 @@ func TestPoolProposerUnread(t *testing.T) {
 		"a part of the DeviceClasses":      {"deviceclasses", func(s *proposeSite) { s.deviceClasses.Continue = "more" }},
 		"DeviceClasses of a cache":         {"deviceclasses", func(s *proposeSite) { s.deviceClasses.ResourceVersion = "" }},
 		"a part of the cards":              {"slices", func(s *proposeSite) { s.slices.Continue = "more" }},
+		"a part of the nodes":              {"nodes", func(s *proposeSite) { s.nodes.Continue = "more" }},
+		"nodes of a cache":                 {"nodes", func(s *proposeSite) { s.nodes.ResourceVersion = "" }},
 		"no list of cards":                 {"slices", func(s *proposeSite) { s.slices = resourcev1.ResourceSliceList{} }},
 	} {
 		s := newProposeSite(t)
