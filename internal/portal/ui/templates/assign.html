@@ -92,6 +92,8 @@
   {{/* Nothing to choose now: the rows say why, greyed. */}}
   <ul class="size-rows">{{range .Sizes}}<li class="muted">{{.Label}}</li>{{end}}</ul>
   {{range .ClosedNotes}}<p class="muted">{{gb .}}</p>{{end}}
+  {{else if .NoPool}}
+  {{template "emptystate" (emptyState 2 "No GPU pool yet" "Nothing to reserve until an administrator adds a pool." "/help" "Read the help")}}
   {{end}}
 </section>
 {{end}}

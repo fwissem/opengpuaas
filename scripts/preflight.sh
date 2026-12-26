@@ -1946,11 +1946,11 @@ fi
 
 # 20. Existing ResourceClaimTemplates and ResourceClaims for the pools or the
 # protected classes (decision 48), a warning. The write protection refuses
-# new ones, but a pod that uses a template written before the install (or by
-# an exempt identity) gets a claim from the resource-claim controller, which
-# is exempt: anyone who can create pods in that namespace then holds a GPU
-# outside the portal. The GPU Operator's DCGM exporter and validator are
-# such a case, with admin access, in its own namespace. Listed: every
+# new ones, but a claim written before the install, or before its class was
+# listed, keeps or gets a GPU outside the portal. A template of that age gives
+# none (decision 118): the claim made from it is refused, and its pod stays
+# pending. Admin access to a protected class still passes: the GPU Operator's
+# DCGM exporter and validator, in its own namespace. Listed: every
 # template and claim in any namespace whose requests (exact or an
 # alternative) name a pool or a protected class, except the controller's
 # claims: labelled app.kubernetes.io/part-of=opengpuaas, with a controller
@@ -2021,7 +2021,7 @@ else
     ec_exp="$(printf '%s\n' "$ec_all" | sed -n 's/^@@expected //p' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
     ec_exp="${ec_exp:+. Not counted, admin access to a protected class only, templates, and claims in the namespaces check 21 lists as labelled now (the DCGM exporter and validator of the GPU Operator): $ec_exp}"
     if [ -n "$ec_out" ]; then
-      warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $ec_out. The write protection refuses new ones, but anyone who can create pods in their namespaces gets a claim from an existing template: delete those that no platform component needs, and keep pod creation in the others (the GPU Operator's nvidia-gpu-operator) to cluster administrators (docs/install.md, \"Prerequisites\")$ec_exp"
+      warn "ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: $ec_out. The write protection refuses new ones. An existing claim keeps or gets a GPU without a reservation, and a pod that uses an existing template stays pending: delete those that no platform component needs, and keep pod creation in the GPU Operator's nvidia-gpu-operator to cluster administrators (docs/install.md, \"Prerequisites\")$ec_exp"
     else
       pass "no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class, apart from the controller's claims$ec_exp"
     fi

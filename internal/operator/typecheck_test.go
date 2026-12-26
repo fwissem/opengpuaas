@@ -85,6 +85,15 @@ func (k *policyKube) Apply(_ context.Context, u *unstructured.Unstructured) erro
 	return nil
 }
 
+// Create makes a policy with a list of pool names, which is applied next.
+func (k *policyKube) Create(_ context.Context, obj client.Object) error {
+	delete(k.fresh, obj.GetName())
+	return nil
+}
+
+// List: no GPUPoolClass.
+func (k *policyKube) List(context.Context, client.ObjectList, ...client.ListOption) error { return nil }
+
 // missing tells whether the policy does not exist (yet).
 func (k *policyKube) missing(policy string) bool {
 	return k.fresh[policy] && !slices.Contains(k.applied, "ValidatingAdmissionPolicy/"+policy)

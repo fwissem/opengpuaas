@@ -106,8 +106,11 @@ func TestGrantedRulesAreGranted(t *testing.T) {
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: WriteProtectionPolicy, verb: "delete"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicybindings", name: WriteProtectionPolicy, verb: "patch"}, true},
 		{all, atom{group: "config.openshift.io", resource: "ingresses", name: IngressConfigName, verb: "get"}, true},
-		// The operator judges the GPUPoolClasses and changes none.
-		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "patch"}, false},
+		// The operator judges the GPUPoolClasses and puts its finalizer on
+		// them (TestOperatorPatchesOnlyItsFinalizer); nothing more.
+		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "patch"}, true},
+		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "create"}, false},
+		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "delete"}, false},
 		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses", verb: "update"}, false},
 		{all, atom{group: opengpuaasGroup, resource: "gpupoolclasses/status", verb: "update"}, false},
 		{all, atom{group: "admissionregistration.k8s.io", resource: "validatingadmissionpolicies", name: PoolClassProtectionPolicy, verb: "delete"}, false},
@@ -159,10 +162,10 @@ func TestOperatorRulesAreNarrow(t *testing.T) {
 		for _, v := range r.Verbs {
 			// routes/custom-host: OpenShift's check when a Route sets its
 			// host, which is not documented to carry the Route's name.
-			// gpupoolclasses/status: the administrators choose the names of
-			// their pools; gpupoolclass-write-protection narrows the write.
+			// gpupoolclasses and their status: the administrators choose the
+			// names; gpupoolclass-write-protection narrows the write.
 			if (v == "delete" || v == "patch" || v == "update") && len(r.ResourceNames) == 0 && !grantedVerb(r) &&
-				!slices.Equal(r.Resources, []string{"routes/custom-host"}) && !(v == "patch" && slices.Equal(r.Resources, []string{"gpupoolclasses/status"})) {
+				!slices.Equal(r.Resources, []string{"routes/custom-host"}) && !(v == "patch" && slices.Equal(r.Resources, []string{"gpupoolclasses", "gpupoolclasses/status"})) {
 				t.Errorf("%s without names on %v, not needed to grant a role", v, r.Resources)
 			}
 		}
@@ -247,7 +250,7 @@ func TestOwnRulesGolden(t *testing.T) {
 		// Decision 115: the verdicts on the GPUPoolClasses.
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "gpupoolclass-write-protection"),
 		rule("opengpuaas.io", strs("gpupoolclasses"), strs("list", "watch")),
-		rule("opengpuaas.io", strs("gpupoolclasses/status"), strs("patch")),
+		rule("opengpuaas.io", strs("gpupoolclasses", "gpupoolclasses/status"), strs("patch")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),
