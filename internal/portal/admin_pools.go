@@ -705,6 +705,16 @@ func deviceGoneText(a *v1alpha1.GPUReservation) string {
 	return strings.TrimSuffix(cmp.Or(c.Message, "its slice is no longer published by the driver"), ".") + "."
 }
 
+// poolRemovedHold says why a reservation cannot become a Lifetime when the
+// controller saw that its pool is being removed; empty otherwise.
+func poolRemovedHold(a *v1alpha1.GPUReservation) string {
+	c := meta.FindStatusCondition(a.Status.Conditions, v1alpha1.ConditionPoolEnabled)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != v1alpha1.ReasonPoolBeingRemoved {
+		return ""
+	}
+	return "its pool is being removed"
+}
+
 // cardUnhealthyText is the condition's words when the driver reports the
 // reservation's card unhealthy (CardHealthy False), ending with a period;
 // empty otherwise, and for Gone, which deviceGoneText says already.
