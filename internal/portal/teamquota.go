@@ -98,7 +98,7 @@ func (v *InventoryView) standings(team string, pol teams.Policy, nss []string, r
 		switch {
 		case !pol.Enabled:
 			p.Reason, p.Message = v1alpha1.ReasonTeamDisabled, fmt.Sprintf(v1alpha1.TeamDisabledMessage, team)
-		case !pool.Enabled:
+		case !pool.Enabled && (a.Open || !closedByPrice(pool)):
 			p.Reason, p.Message = closedPool(pool)
 		case a.Why == v1alpha1.UsageAccessSwitchedOff:
 			p.Reason, p.Message = v1alpha1.ReasonSwitchedOff, "switched off for your team. Ask an administrator."
@@ -127,6 +127,12 @@ var poolClosedWords = map[string]struct{ user, admin string }{
 	v1alpha1.ReasonNoPriceInForce:   {"No price yet", "closed: no price is in force"},
 	v1alpha1.ReasonCurrencyUnread:   {"Closed for now", "closed: the currency of its price is not known yet"},
 	v1alpha1.PoolReasonNotReady:     {"Not ready yet", "closed: its cards are not accepted yet"},
+}
+
+// closedByPrice tells whether the price is why p gives nothing, which a team
+// without access is not told.
+func closedByPrice(p pools.Pool) bool {
+	return p.Managed && (p.Closed[0] == v1alpha1.ReasonNoPriceInForce || p.Closed[0] == v1alpha1.ReasonCurrencyUnread)
 }
 
 // closedPool is the reason why p gives nothing to any team, and the sentence

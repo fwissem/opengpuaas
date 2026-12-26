@@ -958,7 +958,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if wait := rules.gate.wait(r.nodeTime()); wait > 0 && ga.Status.Phase != v1alpha1.PhaseFailed && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
 		res.RequeueAfter = wait
 	}
-	r.startDuration(orig, &ga, maximum, maint)
+	pending = r.startDuration(orig, &ga, maximum, pending, maint)
 	r.closeLifetimeRequest(&ga, now)
 	if life.requeue > 0 && (res.RequeueAfter == 0 || life.requeue < res.RequeueAfter) {
 		res.RequeueAfter = life.requeue
@@ -984,7 +984,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	if poolRemoved {
 		r.applyPoolRemoved(&ga, pending)
 	} else {
-		r.applyPoolState(&ga, poolOn, rules.gate, poolErr, pending)
+		r.applyPoolState(&ga, poolOn || !rules.tellsGate(), rules.gate, poolErr, pending)
 	}
 	r.applyPoolRules(&ga, rules, pending)
 	r.applyUsage(ctx, &ga)
@@ -1437,17 +1437,9 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if poolErr != nil {
 			return nil, false, 0, nil
 		}
-		if !poolOn {
+		if !poolOn && rules.tellsGate() {
 			r.setPending(ga, rules.gate.reason(), rules.gate.waits(ga.Spec.Pool))
 			return nil, false, 0, nil
-		}
-		if older, err := r.olderAtOpening(ctx, ga, rules.gate); err != nil {
-			return nil, false, 0, err
-		} else if older {
-			if !waitsForPrice(ga) { // one that waited keeps its place
-				r.slotHeld(ga, &slotWaitError{why: openingTurnText})
-			}
-			return nil, false, shortRequeue, nil
 		}
 		// A pool closed to the team is said so before anything is read of
 		// it (this reconcile's access, read once); the check under the lock
@@ -1459,6 +1451,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		if !rules.access.Open {
 			r.poolNotOpen(ga, rules.access, rules.facts)
 			return nil, false, 0, nil
+		}
+		if older, err := r.olderAtOpening(ctx, ga, rules.gate); err != nil {
+			return nil, false, 0, err
+		} else if older {
+			if !waitsForPrice(ga) { // one that waited keeps its place
+				r.slotHeld(ga, &slotWaitError{why: openingTurnText})
+			}
+			return nil, false, shortRequeue, nil
 		}
 		// The pool's mode decides the shape a new request must have: a
 		// size on a sliced pool, whole cards on a whole-card pool. Checked
@@ -1600,9 +1600,15 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// 1. Access, read again here so that a grant revoked since this
 		// reconcile's read is seen, at the namespace's level this reconcile
 		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
-		// one.
-		access, poolLevel, err := r.poolAccess(ctx, rules.settings, className, ga.Status.Team, rules.rank)
-		if err != nil {
+		// one. Of a managed pool it comes from the API server.
+		lastAccess := r.poolAccess
+		if turn.class != nil {
+			lastAccess = r.poolAccessNow
+		}
+		access, poolLevel, err := lastAccess(ctx, rules.settings, className, ga.Status.Team, rules.rank)
+		if held, after := r.slotHeld(ga, err); held {
+			return nil, false, after, nil
+		} else if err != nil {
 			return nil, false, 0, err
 		}
 		if !access.Open {
@@ -1620,6 +1626,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			if rules.gate = gate; gate.closed != "" {
 				r.setPending(ga, gate.reason(), gate.waits(ga.Spec.Pool))
 				return nil, false, 0, nil
+			}
+			if gate.otherShape {
+				// Its mode was changed since the check above. What is asked
+				// may have no price now, and is refused once the copy shows it.
+				_, after := r.slotHeld(ga, &slotWaitError{after: conflictRequeue, why: poolChangingText})
+				return nil, false, after, nil
 			}
 		}
 		// 2. The team's quota, against what the team holds in the pool: a
@@ -2591,22 +2603,37 @@ func durationAnchor(ga *v1alpha1.GPUReservation) (time.Time, string) {
 // says so with a Normal event DurationStarted. A reservation that held
 // before (a device, or an end of a hold, recorded) never gets one: its stop
 // date does not move, nor does a later loss move the anchor.
-func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservation, maximum time.Duration, m *cardMaintenance) {
+//
+// More time that is held back (pending, as applyDuration returns it) does not
+// come with the GPU: what was granted is counted, and the rest is returned,
+// from the new anchor. Nor does what a reservation asked for that ended before
+// its GPU came, in a managed pool (applyStoredDuration).
+func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservation, maximum time.Duration, pending *time.Time, m *cardMaintenance) *time.Time {
 	st := &ga.Status
 	c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved)
 	if !r.teamPublisher.Settings().DurationFromReserved || ga.Spec.Duration == nil || reservation.LifetimeActive(ga) ||
 		st.ReservedAt != nil || c == nil || c.Status != metav1.ConditionTrue ||
 		meta.IsStatusConditionTrue(orig.Status.Conditions, v1alpha1.ConditionReserved) ||
 		orig.Status.Device != "" || orig.Status.HoldEndedAt != nil {
-		return
+		return pending
 	}
 	at := c.LastTransitionTime
 	if r.clock.differs() { // the expiry is compared with this node's clock
 		at = metav1.NewTime(r.clock.now())
 	}
+	counted := ga.Spec.Duration.Duration
+	if st.ExpiresAt != nil && (pending != nil || r.slots.manages(ga.Spec.Pool) && isExpired(orig, at.Time)) {
+		counted = min(counted, st.ExpiresAt.Sub(reservation.DurationAnchor(ga)))
+	}
 	st.ReservedAt = &at
 	longest, _ := maintenanceBound(maximum, at.Time, m)
-	next, _ := reservation.NextExpiry(at.Time, nil, ga.Spec.Duration.Duration, longest, true)
+	next, _ := reservation.NextExpiry(at.Time, nil, counted, longest, true)
+	if pending != nil {
+		pending = nil
+		if held, change := reservation.NextExpiry(at.Time, &next, ga.Spec.Duration.Duration, longest, false); change == reservation.Deferred {
+			pending = &held
+		}
+	}
 	const until = "runs as Timed until "
 	told := until + expiryText(ga)
 	st.ExpiresAt = &metav1.Time{Time: next}
@@ -2616,7 +2643,8 @@ func (r *GPUReservationReconciler) startDuration(orig, ga *v1alpha1.GPUReservati
 	}
 	r.recorder.Eventf(ga, corev1.EventTypeNormal, eventDurationStarted,
 		"the duration %s is counted from when the GPU was reserved (%s): the reservation now expires at %s",
-		reservation.Format(ga.Spec.Duration.Duration), at.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))
+		reservation.Format(counted), at.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339))
+	return pending
 }
 
 // eventRenewalHeld is the Warning event of a renewal that a gone slice or an

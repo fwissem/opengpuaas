@@ -48,12 +48,19 @@ const eventPoolNotOpen = v1alpha1.ReasonPoolNotOpen
 // does not serve counts as no object.
 func (r *GPUReservationReconciler) poolAccess(ctx context.Context, s Settings, pool, team string,
 	nsRank int) (pools.Access, string, error) {
+	return r.accessFrom(ctx, r.client, s, pool, team, nsRank, client.MatchingFields{gpuTeamTeamField: team})
+}
+
+// accessFrom is poolAccess with rd, which lists the GPUTeams with ofTeam; those of
+// other teams do not count.
+func (r *GPUReservationReconciler) accessFrom(ctx context.Context, rd client.Reader, s Settings, pool, team string,
+	nsRank int, ofTeam ...client.ListOption) (pools.Access, string, error) {
 	var gps v1alpha1.GPUPoolList
-	if err := r.client.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
+	if err := rd.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
 		return pools.Access{}, "", fmt.Errorf("list GPUPools: %w", err)
 	}
 	var gts v1alpha1.GPUTeamList
-	err := r.client.List(ctx, &gts, client.MatchingFields{gpuTeamTeamField: team})
+	err := rd.List(ctx, &gts, ofTeam...)
 	if err != nil && !meta.IsNoMatchError(err) {
 		return pools.Access{}, "", fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
 	}

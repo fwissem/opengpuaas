@@ -631,7 +631,7 @@ func TestLifetimeMessageNamesMovedExpiry(t *testing.T) {
 				}
 				ga.Status.Phase = v1alpha1.PhaseReserved
 				p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
-				p.r.startDuration(orig, ga, 24*time.Hour, nil)
+				p.r.startDuration(orig, ga, 24*time.Hour, nil, nil)
 
 				if !ga.Status.ExpiresAt.Time.Equal(waiting.Add(time.Hour)) {
 					t.Fatalf("expires %s, want %s, from the hold", expiryText(ga), waiting.Add(time.Hour))

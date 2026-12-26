@@ -203,7 +203,7 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 		return "the namespace's team access is not granted (" + team.reason + ")"
 	case rules.poolRemoved:
 		return poolRemovedHold(pool)
-	case !poolOn:
+	case !poolOn && rules.tellsGate():
 		return rules.gate.holds(pool)
 	case !rules.access.Open:
 		return notOpenRule(pool, rules.team, rules.access.Why)

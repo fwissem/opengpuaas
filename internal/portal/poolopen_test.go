@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,6 +81,16 @@ func TestClosedPoolWords(t *testing.T) {
 			}
 			if u, a := st.userAccessText(), st.accessText(); u != tt.user || a != tt.admin || reasonWord(st.Reason) != tt.user {
 				t.Errorf("a user reads %q, on the form %q, an administrator %q; want %q, %q", u, reasonWord(st.Reason), a, tt.user, tt.admin)
+			}
+			// A team without access is told that, and nothing of a price.
+			none := v.standings("team-b", teams.Lookup([]v1alpha1.GPUTeam{{Spec: v1alpha1.GPUTeamSpec{Team: "team-b", Enabled: true,
+				Pools: []v1alpha1.TeamPool{{Pool: "pool-a", Access: v1alpha1.PoolAccessOff}}}}}, "team-b"), nil, pools.AnyLevel)[0]
+			reason, user := v1alpha1.ReasonSwitchedOff, "Switched off for your team"
+			if tt.reason != "" && tt.reason != v1alpha1.ReasonNoPriceInForce && tt.reason != v1alpha1.ReasonCurrencyUnread {
+				reason, user = tt.reason, tt.user
+			}
+			if none.Reason != reason || none.userAccessText() != user || strings.Contains(none.Message, "price") {
+				t.Errorf("without access: %q, %q, %q; want %q, %q", none.Reason, none.Message, none.userAccessText(), reason, user)
 			}
 			if cp, _ := v.catalog.Pool("pool-a"); cp.SwitchedOff() != tt.off {
 				t.Errorf("switched off: %v, want %v", cp.SwitchedOff(), tt.off)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // openSettings are those of a managed pool that is open to every team, free.
@@ -131,10 +132,14 @@ func TestPoolGate(t *testing.T) {
 func TestClaimAtTheLastWord(t *testing.T) {
 	off := openSettings(slotModelPool)
 	off.Spec.Enabled = new(false)
+	whole := priced(priceFrom(openingNow.Add(-time.Hour), "", "1"))
+	whole.Spec.Mode = v1alpha1.PoolModeWholeCard
 	for _, tt := range []struct {
 		name         string
 		live         *v1alpha1.GPUPool
 		fail         bool
+		access       v1alpha1.PoolAccess
+		noTeams      bool
 		reason, says string
 	}{
 		{name: "open", live: openSettings(slotModelPool)},
@@ -142,9 +147,21 @@ func TestClaimAtTheLastWord(t *testing.T) {
 		{name: "the price went since", live: priced(), reason: v1alpha1.ReasonNoPriceInForce, says: "has no price yet. Your request waits. Ask an administrator."},
 		{name: "deleted since", reason: v1alpha1.ReasonPoolDisabled, says: "switched off"},
 		{name: "not read", fail: true, reason: v1alpha1.ReasonQueued, says: poolUncheckedText},
+		{name: "whole cards only since, a size has no price", live: whole, reason: v1alpha1.ReasonQueued, says: poolChangingText},
+		{name: "access withdrawn since", live: openSettings(slotModelPool), access: v1alpha1.PoolAccessOff, reason: v1alpha1.ReasonPoolNotOpen, says: "switched it off for the team"},
+		{name: "access not read", live: openSettings(slotModelPool), noTeams: true, reason: v1alpha1.ReasonQueued, says: poolUncheckedText},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := opening(t, openSettings(slotModelPool))
+			n.live.teams = func() error {
+				if tt.noTeams {
+					return errNoAnswer
+				}
+				if tt.access != "" {
+					n.access(tt.access) // changed just before; the copy does not know
+				}
+				return nil
+			}
 			n.live.fail = func(obj client.Object) error {
 				if _, ok := obj.(*v1alpha1.GPUPool); !ok {
 					return nil
@@ -195,9 +212,13 @@ func TestLongerAtTheLastWord(t *testing.T) {
 	if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != poolUncheckedHold {
 		t.Errorf("not read: held by %q", got)
 	}
-	rules := poolRulesState{gate: poolGate{closed: v1alpha1.ReasonNoPriceInForce}, skip: true}
+	rules := poolRulesState{gate: poolGate{closed: v1alpha1.ReasonNoPriceInForce}, access: pools.Access{Open: true}}
 	if got := renewalBlocker("p", teamAccessState{status: metav1.ConditionTrue}, false, rules); got != "pool p has no price in force" {
 		t.Errorf("a Lifetime waits because %q", got)
+	}
+	rules.access, rules.team = pools.Access{Why: v1alpha1.UsageAccessNotGranted}, "t"
+	if got := renewalBlocker("p", teamAccessState{status: metav1.ConditionTrue}, false, rules); got != "pool p is not open to team t (NotGranted)" {
+		t.Errorf("of a team without access a Lifetime waits because %q", got)
 	}
 }
 
@@ -348,7 +369,8 @@ func TestStoredTimeAfterTheEnd(t *testing.T) {
 		{name: "not read when it ended", expires: -time.Minute, status: metav1.ConditionUnknown, reason: v1alpha1.ReasonPoolUnreadable, seen: 3, settled: 2, end: true},
 		{name: "not ended", expires: time.Minute, status: metav1.ConditionFalse, reason: v1alpha1.ReasonNoPriceInForce, seen: 3, settled: 2},
 		{name: "asked for since it is open", expires: -time.Minute, status: metav1.ConditionFalse, reason: v1alpha1.ReasonNoPriceInForce, seen: 2, settled: 2},
-		{name: "the pool was open", expires: -time.Minute, status: metav1.ConditionTrue, seen: 3, settled: 2},
+		{name: "asked for after the end", expires: -time.Minute, status: metav1.ConditionTrue, seen: 2, settled: 2},
+		{name: "held for another reason than its settings", expires: -time.Minute, status: metav1.ConditionTrue, seen: 3, settled: 2, end: true},
 		{name: "nothing stored", expires: -time.Minute, status: metav1.ConditionFalse, reason: v1alpha1.ReasonNoPriceInForce, seen: 3, settled: 3},
 		{name: "a pool made by hand", expires: -time.Minute, status: metav1.ConditionFalse, reason: v1alpha1.ReasonPoolDisabled, seen: 3, settled: 2, hand: true},
 	} {
@@ -363,7 +385,7 @@ func TestStoredTimeAfterTheEnd(t *testing.T) {
 			ga.Status.Conditions = []metav1.Condition{
 				{Type: v1alpha1.ConditionPoolEnabled, Status: tt.status, Reason: tt.reason, ObservedGeneration: tt.seen},
 				{Type: v1alpha1.ConditionDurationAllowed, Status: metav1.ConditionTrue, ObservedGeneration: tt.settled}}
-			if got := n.endedWhileClosed(ga, now); got != tt.end {
+			if got := n.endedWithStoredTime(ga, now); got != tt.end {
 				t.Errorf("%v, want %v", got, tt.end)
 			}
 			// By the real clock: the end date stays only then, and it is told once.
@@ -396,7 +418,7 @@ func TestStoredTimeAfterTheEnd(t *testing.T) {
 				}
 				told := false
 				for len(rec.Events) > 0 {
-					told = strings.Contains(<-rec.Events, "was open again") || told
+					told = strings.Contains(<-rec.Events, "could give it more time") || told
 				}
 				if told != (tt.end && asked.told) {
 					t.Errorf("%+v: told %v", asked, told)

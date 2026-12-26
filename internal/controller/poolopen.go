@@ -9,7 +9,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -29,6 +28,8 @@ type poolGate struct {
 	price  billing.Priced
 	// since is when the latest price in force began.
 	since time.Time
+	// otherShape: a size is asked of whole cards, or cards of a sliced pool.
+	otherShape bool
 }
 
 // openingTurn is how long after the start of a price the requests that waited
@@ -56,7 +57,7 @@ func (r *GPUReservationReconciler) poolGate(ctx context.Context, rd client.Reade
 	f.Access, f.Ready = true, true
 	g := poolGate{price: f.Price}
 	if gp != nil {
-		g.since = billing.PoolTariff(gp).InForce(now)
+		g.since, g.otherShape = billing.PoolTariff(gp).InForce(now), asksOtherShape(ga, gp)
 	}
 	if why := pools.WhyClosed(f); len(why) > 0 {
 		g.closed = why[0]
@@ -77,13 +78,26 @@ func (r *GPUReservationReconciler) nodeTime() time.Time {
 // does not give counts as the other one: it is refused for its shape.
 func askedOf(ga *v1alpha1.GPUReservation, gp *v1alpha1.GPUPool) billing.Holding {
 	cards, whole := ga.Spec.WholeCards()
-	if gp != nil && whole != gp.Spec.IsWholeCard() && !isReserved(ga) {
+	if gp != nil && asksOtherShape(ga, gp) {
 		return pools.LeastHolding(gp.Spec.Mode)
 	}
 	if whole {
 		return billing.Holding{Memory: 1 << 30, Cards: cards}
 	}
 	return billing.Holding{Memory: 1 << 30}
+}
+
+// asksOtherShape tells whether ga asks for the shape that the pool does not give.
+func asksOtherShape(ga *v1alpha1.GPUReservation, gp *v1alpha1.GPUPool) bool {
+	_, whole := ga.Spec.WholeCards()
+	return whole != gp.Spec.IsWholeCard() && !isReserved(ga)
+}
+
+// tellsGate tells whether the reservation may be told what its pool's settings
+// say: of a price, a team without access is told nothing, only that it has no
+// access (condition PoolAccess).
+func (s poolRulesState) tellsGate() bool {
+	return s.access.Open || s.gate.closed != v1alpha1.ReasonNoPriceInForce && s.gate.closed != v1alpha1.ReasonCurrencyUnread
 }
 
 // reason is why the pool takes no request, as the conditions name it.
@@ -180,6 +194,20 @@ func (r *GPUReservationReconciler) lastGate(ctx context.Context, ga *v1alpha1.GP
 	return g, nil
 }
 
+// poolAccessNow is poolAccess as the API server has it, for a claim: access taken
+// away a moment ago gives no GPU. What cannot be read is told by the error, a
+// slotWaitError.
+func (r *GPUReservationReconciler) poolAccessNow(ctx context.Context, s Settings, pool, team string, nsRank int) (pools.Access, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
+	defer cancel()
+	a, level, err := r.accessFrom(ctx, r.slots.live, s, pool, team, nsRank)
+	if err != nil {
+		logf.FromContext(ctx).Error(err, "cannot read who has access to the pool; no claim until then", "pool", pool)
+		return pools.Access{}, "", &slotWaitError{after: noCapacityRequeue, why: poolUncheckedText}
+	}
+	return a, level, nil
+}
+
 // waitsForPrice tells whether ga was told that its pool has no price.
 func waitsForPrice(ga *v1alpha1.GPUReservation) bool {
 	return waitsForPool(ga, v1alpha1.ReasonNoPriceInForce, v1alpha1.ReasonCurrencyUnread)
@@ -201,27 +229,30 @@ func (r *GPUReservationReconciler) olderAtOpening(ctx context.Context, ga *v1alp
 	}), nil
 }
 
-// applyStoredDuration is applyDuration, unless ga ended before its pool, open
-// now (poolOn), was open again (endedWhileClosed): the more time it asks for is then
-// given up, which is said once, the end date stays and the edit is settled.
+// applyStoredDuration is applyDuration, unless ga ended with more time stored
+// (endedWithStoredTime) and its settings let the pool give time now (poolOn):
+// that time is then given up, which is said once, the end date stays and the
+// edit is settled.
 func (r *GPUReservationReconciler) applyStoredDuration(orig, ga *v1alpha1.GPUReservation, poolOn bool, maximum time.Duration, renewable bool,
 	m *cardMaintenance) (pending *time.Time) {
-	if !poolOn || !r.endedWhileClosed(orig, time.Now()) {
+	if !poolOn || !r.endedWithStoredTime(orig, time.Now()) {
 		return r.applyDuration(ga, maximum, renewable, m)
 	}
 	if ga.Spec.Kind != v1alpha1.KindLifetime && asksForLonger(ga, maximum, m) {
 		r.recorder.Eventf(ga, corev1.EventTypeWarning, eventRenewalHeld,
-			"the renewal is not applied: the reservation ended at %s, before pool %s was open again", expiryText(ga), ga.Spec.Pool)
+			"the renewal is not applied: the reservation ended at %s, before pool %s could give it more time", expiryText(ga), ga.Spec.Pool)
 	}
 	return nil
 }
 
-// endedWhileClosed tells whether something was asked for while the pool was closed,
-// and the reservation ended before it opened: stored time never brings back a
-// reservation that has ended. orig is the reservation as stored.
-func (r *GPUReservationReconciler) endedWhileClosed(orig *v1alpha1.GPUReservation, now time.Time) bool {
+// endedWithStoredTime tells whether a reservation of a managed pool has ended
+// and an edit seen before has not been settled: something held it back, and
+// whatever that was (the price, the access, the class, the node), stored time
+// never brings back a reservation that has ended. More time asked for after the
+// end is no stored time. orig is the reservation as stored.
+func (r *GPUReservationReconciler) endedWithStoredTime(orig *v1alpha1.GPUReservation, now time.Time) bool {
 	c := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionPoolEnabled)
 	return r.slots.manages(orig.Spec.Pool) && isExpired(orig, now) &&
-		c != nil && c.Status != metav1.ConditionTrue && c.ObservedGeneration == orig.Generation &&
+		c != nil && c.ObservedGeneration == orig.Generation &&
 		durationSettledAt(orig) != orig.Generation
 }

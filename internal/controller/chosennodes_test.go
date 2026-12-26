@@ -122,6 +122,16 @@ type countingReader struct {
 	client.Reader
 	claims int
 	fail   func(obj client.Object) error
+	teams  func() error // before the GPUTeams are listed
+}
+
+func (c *countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*v1alpha1.GPUTeamList); ok && c.teams != nil {
+		if err := c.teams(); err != nil {
+			return err
+		}
+	}
+	return c.Reader.List(ctx, list, opts...)
 }
 
 func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {

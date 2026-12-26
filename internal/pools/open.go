@@ -22,7 +22,9 @@ type OpenFacts struct {
 	Price billing.Priced
 	// Access: the team of the request may use it; of a pool, some team may.
 	Access bool
-	// Ready: the operator accepted its class as it is now.
+	// Ready: the operator accepted its class as it is now. That is asked for a
+	// new GPU; more time asks only that its verdict can be relied on, which the
+	// controller looks at by itself.
 	Ready bool
 }
 
