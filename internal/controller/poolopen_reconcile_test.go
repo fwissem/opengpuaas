@@ -348,6 +348,10 @@ func (n *nodesWorld) namespace(team string) {
 	n.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: team, teams.DefaultLevelKey: teams.DefaultLevels()[0]}}})
 }
 
+func (n *nodesWorld) withoutLevel() {
+	n.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: "t"}}})
+}
+
 // closings are the ways a managed pool closes to a request, and what it is told.
 var closings = []struct {
 	name   string
@@ -451,6 +455,57 @@ func TestCardThatCameWhileThePoolClosed(t *testing.T) {
 	}
 }
 
+// TestClaimStaysWhenTheNamespaceIsBack: the team and the level of the namespace
+// come from the API server too, so a copy that is behind takes no claim back.
+func TestClaimStaysWhenTheNamespaceIsBack(t *testing.T) {
+	for name, left := range map[string]func(*nodesWorld){
+		"another team": func(n *nodesWorld) { n.namespace("u") },
+		"no team":      func(n *nodesWorld) { n.namespace("") },
+		"no level":     (*nodesWorld).withoutLevel,
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := asking(t)
+			left(n)
+			n.copy.catchUp(n.slotWorld.memCluster)
+			n.reopen()
+			if _, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)}); err != nil {
+				t.Fatal(err)
+			}
+			if n.stored(t) == nil || n.pod(t) == nil {
+				t.Errorf("claim there %v, pod there %v: %+v", n.stored(t) != nil, n.pod(t) != nil, n.asStored(t).Status.Conditions)
+			}
+		})
+	}
+}
+
+// TestLifetimeLimitNow: a Lifetime is judged by the limit that the API server
+// has, also when the copy still has a higher one.
+func TestLifetimeLimitNow(t *testing.T) {
+	limited := func(gib string) *v1alpha1.GPUPool {
+		limit := resource.MustParse(gib)
+		gp := openSettings(slotModelPool)
+		gp.Spec.LifetimeLimit = &limit
+		return gp
+	}
+	for now, begins := range map[string]bool{"80Gi": true, "0": false} {
+		n := running(t, 10*time.Minute, true)
+		n.settings(limited("80Gi"))
+		ga := n.asStored(t)
+		ga.Generation++
+		ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, approvalOf(v1alpha1.DecisionApproved, "")
+		n.put(ga)
+		n.copy.catchUp(n.slotWorld.memCluster)
+		n.settings(limited(now))
+		if _, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)}); err != nil {
+			t.Fatal(err)
+		}
+		ga = n.asStored(t)
+		if reservation.LifetimeActive(ga) != begins || (lifetimeReason(ga) == v1alpha1.ReasonOverLifetimeLimit) == begins {
+			t.Errorf("limit now %s: active %v, told %s", now, reservation.LifetimeActive(ga), lifetimeReason(ga))
+		}
+	}
+}
+
 // TestClaimStaysWhileNothingIsKnown: what the API server does not tell takes no
 // claim back and makes no allocation pod.
 func TestClaimStaysWhileNothingIsKnown(t *testing.T) {
@@ -492,6 +547,8 @@ func TestLongerNeedsAccessNow(t *testing.T) {
 		{"access taken away", func(n *nodesWorld) error { n.team(true, v1alpha1.PoolAccessOff); return nil }, "is not open to team t (SwitchedOff)"},
 		{"team switched off", func(n *nodesWorld) error { n.team(false, v1alpha1.PoolAccessOn); return nil }, "team t is switched off"},
 		{"not read", func(*nodesWorld) error { return errNoAnswer }, poolUncheckedHold},
+		{"another team", func(n *nodesWorld) error { n.namespace("u"); return nil }, "(TeamChanged)"},
+		{"no level", func(n *nodesWorld) error { n.withoutLevel(); return nil }, "is not open to team t (NoLevel)"},
 	} {
 		for _, kind := range []v1alpha1.ReservationKind{v1alpha1.KindTimed, v1alpha1.KindLifetime} {
 			t.Run(tt.name+" "+string(kind), func(t *testing.T) {
@@ -507,8 +564,14 @@ func TestLongerNeedsAccessNow(t *testing.T) {
 					ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, approvalOf(v1alpha1.DecisionApproved, "")
 					n.put(ga)
 				}
-				n.live.teams = func() error { return tt.read(n) }
-				ga := n.reconciled(t)
+				n.copy.catchUp(n.slotWorld.memCluster)
+				if err := tt.read(n); err != nil { // the copy does not know
+					n.live.teams = func() error { return err }
+				}
+				if _, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)}); err != nil {
+					t.Fatal(err)
+				}
+				ga := n.asStored(t)
 				longer := reservation.LifetimeActive(ga) || !ga.Status.ExpiresAt.Equal(ends)
 				if longer != (tt.want == "") {
 					t.Errorf("made longer: %v; ends %s, %+v", longer, ga.Status.ExpiresAt, ga.Status.Conditions)

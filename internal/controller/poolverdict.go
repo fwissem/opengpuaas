@@ -293,8 +293,8 @@ func poolRemovedHold(pool string) string { return "pool " + pool + " is being re
 // now, "" when it may. It is asked only when something would make it longer.
 // Under the pool's lock it reads the class and what vouches for it
 // (notVouched). The list is the accepted one also while an edit is
-// refused.
-func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation, rules poolRulesState) string {
+// refused. The access it reads from the API server stays in rules.live.
+func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.GPUReservation, rules *poolRulesState) string {
 	pool := ga.Spec.Pool
 	if !r.slots.manages(pool) {
 		return ""
@@ -325,15 +325,20 @@ func (r *GPUReservationReconciler) longerHold(ctx context.Context, ga *v1alpha1.
 	if rules.gate.closed != "" || !rules.access.Open {
 		return "" // PoolEnabled or PoolAccess says it
 	}
-	switch access, _, err := r.poolAccessNow(ctx, rules.settings, pool, rules.team, rules.rank); {
-	case errors.Is(err, errTeamOff):
-		return fmt.Sprintf(v1alpha1.TeamDisabledMessage, rules.team)
+	access, facts, err := r.poolAccessNow(ctx, rules.settings, ga)
+	var off *teamHeldError
+	switch {
+	case errors.As(err, &off) && off.team.reason == v1alpha1.ReasonTeamDisabled:
+		return fmt.Sprintf(v1alpha1.TeamDisabledMessage, ga.Status.Team)
+	case errors.As(err, &off):
+		return teamHold(off.team)
 	case err != nil:
 		return poolUncheckedHold
 	case !access.Open:
-		return notOpenRule(pool, rules.team, access.Why)
+		return notOpenRule(pool, ga.Status.Team, access.Why)
 	}
-	gate, err := r.lastGate(ctx, ga, rules.facts.Level, false)
+	rules.live = &access
+	gate, err := r.lastGate(ctx, ga, facts.Level, false)
 	switch {
 	case err != nil:
 		return poolUncheckedHold

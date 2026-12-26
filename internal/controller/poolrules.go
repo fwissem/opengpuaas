@@ -48,30 +48,46 @@ const eventPoolNotOpen = v1alpha1.ReasonPoolNotOpen
 // does not serve counts as no object.
 func (r *GPUReservationReconciler) poolAccess(ctx context.Context, s Settings, pool, team string,
 	nsRank int) (pools.Access, string, error) {
-	return r.accessFrom(ctx, r.client, s, pool, team, nsRank, client.MatchingFields{gpuTeamTeamField: team})
+	a, level, _, err := r.accessFrom(ctx, r.client, s, pool, team, nsRank, client.MatchingFields{gpuTeamTeamField: team})
+	return a, level, err
+}
+
+// lastAccess is the access just before a claim, under the pool's lock, so that
+// a grant taken away or a team switched off since this reconcile's read is seen
+// (teamHeldError). Of a managed pool it comes from the API server
+// (poolAccessNow), of one made by hand from the copy, at the namespace's team
+// and level that this reconcile read.
+func (r *GPUReservationReconciler) lastAccess(ctx context.Context, ga *v1alpha1.GPUReservation, managed bool,
+	rules poolRulesState) (pools.Access, pools.LevelFacts, error) {
+	if managed {
+		return r.poolAccessNow(ctx, rules.settings, ga)
+	}
+	f, team := rules.facts, ga.Status.Team
+	a, level, on, err := r.accessFrom(ctx, r.client, rules.settings, ga.Spec.Pool, team, rules.rank, client.MatchingFields{gpuTeamTeamField: team})
+	if err == nil && !on {
+		err = &teamHeldError{teamAccessState{reason: v1alpha1.ReasonTeamDisabled}}
+	}
+	f.PoolLevel = level
+	return a, f, err
 }
 
 // accessFrom is poolAccess with rd, which lists the GPUTeams with ofTeam; those of
-// other teams do not count.
+// other teams do not count. It also tells whether the team is switched on.
 func (r *GPUReservationReconciler) accessFrom(ctx context.Context, rd client.Reader, s Settings, pool, team string,
-	nsRank int, ofTeam ...client.ListOption) (pools.Access, string, error) {
+	nsRank int, ofTeam ...client.ListOption) (a pools.Access, level string, teamOn bool, err error) {
 	var gps v1alpha1.GPUPoolList
 	if err := rd.List(ctx, &gps); err != nil && !meta.IsNoMatchError(err) {
-		return pools.Access{}, "", fmt.Errorf("list GPUPools: %w", err)
+		return pools.Access{}, "", false, fmt.Errorf("list GPUPools: %w", err)
 	}
 	var gts v1alpha1.GPUTeamList
-	err := rd.List(ctx, &gts, ofTeam...)
-	if err != nil && !meta.IsNoMatchError(err) {
-		return pools.Access{}, "", fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
+	if err := rd.List(ctx, &gts, ofTeam...); err != nil && !meta.IsNoMatchError(err) {
+		return pools.Access{}, "", false, fmt.Errorf("list the GPUTeams of team %s: %w", team, err)
 	}
 	opts := pools.CatalogOptions{NewPoolsDefault: s.NewPoolsDefault, Levels: s.Levels, Managed: r.cfg.ManagedPools}
 	p, _ := pools.NewCatalog(r.cfg.Pools, gps.Items, nil, opts).Pool(pool)
 	p.Name = pool
 	policy := teams.Lookup(gts.Items, team)
-	if len(ofTeam) == 0 && !policy.Enabled {
-		return pools.Access{}, "", errTeamOff
-	}
-	return pools.ForTeam(p, policy, nsRank), p.Level, nil
+	return pools.ForTeam(p, policy, nsRank), p.Level, policy.Enabled, nil
 }
 
 // namespaceLevel is the rank of the namespace's service level under the
@@ -185,6 +201,9 @@ type poolRulesState struct {
 	// longerHeld is why a managed pool makes no reservation longer now
 	// (longerHold), "" when it does or was not asked.
 	longerHeld string
+	// live is the access that longerHold read from the API server, nil when it
+	// read none: a Lifetime begins by this one.
+	live *pools.Access
 }
 
 // renewable reports whether the rules allow a renewal: the pool is open and

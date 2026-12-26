@@ -207,24 +207,43 @@ func (r *GPUReservationReconciler) lastGate(ctx context.Context, ga *v1alpha1.GP
 	return g, nil
 }
 
-// errTeamOff: the team is switched off, whatever its access to the pools.
-var errTeamOff = errors.New("the team is switched off")
+// teamHeldError: the team gets nothing, whatever its access to the pools: it is
+// switched off, or the namespace is not in it any more.
+type teamHeldError struct{ team teamAccessState }
 
-// poolAccessNow is poolAccess as the API server has it, for a claim or more
-// time: access taken away a moment ago gives nothing. A team that is switched
-// off is told by errTeamOff, what cannot be read by a slotWaitError.
-func (r *GPUReservationReconciler) poolAccessNow(ctx context.Context, s Settings, pool, team string, nsRank int) (pools.Access, string, error) {
+func (e *teamHeldError) Error() string { return "the team has no access: " + e.team.reason }
+
+// poolAccessNow is the access of ga's team as the API server has it, for a claim
+// or more time: access taken away a moment ago gives nothing. The team and the
+// level are those of the namespace now, read once, and come back in the facts.
+// A team that gets nothing is a teamHeldError, what cannot be read a
+// slotWaitError.
+func (r *GPUReservationReconciler) poolAccessNow(ctx context.Context, s Settings, ga *v1alpha1.GPUReservation) (pools.Access, pools.LevelFacts, error) {
 	ctx, cancel := context.WithTimeout(ctx, slotTimeout)
 	defer cancel()
-	a, level, err := r.accessFrom(ctx, r.slots.live, s, pool, team, nsRank)
-	if errors.Is(err, errTeamOff) {
-		return pools.Access{}, "", err
+	held := func(team teamAccessState) (pools.Access, pools.LevelFacts, error) {
+		return pools.Access{}, pools.LevelFacts{}, &teamHeldError{team}
 	}
-	if err != nil {
-		logf.FromContext(ctx).Error(err, "cannot read who has access to the pool; no claim and no more time until then", "pool", pool)
-		return pools.Access{}, "", &slotWaitError{after: noCapacityRequeue, why: poolUncheckedText}
+	pool, recorded := ga.Spec.Pool, ga.Status.Team
+	ns := &corev1.Namespace{}
+	err := r.slots.live.Get(ctx, client.ObjectKey{Name: ga.Namespace}, ns)
+	if err == nil {
+		team := judgeTeam(true, s.Keys.TeamOf(ns.Labels), recorded, true)
+		if team.key = s.Keys.Team; !team.renewable() {
+			return held(team)
+		}
+		rank, facts := namespaceLevel(s, ns)
+		var a pools.Access
+		var on bool
+		if a, facts.PoolLevel, on, err = r.accessFrom(ctx, r.slots.live, s, pool, recorded, rank); err == nil {
+			if !on {
+				return held(teamAccessState{reason: v1alpha1.ReasonTeamDisabled})
+			}
+			return a, facts, nil
+		}
 	}
-	return a, level, nil
+	logf.FromContext(ctx).Error(err, "cannot read who has access to the pool; no claim and no more time until then", "pool", pool)
+	return pools.Access{}, pools.LevelFacts{}, &slotWaitError{after: noCapacityRequeue, why: poolUncheckedText}
 }
 
 // takeBack takes back the claim of ga, which has no GPU, and its allocation pod
@@ -238,6 +257,9 @@ func (r *GPUReservationReconciler) poolAccessNow(ctx context.Context, s Settings
 // The verdict on the pool's class is not asked: a claim waits on through an edit
 // that is not judged or was refused (decision 117), and nodesChanged takes
 // back the one of a node taken out, or of a pool being removed.
+//
+// A stop between the two deletes leaves the pod: it stays Pending, holds no GPU
+// and goes with the reservation.
 func (r *GPUReservationReconciler) takeBack(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim, team teamAccessState,
 	poolOn bool, poolErr error, rules *poolRulesState) (stop bool, after time.Duration, err error) {
 	pool := ga.Spec.Pool
@@ -278,27 +300,21 @@ func (r *GPUReservationReconciler) takeBack(ctx context.Context, ga *v1alpha1.GP
 // status; "" when it does or, with a time to look again, when that is not known.
 func (r *GPUReservationReconciler) whyTakeBack(ctx context.Context, ga *v1alpha1.GPUReservation, team teamAccessState, rules *poolRulesState) (why string, tell func(), after time.Duration) {
 	pool := ga.Spec.Pool
-	ofTeam := func(st teamAccessState) (string, func(), time.Duration) {
-		return "its team has no access (" + st.reason + ")", func() { r.setPending(ga, st.reason, teamPendingMessage(ga, st)) }, 0
-	}
-	switch {
-	case team.status == metav1.ConditionUnknown:
+	if team.status == metav1.ConditionUnknown {
 		return "", nil, noCapacityRequeue
-	case !team.renewable() && team.reason != v1alpha1.ReasonTeamDisabled:
-		return ofTeam(team) // by its namespace
 	}
-	access, level, err := r.poolAccessNow(ctx, rules.settings, pool, ga.Status.Team, rules.rank)
+	// Not those of rules: it has none when the copy shows no team.
+	access, f, err := r.poolAccessNow(ctx, r.teamPublisher.Settings(), ga)
+	var off *teamHeldError
 	switch {
-	case errors.Is(err, errTeamOff):
-		return ofTeam(teamAccessState{reason: v1alpha1.ReasonTeamDisabled})
+	case errors.As(err, &off):
+		return "its team has no access (" + off.team.reason + ")", func() { r.setPending(ga, off.team.reason, teamPendingMessage(ga, off.team)) }, 0
 	case err != nil:
 		return "", nil, noCapacityRequeue
 	case !access.Open:
-		f := rules.facts
-		f.PoolLevel = level
 		return notOpenRule(pool, ga.Status.Team, access.Why), func() { r.poolNotOpen(ga, access, f) }, 0
 	}
-	gate, err := r.lastGate(ctx, ga, rules.facts.Level, true)
+	gate, err := r.lastGate(ctx, ga, f.Level, true)
 	switch {
 	case err != nil:
 		return "", nil, noCapacityRequeue
@@ -350,7 +366,8 @@ func (r *GPUReservationReconciler) applyStoredDuration(orig, ga *v1alpha1.GPURes
 // and an edit seen before has not been settled: something held it back, and
 // whatever that was (the price, the access, the class, the node), stored time
 // never brings back a reservation that has ended. More time asked for after the
-// end is no stored time. orig is the reservation as stored.
+// end is no stored time, unless something holds it at the first look; then it is
+// given up too, and an event says so. orig is the reservation as stored.
 func (r *GPUReservationReconciler) endedWithStoredTime(orig *v1alpha1.GPUReservation, now time.Time) bool {
 	c := meta.FindStatusCondition(orig.Status.Conditions, v1alpha1.ConditionPoolEnabled)
 	return r.slots.manages(orig.Spec.Pool) && isExpired(orig, now) &&

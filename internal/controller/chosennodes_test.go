@@ -899,7 +899,7 @@ func TestLongerHold(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newNodesWorld(t, tt.class, "a")
 			tt.ga(n.ga)
-			if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != tt.want {
+			if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != tt.want {
 				t.Errorf("held by %q, want %q", got, tt.want)
 			}
 		})
@@ -913,7 +913,7 @@ func TestLongerHold(t *testing.T) {
 			if name == guardUnread {
 				want = poolUncheckedHold
 			}
-			if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != want {
+			if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != want {
 				t.Errorf("held by %q, want %q", got, want)
 			}
 		})
@@ -922,7 +922,7 @@ func TestLongerHold(t *testing.T) {
 		n := newNodesWorld(t, class(asIs, "a"), "a")
 		n.live.fail = func(client.Object) error { return errNoAnswer }
 		running("a")(n.ga)
-		if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != poolUncheckedHold {
+		if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != poolUncheckedHold {
 			t.Errorf("held by %q, want %q", got, poolUncheckedHold)
 		}
 	})
@@ -930,7 +930,7 @@ func TestLongerHold(t *testing.T) {
 		n := newNodesWorld(t, class(asIs, "a"), "a")
 		n.slots = nil
 		running("b")(n.ga)
-		if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != "" {
+		if got := n.longerHold(t.Context(), n.ga, &poolRulesState{}); got != "" {
 			t.Errorf("held by %q", got)
 		}
 	})

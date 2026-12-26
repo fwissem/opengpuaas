@@ -933,7 +933,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 	// Asked whatever else holds a renewal: a Lifetime does not ask for all of it
 	// (renewalBlocker), as when the maximum is not known.
 	if poolErr == nil && r.slots.manages(ga.Spec.Pool) && asksForLonger(&ga, maximum, maint) {
-		rules.longerHeld = r.longerHold(ctx, &ga, rules)
+		rules.longerHeld = r.longerHold(ctx, &ga, &rules)
 	}
 	renewable := allowed && rules.longerHeld == ""
 	pending := r.applyStoredDuration(orig, &ga, poolOn, maximum, renewable && !devicePublishedFalse(&ga) && !cardUnhealthy(&ga), maint)
@@ -1604,32 +1604,25 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			strict = strictRule{on: true, ready: r.readyNodes(ctx, pool)}
 		}
 		defer func() { r.wake.decide(ga, v.Capacity, pool, created || heldBack, strict) }()
-		// 1. Access, read again here so that a grant revoked since this
-		// reconcile's read is seen, at the namespace's level this reconcile
-		// read; the GPUPool, GPUTeam and Namespace watches requeue a closed
-		// one. Of a managed pool it comes from the API server.
-		lastAccess := r.poolAccess
-		if turn.class != nil {
-			lastAccess = r.poolAccessNow
-		}
-		access, poolLevel, err := lastAccess(ctx, rules.settings, className, ga.Status.Team, rules.rank)
+		// 1. Access, read again here (lastAccess); the GPUPool, GPUTeam and
+		// Namespace watches requeue a closed one.
+		access, facts, err := r.lastAccess(ctx, ga, turn.class != nil, *rules)
+		var off *teamHeldError
 		if held, after := r.slotHeld(ga, err); held {
 			return nil, false, after, nil
-		} else if errors.Is(err, errTeamOff) {
-			r.setPending(ga, v1alpha1.ReasonTeamDisabled, teamPendingMessage(ga, teamAccessState{reason: v1alpha1.ReasonTeamDisabled}))
+		} else if errors.As(err, &off) {
+			r.setPending(ga, off.team.reason, teamPendingMessage(ga, off.team))
 			return nil, false, 0, nil
 		} else if err != nil {
 			return nil, false, 0, err
 		}
 		if !access.Open {
-			f := rules.facts
-			f.PoolLevel = poolLevel
-			r.poolNotOpen(ga, access, f)
+			r.poolNotOpen(ga, access, facts)
 			return nil, false, 0, nil
 		}
 		// Of a managed pool, its settings too: they are what opens it.
 		if turn.class != nil {
-			gate, err := r.lastGate(ctx, ga, rules.facts.Level, false)
+			gate, err := r.lastGate(ctx, ga, facts.Level, false)
 			if held, after := r.slotHeld(ga, err); held {
 				return nil, false, after, nil
 			}

@@ -15,6 +15,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // openSettings are those of a managed pool that is open to every team, free.
@@ -141,6 +142,7 @@ func TestClaimAtTheLastWord(t *testing.T) {
 		access       v1alpha1.PoolAccess
 		noTeams      bool
 		teamOff      bool
+		ns           func(*nodesWorld) error
 		reason, says string
 	}{
 		{name: "open", live: openSettings(slotModelPool)},
@@ -152,6 +154,13 @@ func TestClaimAtTheLastWord(t *testing.T) {
 		{name: "access withdrawn since", live: openSettings(slotModelPool), access: v1alpha1.PoolAccessOff, reason: v1alpha1.ReasonPoolNotOpen, says: "switched it off for the team"},
 		{name: "team switched off since", live: openSettings(slotModelPool), teamOff: true, reason: v1alpha1.ReasonTeamDisabled, says: "until it is switched on again"},
 		{name: "access not read", live: openSettings(slotModelPool), noTeams: true, reason: v1alpha1.ReasonQueued, says: poolUncheckedText},
+		{name: "namespace moved to another team since", live: openSettings(slotModelPool), ns: func(n *nodesWorld) error { n.namespace("u"); return nil },
+			reason: v1alpha1.ReasonTeamChanged, says: "moved from team t to team u"},
+		{name: "namespace without a team since", live: openSettings(slotModelPool), ns: func(n *nodesWorld) error { n.namespace(""); return nil },
+			reason: v1alpha1.ReasonNoTeamLabel, says: "has no team (label " + teams.DefaultTeamKey + ")"},
+		{name: "namespace without a level since", live: openSettings(slotModelPool), ns: func(n *nodesWorld) error { n.withoutLevel(); return nil },
+			reason: v1alpha1.ReasonPoolNotOpen, says: "has team t but no GPU service level: ask an administrator to set the label " + teams.DefaultLevelKey},
+		{name: "namespace not read", live: openSettings(slotModelPool), ns: func(*nodesWorld) error { return errNoAnswer }, reason: v1alpha1.ReasonQueued, says: poolUncheckedText},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := opening(t, openSettings(slotModelPool))
@@ -168,6 +177,9 @@ func TestClaimAtTheLastWord(t *testing.T) {
 				return nil
 			}
 			n.live.fail = func(obj client.Object) error {
+				if _, ok := obj.(*corev1.Namespace); ok && tt.ns != nil {
+					return tt.ns(n)
+				}
 				if _, ok := obj.(*v1alpha1.GPUPool); !ok {
 					return nil
 				}
@@ -193,6 +205,38 @@ func TestClaimAtTheLastWord(t *testing.T) {
 	}
 }
 
+// TestClaimByHandAtTheLastWord: in a pool made by hand a team that is switched
+// off while its request waits for the pool's lock gets no claim, as the
+// controller's copy says; nothing more is asked from the API server.
+func TestClaimByHandAtTheLastWord(t *testing.T) {
+	for _, off := range []bool{false, true} {
+		n := opening(t, openSettings(slotModelPool))
+		n.slots, n.cfg.ManagedPools = nil, nil
+		team := teamAccessState{status: metav1.ConditionTrue, current: "t"}
+		var ns corev1.Namespace
+		if err := n.Get(t.Context(), client.ObjectKey{Name: n.ga.Namespace}, &ns); err != nil {
+			t.Fatal(err)
+		}
+		rules := n.poolRules(t.Context(), n.ga, &ns, team)
+		n.team(!off, v1alpha1.PoolAccessOn)
+		n.copy.catchUp(n.slotWorld.memCluster)
+		n.live.teams = func() error { t.Error("the teams are asked from the API server"); return nil }
+		n.live.fail = func(obj client.Object) error {
+			if _, ok := obj.(*corev1.Namespace); ok {
+				t.Error("the namespace is asked from the API server")
+			}
+			return nil
+		}
+		claim, _, _, err := n.ensureClaim(t.Context(), n.ga, false, team, true, v1alpha1.PoolModeSliced, nil, &rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (claim == nil) != off || (reservedReason(n.ga) == v1alpha1.ReasonTeamDisabled) != off {
+			t.Errorf("team off %v: claim made %v, told %q", off, claim != nil, reservedReason(n.ga))
+		}
+	}
+}
+
 // TestLongerAtTheLastWord: more time and a Lifetime are held by the same word;
 // one that the copy knows is not asked again, so nothing polls for a price.
 func TestLongerAtTheLastWord(t *testing.T) {
@@ -201,14 +245,14 @@ func TestLongerAtTheLastWord(t *testing.T) {
 	open := poolRulesState{access: pools.Access{Open: true}, team: "t"}
 	closed := open
 	closed.gate.closed = v1alpha1.ReasonNoPriceInForce
-	if got := n.longerHold(t.Context(), n.ga, open); got != "" {
+	if got := n.longerHold(t.Context(), n.ga, &open); got != "" {
 		t.Errorf("open: held by %q", got)
 	}
 	n.settings(priced())
-	if got, want := n.longerHold(t.Context(), n.ga, open), "pool "+slotModelPool+" has no price in force"; got != want {
+	if got, want := n.longerHold(t.Context(), n.ga, &open), "pool "+slotModelPool+" has no price in force"; got != want {
 		t.Errorf("held by %q, want %q", got, want)
 	}
-	if got := n.longerHold(t.Context(), n.ga, closed); got != "" {
+	if got := n.longerHold(t.Context(), n.ga, &closed); got != "" {
 		t.Errorf("closed in the copy: held by %q too", got)
 	}
 	n.live.fail = func(obj client.Object) error {
@@ -217,7 +261,7 @@ func TestLongerAtTheLastWord(t *testing.T) {
 		}
 		return nil
 	}
-	if got := n.longerHold(t.Context(), n.ga, open); got != poolUncheckedHold {
+	if got := n.longerHold(t.Context(), n.ga, &open); got != poolUncheckedHold {
 		t.Errorf("not read: held by %q", got)
 	}
 	rules := poolRulesState{gate: poolGate{closed: v1alpha1.ReasonNoPriceInForce}, access: pools.Access{Open: true}}
