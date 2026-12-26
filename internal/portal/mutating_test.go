@@ -406,14 +406,10 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	}
 }
 
-// TestRefusedWriteLogsIdentity checks that a cross-origin or unauthenticated
-// write is logged with who it claims to be: the authenticated user on an
-// admin route, the claimed (never trusted) user and a token hash prefix on a
-// user route, and never the token itself.
+// TestRefusedWriteLogsIdentity permits only verified identities and header counts.
 func TestRefusedWriteLogsIdentity(t *testing.T) {
 	t.Parallel()
 	const secret = tokenAlice
-	wantHash := auth.TokenKey(secret)[:8]
 
 	for _, tt := range []struct {
 		name    string
@@ -426,19 +422,21 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 		want    map[string]string // attribute -> value; "" means absent
 	}{
 		{"user route, cross-origin", false, secret, "alice", "https://evil.example", false, false,
-			map[string]string{"claimedUser": "alice", "tokenHash": wantHash, "user": ""}},
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": ""}},
+		{"user route, public URL disabled", false, secret, "unverified-identity", "", false, false,
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": ""}},
 		{"user route, no token", false, "", "mallory", testPublicURL, false, false,
-			map[string]string{"claimedUser": "mallory", "tokenHash": ""}},
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": ""}},
 		{"user route, hostile value", false, secret, "a\nb\x1b[31m" + strings.Repeat("x", 100), "https://evil.example", false, false,
-			map[string]string{"claimedUser": "a?b?[31m" + strings.Repeat("x", 64-8), "tokenHash": wantHash}},
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": ""}},
 		{"user route, bearer fallback", false, "", "alice", "https://evil.example", true, false,
-			map[string]string{"claimedUser": "alice", "tokenHash": wantHash}},
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": ""}},
 		{"user route, user header twice", false, secret, "alice", "https://evil.example", false, true,
-			map[string]string{"claimedUser": "alice", "claimedUserCount": "2"}},
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": "", "claimedUserCount": "2"}},
 		{"user route, bidi override", false, secret, "ali\xe2\x80\xaece\xe2\x80\x8b", "https://evil.example", false, false,
-			map[string]string{"claimedUser": "ali?ce?"}},
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": ""}},
 		{"user route, character straddling the limit", false, secret, strings.Repeat("x", 63) + "\xc3\xa9y", "https://evil.example", false, false,
-			map[string]string{"claimedUser": strings.Repeat("x", 63)}},
+			map[string]string{"claimedUser": "", "tokenHash": "", "user": ""}},
 		{"admin route, cross-origin", true, tokenRoot, "root", "https://evil.example", false, false,
 			map[string]string{"user": "root", "claimedUser": "", "tokenHash": ""}},
 	} {
@@ -454,7 +452,11 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 				s.srv.writes["POST "+testWritePath] = s.srv.mutating(h)
 			}
 			r := httptest.NewRequest("POST", testWritePath, strings.NewReader(""))
-			r.Header.Set("Origin", tt.origin)
+			if tt.origin == "" {
+				s.srv.publicOrigin = ""
+			} else {
+				r.Header.Set("Origin", tt.origin)
+			}
 			r.Header.Set(auth.DefaultUserHeader, tt.claimed)
 			if tt.dupUser {
 				r.Header.Add(auth.DefaultUserHeader, "bob")
@@ -467,12 +469,20 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 				r.Header.Set(auth.DefaultTokenHeader, tt.token)
 			}
 			r.AddCookie(&http.Cookie{Name: "_oauth2_proxy", Value: "cookie-secret"})
-			s.handler.ServeHTTP(httptest.NewRecorder(), r)
+			w := httptest.NewRecorder()
+			s.handler.ServeHTTP(w, r)
+			if tt.origin == "" && w.Code != http.StatusServiceUnavailable {
+				t.Fatalf("disabled write returned %d, want 503", w.Code)
+			}
 
 			out := s.logs.String()
-			for _, banned := range []string{tt.token, secret, "cookie-secret"} {
+			sensitive := []string{tt.token, secret, "cookie-secret", auth.TokenKey(secret)[:8]}
+			if !tt.admin {
+				sensitive = append(sensitive, tt.claimed)
+			}
+			for _, banned := range sensitive {
 				if banned != "" && strings.Contains(out, banned) {
-					t.Fatalf("log carries %q: %s", banned, out)
+					t.Fatal("log contains sensitive request data")
 				}
 			}
 			var rec map[string]any
