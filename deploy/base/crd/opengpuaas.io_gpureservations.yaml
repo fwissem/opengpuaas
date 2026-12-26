@@ -234,6 +234,14 @@ spec:
           status:
             description: GPUReservationStatus is the observed state of a GPUReservation.
             properties:
+              billedSince:
+                description: |-
+                  BilledSince is when the current number of billed cards of a reservation
+                  of several whole cards began: the start of its interval in the billing
+                  record. Absent while the number never changed since condition Reserved
+                  turned True.
+                format: date-time
+                type: string
               billingPausedAt:
                 description: |-
                   BillingPausedAt is when the billing of a hold last paused because its
@@ -243,6 +251,9 @@ spec:
                   True. It belongs to the current or last hold, whatever its date says (the
                   controller's clock can change during a hold): it goes when condition
                   Reserved turns True. Absent while that hold never paused.
+                  Of several whole cards only the unhealthy ones pause (cardStates): it is
+                  when the number of billed cards last changed downwards or upwards, the
+                  end of the interval before, and billedSince is the start of the next.
                 format: date-time
                 type: string
               card:
@@ -252,6 +263,46 @@ spec:
                   display data supplied by the driver, cut to 64 characters.
                 maxLength: 64
                 type: string
+              cardStates:
+                description: |-
+                  CardStates are the cards of a reservation of several whole cards, in the
+                  order of devices, as the billing pause follows them. Absent for one card
+                  or a slice, whose billing follows condition CardHealthy.
+                items:
+                  description: CardState is one card of a reservation of several whole
+                    cards.
+                  properties:
+                    billingPaused:
+                      description: BillingPaused is true while the card is not billed.
+                      type: boolean
+                    card:
+                      description: |-
+                        Card is its physical card (as status.card), kept when the device leaves
+                        the driver's ResourceSlices.
+                      maxLength: 64
+                      type: string
+                    device:
+                      description: Device is the allocated device, as in status.devices.
+                      maxLength: 128
+                      type: string
+                    unhealthy:
+                      description: Unhealthy is true from its fault until it is healthy
+                        and published again.
+                      type: boolean
+                    unhealthySince:
+                      description: |-
+                        UnhealthySince is when an unhealthy card that is still billed failed
+                        during the hold: the billing setting was off, and the card pauses from
+                        here if it is turned on. Absent for a card that was unhealthy when it was
+                        given: that one is billed until it has recovered once.
+                      format: date-time
+                      type: string
+                  required:
+                  - device
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
               claimCreated:
                 description: |-
                   ClaimCreated is when the claim of the current or last hold was created,
@@ -433,10 +484,18 @@ spec:
                         paused for an unhealthy card (status.billingPausedAt).
                       format: date-time
                       type: string
+                    pausedCards:
+                      description: |-
+                        PausedCards is how many of several whole cards were not billed during
+                        the hold (pausedCards of its interval).
+                      format: int32
+                      maximum: 7
+                      minimum: 0
+                      type: integer
                     reason:
                       description: |-
                         Reason is the close reason of its interval in the billing record:
-                        Released, AllocationLost or CardUnhealthy.
+                        Released, AllocationLost, CardUnhealthy or CardRecovered.
                       maxLength: 64
                       type: string
                     start:

@@ -217,19 +217,20 @@ spec:
                   at the weight in force at that hour; see status.appliedPricing.
                 items:
                   description: |-
-                    PriceWeight prices an hour of the pool from From, in cost units: the
-                    product never handles money. At least one of the two costs is set. On a
-                    whole-card pool the card weight applies when set, else the GB weight.
+                    PriceWeight prices an hour of the pool from From, in the currency of
+                    status.appliedPricing, in cost units without one. At least one of the two
+                    costs is set. On a whole-card pool the card weight applies when set, else
+                    the GB weight.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
@@ -240,6 +241,37 @@ spec:
                       format: date-time
                       pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
                   required:
                   - from
                   type: object
@@ -251,6 +283,9 @@ spec:
                 x-kubernetes-list-map-keys:
                 - from
                 x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
               strictOrder:
                 description: |-
                   StrictOrder serves the waiting list of a WholeCard pool in strict
@@ -315,23 +350,40 @@ spec:
               appliedPricing:
                 description: |-
                   AppliedPricing are the weights of spec.pricing as the controller
-                  applied them; an entry is frozen once effective.
+                  applied them, by the clock of its node; an entry is frozen once
+                  effective.
                 items:
                   description: AppliedPriceWeight is a weight as the controller applied
                     it.
                   properties:
                     costPerCardHour:
-                      description: CostPerCardHour is the cost units of a whole card
-                        held for an hour.
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
                     costPerGBHour:
-                      description: CostPerGBHour is the cost units of a GiB held for
-                        an hour.
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
                       maxLength: 16
                       pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
                       type: string
+                    currency:
+                      description: |-
+                        Currency is the currency of the costs: the one set
+                        (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                        the entry, or its last edit. A later change of the setting never
+                        changes it. Absent: cost units.
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
+                    currencyUnread:
+                      description: |-
+                        CurrencyUnread: the currency was not known when the entry was seen or
+                        edited. An hour costs it only where that is less than the price before,
+                        in the currency of that one. In force when the currency is known, it
+                        is followed by an entry of the same date that has it.
+                      type: boolean
                     effectiveFrom:
                       description: |-
                         EffectiveFrom is the later of from and the time the controller first
@@ -345,6 +397,37 @@ spec:
                       format: date-time
                       pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
                       type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
                   required:
                   - effectiveFrom
                   - from
@@ -599,6 +682,100 @@ spec:
                   status was computed from.
                 format: int64
                 type: integer
+              pricingByServerClock:
+                description: |-
+                  PricingByServerClock are the weights as applied by the API server's
+                  clock, while they are not those of appliedPricing: the two clocks
+                  differed when the prices were changed. An hour costs the lower.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedPriceWeight is a weight as the controller
+                        applied it.
+                      properties:
+                        costPerCardHour:
+                          description: CostPerCardHour is the cost of a whole card
+                            held for an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        costPerGBHour:
+                          description: CostPerGBHour is the cost of a GiB held for
+                            an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        currency:
+                          description: |-
+                            Currency is the currency of the costs: the one set
+                            (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                            the entry, or its last edit. A later change of the setting never
+                            changes it. Absent: cost units.
+                          maxLength: 3
+                          pattern: ^[A-Z]{3}$
+                          type: string
+                        currencyUnread:
+                          description: |-
+                            CurrencyUnread: the currency was not known when the entry was seen or
+                            edited. An hour costs it only where that is less than the price before,
+                            in the currency of that one. In force when the currency is known, it
+                            is followed by an entry of the same date that has it.
+                          type: boolean
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the weight applies, RFC 3339 UTC; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        levelFactors:
+                          description: |-
+                            LevelFactors multiply the costs for the namespaces of a service level,
+                            from the same date. A level not listed pays the cost as it is.
+                          items:
+                            description: |-
+                              LevelFactor is what the hours of one service level cost, as a multiple of
+                              the price.
+                            properties:
+                              factor:
+                                description: Factor multiplies the costs, from 0 (free)
+                                  to 999.999999.
+                                maxLength: 10
+                                minLength: 1
+                                pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                                type: string
+                              level:
+                                description: Level is the value of the level label.
+                                maxLength: 63
+                                minLength: 1
+                                pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                                type: string
+                            required:
+                            - factor
+                            - level
+                            type: object
+                          maxItems: 8
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - level
+                          x-kubernetes-list-type: map
+                      required:
+                      - effectiveFrom
+                      - from
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set costPerGBHour, costPerCardHour or both
+                        rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
               readableName:
                 description: |-
                   ReadableName is the name the portal shows: spec.displayName, else

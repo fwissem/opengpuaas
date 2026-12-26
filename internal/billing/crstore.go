@@ -312,10 +312,16 @@ func toInterval(iv Interval) v1alpha1.UsageInterval {
 	if !iv.ClaimCreated.IsZero() {
 		out.ClaimCreated = &metav1.Time{Time: iv.ClaimCreated}
 	}
-	out.WrongEnd, out.Undated = iv.WrongEnd, iv.Undated
+	out.WrongEnd, out.Undated, out.PausedCards = iv.WrongEnd, iv.Undated, iv.PausedCards
 	if w := iv.Weights; w.PerGBHour != nil || w.PerCardHour != nil {
 		out.CostPerGBHour, out.CostPerCardHour = weightString(w.PerGBHour), weightString(w.PerCardHour)
-		out.PriceFrom = &metav1.Time{Time: w.From}
+		out.PriceFrom, out.Currency, out.LevelFactor = &metav1.Time{Time: w.From}, w.Currency, weightString(w.Factor)
+	}
+	if d := iv.Weights.Discount; d != nil {
+		out.DiscountPercent = d.String()
+	}
+	if at := iv.Weights.DiscountFrom; !at.IsZero() {
+		out.DiscountFrom = &metav1.Time{Time: at}
 	}
 	return out
 }
@@ -353,15 +359,24 @@ func toRecord(obj *v1alpha1.GPUUsageRecord) (Record, error) {
 		if in.ClaimCreated != nil {
 			iv.ClaimCreated = in.ClaimCreated.UTC()
 		}
-		iv.WrongEnd, iv.Undated = in.WrongEnd, in.Undated
+		iv.WrongEnd, iv.Undated, iv.PausedCards = in.WrongEnd, in.Undated, in.PausedCards
 		var errs []error
+		iv.Weights.Currency = in.Currency
 		iv.Weights.PerGBHour, errs = parseOptional(in.CostPerGBHour, errs)
 		iv.Weights.PerCardHour, errs = parseOptional(in.CostPerCardHour, errs)
+		iv.Weights.Factor, errs = parseOptional(in.LevelFactor, errs)
+		if in.DiscountPercent != "" {
+			p, err := ParsePercent(in.DiscountPercent)
+			iv.Weights.Discount, errs = &p, append(errs, err)
+		}
 		if err := errors.Join(errs...); err != nil {
 			return Record{}, fmt.Errorf("billing record %s: %w", obj.Name, err)
 		}
 		if in.PriceFrom != nil {
 			iv.Weights.From = in.PriceFrom.UTC()
+		}
+		if in.DiscountFrom != nil {
+			iv.Weights.DiscountFrom = in.DiscountFrom.UTC()
 		}
 		r.Intervals = append(r.Intervals, iv)
 	}

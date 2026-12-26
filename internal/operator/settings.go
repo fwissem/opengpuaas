@@ -108,6 +108,8 @@ type Settings struct {
 	ReleaseStopDelay, ExpiryStopDelay *time.Duration
 	// BillingRetentionMonths is the params key billingRetentionMonths.
 	BillingRetentionMonths int32
+	// BillingCurrency is the params key billingCurrency; "": cost units.
+	BillingCurrency string
 	// CreationsPerHour is the params key reservationCreationsPerHour.
 	CreationsPerHour int32
 	// PauseWhileCardUnhealthy and DurationFrom are the params keys
@@ -280,6 +282,7 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 	if spec.Billing.RetentionMonths != nil {
 		s.BillingRetentionMonths = *spec.Billing.RetentionMonths
 	}
+	s.BillingCurrency = spec.Billing.Currency
 	s.CreationsPerHour = reservation.DefaultCreationsPerHour
 	if spec.Reservations.CreationsPerHour != nil {
 		s.CreationsPerHour = *spec.Reservations.CreationsPerHour
@@ -473,6 +476,9 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.BillingRetentionMonths < billing.MinRetentionMonths || s.BillingRetentionMonths > billing.MaxRetentionMonths {
 		add("billing.retentionMonths must be from %d to %d", billing.MinRetentionMonths, billing.MaxRetentionMonths)
+	}
+	if _, err := billing.ParseCurrency(s.BillingCurrency); err != nil {
+		add("billing.currency: %v", err)
 	}
 	if s.CreationsPerHour < 0 || s.CreationsPerHour > reservation.MaxCreationsPerHour {
 		add("reservations.creationsPerHour must be from 0 (no limit) to %d", reservation.MaxCreationsPerHour)

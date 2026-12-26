@@ -22,6 +22,10 @@ const (
 	// while the team has more organisations than status.organisations can
 	// list; status.organisationCount stays exact.
 	GPUTeamOrganisationsTruncated = "OrganisationsTruncated"
+	// GPUTeamDiscountsApplied is false (reason AppliedDiscountChanged) while
+	// spec.discounts edits a discount that is already effective: the edit is
+	// ignored, the past keeps its discount. Absent without a discount.
+	GPUTeamDiscountsApplied = "DiscountsApplied"
 )
 
 // Reasons of the GPUTeam conditions.
@@ -30,6 +34,9 @@ const (
 	ReasonDuplicateTeam        = "DuplicateTeam"
 	ReasonTooManyNamespaces    = "TooManyNamespaces"
 	ReasonTooManyOrganisations = "TooManyOrganisations"
+
+	ReasonDiscountsApplied       = "DiscountsApplied"
+	ReasonAppliedDiscountChanged = "AppliedDiscountChanged"
 )
 
 // MaxTeamNamespaces bounds status.namespaces of a GPUTeam (the CRD's
@@ -65,6 +72,39 @@ type GPUTeamSpec struct {
 	// +listMapKey=pool
 	// +kubebuilder:validation:MaxItems=64
 	Pools []TeamPool `json:"pools,omitempty"`
+
+	// Discounts are what the team has off every price, each from its date.
+	// An hour is billed with the discount in force at that hour; see
+	// status.appliedDiscounts. To end one, add 0 from a date.
+	// +optional
+	// +listType=map
+	// +listMapKey=from
+	// +kubebuilder:validation:MaxItems=12
+	// +kubebuilder:validation:XValidation:rule="self.all(a, self.exists_one(b, int(b.from) == int(a.from)))",message="two entries start in the same second"
+	Discounts []TeamDiscount `json:"discounts,omitempty"`
+}
+
+// TeamDiscount is what a team has off the prices from a date.
+type TeamDiscount struct {
+	// From is when the discount applies, RFC 3339; the portal offers only
+	// midnight UTC of a later day.
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:Format=date-time
+	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`
+	From metav1.Time `json:"from"`
+	// Percent is what is taken off, from 0 to 100, with at most 2 decimals.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=6
+	// +kubebuilder:validation:Pattern=`^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$`
+	Percent string `json:"percent"`
+}
+
+// AppliedTeamDiscount is a discount as the controller applied it.
+type AppliedTeamDiscount struct {
+	TeamDiscount `json:",inline"`
+	// EffectiveFrom is the later of from and the time the controller first
+	// saw the entry, so that a change never rewrites the past.
+	EffectiveFrom metav1.Time `json:"effectiveFrom"`
 }
 
 // PoolAccess is a team's access setting for one pool.
@@ -211,7 +251,7 @@ type GPUTeamStatus struct {
 	// ObservedGeneration is the generation of the spec last published for.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Conditions: NamespacesFound, Unique, NamespacesTruncated, OrganisationsTruncated.
+	// Conditions: NamespacesFound, Unique, NamespacesTruncated, OrganisationsTruncated, DiscountsApplied.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -225,6 +265,28 @@ type GPUTeamStatus struct {
 	// OverQuota is true while the team holds more than its limit in any pool.
 	// +optional
 	OverQuota bool `json:"overQuota"`
+	// AppliedDiscounts are the discounts of spec.discounts as the controller
+	// applied them; an entry is frozen once effective, and a superseded one
+	// stays, since an hour of its time may still be billed late.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	AppliedDiscounts []AppliedTeamDiscount `json:"appliedDiscounts,omitempty"`
+
+	// DiscountsByServerClock are the discounts as applied by the API server's
+	// clock, while they are not those of appliedDiscounts, which are by the
+	// clock of the controller's node: the two differed when the discounts were
+	// changed. The team has the larger of the two.
+	// +optional
+	DiscountsByServerClock *DiscountsByClock `json:"discountsByServerClock,omitempty"`
+}
+
+// DiscountsByClock are discounts as applied by one clock; none is nothing off.
+type DiscountsByClock struct {
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=64
+	Applied []AppliedTeamDiscount `json:"applied,omitempty"`
 }
 
 // GPUTeam holds the settings of one team. The controller creates none: a team

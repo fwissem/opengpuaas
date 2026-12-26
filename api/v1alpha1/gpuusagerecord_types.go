@@ -12,7 +12,7 @@ import (
 const MaxUsageIntervals = 128
 
 // UsageCloseReason is why a usage interval closed (spec.intervals[].closeReason).
-// +kubebuilder:validation:Enum=TeamChanged;OrganisationChanged;LevelChanged;KindChanged;PriceChanged;Released;AllocationLost;Orphaned;SplitsExhausted;CardUnhealthy
+// +kubebuilder:validation:Enum=TeamChanged;OrganisationChanged;LevelChanged;KindChanged;PriceChanged;Released;AllocationLost;Orphaned;SplitsExhausted;CardUnhealthy;CardRecovered
 type UsageCloseReason string
 
 // The close reasons.
@@ -35,7 +35,11 @@ const (
 	UsageCloseSplitsExhausted UsageCloseReason = "SplitsExhausted"
 	// UsageCloseCardUnhealthy: the card turned unhealthy and the billing
 	// paused until it recovered (billingPauseWhileCardUnhealthy, decision 85).
+	// Of several whole cards: one more was not billed from there (pausedCards).
 	UsageCloseCardUnhealthy UsageCloseReason = "CardUnhealthy"
+	// UsageCloseCardRecovered: one of several whole cards was healthy again,
+	// and billed again from there; the others were billed all along.
+	UsageCloseCardRecovered UsageCloseReason = "CardRecovered"
 )
 
 // UsageEndReason is how a record's reservation ended (spec.endReason).
@@ -179,6 +183,14 @@ type UsageInterval struct {
 	// +optional
 	WrongEnd bool `json:"wrongEnd,omitempty"`
 
+	// PausedCards is how many of the record's cards were unhealthy and not
+	// billed during the interval (billingPauseWhileCardUnhealthy): the interval
+	// is billed for the others. Absent: for all of them.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=7
+	PausedCards int32 `json:"pausedCards,omitempty"`
+
 	// Team, Organisation (absent when the organisation key is off) and Level
 	// are the namespace's labels as the controller saw them.
 	// +kubebuilder:validation:MaxLength=63
@@ -205,6 +217,26 @@ type UsageInterval struct {
 	CostPerCardHour string `json:"costPerCardHour,omitempty"`
 	// +optional
 	PriceFrom *metav1.Time `json:"priceFrom,omitempty"`
+	// Currency is the currency of the weights; absent: cost units.
+	// +optional
+	// +kubebuilder:validation:MaxLength=3
+	// +kubebuilder:validation:Pattern=`^[A-Z]{3}$`
+	Currency string `json:"currency,omitempty"`
+	// LevelFactor multiplies the weights: the factor of Level in that price;
+	// absent: 1.
+	// +optional
+	// +kubebuilder:validation:MaxLength=10
+	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$`
+	LevelFactor string `json:"levelFactor,omitempty"`
+	// DiscountPercent is what Team has off (from the GPUTeam's
+	// status.appliedDiscounts); absent: nothing. DiscountFrom is since when,
+	// also when it is nothing again; absent: the team never had a discount.
+	// +optional
+	// +kubebuilder:validation:MaxLength=6
+	// +kubebuilder:validation:Pattern=`^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$`
+	DiscountPercent string `json:"discountPercent,omitempty"`
+	// +optional
+	DiscountFrom *metav1.Time `json:"discountFrom,omitempty"`
 
 	// GPUSecondsAtStart and GPUSecondsAtEnd are status.usage.gpuSeconds at
 	// the start and at the end, best effort; absent: not measured. A split

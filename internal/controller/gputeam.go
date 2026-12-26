@@ -89,6 +89,12 @@ type TeamPublisher struct {
 	badCreations, badStock, badRefusedTTL, badStopGrace  string
 	badWaiting, badPause, badDurationFrom, badSwitch     string
 	badProfiles                                          string
+	// currency is billingCurrency as last read, valid or not: prices can wait
+	// for its next value (liveCurrency).
+	currency string
+	// prices is the publisher of the pools' prices, whose lock and guards the
+	// applied discounts share (writeTeamStatus).
+	prices *SizesPublisher
 	// settingChanged, when set, is called after a change of a setting the
 	// sizes publisher reads is stored: the MIG setting (it rewrites the
 	// GPUPool conditions) and the GPU stack switch (decision 90).
@@ -188,6 +194,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 		retryMax: sizesRetryMax,
 		trigger:  make(chan struct{}, 1),
 		presence: paramsPresence{gauge: policyParamsPresent},
+		prices:   &SizesPublisher{now: time.Now}, // the controller's own replaces it (SetupWithManager)
 
 		keysChanged: make(chan event.GenericEvent, 1),
 		ready:       make(chan struct{}),
@@ -401,6 +408,8 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		return p.settings.Load() != nil
 	}
 	p.warnOldWholeCardKeys(ctx, cm.Data)
+	currencyChanged := p.currency != cm.Data[billing.ParamCurrency]
+	p.currency = cm.Data[billing.ParamCurrency]
 	newDefault := p.parseNewPoolsDefault(ctx, cm.Data[teams.ParamNewPoolsDefault])
 	idle := p.parseIdle(ctx, cm.Data)
 	retention := parseKept(ctx, cm.Data[billing.ParamRetentionMonths], parseRetentionMonths,
@@ -432,6 +441,9 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 			// shortcut: no valid keys yet, so no settings are stored and
 			// NewPoolsDefault reports not ok (no pool is created); upgrade
 			// if the setting must be usable while the keys are invalid.
+			if currencyChanged && p.settingChanged != nil {
+				p.settingChanged()
+			}
 			return false
 		}
 		k = s.Keys
@@ -452,10 +464,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace, WaitingPerTeam: waiting,
 		PauseWhileCardUnhealthy: pause, DurationFromReserved: fromReserved, SwitchGPUStack: switchStack,
 		OpenShiftAIProfiles: profiles})
-	if (old == nil || old.MIGMode != mig || old.SwitchGPUStack != switchStack) && p.settingChanged != nil {
+	if (old == nil || old.MIGMode != mig || old.SwitchGPUStack != switchStack || currencyChanged) && p.settingChanged != nil {
 		// The GPUPools' MIGModeMismatch condition and the GPU stack switch
 		// follow the settings (the sizes publisher may have run before this
-		// first read).
+		// first read), and new prices can wait for a valid currency.
 		p.settingChanged()
 	}
 	keysChanged := old == nil || old.Keys != k || !slices.Equal(old.Levels, levels) ||
@@ -752,13 +764,7 @@ func (p *TeamPublisher) publish(ctx context.Context) error {
 	}
 	for i := range objs.Items {
 		gt := &objs.Items[i]
-		want := p.status(gt, resolved, objs.Items, u)
-		if equality.Semantic.DeepEqual(gt.Status, want) {
-			continue
-		}
-		before := gt.DeepCopy()
-		gt.Status = want
-		if err := p.writer.Status().Patch(ctx, gt, client.MergeFrom(before)); err != nil && !apierrors.IsNotFound(err) {
+		if err := p.writeTeamStatus(ctx, gt, p.status(gt, resolved, objs.Items, u)); err != nil && !apierrors.IsNotFound(err) {
 			errs = append(errs, fmt.Errorf("write the status of GPUTeam %s: %w", gt.Name, err))
 		}
 	}

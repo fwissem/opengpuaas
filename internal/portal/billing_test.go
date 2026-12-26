@@ -756,7 +756,7 @@ func TestAdminPoolsCardWeightOnSlicedPool(t *testing.T) {
 	s.kube.gpuPools[0].Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: w, EffectiveFrom: w.From}}
 	s.kube.mu.Unlock()
 	body := s.do("GET", "/admin/pools", "root").Body.String()
-	for _, want := range []string{"6 per card-hour: does not apply to sliced hours", "card-hour weight: does not apply to sliced hours"} {
+	for _, want := range []string{"6 cost units per card-hour: does not apply to sliced hours", "card-hour weight: does not apply to sliced hours"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the pools page lacks %q", want)
 		}

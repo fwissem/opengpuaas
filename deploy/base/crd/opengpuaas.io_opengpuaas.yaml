@@ -202,6 +202,16 @@ spec:
               billing:
                 description: Billing sets how long billing records are kept.
                 properties:
+                  currency:
+                    description: |-
+                      Currency is the currency of the pools' prices, an ISO 4217 code such as
+                      EUR. Empty: the prices are cost units. It holds for the prices added or
+                      edited from then on: those the controller has seen keep theirs, so a
+                      change never renames an amount. The operator writes it into the policy
+                      parameters (key billingCurrency).
+                    maxLength: 3
+                    pattern: ^[A-Z]{3}$
+                    type: string
                   pauseWhileCardUnhealthy:
                     description: |-
                       PauseWhileCardUnhealthy, when true, closes the billing interval of a
@@ -1106,6 +1116,16 @@ spec:
                   billing:
                     description: Billing sets how long billing records are kept.
                     properties:
+                      currency:
+                        description: |-
+                          Currency is the currency of the pools' prices, an ISO 4217 code such as
+                          EUR. Empty: the prices are cost units. It holds for the prices added or
+                          edited from then on: those the controller has seen keep theirs, so a
+                          change never renames an amount. The operator writes it into the policy
+                          parameters (key billingCurrency).
+                        maxLength: 3
+                        pattern: ^[A-Z]{3}$
+                        type: string
                       pauseWhileCardUnhealthy:
                         description: |-
                           PauseWhileCardUnhealthy, when true, closes the billing interval of a

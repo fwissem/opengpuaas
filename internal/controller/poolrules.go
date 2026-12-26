@@ -220,8 +220,9 @@ func (r *GPUReservationReconciler) overLimit(ctx context.Context, ga *v1alpha1.G
 	}
 	// A whole card is charged at least what it holds (ChargedCardMemories);
 	// when nothing is published, the quota is not judged (strict).
-	teamOf, cardMemory := namespaceTeams(ctx, r.client, keys), pools.ChargedCardMemories(gps.Items)
-	held, err := holdings(teamOf, ga.Spec.Pool, list.Items, "", claimHeld(ctx, r.client), cardMemory, true)
+	rd := onceListed(ctx, r.client)
+	teamOf, cardMemory := namespaceTeams(ctx, rd, keys), pools.ChargedCardMemories(gps.Items)
+	held, err := holdings(teamOf, ga.Spec.Pool, list.Items, "", claimHeld(ctx, rd), cardMemory, true)
 	if err != nil {
 		return "", "", err
 	}
@@ -274,10 +275,11 @@ func (s *poolRulesState) placed(ga *v1alpha1.GPUReservation, a pools.Access, oth
 
 // applyPoolRules sets the PoolAccess and WithinQuota conditions
 // (applySwitch), after the reconcile's own verdict: a request it refused
-// (Failed) gets neither. pending is the expiry of a renewal held back; a
-// False condition says so. A failed read leaves WithinQuota as it is and
-// sets PoolAccess Unknown (AccessUnreadable) when the access could not be
-// read; WithinQuota is also left as it is when no usage was read.
+// (Failed) gets neither, and finish removes those of an earlier wait. pending
+// is the expiry of a renewal held back; a False condition says so. A failed
+// read leaves WithinQuota as it is and sets PoolAccess Unknown
+// (AccessUnreadable) when the access could not be read; WithinQuota is also
+// left as it is when no usage was read.
 func (r *GPUReservationReconciler) applyPoolRules(ga *v1alpha1.GPUReservation, s poolRulesState, pending *time.Time) {
 	if s.skip || ga.Status.Phase == v1alpha1.PhaseFailed {
 		return
