@@ -341,7 +341,7 @@ func TestPolicyClaimWholeCardCount(t *testing.T) {
 	on := policyNamespace(t, true, nil)
 	wholeClaim := func(n int32) *resourcev1.ResourceClaim {
 		ga := fakeAssignment(t, on)
-		c := buildWholeCardClaim(ga, testPoolB, testDriverB, *sliceOf("80Gi"))
+		c := buildWholeCardClaim(ga, testPoolB, testDriverB, "type", *sliceOf("80Gi"))
 		c.Spec.Devices.Requests[0].Exactly.Count = int64(n)
 		if err := controllerutil.SetControllerReference(ga, c, testScheme); err != nil {
 			t.Fatal(err)

@@ -390,15 +390,15 @@ func TestWholeCardClaimExcluding(t *testing.T) {
 	excl := &cardExclusion{Attribute: attr, Cards: []cardValue{{Value: "GPU-1"}}}
 	ga := cardsAssignment(2)
 	// As place rules the excluded cards out of a whole-card claim.
-	claim := buildWholeCardClaim(ga, "pool-c", driver, mem)
+	claim := buildWholeCardClaim(ga, "pool-c", driver, "type", mem)
 	claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression += ExclusionSelector(driver, attr, excl.Cards)
-	if want := buildWholeCardClaim(ga, "pool-c", driver, mem); claimMismatch(claim, want, driver, attr) != "" {
+	if want := buildWholeCardClaim(ga, "pool-c", driver, "type", mem); claimMismatch(claim, want, driver, attr) != "" {
 		t.Errorf("claimMismatch = %q, want the excluding claim kept", claimMismatch(claim, want, driver, attr))
 	}
-	if why := unsafeUnderMarking(buildWholeCardClaim(ga, "pool-c", driver, mem), excl, CELSelector(driver, mem), driver, attr); !strings.Contains(why, "GPU-1") {
+	if why := unsafeUnderMarking(buildWholeCardClaim(ga, "pool-c", driver, "type", mem), excl, claimText(driver, "type", mem, true), driver, attr); !strings.Contains(why, "GPU-1") {
 		t.Errorf("a whole-card claim made before the entry: why %q, want it made again", why)
 	}
-	if why := unsafeUnderMarking(claim, excl, CELSelector(driver, mem), driver, attr); why != "" {
+	if why := unsafeUnderMarking(claim, excl, claimText(driver, "type", mem, true), driver, attr); why != "" {
 		t.Errorf("the excluding claim: why %q, want kept", why)
 	}
 }

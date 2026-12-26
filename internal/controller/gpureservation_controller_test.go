@@ -322,7 +322,7 @@ func allocateThrough(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod,
 // size) then any (the size), of the class, and the card in the annotation.
 func wantPackedClaim(t *testing.T, claim *resourcev1.ResourceClaim, class, driver, size, card string) {
 	t.Helper()
-	sizeCEL := `device.capacity["` + driver + `"].memory == quantity("` + size + `")`
+	sizeCEL := `"memory" in device.capacity["` + driver + `"] && device.capacity["` + driver + `"].memory == quantity("` + size + `")`
 	cardCEL := `"` + testCardAttribute + `" in device.attributes["` + driver + `"] && device.attributes["` + driver + `"].` + testCardAttribute + ` == "` + card + `"`
 	reqs := claim.Spec.Devices.Requests
 	if len(reqs) != 1 || reqs[0].Name != RequestName || reqs[0].Exactly != nil || len(reqs[0].FirstAvailable) != 2 {

@@ -2108,7 +2108,9 @@ func cardsText(n int) string {
 // verifyClaim checks that an existing claim, not yet reserved by the
 // assignment, has the spec the controller would give it. On a mismatch the
 // assignment fails with NameConflict and the claim is neither allocated nor
-// reserved. The time is when to look again, also for a claim that is right.
+// reserved. A claim that only names other attributes, the setting of before, is
+// no mismatch: it is handed over with its card, and made again without one.
+// The time is when to look again, also for a claim that is right.
 func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (bool, time.Duration, error) {
 	// The nodes first: a claim of another list is no mismatch, which would end
 	// the reservation.
@@ -2120,7 +2122,18 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	if want == nil || err != nil {
 		return false, retry, err
 	}
+	size := ga.Spec.SliceSize()
+	_, whole := ga.Spec.WholeCards()
+	if whole {
+		size = recordedCardMemory(claim)
+	}
 	if diff := claimMismatch(claim, want, DriverName(class), r.cfg.CardAttribute); diff != "" {
+		if madeForOtherAttributes(claim, want, DriverName(class), r.cfg.CardAttribute, size, whole) {
+			if claim.Status.Allocation != nil {
+				return true, look, nil
+			}
+			return false, shortRequeue, r.recreateClaim(ctx, ga, claim, "the setting of the device attributes changed")
+		}
 		r.conflict(ga, fmt.Sprintf("claim %s does not match the reservation: %s", claim.Name, diff))
 		return false, 0, nil
 	}
@@ -2135,10 +2148,6 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 	// end or is on a node that left OpenGPUaaS, make it again. Whole cards are
 	// ruled out by health, maintenance and node only (the marking does not
 	// apply to them).
-	size := ga.Spec.SliceSize()
-	if _, whole := ga.Spec.WholeCards(); whole {
-		size = recordedCardMemory(claim)
-	}
 	reserved, maint, err := r.cardSettings(ctx, class.Name)
 	if err != nil {
 		return false, 0, err
@@ -2161,7 +2170,7 @@ func (r *GPUReservationReconciler) verifyClaim(ctx context.Context, ga *v1alpha1
 		return false, 0, fmt.Errorf("read the inventory of pool %s: %w", class.Name, err)
 	}
 	excl := exclusionFor(pool, size, r.cfg.CardAttribute)
-	why := unsafeUnderMarking(claim, excl, CELSelector(DriverName(class), size), DriverName(class), r.cfg.CardAttribute)
+	why := unsafeUnderMarking(claim, excl, claimText(DriverName(class), r.cfg.TypeAttribute, size, whole), DriverName(class), r.cfg.CardAttribute)
 	if why == "" {
 		return true, look, nil
 	}

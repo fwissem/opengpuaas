@@ -31,9 +31,9 @@ import (
 // buildWholeCardClaim returns the claim of a reservation of whole cards,
 // without owner reference: one exact request "gpu" for N devices of the
 // class whose memory is the card memory (the size of a device that consumes
-// its whole card), no alternatives, constraints or configuration. The card
+// its whole card) and that are no slices (claimText), no alternatives, constraints or configuration. The card
 // memory is recorded in AnnotationCardMemory.
-func buildWholeCardClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string, cardMemory resource.Quantity) *resourcev1.ResourceClaim {
+func buildWholeCardClaim(ga *v1alpha1.GPUReservation, deviceClass, driver, typeAttribute string, cardMemory resource.Quantity) *resourcev1.ResourceClaim {
 	n, _ := ga.Spec.WholeCards()
 	claim := &resourcev1.ResourceClaim{
 		ObjectMeta: metav1.ObjectMeta{
@@ -49,7 +49,7 @@ func buildWholeCardClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string
 			DeviceClassName: deviceClass,
 			AllocationMode:  resourcev1.DeviceAllocationModeExactCount,
 			Count:           int64(n),
-			Selectors:       celSelectors(CELSelector(driver, cardMemory)),
+			Selectors:       celSelectors(claimText(driver, typeAttribute, cardMemory, true)),
 		},
 	}}
 	return claim
@@ -112,7 +112,7 @@ func (r *GPUReservationReconciler) claimFor(ga *v1alpha1.GPUReservation, class *
 	cardMemory resource.Quantity) (*resourcev1.ResourceClaim, error) {
 	var want *resourcev1.ResourceClaim
 	if _, whole := ga.Spec.WholeCards(); whole {
-		want = buildWholeCardClaim(ga, class.Name, DriverName(class), cardMemory)
+		want = buildWholeCardClaim(ga, class.Name, DriverName(class), r.cfg.TypeAttribute, cardMemory)
 	} else {
 		want = buildClaim(ga, class.Name, DriverName(class), nil)
 	}

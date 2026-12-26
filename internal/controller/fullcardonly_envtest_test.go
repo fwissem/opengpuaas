@@ -86,14 +86,14 @@ func TestFullCardOnly(t *testing.T) {
 	// Removed even when the test fails: the other tests need no reservation.
 	t.Cleanup(func() { clearFullCardOnly(t, testPoolB) })
 	ns := newNamespace(t, true)
-	size := `device.capacity["` + testDriverB + `"].memory == quantity("40Gi")`
+	size := `"memory" in device.capacity["` + testDriverB + `"] && device.capacity["` + testDriverB + `"].memory == quantity("40Gi")`
 	excluding := size + ` && !("uuid" in device.attributes["gpu-b.example.com"] && device.attributes["gpu-b.example.com"].uuid in ["GPU-B-1"])`
 
 	// The full card: the reserved card first.
 	whole := createAssignment(t, ns, "fco-whole", time.Hour, onPool(testPoolB, "80Gi"))
 	t.Cleanup(func() { releaseAssignment(t, whole) })
 	preferred, anyCard := claimSelectors(t, whole)
-	if preferred != testCardB1 || anyCard != `device.capacity["`+testDriverB+`"].memory == quantity("80Gi")` {
+	if preferred != testCardB1 || anyCard != CELSelector(testDriverB, *sliceOf("80Gi")) {
 		t.Errorf("80Gi claim prefers %q with any %s, want %s and no exclusion", preferred, anyCard, testCardB1)
 	}
 	got := reserveThrough(t, whole, "gpu-1-full", SubRequestPreferred)
@@ -220,7 +220,7 @@ func TestFullCardOnlyRecreatesUnsafeClaim(t *testing.T) {
 		return c.UID != before.UID, "same UID " + string(c.UID)
 	})
 	preferred, anyCard := claimSelectors(t, ga)
-	excluding := `device.capacity["` + testDriverB + `"].memory == quantity("40Gi")` +
+	excluding := `"memory" in device.capacity["` + testDriverB + `"] && device.capacity["` + testDriverB + `"].memory == quantity("40Gi")` +
 		` && !("uuid" in device.attributes["gpu-b.example.com"] && device.attributes["gpu-b.example.com"].uuid in ["GPU-B-0"])`
 	if preferred != testCardB1 || anyCard != excluding {
 		t.Errorf("claim made again prefers %q with any %s; want %s with any %s", preferred, anyCard, testCardB1, excluding)

@@ -78,9 +78,9 @@ func TestCELSelector(t *testing.T) {
 	tests := []struct {
 		driver, memory, want string
 	}{
-		{"gpu.example.com", "20Gi", `device.capacity["gpu.example.com"].memory == quantity("20Gi")`},
-		{"gpu.nvidia.com", "10240Mi", `device.capacity["gpu.nvidia.com"].memory == quantity("10Gi")`},
-		{"gpu.nvidia.com", "5G", `device.capacity["gpu.nvidia.com"].memory == quantity("5G")`},
+		{"gpu.example.com", "20Gi", `"memory" in device.capacity["gpu.example.com"] && device.capacity["gpu.example.com"].memory == quantity("20Gi")`},
+		{"gpu.nvidia.com", "10240Mi", `"memory" in device.capacity["gpu.nvidia.com"] && device.capacity["gpu.nvidia.com"].memory == quantity("10Gi")`},
+		{"gpu.nvidia.com", "5G", `"memory" in device.capacity["gpu.nvidia.com"] && device.capacity["gpu.nvidia.com"].memory == quantity("5G")`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.driver+"/"+tt.memory, func(t *testing.T) {
@@ -190,7 +190,7 @@ func TestClaimShapes(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
 		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
-	const size = `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
+	const size = `"memory" in device.capacity["gpu.example.com"] && device.capacity["gpu.example.com"].memory == quantity("20Gi")`
 
 	exact := buildClaim(ga, "pool.example.com", "gpu.example.com", nil)
 	if len(exact.Annotations) != 0 {
