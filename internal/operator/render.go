@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
@@ -376,6 +377,9 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 			return unstructured.SetNestedField(u.Object, s.RouteHost, "spec", "host")
 		}
 	case "OAuthClient":
+		if err := addPoolRole(u); err != nil {
+			return err
+		}
 		if s.RouteHost != "" {
 			return unstructured.SetNestedStringSlice(u.Object, []string{"https://" + s.RouteHost + "/oauth/callback"}, "redirectURIs")
 		}
@@ -700,6 +704,7 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		image, resources = s.OAuthProxyImage, s.ProxyResources
 		args = map[string]string{
 			"--upstream": "https://" + PortalDeployment + "." + s.Namespace + ".svc:8443",
+			"--scope":    proxyScope(s.PoolScope),
 		}
 		if err := setProxySecrets(u, s); err != nil {
 			return err
@@ -725,6 +730,9 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		} else {
 			argList = append(argList, flag+"="+value)
 		}
+	}
+	if u.GetName() == PortalDeployment {
+		setArg("--also-accepted-token-scopes", auth.PoolScopes)
 	}
 	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && len(s.ManagedPools) > 0 {
 		setArg("--managed-pools", managedPoolsArg(s.ManagedPools))

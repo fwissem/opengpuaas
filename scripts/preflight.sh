@@ -25,8 +25,10 @@
 #   --print              show what the check would do; create nothing
 #   --skip-pull-check    skip it (a WARN line); use when those rights are missing
 #   --pull-timeout N     seconds to wait per image (default 120)
-#   --check namespace-writers  run only check 16 (who can change namespaces); the
-#                        overlay dir is then optional (it names the team keys)
+#   --check namespace-writers  run only check 16 (who can change namespaces, and
+#                        that nobody is bound to the roles of the portal's
+#                        tokens); the overlay dir is then optional (it names
+#                        the team keys)
 #   --check sharing --dump FILE  run only check 17 (the sharing policy) on a dump
 #                        instead of the cluster: the lines the check reads
 #                        (see check_sharing), for a test; nothing is read from
@@ -303,6 +305,24 @@ nw_add() { # verb scope resource [admin]: starts the question, at most 8 at a ti
   nw_whocan "$1" "$2" "$3" "$(printf '%05d' "$nw_n")" "${4:-}" &
   [ $((nw_n % 8)) -eq 0 ] && wait
   return 0
+}
+
+# The two roles that limit a portal token are bound to nobody (decisions 24,
+# 123): a binding would give the namespaces, or the pools, to whoever it names.
+# Asked of all bindings, also when the role is not there: a binding outlives its
+# role and works again after the next install, and the operator's
+# pool-editor-binding-guard does not touch one that is older than itself.
+check_token_roles() {
+  if ! tr_out="$(oc get clusterrolebindings -o 'jsonpath={range .items[*]}{.roleRef.kind}{"\t"}{.roleRef.name}{"\t"}{.metadata.name}{"\t"}{range .subjects[*]}{" "}{.kind}{"/"}{.name}{end}{"\n"}{end}' 2>&1)"; then
+    fail "portal token roles: cannot list the ClusterRoleBindings: $(printf '%s' "$tr_out" | head -n 1)"
+    return
+  fi
+  tr_hits="$(printf '%s\n' "$tr_out" | tr -d '\r' | awk -F '\t' '$1 == "ClusterRole" && ($2 == "opengpuaas-pool-editor" || $2 == "opengpuaas-namespace-labeler") {print $3 " binds " $2 " to" ($4 == "" ? " nobody yet" : $4)}' | tr '\n' ';' | sed 's/;$//; s/;/; /g')"
+  if [ -n "$tr_hits" ]; then
+    fail "portal token roles: $tr_hits. These roles only limit the portal's tokens and must be bound to nobody: delete each of these bindings (oc delete clusterrolebinding <name>), then run this check again, also after the install"
+  else
+    pass "portal token roles: no ClusterRoleBinding of opengpuaas-pool-editor or opengpuaas-namespace-labeler"
+  fi
 }
 
 check_namespace_writers() {
@@ -1183,7 +1203,7 @@ if [ -n "$only" ]; then
       check_device_plugin "" "$dp_lit"
     fi
   else
-    [ "$kfail" -eq 0 ] && check_namespace_writers
+    [ "$kfail" -eq 0 ] && { check_token_roles; check_namespace_writers; }
   fi
   echo "Result: $fails failed, $warns warnings"
   [ "$fails" -eq 0 ]
@@ -2316,6 +2336,7 @@ case "$ac" in
     ;;
 esac
 
+check_token_roles
 check_namespace_writers
 
 # 17. The sharing policy, on the pools and drivers of check 14.

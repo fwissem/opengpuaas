@@ -32,9 +32,11 @@ const PoolClassProtectionPolicy = poolguard.Policy
 //     the first branch: the user must hold the marker administer on
 //     gpupoolclasses/admin, and may change the spec and the trail annotation,
 //     and delete. The scope hides the right to escalate, which tells a cluster
-//     administrator elsewhere; the marker takes its place: no role holds it
-//     but one with every right on everything, and OLM's roles name the main
-//     resource only;
+//     administrator elsewhere; the marker takes its place: OLM's roles name
+//     the main resource only, and the one role that holds it, PoolEditorRole,
+//     is the limit of these tokens and bound to nobody. Somebody it is bound to
+//     by mistake passes here with a portal token: PoolEditorBindingGuard
+//     refuses such a binding;
 //   - the status: the operator, but for the allocation, which is the
 //     controller's alone: one writer per field, and the controller's slot
 //     cannot be freed by anybody else;

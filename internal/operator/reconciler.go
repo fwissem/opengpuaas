@@ -43,10 +43,13 @@ const (
 	ConditionSpecUntrusted   = "SpecUntrusted"
 	ConditionSpecValid       = "SpecValid"
 	ConditionRouteAdmitted   = "RouteAdmitted"
-	ConditionPermissions     = "PermissionsReady"
-	ConditionPoolsAvailable  = "PoolsAvailable"
-	ConditionReady           = "Ready"
-	ConditionDeleting        = "Deleting"
+	// ConditionPoolLogin tells whether the login asks for the right to change
+	// pools (askPoolScope). Ready does not wait for it.
+	ConditionPoolLogin      = "PoolLoginReady"
+	ConditionPermissions    = "PermissionsReady"
+	ConditionPoolsAvailable = "PoolsAvailable"
+	ConditionReady          = "Ready"
+	ConditionDeleting       = "Deleting"
 )
 
 // Reasons of the SpecValid condition that leave the application running
@@ -161,6 +164,8 @@ type Reconciler struct {
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool
+	// guardSeen is since when the guard of the pool editor role is in force.
+	guardSeen guardSight
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -217,7 +222,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 	// The protection of the GPUPoolClasses never holds back the application: a
 	// failure is returned with the rest, so it is logged and tried again.
-	poolClasses := r.ProtectPoolClasses(ctx)
+	poolClasses := errors.Join(r.ProtectPoolClasses(ctx), r.KeepPoolEditorGuard(ctx))
 	defer func() { err = errors.Join(err, poolClasses) }()
 	// Nothing is done while the OpenGPUaaS is not protected: whoever
 	// could write it could choose what the operator runs and removes.
@@ -801,6 +806,15 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// 8. The OAuthClient with the client secret.
 	oauthOK := r.applyOAuthClient(ctx, cr, s, want, actual)
 	// 9. The Deployments, with the new settings.
+	ask, askAgain, err := r.askPoolScope(ctx, cr, s.Namespace)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if s.PoolScope = ask; ask {
+		if want, err = Render(s); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if err := r.applyPart(ctx, cr, PartDeployments, want[PartDeployments]); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -830,7 +844,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		return ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	setCondition(cr, ConditionReady, true, "Ready", "the application is installed and rolled out")
-	return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+	return ctrl.Result{RequeueAfter: cmp.Or(askAgain, resyncPeriod)}, nil
 }
 
 // heldPolicySettings are the settings the policies keep while checkPools

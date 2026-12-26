@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
@@ -109,6 +110,24 @@ func TestRenderBaseSettingsReproducesBase(t *testing.T) {
 				t.Errorf("rendered %s = %q, want 10m", reservation.ParamMinimumDuration, v)
 			}
 			unstructured.RemoveNestedField(got.Object, "data", reservation.ParamMinimumDuration)
+		}
+		// The scope of the pool editor role (decision 123) is the operator's.
+		if want.GetKind() == "OAuthClient" {
+			if err := addPoolRole(want); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if want.GetName() == PortalDeployment && want.GetKind() == "Deployment" {
+			containers, _, _ := unstructured.NestedSlice(got.Object, "spec", "template", "spec", "containers")
+			c := containers[0].(map[string]any)
+			args := c["args"].([]any)
+			c["args"] = slices.DeleteFunc(args, func(a any) bool { return a == "--also-accepted-token-scopes="+auth.PoolScopes })
+			if len(c["args"].([]any)) != len(args)-1 {
+				t.Error("the portal is not told the second set of scopes")
+			}
+			if err := unstructured.SetNestedSlice(got.Object, containers, "spec", "template", "spec", "containers"); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if !reflect.DeepEqual(got.Object, want.Object) {
 			g, _ := yaml.Marshal(got.Object)

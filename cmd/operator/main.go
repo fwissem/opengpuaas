@@ -129,6 +129,10 @@ func main() {
 	if err := r.ProtectPoolClasses(ctx); err != nil {
 		logger.Error("unable to apply the write protection of the GPUPoolClasses; the next reconcile tries again", "error", err)
 	}
+	// Before the first login that asks for the right to change pools.
+	if err := r.KeepPoolEditorGuard(ctx); err != nil {
+		logger.Error("unable to apply the guard of the pool editor role; the next reconcile tries again", "error", err)
+	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		logger.Error("unable to set up reconciler", "error", err)
 		os.Exit(1)

@@ -729,6 +729,7 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"install", testInstall},
 		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
 		{"the controller and the portal reach the pool classes with their own roles only", testPoolClassRights},
+		{"the login asks for the right to change pools only while that is safe", testPoolLogin},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
 		{"the parameter ConfigMap cannot be deleted and is re-created when missing", testParamsGuard},
 		{"a failure of the GPUPoolClass policy does not hold back the application", testPoolClassProtectionFailure},
@@ -1531,7 +1532,7 @@ func testDeleteInOrder(t *testing.T) {
 		left = append(left, b.Name)
 	}
 	slices.Sort(left)
-	if want := []string{operator.PoolClassProtectionPolicy, operator.DeviceClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
+	if want := []string{operator.PoolClassProtectionPolicy, operator.DeviceClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy, operator.PoolEditorGuardPolicy}; !slices.Equal(left, want) {
 		t.Errorf("policy bindings left %v, want only %v", left, want)
 	}
 	// testOpenShiftAI left the option on.

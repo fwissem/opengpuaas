@@ -72,6 +72,9 @@ type Config struct {
 	// RequiredScopes is the exact scope set a scoped OpenShift token must
 	// carry (order-insensitive); an unscoped token is accepted.
 	RequiredScopes []string
+	// AlsoAcceptedScopes is a second exact scope set that is accepted too;
+	// empty: none.
+	AlsoAcceptedScopes []string
 	// AcceptBearer also takes the token from "Authorization: Bearer".
 	AcceptBearer bool
 	// OAuthClient is the only OAuth client whose tokens are accepted (their
@@ -255,9 +258,9 @@ func (c *Config) Validate() error {
 	if len(c.RequiredScopes) == 0 {
 		errs = append(errs, errors.New("required token scopes must be set"))
 	}
-	for _, sc := range c.RequiredScopes {
+	for _, sc := range slices.Concat(c.RequiredScopes, c.AlsoAcceptedScopes) {
 		if sc == "" || strings.ContainsFunc(sc, func(r rune) bool { return r <= ' ' || r == ',' || r > '~' }) {
-			errs = append(errs, fmt.Errorf("required token scope %q is not a scope", sc))
+			errs = append(errs, fmt.Errorf("token scope %q is not a scope", sc))
 		}
 	}
 	if c.IdentityCacheTTL <= 0 || c.IdentityCacheTTL > auth.MaxIdentityCacheTTL {

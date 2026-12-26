@@ -239,17 +239,9 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 // and before its binding.
 func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 	return retryNamed(func() error {
-		live := map[string]*unstructured.Unstructured{}
-		for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
-			u := &unstructured.Unstructured{}
-			u.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(kind))
-			err := r.Kube.Get(ctx, client.ObjectKey{Name: DeviceClassProtectionPolicy}, u)
-			switch {
-			case err == nil:
-				live[kind] = u
-			case !apierrors.IsNotFound(err):
-				return fmt.Errorf("get %s %s: %w", kind, DeviceClassProtectionPolicy, err)
-			}
+		live, err := r.livePolicyAndBinding(ctx, DeviceClassProtectionPolicy)
+		if err != nil {
+			return err
 		}
 		used, classes, err := r.readUsedPoolNames(ctx)
 		if err != nil {
@@ -288,11 +280,28 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 	})
 }
 
-// fenceNulls are the fields that could narrow the policy or the binding and
-// that the operator never sets. The one condition is not among them: it is
-// written with the rest.
+// livePolicyAndBinding reads the policy and the binding of that name, by kind;
+// one that is not there is left out.
+func (r *Reconciler) livePolicyAndBinding(ctx context.Context, name string) (map[string]*unstructured.Unstructured, error) {
+	live := map[string]*unstructured.Unstructured{}
+	for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(kind))
+		err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, u)
+		switch {
+		case err == nil:
+			live[kind] = u
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("get %s %s: %w", kind, name, err)
+		}
+	}
+	return live, nil
+}
+
+// fenceNulls are the fields that could narrow the policy or the binding:
+// putFence takes out each that the operator does not write itself.
 var fenceNulls = map[string][][]string{
-	vapGVK.Kind: {{"paramKind"}, {"matchConstraints", "excludeResourceRules"},
+	vapGVK.Kind: {{"matchConditions"}, {"paramKind"}, {"matchConstraints", "excludeResourceRules"},
 		{"matchConstraints", "namespaceSelector"}, {"matchConstraints", "objectSelector"}},
 	vapGVK.Kind + "Binding": {{"paramRef"}, {"matchResources"}},
 }
@@ -305,7 +314,7 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 		if err := r.Kube.Create(ctx, want); err != nil {
 			return err
 		}
-		log.Info("made the protection of the DeviceClasses of the managed pools")
+		log.Info("made a rule of the operator")
 		return nil
 	}
 	labels := live.GetLabels()
@@ -321,6 +330,9 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 		return err
 	}
 	for _, path := range fenceNulls[want.GetKind()] {
+		if !emptyAt(spec, path...) {
+			continue
+		}
 		if err := unstructured.SetNestedField(spec, nil, path...); err != nil {
 			return err
 		}
@@ -335,6 +347,6 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 	if err := r.Kube.Patch(ctx, live, client.RawPatch(types.MergePatchType, body)); err != nil {
 		return err
 	}
-	log.Info("wrote the protection of the DeviceClasses of the managed pools again: it was not as the operator writes it, or the pools changed")
+	log.Info("wrote a rule of the operator again: it was not as the operator writes it, or the pools changed")
 	return nil
 }

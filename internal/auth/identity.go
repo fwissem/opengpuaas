@@ -44,6 +44,14 @@ const (
 	// administrator sets a namespace's labels from the portal.
 	DefaultRequiredScopes = "user:info,user:check-access,role:" + LabelerRole + ":*"
 
+	// PoolEditorRole is the ClusterRole that also limits a portal token where
+	// the login asks for the right to change pools (decision 123). It comes
+	// with the operator's package and is bound to nobody.
+	PoolEditorRole = "opengpuaas-pool-editor"
+
+	// PoolScopes are those scopes: the ones above and the pool editor's.
+	PoolScopes = DefaultRequiredScopes + ",role:" + PoolEditorRole + ":*"
+
 	// GroupAuthenticated is the group every authenticated user belongs to.
 	GroupAuthenticated = "system:authenticated"
 
@@ -128,6 +136,9 @@ type AuthenticatorOptions struct {
 	// RequiredScopes is the exact scope set (order-insensitive) a scoped
 	// OpenShift token must carry; a token without scopes is accepted.
 	RequiredScopes []string
+	// AlsoAcceptedScopes is a second exact set that is accepted too: a login
+	// from before or after the proxy changed what it asks for. Empty: none.
+	AlsoAcceptedScopes []string
 	// OAuthClient, when set, is the only OAuth client whose tokens are
 	// accepted: after the TokenReview, the token's OAuthAccessToken object
 	// is read through Tokens and must name this client and the reviewed
@@ -404,7 +415,8 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, tim
 		return Identity{}, time.Time{}, fmt.Errorf("%w: more than %d groups", ErrUnauthenticated, MaxReviewGroups)
 	}
 	u := res.Status.User
-	if scopes, scoped := u.Extra[scopesExtraKey]; scoped && !sameSet(scopes, a.opts.RequiredScopes) {
+	if scopes, scoped := u.Extra[scopesExtraKey]; scoped && !sameSet(scopes, a.opts.RequiredScopes) &&
+		(len(a.opts.AlsoAcceptedScopes) == 0 || !sameSet(scopes, a.opts.AlsoAcceptedScopes)) {
 		return Identity{}, time.Time{}, fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
 	}
 	exp, err := a.checkClient(ctx, token, u.Username)

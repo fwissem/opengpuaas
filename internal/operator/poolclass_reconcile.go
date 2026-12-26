@@ -99,7 +99,7 @@ func lookAtPoolClasses(q poolClassesQueue) {
 func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, error) {
 	removals, removeErr := r.removePools(ctx)
 	res, err := r.judgePoolClasses(ctx, removals)
-	err = errors.Join(removeErr, err, r.writePoolNames(ctx))
+	err = errors.Join(removeErr, err, r.writePoolNames(ctx), r.KeepPoolEditorGuard(ctx))
 	if removals.next == 0 {
 		return res, err
 	}

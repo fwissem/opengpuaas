@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/operator"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal"
@@ -205,9 +206,8 @@ func portalPools(t *testing.T) (*tokenGateway, *portal.PoolClassWriter) {
 		}
 	}
 	group := []string{v1alpha1.GroupVersion.Group}
-	bind("opengpuaas-pool-editor", boundUser,
-		rbacv1.PolicyRule{APIGroups: group, Resources: []string{"gpupoolclasses"}, Verbs: []string{"list", "create", "patch", "delete"}},
-		rbacv1.PolicyRule{APIGroups: group, Resources: []string{"gpupoolclasses/admin"}, Verbs: []string{"administer"}})
+	losePoolGuard(t) // which refuses this binding
+	bind(auth.PoolEditorRole, boundUser, operator.PoolEditorRole().Rules...)
 	bind("envtest-portal-pool-reader", poolReaderUser, rbacv1.PolicyRule{APIGroups: group, Resources: []string{"gpupoolclasses"}, Verbs: []string{"get"}})
 	protectPoolClasses(t)
 	g := newTokenGateway(t)

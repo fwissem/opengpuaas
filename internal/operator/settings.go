@@ -151,6 +151,9 @@ type Settings struct {
 	PositionPreference bool
 	SessionSecret      string
 	OAuthClientSecret  string
+	// PoolScope makes the login ask for the scope of PoolEditorRole. It is no
+	// setting of the spec: askPoolScope decides it.
+	PoolScope bool
 	// MaintenanceWebhookSecret is spec.maintenanceWebhook.secret, mounted
 	// into the controller (decision 87); empty: no webhook.
 	MaintenanceWebhookSecret string
