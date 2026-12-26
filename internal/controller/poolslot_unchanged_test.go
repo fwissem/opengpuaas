@@ -83,6 +83,15 @@ var writesOfOneReservation = map[string][2]int{
 // existed, and nothing is ever asked about a GPUPoolClass, not even a list.
 func TestReservationRequestsWithoutManagedPools(t *testing.T) {
 	ns := newNamespace(t, true)
+	// A reservation another test left waiting holds the pool's turn, and each
+	// change of the waiting reason is one more status write here.
+	var left v1alpha1.GPUReservationList
+	if err := k8sClient.List(testCtx(t), &left); err != nil {
+		t.Fatal(err)
+	}
+	for i := range left.Items {
+		deleteAssignments(left.Items[i].Namespace)
+	}
 	log := &requestLog{namespace: ns, writes: map[string]int{}}
 	if err := stopManager(); err != nil {
 		t.Fatal(err)
