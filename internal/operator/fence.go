@@ -129,6 +129,16 @@ func scopedChangeExpression(except string) string {
 	return strings.Join(append(parts, trailOnlyExpression), " && ")
 }
 
+// The first opt-in can create notifications. The lead time must retain
+// both its presence and value. Clearing the selection writes an empty list.
+func eventsOnlyExpression() string {
+	return scopedChangeExpression("notifications") +
+		` && object.metadata.name == "cluster" && has(object.spec.notifications) && has(object.spec.notifications.events)` +
+		` && object.spec.notifications.events.all(e, e in ["expiry_soon", "stop_time", "request_served", "idle_warning"])` +
+		` && has(object.spec.notifications.expiryNoticeHours) == (has(oldObject.spec.notifications) && has(oldObject.spec.notifications.expiryNoticeHours))` +
+		` && (!has(object.spec.notifications.expiryNoticeHours) || object.spec.notifications.expiryNoticeHours == oldObject.spec.notifications.expiryNoticeHours)`
+}
+
 // trailOnlyExpression: no annotation but the trail is added, changed or
 // removed.
 const trailOnlyExpression = `variables.newAnnotations.all(k, k == "opengpuaas.io/trail" || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) && ` +
@@ -139,16 +149,6 @@ const isClusterAdminExpression = `authorizer.group("rbac.authorization.k8s.io").
 
 // subResourceExpression: the request of the main resource carries none.
 const subResourceExpression = `has(request.subResource) ? request.subResource : ""`
-
-// The first opt-in can create notifications. The lead time must retain
-// both its presence and value. Clearing the selection writes an empty list.
-func eventsOnlyExpression() string {
-	return scopedChangeExpression("notifications") +
-		` && object.metadata.name == "cluster" && has(object.spec.notifications) && has(object.spec.notifications.events)` +
-		` && object.spec.notifications.events.all(e, e in ["expiry_soon", "stop_time", "request_served", "idle_warning"])` +
-		` && has(object.spec.notifications.expiryNoticeHours) == (has(oldObject.spec.notifications) && has(oldObject.spec.notifications.expiryNoticeHours))` +
-		` && (!has(object.spec.notifications.expiryNoticeHours) || object.spec.notifications.expiryNoticeHours == oldObject.spec.notifications.expiryNoticeHours)`
-}
 
 // isOperatorExpression admits the operator's ServiceAccount by user name
 // and UID.
