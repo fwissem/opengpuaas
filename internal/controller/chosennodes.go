@@ -234,8 +234,8 @@ func (r *GPUReservationReconciler) deletePodAsRead(ctx context.Context, pod *cor
 	case apierrors.IsNotFound(err), apierrors.IsConflict(err):
 		return nil
 	case err != nil:
-		return fmt.Errorf("delete allocation pod %s to make it again: %w", pod.Name, err)
+		return fmt.Errorf("delete allocation pod %s: %w", pod.Name, err)
 	}
-	logf.FromContext(ctx).Info("deleted allocation pod to make it again", "pod", pod.Name, "namespace", pod.Namespace, "reason", why)
+	logf.FromContext(ctx).Info("deleted allocation pod as it was read", "pod", pod.Name, "namespace", pod.Namespace, "reason", why)
 	return nil
 }

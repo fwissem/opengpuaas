@@ -792,6 +792,7 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 	wantDenied(t, "exec into an allocation pod", connect(ctx, t, aliceIdentity, on, pod.Name, "exec"), denyMessage)
 	wantDenied(t, "attach to an allocation pod", connect(ctx, t, aliceIdentity, on, pod.Name, "attach"), denyMessage)
 	wantDenied(t, "delete of an allocation pod", alice.Delete(ctx, pod), denyMessage)
+	wantDenied(t, "forced delete of an allocation pod", alice.Delete(ctx, pod, client.GracePeriodSeconds(0)), denyMessage)
 
 	own := plainPod(on, "own")
 	own.Labels = map[string]string{LabelRole: RoleAllocation}

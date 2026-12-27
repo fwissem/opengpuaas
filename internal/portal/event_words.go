@@ -10,6 +10,7 @@ var eventSentences = map[string]string{
 	"Queued":               "Waiting for a free card",
 	"Unschedulable":        "No node can run its pods",
 	"NoCapacity":           "Waiting for a free GPU",
+	"PreparationLate":      "The node is slow to hand over the GPU",
 	"NoDevicePublished":    "The driver publishes no device for it",
 	"Renewed":              "Reservation renewed",
 	"Shortened":            "Reservation shortened",
