@@ -520,7 +520,9 @@ func TestAllocateOnChosenNodes(t *testing.T) {
 
 // TestNodesChanged: a waiting claim is made again when the list in force is
 // another one, and only then. A refused edit, one not judged, a copy that is
-// behind and a verdict that cannot be relied on leave it, with its UID.
+// behind and a verdict that cannot be relied on leave it, with its UID. In a
+// pool being removed a claim without a GPU goes, whatever its list: it would
+// hold the pool, and could still get a GPU.
 func TestNodesChanged(t *testing.T) {
 	class := func(generation int64, nodes ...string) *v1alpha1.GPUPoolClass {
 		return acceptedClass(slotModelPool, generation, nodes...)
@@ -529,6 +531,10 @@ func TestNodesChanged(t *testing.T) {
 		c := class(2, "a", "b")
 		c.Generation, c.Spec.Nodes = 3, []string{"z"}
 		change(c)
+		return c
+	}
+	removed := func(c *v1alpha1.GPUPoolClass) *v1alpha1.GPUPoolClass {
+		c.DeletionTimestamp = &metav1.Time{Time: time.Unix(1_800_000_000, 0)}
 		return c
 	}
 	tests := []struct {
@@ -574,7 +580,32 @@ func TestNodesChanged(t *testing.T) {
 			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 3}})...)
 		}},
 		{name: "nothing accepted", class: edited(func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = nil }), claim: []string{"a"}, later: true},
-		{name: "the pool is being removed", class: edited(func(c *v1alpha1.GPUPoolClass) { c.DeletionTimestamp = &metav1.Time{Time: time.Now()} }), claim: []string{"a"}},
+		{name: "the pool is being removed", class: removed(edited(func(*v1alpha1.GPUPoolClass) {})), claim: []string{"a"}, again: true},
+		{name: "the pool is being removed, the same list", class: removed(class(1, "a")), claim: []string{"a"}, again: true},
+		{name: "the pool is being removed, all nodes", class: removed(class(1)), again: true},
+		{name: "the pool is being removed, and the verdict is not to be relied on", class: removed(class(2, "a")), claim: []string{"a"}, again: true, do: func(_ *testing.T, n *nodesWorld) {
+			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 2}})...)
+		}},
+		{name: "the pool is gone", class: class(1, "a"), claim: []string{"a"}, again: true, do: func(t *testing.T, n *nodesWorld) {
+			n.drop(n.class())
+			n.cached(t)
+		}},
+		{name: "the pool is being removed, allocated", class: removed(class(1, "a")), claim: []string{"a"}, do: func(t *testing.T, n *nodesWorld) {
+			c := n.stored(t)
+			c.Status.Allocation = &resourcev1.AllocationResult{}
+			n.put(c)
+			n.cached(t)
+		}},
+		{name: "the pool is being removed, allocated, and the copy does not show it", class: removed(class(1, "a")), claim: []string{"a"}, again: true, do: func(t *testing.T, n *nodesWorld) {
+			c := n.stored(t)
+			c.Status.Allocation = &resourcev1.AllocationResult{}
+			n.put(c)
+		}},
+		{name: "the copy shows a pool being removed, made again since", class: removed(class(1, "a")), claim: []string{"a"}, do: func(_ *testing.T, n *nodesWorld) {
+			again := class(1, "a")
+			again.UID = "uid-again"
+			n.put(append(guardObjects(poolguard.Record{Settled: true}), again)...)
+		}},
 		{name: "a verdict not to be relied on", class: class(2, "forged"), claim: []string{"a"}, later: true, do: func(_ *testing.T, n *nodesWorld) {
 			n.put(guardObjects(poolguard.Record{Settled: true, Untrusted: map[types.UID]int64{"uid-class": 2}})...)
 		}},

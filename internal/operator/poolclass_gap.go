@@ -30,8 +30,10 @@ const AnnotationPoolClassRecord = poolguard.AnnotationRecord
 // GPUPoolClasses, as the API server has them; nil: missing.
 type poolClassGuard struct{ policy, binding *unstructured.Unstructured }
 
+// readPoolClassGuard reads both. With an error it returns what it could read.
 func (r *Reconciler) readPoolClassGuard(ctx context.Context) (poolClassGuard, error) {
 	var g poolClassGuard
+	var errs []error
 	for _, want := range PoolClassProtection(r.identity(), "") {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(want.GroupVersionKind())
@@ -39,14 +41,14 @@ func (r *Reconciler) readPoolClassGuard(ctx context.Context) (poolClassGuard, er
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
-			return poolClassGuard{}, fmt.Errorf("get %s %s: %w", want.GetKind(), want.GetName(), err)
+			errs = append(errs, fmt.Errorf("get %s %s: %w", want.GetKind(), want.GetName(), err))
 		case want.GetKind() == vapGVK.Kind:
 			g.policy = live
 		default:
 			g.binding = live
 		}
 	}
-	return g, nil
+	return g, errors.Join(errs...)
 }
 
 // record is the one the policy carries; nil when there is none that can be
@@ -148,7 +150,7 @@ func (r *Reconciler) recordPoolClassGap(ctx context.Context, want []*unstructure
 	// after its due time has every generation written before then.
 	now := r.now()
 	var classes v1alpha1.GPUPoolClassList
-	if err := r.Kube.List(ctx, &classes); err != nil {
+	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
 		return fmt.Errorf("list the GPUPoolClasses: %w", err)
 	}
 	seen := next

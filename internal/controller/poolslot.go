@@ -17,6 +17,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 // The slot of a managed pool (docs/architecture.md section 5, "Removing a
@@ -380,7 +381,9 @@ func (r *GPUReservationReconciler) slotHeld(ga *v1alpha1.GPUReservation, err err
 	var wait *slotWaitError
 	switch {
 	case errors.Is(err, errPoolRemoved):
-		r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
+		if ga.Status.Phase != v1alpha1.PhaseFailed {
+			r.setPending(ga, v1alpha1.ReasonPoolBeingRemoved, poolRemovedText)
+		}
 		return true, 0
 	case errors.As(err, &wait):
 		// A member of the waiting list keeps its reason and its place.
@@ -393,13 +396,26 @@ func (r *GPUReservationReconciler) slotHeld(ga *v1alpha1.GPUReservation, err err
 }
 
 // applyPoolRemoved sets the PoolEnabled condition of an assignment whose pool
-// is being removed. pending is the expiry of a renewal held back.
+// is being removed. pending is the expiry of a renewal held back. A request that
+// is neither told yet nor holds its GPU has a claim that may be getting one just
+// now: it is told at the next look, which finds out which.
 func (r *GPUReservationReconciler) applyPoolRemoved(ga *v1alpha1.GPUReservation, pending *time.Time) {
-	msg := fmt.Sprintf("pool %s is being removed: this reservation keeps running until it expires at %s; it cannot be renewed", ga.Spec.Pool, expiryText(ga))
-	if reservedReason(ga) == v1alpha1.ReasonPoolBeingRemoved {
+	var msg string
+	switch {
+	case ga.Status.Phase == v1alpha1.PhaseFailed:
+		msg = "Pool " + ga.Spec.Pool + " is being removed. This request was refused and holds no GPU."
+	case reservedReason(ga) == v1alpha1.ReasonPoolBeingRemoved:
 		msg = poolRemovedText
-	} else if pending != nil {
-		msg += fmt.Sprintf(" (spec.duration asks for an expiry at %s, which is not applied)", pending.UTC().Format(time.RFC3339))
+	case !isReserved(ga):
+		return
+	case reservation.LifetimeActive(ga):
+		msg = "The pool is being removed. This reservation has no end date and keeps its GPU until it is deleted."
+	default:
+		msg = fmt.Sprintf("pool %s is being removed: this reservation keeps running until it expires at %s; it cannot be renewed", ga.Spec.Pool, expiryText(ga))
+		if pending != nil {
+			msg += fmt.Sprintf(" (spec.duration asks for an expiry at %s, which is not applied)", pending.UTC().Format(time.RFC3339))
+		}
+		msg += ". If it loses its GPU it cannot get another one here."
 	}
 	r.applySwitch(ga, switchState{
 		condition: v1alpha1.ConditionPoolEnabled, offReason: v1alpha1.ReasonPoolBeingRemoved,
