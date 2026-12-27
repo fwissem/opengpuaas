@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -32,7 +35,7 @@ const allocationPodDeadline int64 = 300
 
 const (
 	// allocationHoldMax is how long the allocation pod may stay after Reserved.
-	// It is below allocationPodDeadline.
+	// allocationPodDeadline counts from the pod's own start and can come first.
 	allocationHoldMax = 240 * time.Second
 	// allocationRecheck is when to look again meanwhile: only allocation pods
 	// are watched, so nothing tells that a user's pod runs.
@@ -41,19 +44,19 @@ const (
 	preparingLate = time.Minute
 )
 
-// handOver removes the allocation pod of a reservation whose claim, read from
-// the API server unless it is Reserved already, has its entry (an older copy of
-// the claim can only keep the pod longer). It returns the
-// pod's UID while it exists, when to look again, and whether the reservation
-// may be Reserved.
+// handOver removes the allocation pod of a reservation whose claim has its
+// entry; before Reserved the caller has read both from the API server. It
+// returns the pod's UID while it exists, when to look again, and whether the
+// reservation may be Reserved.
 //
 // The pod's end can cost a user's pod its device: a kubelet that lets go of the
 // only pod of a claim can miss one that starts at that moment (corrected by
 // kubernetes/kubernetes pull request 140527). So a reservation is Reserved only
 // once the pod is gone, or at once when a user's pod has the claim already: the
-// allocation pod then stays until that one runs, at most allocationHoldMax.
-// This mitigates a fault of the platform: the pod can still end otherwise. A
-// reservation that has reached its end is not held back.
+// allocation pod then stays until that one runs or none is left, at most
+// allocationHoldMax. What cannot be read is neither: not Reserved yet, or the
+// pod stays. This mitigates a fault of the platform: the pod can still end
+// otherwise. A reservation that has reached its end is not held back.
 func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim,
 	now time.Time) (uid types.UID, again time.Duration, ready bool, err error) {
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
@@ -78,15 +81,35 @@ func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GP
 	if err != nil || pod == nil {
 		return "", 0, true, err
 	}
-	live, runs, err := r.claimUsers(ctx, claim, pod)
+	if isAllocationPod(pod, ga) {
+		uid = pod.UID // else its entry stays with the consumers (removeAllocationPod)
+	}
+	if pod.Spec.NodeName == "" {
+		// Being deleted, it gets no node any more. Else it changed: look again.
+		return uid, shortRequeue, reserved || !pod.DeletionTimestamp.IsZero(), nil
+	}
+	if reserved {
+		// The copy can miss a pod that has just come.
+		claim, err = r.claimNow(ctx, ga, claim)
+		if err == nil && (claim == nil || claim.Status.Allocation == nil || reservationIndex(claim.Status.ReservedFor, ga.UID) < 0) {
+			err = errors.New("the claim is no longer as the copy has it")
+		}
+	}
+	var live, runs bool
+	if err == nil {
+		live, runs, err = r.claimUsers(ctx, claim, pod)
+	}
 	switch {
 	case err != nil && !reserved:
 		return "", 0, false, err
-	case (reserved || live) && !runs && !podDone(pod):
-		return pod.UID, allocationRecheck, true, nil // not known counts as not running
+	case (err != nil || live && !runs) && !podDone(pod):
+		if err != nil {
+			logf.FromContext(ctx).Error(err, "not known whether a user's pod has the claim; the allocation pod stays", "pod", pod.Name, "namespace", pod.Namespace)
+		}
+		return uid, allocationRecheck, true, nil
 	}
 	if err := r.deleteAllocationPod(ctx, ga, pod); err != nil || reserved || live {
-		return pod.UID, 0, true, err
+		return uid, 0, true, err
 	}
 	msg := "the GPU is held for this reservation; its node ends the preparation in a few seconds"
 	if d := pod.DeletionTimestamp; d != nil && now.Sub(d.Time) >= preparingLate {
@@ -97,40 +120,56 @@ func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GP
 		}
 	}
 	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, msg)
-	return pod.UID, shortRequeue, false, nil
+	return uid, shortRequeue, false, nil
 }
 
-// allocationPodNow reads the allocation pod from the API server: nil when there
-// is none. Another pod under its name is none; one that lost its label is
-// deleted (removeAllocationPod).
+// allocationPodNow reads the allocation pod from the API server, also one that
+// lost its label (selfBoundedPod): nil when there is none. Another pod under
+// its name is none.
 func (r *GPUReservationReconciler) allocationPodNow(ctx context.Context, ga *v1alpha1.GPUReservation) (*corev1.Pod, error) {
 	var pod corev1.Pod
 	if err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}, &pod); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	if !isAllocationPod(&pod, ga) {
-		_, err := r.removeAllocationPod(ctx, ga)
-		return nil, err
+	if !isAllocationPod(&pod, ga) && !selfBoundedPod(&pod, ga) {
+		return nil, nil
 	}
 	return &pod, nil
 }
 
-// claimUsers tells, from the API server, whether a user's pod has the claim,
-// and whether one runs beside the allocation pod. An error: not known.
+// claimUsers tells, from the API server, whether a user's pod has the claim or
+// is about to start with it, and whether one runs beside the allocation pod,
+// which is on a node. A pod that is ending, on another node or does not name
+// the claim is none. An error: not known. It reads at most maxPodReads pods;
+// of more entries, one metadata list first drops those whose pod has gone, has
+// ended or is ending.
 func (r *GPUReservationReconciler) claimUsers(ctx context.Context, claim *resourcev1.ResourceClaim, alloc *corev1.Pod) (live, runs bool, err error) {
+	refs := podConsumers(claim.Status.ReservedFor, alloc.UID)
+	if len(refs) > maxPodReads {
+		there, err := r.listPods(ctx, claim.Namespace, notEndedSelector)
+		if err != nil {
+			return false, false, err
+		}
+		refs = slices.DeleteFunc(refs, func(ref resourcev1.ResourceClaimConsumerReference) bool {
+			p := there[ref.Name]
+			return p.UID != ref.UID || !p.DeletionTimestamp.IsZero()
+		})
+	}
 	var unread error
-	for i, ref := range podConsumers(claim.Status.ReservedFor, alloc.UID) {
-		if live && i >= maxPodReads {
+	for i, ref := range refs {
+		if i == maxPodReads {
+			unread = fmt.Errorf("claim %s lists more than %d pods", claim.Name, maxPodReads)
 			break
 		}
 		var pod corev1.Pod
 		err := r.apiReader.Get(ctx, client.ObjectKey{Namespace: claim.Namespace, Name: ref.Name}, &pod)
 		switch {
-		case apierrors.IsNotFound(err), err == nil && (pod.UID != ref.UID || podDone(&pod)):
+		case apierrors.IsNotFound(err):
 		case err != nil:
 			unread = fmt.Errorf("get pod %s: %w", ref.Name, err)
-		case pod.Status.Phase == corev1.PodRunning && pod.DeletionTimestamp.IsZero() &&
-			pod.Spec.NodeName == alloc.Spec.NodeName && podUsesClaim(&pod, claim.Name):
+		case pod.UID != ref.UID || podDone(&pod) || !pod.DeletionTimestamp.IsZero() || !podUsesClaim(&pod, claim.Name) ||
+			pod.Spec.NodeName != "" && pod.Spec.NodeName != alloc.Spec.NodeName:
+		case pod.Status.Phase == corev1.PodRunning && pod.Spec.NodeName != "":
 			return true, true, nil
 		default:
 			live = true

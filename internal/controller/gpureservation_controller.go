@@ -2352,7 +2352,18 @@ func (r *GPUReservationReconciler) allocate(ctx context.Context, ga *v1alpha1.GP
 // stays, nodeRecheck while its resource pool publishes no slice and its node
 // exists), zero for the next event.
 func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (time.Duration, error) {
-	if !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved) || reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
+	first := !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	if first {
+		// Not from an old copy: it may be released, made again or Reserved.
+		var now v1alpha1.GPUReservation
+		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(ga), &now); err != nil {
+			return 0, fmt.Errorf("get reservation %s: %w", ga.Name, err)
+		}
+		if now.UID != ga.UID || now.ResourceVersion != ga.ResourceVersion {
+			return conflictRequeue, nil
+		}
+	}
+	if first || reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// Read the claim from the API server, not the cache, so the patch's
 		// test op does not fail on a stale copy, and handOver sees every pod.
 		var fresh resourcev1.ResourceClaim

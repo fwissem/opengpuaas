@@ -62,6 +62,27 @@ var livePodsSelector = fields.AndSelectors(
 	fields.OneTermNotEqualSelector("status.phase", string(corev1.PodFailed)),
 )
 
+// notEndedSelector is livePodsSelector with the pods that have no node yet.
+var notEndedSelector = fields.AndSelectors(
+	fields.OneTermNotEqualSelector("status.phase", string(corev1.PodSucceeded)),
+	fields.OneTermNotEqualSelector("status.phase", string(corev1.PodFailed)),
+)
+
+// listPods returns the metadata of the namespace's pods that selector picks,
+// by name, from the API server.
+func (r *GPUReservationReconciler) listPods(ctx context.Context, namespace string, selector fields.Selector) (map[string]metav1.PartialObjectMetadata, error) {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
+	if err := r.apiReader.List(ctx, list, client.InNamespace(namespace), client.MatchingFieldsSelector{Selector: selector}); err != nil {
+		return nil, fmt.Errorf("list the pods of namespace %s: %w", namespace, err)
+	}
+	pods := make(map[string]metav1.PartialObjectMetadata, len(list.Items))
+	for _, p := range list.Items {
+		pods[p.Name] = p
+	}
+	return pods, nil
+}
+
 // stalePodUIDs returns the UIDs of the pod entries of reservedFor whose pod
 // no longer exists with the entry's UID, or is done (podDone), from the API
 // server (pods other than allocation pods are not cached): one read per pod
@@ -79,23 +100,17 @@ func (r *GPUReservationReconciler) stalePodUIDs(ctx context.Context, namespace s
 			refs = append(refs, ref)
 		}
 	}
-	var live map[string]types.UID
+	var live map[string]metav1.PartialObjectMetadata
 	if len(refs) > maxPodReads {
-		list := &metav1.PartialObjectMetadataList{}
-		list.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("PodList"))
-		err := r.apiReader.List(ctx, list, client.InNamespace(namespace), client.MatchingFieldsSelector{Selector: livePodsSelector})
-		if err != nil {
-			return nil, fmt.Errorf("list the pods of namespace %s: %w", namespace, err)
-		}
-		live = make(map[string]types.UID, len(list.Items))
-		for _, p := range list.Items {
-			live[p.Name] = p.UID
+		var err error
+		if live, err = r.listPods(ctx, namespace, livePodsSelector); err != nil {
+			return nil, err
 		}
 	}
 	stale := map[types.UID]string{}
 	var errs []error
 	for _, ref := range refs {
-		if uid, ok := live[ref.Name]; ok && uid == ref.UID {
+		if p, ok := live[ref.Name]; ok && p.UID == ref.UID {
 			continue
 		}
 		pod := &corev1.Pod{}
