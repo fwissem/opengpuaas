@@ -454,7 +454,7 @@ func TestConfigValidatePools(t *testing.T) {
 	if !c.offersPool("b") || c.offersPool("c") || c.offersPool("") {
 		t.Error("offersPool does not follow Pools")
 	}
-	for name, pools := range map[string][]string{"none": nil, "duplicate": {"a", "a"}, "blank": {"a", ""}, "padded": {" a"}, "not a DNS subdomain": {"GPU_A"}} {
+	for name, pools := range map[string][]string{"duplicate": {"a", "a"}, "blank": {"a", ""}, "padded": {" a"}, "not a DNS subdomain": {"GPU_A"}} {
 		c := valid()
 		c.Pools = pools
 		if err := c.Validate(); err == nil {

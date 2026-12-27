@@ -78,6 +78,10 @@ spec:
       expression: '"opengpuaas.io/team"'
     - name: pools
       expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+    # The managed pools that are being removed or were removed. The operator
+    # writes them and takes none out.
+    - name: closedNames
+      expression: '[]'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -231,6 +235,16 @@ spec:
       messageExpression: >-
         "a claim created by the GPU portal controller must request one of the pools " + variables.pools.join(", ") +
         (variables.isAlternatives ? ", the same one in every alternative" : "")
+      reason: Forbidden
+    # A closed pool gets no claim any more, whenever the controller wakes and
+    # whatever it read before: the removal counts on it. Releasing is a delete
+    # or a status write, and passes.
+    - expression: >-
+        !variables.checkCreate ||
+        !variables.requests.exists(r,
+          (has(r.exactly) && r.exactly.deviceClassName in variables.closedNames) ||
+          (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.closedNames)))
+      message: "the GPU portal controller makes no claim for a pool that is being removed or was removed"
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||

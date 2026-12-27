@@ -19,6 +19,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/usage"
 	"github.com/fwissem/opengpuaas/internal/version"
 )
@@ -31,7 +32,7 @@ func main() {
 		probeAddr      string
 		leaderElect    bool
 		leaderElectNS  string
-		pools          string
+		poolNames      string
 		managedPools   string
 		tolerations    string
 		policyParams   string
@@ -47,7 +48,7 @@ func main() {
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "Address the health probe endpoint binds to.")
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election so only one controller replica is active.")
 	flag.StringVar(&leaderElectNS, "leader-election-namespace", "", "Namespace of the leader election lease. Defaults to the in-cluster namespace.")
-	flag.StringVar(&pools, "pools", "", "Comma-separated DeviceClass names an assignment may name in spec.pool (required).")
+	flag.StringVar(&poolNames, "pools", "", "Comma-separated DeviceClass names an assignment may name in spec.pool. Empty: no pool is offered, and what is held is still released.")
 	flag.StringVar(&managedPools, "managed-pools", "", "Comma-separated names, among --pools, of the pools that have a GPUPoolClass: a claim is made in one only while its class is not being deleted. Empty: none.")
 	flag.StringVar(&cfg.ProductAttribute, "product-attribute", controller.DefaultProductAttribute, "Device attribute holding the product name, recorded in status.model.")
 	flag.StringVar(&cfg.CardAttribute, "card-attribute", controller.DefaultCardAttribute, "Device attribute identifying the parent card, recorded in status.card.")
@@ -95,7 +96,7 @@ func main() {
 	flag.StringVar(&cfg.MaintenanceWebhookDir, "maintenance-webhook-dir", "",
 		"Directory where the maintenance webhook Secret is mounted (keys url, hmac_key, bearer_token, ca.crt), read at each send. Empty: no webhook (the default).")
 	flag.Parse()
-	cfg.Pools, cfg.ManagedPools = controller.ParsePools(pools), controller.ParsePools(managedPools)
+	cfg.Pools, cfg.ManagedPools = controller.ParsePools(poolNames), controller.ParsePools(managedPools)
 	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
 	cfg.ExpiryGrace = &expiryGrace
 	cfg.ReleaseStopDelay, cfg.ExpiryStopDelay = &releaseStop, &expiryStop
@@ -127,6 +128,7 @@ func main() {
 		"activityURL", usage.RedactURL(cfg.Activity.URL), "activityNamespace", cfg.Activity.Namespace, "activityCAFile", cfg.Activity.CAFile,
 		"metricsBindAddress", metricsAddr, "metricsSecure", metricsSecure, "metricsCertDir", metricsCertDir,
 		"maintenanceWebhookDir", cfg.MaintenanceWebhookDir)
+	pools.WarnWithoutPools(logger, cfg.Pools)
 	if cfg.Activity.Source == controller.ActivitySimulated {
 		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap that anyone who may edit the application namespace can write, " +
 			"so they can mark every reservation idle and have it released for inactivity; for development clusters only")

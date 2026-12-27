@@ -69,7 +69,7 @@ func TestConfigValidate(t *testing.T) {
 		{name: "zero TTL", change: func(c *Config) { c.SARCacheTTL = 0 }, wantErr: "TTL"},
 		{name: "zero concurrency", change: func(c *Config) { c.NamespaceConcurrency = 0 }, wantErr: "concurrency"},
 		{name: "huge concurrency", change: func(c *Config) { c.NamespaceConcurrency = 1000 }, wantErr: "concurrency"},
-		{name: "no pools", change: func(c *Config) { c.Pools = nil }, wantErr: "at least one pool"},
+		{name: "no pools", change: func(c *Config) { c.Pools = nil }},
 		{name: "bad pool name", change: func(c *Config) { c.Pools = []string{"Not A Class"} }, wantErr: "not a DeviceClass name"},
 		{name: "pool listed twice", change: func(c *Config) { c.Pools = []string{"a", "b", "a"} }, wantErr: "listed twice"},
 		{name: "two pools", change: func(c *Config) { c.Pools = []string{"a", "b"} }},

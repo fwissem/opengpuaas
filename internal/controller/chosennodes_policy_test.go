@@ -1,20 +1,16 @@
 package controller
 
 import (
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
-	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
 const (
@@ -223,75 +219,4 @@ func TestAllocationPodAffinityPolicy(t *testing.T) {
 	if len(refusals) != 0 || cost > celconfig.PerCallLimit/2 {
 		t.Errorf("256 long names: refused %q at a cost of %d", refusals, cost)
 	}
-}
-
-// TestLongerOnANodeThatLeft: with a list, a reservation that holds a card is
-// made longer only on a node that is in it. Another pool, a pool of every node,
-// a request that holds nothing, and what shortens or releases are left alone.
-func TestLongerOnANodeThatLeft(t *testing.T) {
-	var spec admissionregistrationv1.ValidatingAdmissionPolicySpec
-	for _, u := range operator.PoolClosing() {
-		if u.GetKind() == "ValidatingAdmissionPolicy" {
-			var p admissionregistrationv1.ValidatingAdmissionPolicy
-			if err := runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, &p); err != nil {
-				t.Fatal(err)
-			}
-			spec = p.Spec
-		}
-	}
-	policy := newCELPolicy(t, &spec)
-	class := acceptedClass("p", 2, "n1", "n2")
-	every := acceptedClass("p", 2)
-	never := acceptedClass("p", 1, "n1")
-	never.Status = v1alpha1.GPUPoolClassStatus{}
-	other := acceptedClass("q", 1, "n1")
-	const hour = time.Hour
-	for _, tt := range []struct {
-		name         string
-		class        *v1alpha1.GPUPoolClass
-		device, node string
-		from, to     time.Duration
-		refused      bool
-	}{
-		{"on a listed node", class, "d", "n2", hour, 2 * hour, false},
-		{"on a node that left", class, "d", "n3", hour, 2 * hour, true},
-		{"on a node not known", class, "d", "", hour, 2 * hour, true},
-		{"holding nothing", class, "", "", hour, 2 * hour, false},
-		{"every node", every, "d", "n3", hour, 2 * hour, false},
-		{"every node, not known", every, "d", "", hour, 2 * hour, false},
-		{"nothing accepted: the controller's to hold", never, "d", "n1", hour, 2 * hour, false},
-		{"the class of another pool", other, "d", "n3", hour, 2 * hour, false},
-		{"shorter", class, "d", "n3", 2 * hour, hour, false},
-		{"as long", class, "d", "n3", hour, hour, false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			before := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Pool: "p", Duration: &metav1.Duration{Duration: tt.from}},
-				Status: v1alpha1.GPUReservationStatus{Device: tt.device, Node: tt.node}}
-			after := before.DeepCopy()
-			after.Spec.Duration.Duration = tt.to
-			_, refusals, _ := policy.judge(t, map[string]any{"object": celObject(t, after), "oldObject": celObject(t, before), "params": celObject(t, tt.class),
-				"request": map[string]any{"operation": "UPDATE"}})
-			if (len(refusals) > 0) != tt.refused || tt.refused && !strings.Contains(refusals[0], nodeLeftHold) {
-				t.Errorf("refused %q, want %t", refusals, tt.refused)
-			}
-		})
-	}
-	t.Run("a new request", func(t *testing.T) {
-		ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Pool: "p", Duration: &metav1.Duration{Duration: hour}}}
-		if _, refusals, _ := policy.judge(t, map[string]any{"object": celObject(t, ga), "params": celObject(t, class), "request": map[string]any{"operation": "CREATE"}}); len(refusals) != 0 {
-			t.Errorf("refused %q", refusals)
-		}
-	})
-	t.Run("the longest list", func(t *testing.T) {
-		names := longNames(256)
-		ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Pool: "p", Duration: &metav1.Duration{Duration: hour}},
-			Status: v1alpha1.GPUReservationStatus{Device: "d", Node: names[slices.Index(names, slices.Max(names))]}}
-		longer := ga.DeepCopy()
-		longer.Spec.Duration.Duration = 2 * hour
-		_, refusals, cost := policy.judge(t, map[string]any{"object": celObject(t, longer), "oldObject": celObject(t, ga), "params": celObject(t, acceptedClass("p", 1, names...)),
-			"request": map[string]any{"operation": "UPDATE"}})
-		if len(refusals) != 0 || cost > celconfig.PerCallLimit/2 {
-			t.Errorf("refused %q at a cost of %d", refusals, cost)
-		}
-	})
 }

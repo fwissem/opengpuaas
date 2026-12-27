@@ -475,6 +475,7 @@ const flashCookie = "opengpuaas_flash"
 var flashTexts = map[string]string{
 	"renewed":         "Reservation renewed.",
 	"extended":        "Days added.",
+	"time-stored":     "Stored. Not granted if the GPU's node is no longer in the pool.",
 	"lifetime":        "Lifetime requested. It keeps its end date until an administrator approves.",
 	"released":        "Reservation released.",
 	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
@@ -524,7 +525,7 @@ func redirectDone(w http.ResponseWriter, r *http.Request, to, key string) {
 
 // flashNeutral are the results that are no success to celebrate (decision
 // 42): the toast is a plain information, not a green check.
-var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true}
+var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true, "time-stored": true}
 
 // takeFlash returns the result announced by the previous write, whether it
 // is a neutral one, its link if any, and clears it.

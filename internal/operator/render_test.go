@@ -470,9 +470,11 @@ func TestInstallOrder(t *testing.T) {
 }
 
 func TestRenderRefusesUnknownBaseKind(t *testing.T) {
-	saved := baseYAML
-	t.Cleanup(func() { baseYAML = saved })
-	baseYAML = append(slices.Clone(saved), []byte("---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: x\n")...)
+	saved := decodedBase
+	t.Cleanup(func() { decodedBase = saved })
+	decodedBase = func() ([]*unstructured.Unstructured, error) {
+		return embeddedObjects("base", append(slices.Clone(baseYAML), []byte("---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: x\n")...))
+	}
 	if _, err := Render(FromSpec(baseSpec(), baseImages)); err == nil || !strings.Contains(err.Error(), "Secret") {
 		t.Fatalf("Render accepted an unknown kind: %v", err)
 	}

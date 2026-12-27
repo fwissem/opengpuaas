@@ -179,7 +179,7 @@ func TestPolicyBreakGlass(t *testing.T) {
 		obj.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "opengpuaas.io/v1alpha1", Kind: "GPUReservation",
 			Name: "bg", UID: "bg-uid", Controller: ptr.To(true)}})
 		obj.SetFinalizers([]string{stuck})
-		if err := k8sClient.Create(ctx, obj); err != nil {
+		if err := claimWriter.Create(ctx, obj); err != nil {
 			t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
 		}
 		what := fmt.Sprintf("%T %s", obj, obj.GetName())
@@ -222,6 +222,66 @@ func TestPolicyBreakGlass(t *testing.T) {
 	tmpl.Spec.Spec.Devices.Requests[0].Exactly.DeviceClassName = testProtectedClass
 	if err := adminClient.Update(ctx, tmpl); !apierrors.IsInvalid(err) {
 		t.Errorf("changing a template's spec: %v, want Invalid (immutable)", err)
+	}
+}
+
+// TestPolicyClaimsFromTemplates: the claim that Kubernetes makes for a pod from
+// a template is judged like a user's, so a template older than the pool, or
+// than the policy, gives no GPU; every other template works as before, for
+// every driver.
+func TestPolicyClaimsFromTemplates(t *testing.T) {
+	ctx := testCtx(t)
+	ns := adminAccessNamespace(t)
+	protected := classRequest{class: testProtectedClass}
+	monitoring := classRequest{class: testProtectedClass, admin: true}
+	other := classRequest{class: "other.example.com"}
+	alternatives := func(name string, classes ...string) *resourcev1.ResourceClaim {
+		c := plainClaim(ns, name)
+		r := &c.Spec.Devices.Requests[0]
+		r.Exactly = nil
+		for i, class := range classes {
+			r.FirstAvailable = append(r.FirstAvailable, resourcev1.DeviceSubRequest{Name: fmt.Sprintf("s%d", i), DeviceClassName: class,
+				AllocationMode: resourcev1.DeviceAllocationModeExactCount, Count: 1})
+		}
+		return c
+	}
+	configured := classClaim(ns, "configured", other)
+	configured.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{
+		DeviceConfiguration: resourcev1.DeviceConfiguration{Opaque: &resourcev1.OpaqueDeviceConfiguration{
+			Driver: "other.example.com", Parameters: runtime.RawExtension{Raw: []byte(`{"sharing":"timeSlicing"}`)},
+		}},
+	}}
+	const o = "other.example.com"
+	for _, name := range []string{"resource-claim-controller", "generic-garbage-collector", "namespace-controller"} {
+		// The rights of a user, not system:masters, which has the break-glass.
+		who := "system:serviceaccount:kube-system:" + name
+		bindClusterRole(t, ns, testWorkloadsRole, userSubject(who))
+		waitForAccess(t, who, ns, "create", "resource.k8s.io", "resourceclaims")
+		kube := clientAs(t, rest.ImpersonationConfig{UserName: who, Groups: []string{"system:authenticated"}})
+		for what, c := range map[string]*resourcev1.ResourceClaim{
+			"a pool":                            plainClaim(ns, "pool"),
+			"a pool with admin access":          classClaim(ns, "pool-admin", classRequest{class: testDeviceClass, admin: true}),
+			"a protected class":                 classClaim(ns, "prot", protected),
+			"another class and a pool":          classClaim(ns, "mixed-pool", other, classRequest{class: testDeviceClass}),
+			"monitoring and a protected class":  classClaim(ns, "mixed-prot", monitoring, protected),
+			"a pool as the first alternative":   alternatives("first", testDeviceClass, o, o),
+			"a pool as the second alternative":  alternatives("second", o, testDeviceClass, o),
+			"a pool as the last alternative":    alternatives("last", o, o, testDeviceClass),
+			"a protected class as the last one": alternatives("last-prot", o, testProtectedClass),
+		} {
+			wantDenied(t, name+" makes a claim for "+what, kube.Create(ctx, c, client.DryRunAll), denyMessage)
+			wantDenied(t, name+" makes a template for "+what, kube.Create(ctx, templateOf(c), client.DryRunAll), denyMessage)
+		}
+		for what, c := range map[string]*resourcev1.ResourceClaim{
+			"another class":                   classClaim(ns, "other", other),
+			"alternatives of other classes":   alternatives("others", o, "another.example.com"),
+			"another class, with a setting":   configured,
+			"no device":                       {ObjectMeta: metav1.ObjectMeta{Name: "nothing", Namespace: ns}},
+			"monitoring of a protected class": classClaim(ns, "monitoring", monitoring),
+		} {
+			wantAllowed(t, name+" makes a claim for "+what, kube.Create(ctx, c, client.DryRunAll))
+			wantAllowed(t, name+" makes a template for "+what, kube.Create(ctx, templateOf(c), client.DryRunAll))
+		}
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +28,7 @@ var errFinalizerRemoved = errors.New("finalizer removed")
 
 // Reasons of the Deleting condition.
 const (
+	ReasonPoolsExist           = "PoolsExist"
 	ReasonAssignmentsExist     = "AssignmentsExist"
 	ReasonBillingRecordsExist  = "BillingRecordsExist"
 	ReasonRemovingBindings     = "RemovingBindings"
@@ -70,6 +72,30 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 	log := ctrl.LoggerFrom(ctx)
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
 		return ctrl.Result{}, errFinalizerRemoved
+	}
+	// The managed pools come first, on every pass, whatever became of the
+	// namespace: without the operator, a class with its finalizer could never
+	// go, and its DeviceClass would stay. No pool can come after a count of
+	// none: none is accepted while the OpenGPUaaS is being deleted.
+	left, err := r.poolsLeft(ctx, cr)
+	if err != nil {
+		why := string(apierrors.ReasonForError(err))
+		if errors.Is(err, errPoolNamesLost) {
+			why = err.Error() // what an administrator must do
+		}
+		setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot tell whether managed pools still exist: "+why)
+		return ctrl.Result{}, err
+	}
+	if left != "" {
+		if err := r.repairPolicies(ctx, cr); err != nil {
+			left += "; the policies that a removal waits for cannot be put back: " + err.Error()
+			setCondition(cr, ConditionDeleting, false, ReasonPoolsExist, left)
+			notReady(cr, ReasonPoolsExist, left)
+			return ctrl.Result{}, err
+		}
+		setCondition(cr, ConditionDeleting, false, ReasonPoolsExist, left)
+		notReady(cr, ReasonPoolsExist, left)
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	ns := cr.Status.Namespace
 	if ns == "" {
@@ -215,6 +241,88 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 	}
 	log.Info("application removed", "namespace", ns)
 	return r.removeFinalizer(ctx, cr)
+}
+
+// repairPolicies puts the policies and bindings of the last applied spec back,
+// with the settings they had. A pool being removed waits for those that close
+// its name, and no install pass runs while the OpenGPUaaS is being deleted.
+func (r *Reconciler) repairPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS) error {
+	if cr.Status.AppliedSpec == nil {
+		return nil // there never was one
+	}
+	s := FromSpec(*cr.Status.AppliedSpec, r.Images)
+	settings := s.PolicySettings()
+	if cr.Status.PolicySettings != nil {
+		settings = *cr.Status.PolicySettings
+	}
+	want, err := Render(s.WithPolicySettings(settings))
+	if err != nil {
+		return err
+	}
+	ok, _, err := r.applyPolicies(ctx, cr, want[PartPolicies])
+	if ok {
+		cr.Status.PolicySettings = &settings
+	}
+	return err
+}
+
+// poolsLeft says which managed pools hold the uninstall; empty: none. They are
+// the GPUPoolClasses with the operator's finalizer or with nodes, and the
+// DeviceClasses of the operator.
+func (r *Reconciler) poolsLeft(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (string, error) {
+	var classes v1alpha1.GPUPoolClassList
+	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
+		return "", fmt.Errorf("list the GPUPoolClasses: %w", err)
+	}
+	guard, err := r.readPoolClassGuard(ctx)
+	if err != nil {
+		return "", err
+	}
+	rules := removalRules{names: guard.usedPoolNames(), handMade: handMadeNames(cr)}
+	if rules.names.garbled && !rules.names.found {
+		return "", errPoolNamesLost
+	}
+	inUse, removing := map[string]bool{}, map[string]bool{}
+	for _, c := range classes.Items {
+		switch {
+		case c.Status.Accepted == nil && !controllerutil.ContainsFinalizer(&c, PoolClassFinalizer):
+		case c.DeletionTimestamp.IsZero():
+			inUse[c.Name] = true
+		default:
+			removing[c.Name] = true
+		}
+	}
+	if !rules.names.found || len(managedNames(rules.names.used)) > 0 { // else no DeviceClass is the operator's
+		var deviceClasses resourcev1.DeviceClassList
+		err := r.Kube.List(ctx, &deviceClasses)
+		if err != nil && !meta.IsNoMatchError(err) {
+			return "", fmt.Errorf("list the DeviceClasses: %w", err)
+		}
+		for _, dc := range deviceClasses.Items {
+			if !rules.names.found && IsManaged(dc.Labels) && dc.Annotations[AnnotationPoolClassUID] != "" && !slices.Contains(rules.handMade, dc.Name) {
+				return "", errPoolNamesLost // it was made for a name on the list
+			}
+			if rules.ours(dc) && !inUse[dc.Name] {
+				removing[dc.Name] = true
+			}
+		}
+	}
+	var says []string
+	switch n := len(inUse); n {
+	case 0:
+	case 1:
+		says = append(says, "1 managed pool still exists: delete it first (oc delete gpupoolclass <name>)")
+	default:
+		says = append(says, fmt.Sprintf("%d managed pools still exist: delete them first (oc delete gpupoolclass <name>)", n))
+	}
+	switch n := len(removing); n {
+	case 0:
+	case 1:
+		says = append(says, "1 managed pool is still being removed, and goes when nothing uses it any more")
+	default:
+		says = append(says, fmt.Sprintf("%d managed pools are still being removed, and go when nothing uses them any more", n))
+	}
+	return strings.Join(says, "; "), nil
 }
 
 func (r *Reconciler) removeFinalizer(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
