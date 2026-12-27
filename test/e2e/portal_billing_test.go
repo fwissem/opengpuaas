@@ -31,6 +31,9 @@ func TestBillingReportAndExport(t *testing.T) {
 		t.Fatalf("delete: %v", err)
 	}
 	rec := waitForRecord(t, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	if iv := rec.Intervals[0]; !iv.End.After(iv.Start) {
+		t.Fatalf("the GPU was held from %s to %s: no second to report", iv.Start, iv.End)
+	}
 	month := billing.MonthOf(rec.Intervals[0].Start).String()
 	base := "/api/v1/billing/" + month + "/teams/" + url.PathEscape(testTeamOf(t, ns))
 
