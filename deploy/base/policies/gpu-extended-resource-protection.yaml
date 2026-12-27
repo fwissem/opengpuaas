@@ -2,7 +2,7 @@
 # feature, a pod that requests a pool's DeviceClass as an extended resource, under
 # the implicit name deviceclass.resource.kubernetes.io/<class> or under the
 # class's spec.extendedResourceName, makes the scheduler create a claim for it
-# itself, with no GPUAssignment, no expiry and no quota check of ours
+# itself, with no GPUReservation, no expiry and no quota check of ours
 # (docs/architecture.md, section 9). gpu-claim-write-protection refuses that
 # claim from the scheduler; this policy refuses the pod up front, so the user
 # gets a clear message instead of a pod that never schedules.
@@ -12,6 +12,15 @@
 # exempt Kubernetes identities creates pods with such resources. Ephemeral
 # containers cannot have resources, and they are added through
 # pods/ephemeralcontainers, which this policy does not match.
+#
+# The device plugin's names (decision 55): on the classic route the GPU
+# Operator's device plugin, when it is on, hands a pod that asks for
+# nvidia.com/gpu or nvidia.com/mig-<profile> a card with no reservation,
+# quota or expiry, possibly one DRA hands out too. A pod in a namespace with
+# a team (the team label set, not empty) may not ask for them. Elsewhere they
+# are not judged: the GPU Operator's own pods ask for nvidia.com/gpu, and
+# cards outside the pools are not the portal's. Preflight check 23 fails
+# when a pool node advertises them.
 #
 # The policy takes no parameters (a missing ConfigMap must not block pod
 # creation cluster-wide). Its settings are the first variables, which
@@ -34,14 +43,28 @@ spec:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
     - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     # The DeviceClass's spec.extendedResourceName, if it sets one, for
     # example '["example.com/gpu"]'.
     - name: extendedResourceNames
       expression: "[]"
+    # The protected DeviceClasses (decision 48), refused like the pools: an
+    # extended resource has no admin access. [] leaves the policy as it was.
+    - name: protectedDeviceClasses
+      expression: '[]'
+    # The device plugin's resource names (decision 55), refused in namespaces
+    # with a team; a name ending in * is a prefix (a MIG name carries the
+    # profile). [] turns the rule off.
+    - name: devicePluginResourceNames
+      expression: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
+    # The team label key: the example overlay's replacements copy
+    # data.teamLabel of the parameter ConfigMap here, the operator sets it.
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
     - name: gpuResourceNames
       expression: >-
-        variables.pools.map(p, "deviceclass.resource.kubernetes.io/" + p) + variables.extendedResourceNames
+        (variables.pools + variables.protectedDeviceClasses).map(p, "deviceclass.resource.kubernetes.io/" + p) +
+        variables.extendedResourceNames
     # Containers and init containers share a type; ephemeral containers are
     # looked at separately.
     - name: containers
@@ -55,12 +78,40 @@ spec:
         (has(object.spec.ephemeralContainers) && object.spec.ephemeralContainers.exists(c, has(c.resources) &&
           ((has(c.resources.requests) && c.resources.requests.exists(k, k in variables.gpuResourceNames)) ||
            (has(c.resources.limits) && c.resources.limits.exists(k, k in variables.gpuResourceNames)))))
+    # The namespace has a team: the team label set, not empty.
+    - name: teamed
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        variables.teamLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.teamLabel] != ""
+    - name: devicePluginExact
+      expression: variables.devicePluginResourceNames.filter(n, !n.endsWith("*"))
+    - name: devicePluginPrefixes
+      expression: >-
+        variables.devicePluginResourceNames.filter(n, n.endsWith("*")).map(n, n.substring(0, n.size() - 1))
+    # Read only in a namespace with a team. Ephemeral containers cannot
+    # have resources (see above).
+    - name: requestsDevicePluginGPU
+      expression: >-
+        variables.teamed && variables.containers.exists(c, has(c.resources) &&
+          ((has(c.resources.requests) && c.resources.requests.exists(k,
+             k in variables.devicePluginExact || variables.devicePluginPrefixes.exists(p, k.startsWith(p)))) ||
+           (has(c.resources.limits) && c.resources.limits.exists(k,
+             k in variables.devicePluginExact || variables.devicePluginPrefixes.exists(p, k.startsWith(p))))))
   validations:
     - expression: "!variables.requestsGPU"
-      message: "GPUs are requested through a GPUAssignment, not through pod resources"
+      message: "GPUs are requested through a GPUReservation, not through pod resources"
       messageExpression: >-
-        "GPUs are requested through a GPUAssignment, not through pod resources (GPU pools: " +
-        variables.pools.join(", ") + ")"
+        "GPUs are requested through a GPUReservation, not through pod resources (GPU pools: " +
+        variables.pools.join(", ") + ")" +
+        (variables.protectedDeviceClasses.size() > 0 ? " (protected DeviceClasses: " +
+        variables.protectedDeviceClasses.join(", ") + ")" : "")
+      reason: Forbidden
+    - expression: "!variables.requestsDevicePluginGPU"
+      message: "GPUs are requested through a GPUReservation, not through the device plugin's resources"
+      messageExpression: >-
+        "GPUs are requested through a GPUReservation, not through the device plugin's resources (" +
+        variables.devicePluginResourceNames.join(", ") + ") in a namespace with a team"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

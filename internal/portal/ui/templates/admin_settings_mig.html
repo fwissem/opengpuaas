@@ -1,0 +1,47 @@
+{{define "title"}}Switch the MIG mode - OpenGPUaaS{{end}}
+{{define "content"}}
+{{with .AdminM}}
+<div class="narrow">
+<div class="page-header">
+  <h1>Switch the MIG mode to {{.To}}?</h1>
+  <p class="muted">The mode set now: <strong>{{.From}}</strong>. What each pool's driver publishes is below.</p>
+</div>
+{{template "tiles" .Tiles}}
+<section class="card" id="mig-pools">
+  <div class="card-title"><h2>Pools</h2></div>
+  {{if .Pools}}
+  <table class="table">
+    <thead><tr><th scope="col">Pool</th><th scope="col">Driver publishes</th><th scope="col">Now</th><th scope="col" class="num">Active</th><th scope="col" class="num">Waiting</th></tr></thead>
+    <tbody>{{range .Pools}}<tr id="mig-pool-{{.Name}}"><th scope="row">{{.Title}}</th><td><span class="label{{with .DetectedClass}} {{.}}{{end}}">{{.Detected}}</span></td><td>{{if .Mismatch}}<span class="label label-red">Mode mismatch</span>{{else}}<span class="label label-green">Aligned</span>{{end}}</td><td class="num">{{.Active}}</td><td class="num">{{.Waiting}}</td></tr>{{end}}</tbody>
+  </table>
+  {{else}}{{template "emptystate" (emptyState 3 "No pools" "No pool is listed yet: the switch only changes the setting.")}}{{end}}
+</section>
+<section class="card" id="mig-effect">
+  <div class="card-title"><h2>What the switch does</h2></div>
+  <p>One MIG mode applies across the cluster. Pools with a different driver mode refuse new reservations until the modes match. <strong>Active reservations</strong> {{.Active}}. All keep their slices.</p>
+  <div class="alert alert-warning" role="status">This setting is half of the switch. The driver's Dynamic MIG setting (an alpha feature gate) is changed by a cluster administrator outside OpenGPUaaS, and the driver's plugin restarted. Until both agree, the pools above take no new reservation. <a href="/admin/guide#change-the-mig-mode">Change the MIG mode</a></div>
+  {{with .Note}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
+  {{if eq .To "Static"}}<p>Switching back to Static clears the Technology Preview acknowledgement.</p>{{end}}
+  {{if .Refusal}}
+  <div class="alert alert-danger" role="alert" id="mig-refused">{{.Refusal}}</div>
+  <div class="actions"><a class="btn btn-secondary" href="/admin/settings#mig">Keep {{.From}}</a></div>
+  {{else}}
+  <form method="post" action="/admin/settings/mig" class="form" id="mig-switch">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <input type="hidden" name="mode" value="{{.To}}">
+    <input type="hidden" name="from" value="{{.From}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    {{if eq .To "Dynamic"}}<div class="field choice">
+      <input type="checkbox" id="mig-acknowledge" name="acknowledge" value="yes" required>
+      <label for="mig-acknowledge">I understand Dynamic MIG is a Technology Preview, not for production</label>
+    </div>{{end}}
+    <div class="actions">
+      {{if eq .To "Dynamic"}}<button type="submit" class="btn btn-danger">Switch to Dynamic</button>{{else}}<button type="submit" class="btn btn-primary">Switch to Static</button>{{end}}
+      <a class="btn btn-secondary" href="/admin/settings#mig">Keep {{.From}}</a>
+    </div>
+  </form>
+  {{end}}
+</section>
+</div>
+{{end}}
+{{end}}

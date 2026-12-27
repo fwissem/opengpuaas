@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus"
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -26,12 +27,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/certwatcher"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
-	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
-	"github.com/fwissem/dra-gpu-portal/internal/portal"
-	"github.com/fwissem/dra-gpu-portal/internal/version"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/portal"
+	"github.com/fwissem/opengpuaas/internal/version"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -51,9 +52,6 @@ func main() {
 	// The certificate watcher logs through controller-runtime.
 	ctrl.SetLogger(logr.FromSlogHandler(handler))
 
-	if cfg.Namespace == "" {
-		cfg.Namespace = ownNamespace()
-	}
 	if err := cfg.Validate(); err != nil {
 		logger.Error("invalid configuration", "error", err)
 		os.Exit(1)
@@ -85,7 +83,6 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.MetricsAddr, "metrics-bind-address", cfg.MetricsAddr, "Address of the metrics listener (/metrics only); never the user listener. Must be a loopback IP address unless --metrics-tls-cert-file and --metrics-tls-key-file are given.")
 	fs.StringVar(&cfg.MetricsTLSCertFile, "metrics-tls-cert-file", "", "PEM certificate of the metrics listener, which then serves TLS 1.2 or later (reloaded when the file changes) and requires a bearer token allowed to get the non-resource URL /metrics (TokenReview and SubjectAccessReview). Requires --metrics-tls-key-file. Without it the listener serves plain HTTP without authentication, on loopback only.")
 	fs.StringVar(&cfg.MetricsTLSKeyFile, "metrics-tls-key-file", "", "PEM private key of --metrics-tls-cert-file.")
-	fs.StringVar(&cfg.OptInLabel, "opt-in-label", cfg.OptInLabel, `Namespace label that must be "true" for a namespace to be offered.`)
 	fs.StringVar(&cfg.TokenHeader, "token-header", cfg.TokenHeader, "Header in which the proxy passes the user's access token (oauth-proxy --pass-access-token); a TokenReview turns it into the identity.")
 	scopes := fs.String("required-token-scopes", auth.DefaultRequiredScopes, "Comma-separated scopes a scoped OpenShift token must carry, exactly (in any order); a token with other scopes is refused, an unscoped token is accepted.")
 	fs.BoolVar(&cfg.AcceptBearer, "accept-bearer", false, "Also accept the token as \"Authorization: Bearer\" when the token header is absent.")
@@ -96,20 +93,33 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.DurationVar(&cfg.SARCacheTTL, "sar-cache-ttl", cfg.SARCacheTTL, "How long an access review's answer and a user's namespace list are reused (at most 5m).")
 	fs.IntVar(&cfg.NamespaceConcurrency, "namespace-concurrency", cfg.NamespaceConcurrency, "Access reviews run at once when listing a user's namespaces.")
 	fs.DurationVar(&cfg.RequestTimeout, "request-timeout", cfg.RequestTimeout, "Time limit of the API calls made for one request.")
+	fs.DurationVar(&cfg.ExpiryGrace, "expiry-grace", cfg.ExpiryGrace, "The controller's --expiry-grace. Set it to the controller's value.")
+	fs.DurationVar(&cfg.ReleaseStopDelay, "release-stop-delay", cfg.ReleaseStopDelay, "The controller's --release-stop-delay, so that the Release page says when the controller stops the pods that still use a released reservation. Set it to the controller's value.")
 	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Required.")
+	managedPools := fs.String("managed-pools", "", "Comma-separated names, among --pools, of the pools that have a GPUPoolClass, the same as the controller's --managed-pools: their cards are those of the nodes accepted for the pool (needs get on gpupoolclasses). Empty: none.")
 	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
-	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the cards reserved for whole-card use (fullCardOnly.<pool> keys). Empty: not read. If the portal may not read it, the page says so.")
-	fs.DurationVar(&cfg.DefaultDuration, "default-duration", cfg.DefaultDuration, "Duration the Assign form proposes (capped at the namespace's maximum).")
-	fs.StringVar(&cfg.Namespace, "namespace", "", "The portal's own namespace, where the quota and namespace fence checks make their dry runs. Empty: read from the mounted ServiceAccount; when unknown, the Admin view's quota and namespace writes stay disabled.")
+	fs.StringVar(&cfg.TypeAttribute, "type-attribute", cfg.TypeAttribute, "Device attribute holding a device's type (gpu or mig), as the controller's --type-attribute. Empty: type.")
+	fs.StringVar(&cfg.ParentAttribute, "parent-attribute", cfg.ParentAttribute, "Device attribute naming the card of a MIG device, as the controller's --parent-attribute. Empty: parentUUID.")
+	fs.StringVar(&cfg.DriverVersionAttribute, "driver-version-attribute", cfg.DriverVersionAttribute, "Device attribute holding the driver version shown per pool, as the controller's --driver-version-attribute. Empty: driverVersion.")
+	fs.StringVar(&cfg.CUDAVersionAttribute, "cuda-version-attribute", cfg.CUDAVersionAttribute, "Device attribute holding the CUDA version shown per pool, as the controller's --cuda-version-attribute. Empty: cudaDriverVersion.")
+	policyParams := fs.String("policy-params", controller.DefaultPolicyParams, "Namespace/name of the policy parameter ConfigMap, read (never written) for the new-pools default and the Timed default and maximum of each service level. "+
+		"Empty: not read. "+
+		"If the portal may not read it, the page says so.")
 	fs.StringVar(&cfg.PublicURL, "public-url", "", "External URL of the portal, its Route's (https://host[:port], no path). Writes are accepted only from this origin. Empty: the environment variable "+portal.PublicURLEnv+"; missing or invalid, writes are disabled (503) and reads keep working.")
-	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL of the full user guide, linked from the Help page (no user information). Empty: the page says the guide ships with the release under docs/user-guide.md.")
-	fs.DurationVar(&cfg.MaxDuration, "max-duration", cfg.MaxDuration, "Longest duration the portal asks for: the controller's --max-duration. A shorter maximum of the namespace (annotation gaas.dra-gpu-portal.io/max-duration, else maxDuration of the policy parameters) applies instead.")
+	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL where the same user guide is published, linked from the Help page (no user information). Empty: no link; the Help page shows the guide embedded in the portal (docs/user-guide.md).")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
-	cfg.Pools = controller.ParsePools(*pools)
+	cfg.Pools, cfg.ManagedPools = controller.ParsePools(*pools), controller.ParsePools(*managedPools)
 	if err == nil {
 		cfg.PolicyParams, err = controller.ParsePolicyParams(*policyParams)
+		if err != nil {
+			// Shown as flag.Parse shows its own errors: this one would
+			// otherwise exit silently.
+			err = fmt.Errorf("invalid value %q for flag -policy-params: %w", *policyParams, err)
+			fmt.Fprintln(fs.Output(), err)
+			fs.Usage()
+		}
 	}
 	return cfg, err
 }
@@ -123,7 +133,8 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		return fmt.Errorf("kubernetes config: %w", err)
 	}
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, resourcev1.AddToScheme, v1alpha1.AddToScheme} {
+	// admissionregistration: the Namespaces page reads namespace-label-fence.
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, resourcev1.AddToScheme, admissionregistrationv1.AddToScheme, v1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return fmt.Errorf("scheme: %w", err)
 		}
@@ -155,7 +166,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 		Timeout:        cfg.RequestTimeout,
 	})
 	checker := auth.NewChecker(authz.SubjectAccessReviews(), cfg.SARCacheTTL, cfg.RequestTimeout, nil)
-	namespaces := portal.NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
+	namespaces := portal.NewNamespaces(reader, checker, nil, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
 	csrf, err := auth.NewCSRF()
 	if err != nil {
 		return fmt.Errorf("csrf key: %w", err)
@@ -164,8 +175,17 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
 	}
-	// The quota and namespace fence checks, at once and every 10 minutes.
-	go srv.RunFences(ctx)
+	// The Namespaces page writes with the administrator's own token, through
+	// a client that carries none of the ServiceAccount's credentials.
+	srv.SetNamespacePatcher(portal.UserNamespacePatcher(restCfg))
+	// So does the MIG switch of the Settings page (decision 35); the
+	// cluster's version is read from /version with the portal's identity,
+	// which needs no right.
+	srv.SetInstallObjectClient(portal.UserInstallObjectClient(restCfg))
+	srv.SetClusterVersion(portal.DiscoveryClusterVersion(restCfg))
+	// And the node switch of Pools and cards (decision 91): the node label,
+	// and the reads of a node's whole GPUs and of the pods that use them.
+	srv.SetNodeClient(portal.UserNodeClient(restCfg))
 
 	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {
@@ -221,11 +241,17 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 
 	logger.Info("starting portal", "version", version.String(),
 		"listen", cfg.Listen, "tls", cfg.TLSCertFile != "", "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
-		"metricsBindAddress", cfg.MetricsAddr, "metricsTLS", cfg.MetricsTLSCertFile != "", "optInLabel", cfg.OptInLabel, "userHeader", cfg.UserHeader,
+		"metricsBindAddress", cfg.MetricsAddr, "metricsTLS", cfg.MetricsTLSCertFile != "", "userHeader", cfg.UserHeader,
 		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
-		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute, "policyParams", cfg.PolicyParams.String(),
-		"defaultDuration", cfg.DefaultDuration.String(), "maxDuration", cfg.MaxDuration.String(), "publicURL", cfg.PublicURL)
+		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
+		"typeAttribute", cfg.TypeAttribute, "parentAttribute", cfg.ParentAttribute, "policyParams", cfg.PolicyParams.String(),
+		"driverVersionAttribute", cfg.DriverVersionAttribute, "cudaVersionAttribute", cfg.CUDAVersionAttribute,
+		"publicURL", cfg.PublicURL)
+
+	// The fence gauge is read at start and every minute, not only when an
+	// administrator opens the Namespaces page.
+	go srv.WatchFence(ctx, time.Minute)
 
 	errCh := make(chan error, len(servers))
 	for i, s := range servers {
@@ -263,19 +289,6 @@ func watchCertificate(ctx context.Context, name string, start func(context.Conte
 	if err := start(ctx); err != nil && ctx.Err() == nil {
 		errs <- fmt.Errorf("watching the %s certificate: %w", name, err)
 	}
-}
-
-// serviceAccountNamespace is where Kubernetes mounts the pod's namespace.
-const serviceAccountNamespace = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
-
-// ownNamespace returns the pod's namespace from the mounted ServiceAccount,
-// or "" when it is not mounted (outside a cluster).
-func ownNamespace() string {
-	b, err := os.ReadFile(serviceAccountNamespace)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
 }
 
 // publicURL is the public URL to use: fromFlag (--public-url), else the

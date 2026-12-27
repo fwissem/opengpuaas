@@ -1,11 +1,15 @@
 # What the controller's ServiceAccount may do with ResourceClaims
 # (docs/architecture.md, section 9, "Constraining the controller itself"):
-#  - create only the claim a GPUAssignment needs, in one of the three shapes
+#  - create only the claim a GPUReservation needs, in one of the three shapes
 #    internal/controller/claim.go builds, controlled by the assignment,
-#    carrying the project label, in opted-in namespaces. The claim has one
+#    carrying the project label, in namespaces with a team (the team label
+#    set, not empty). The claim has one
 #    request "gpu", which is either
 #      * an exact request for one device of one of the GPU pools (--packing=none,
-#        or no card to prefer), or
+#        or no card to prefer), or for 1 to maxWholeCards devices (whole cards
+#        on one node, internal/controller/wholecard.go; the policy cannot read
+#        the pool's mode, so the bound is this literal, and quota is the
+#        controller's check), or
 #      * an ordered list of exactly two alternatives (firstAvailable), "preferred"
 #        then "any", both for one device of the same GPU pool (card packing:
 #        the preferred card first, then any card), or
@@ -17,12 +21,18 @@
 #    constraints, and the exact request no admin access (alternatives have no
 #    such field). Anything else is denied;
 #  - delete only claims carrying the project label, in any namespace (an
-#    assignment whose namespace was opted out must still be released);
+#    assignment whose namespace lost its team must still be released);
 #  - never update a claim's main resource;
-#  - on the status of a claim controlled by a GPUAssignment, only add or
-#    remove the entry of that assignment in reservedFor, and clear the
-#    allocation once no entry remains. It may not reserve a claim for a pod,
-#    rewrite the allocation or touch the devices the driver reports.
+#  - on the status of a claim controlled by a GPUReservation, only add or
+#    remove the entry of that assignment in reservedFor, remove the entries
+#    of pods (decision 46: the resourceclaim controller of Kubernetes 1.35
+#    does not prune a claim that carries a non-pod entry, so the controller
+#    removes the entries of pods that are gone, checked by name and UID
+#    against the API; a policy cannot see pods, so that check is the
+#    controller's) only in a write that keeps the assignment's entry and the
+#    allocation, and clear the allocation once no entry remains. It may not
+#    reserve a claim for a pod, rewrite the allocation or touch the devices
+#    the driver reports.
 #
 # A status patch reaches admission as an UPDATE of resourceclaims/status. On
 # Kubernetes 1.36 the API server also authorises such changes through the
@@ -61,14 +71,20 @@ spec:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-    - name: optInLabel
-      expression: '"gaas/enabled"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    # The team label key: the example overlay's replacements copy
+    # data.teamLabel of the parameter ConfigMap here, the operator sets it.
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
     - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
+    # The most whole cards one claim may ask for: v1alpha1.MaxWholeCards, the
+    # CRD's bound on spec.cards (a test pins them together).
+    - name: maxWholeCards
+      expression: "8"
     - name: isStatus
       expression: has(request.subResource) && request.subResource == "status"
     - name: checkCreate
@@ -77,11 +93,12 @@ spec:
       expression: variables.isController && request.operation in ["CREATE", "DELETE"]
     - name: checkStatus
       expression: variables.isController && variables.isStatus
-    - name: optedIn
+    # The namespace has a team: the team label set, not empty.
+    - name: teamed
       expression: >-
         has(namespaceObject.metadata.labels) &&
-        variables.optInLabel in namespaceObject.metadata.labels &&
-        namespaceObject.metadata.labels[variables.optInLabel] == "true"
+        variables.teamLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.teamLabel] != ""
     # The claim being created, deleted or whose status is written. For a
     # status write the stored object is authoritative for metadata.
     - name: claim
@@ -90,20 +107,23 @@ spec:
       expression: >-
         has(variables.claim.metadata.labels) &&
         "app.kubernetes.io/part-of" in variables.claim.metadata.labels &&
-        variables.claim.metadata.labels["app.kubernetes.io/part-of"] == "dra-gpu-portal"
+        variables.claim.metadata.labels["app.kubernetes.io/part-of"] == "opengpuaas"
     - name: ownerReferences
       expression: "has(variables.claim.metadata.ownerReferences) ? variables.claim.metadata.ownerReferences : []"
     - name: assignmentControllerRefs
       expression: >-
         variables.ownerReferences.filter(o,
           has(o.controller) && o.controller &&
-          o.kind == "GPUAssignment" && o.apiVersion.startsWith("gaas.dra-gpu-portal.io/"))
+          o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
     - name: claimControllerUIDs
       expression: variables.assignmentControllerRefs.map(o, o.uid)
-    # Creation: the requests of the new claim.
+    # Creation: the requests of the new claim. A claim without requests has
+    # them null, not absent (has() is true): the type check gives the rules
+    # below an empty list instead of an evaluation error (F16).
     - name: requests
       expression: >-
-        has(object.spec.devices) && has(object.spec.devices.requests) ? object.spec.devices.requests : []
+        has(object.spec.devices) && has(object.spec.devices.requests) &&
+        type(object.spec.devices.requests) == list ? object.spec.devices.requests : []
     # The two shapes of the single request: exact, or alternatives.
     - name: isExact
       expression: >-
@@ -142,14 +162,14 @@ spec:
       message: "the GPU portal controller never updates claims; it creates and deletes them and writes their status"
       reason: Forbidden
     # Creation and deletion.
-    - expression: "!variables.checkCreate || variables.optedIn"
-      message: "the GPU portal controller may create claims only in opted-in namespaces"
+    - expression: "!variables.checkCreate || variables.teamed"
+      message: "the GPU portal controller may create claims only in namespaces with a team"
       messageExpression: >-
-        "the GPU portal controller may create claims only in namespaces labelled " +
-        variables.optInLabel + "=true, and " + request.namespace + " is not"
+        "the GPU portal controller may create claims only in namespaces with a team (label " +
+        variables.teamLabel + "), and " + request.namespace + " has none"
       reason: Forbidden
     - expression: "!variables.checkCreateOrDelete || variables.hasProjectLabel"
-      message: "the GPU portal controller may create and delete only claims labelled app.kubernetes.io/part-of=dra-gpu-portal"
+      message: "the GPU portal controller may create and delete only claims labelled app.kubernetes.io/part-of=opengpuaas"
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
@@ -157,13 +177,15 @@ spec:
          (variables.isExact || variables.isAlternatives))
       message: "a claim created by the GPU portal controller must have exactly one request, named gpu, that is either an exact request or a list of alternatives"
       reason: Forbidden
-    # The exact shape: one device, no admin access.
+    # The exact shape: one device, or 1 to maxWholeCards whole cards; no
+    # admin access.
     - expression: >-
         !variables.checkCreate || !variables.isExact ||
         ((!has(variables.requests[0].exactly.allocationMode) || variables.requests[0].exactly.allocationMode == "ExactCount") &&
-         (!has(variables.requests[0].exactly.count) || variables.requests[0].exactly.count == 1) &&
+         (!has(variables.requests[0].exactly.count) ||
+          (variables.requests[0].exactly.count >= 1 && variables.requests[0].exactly.count <= variables.maxWholeCards)) &&
          (!has(variables.requests[0].exactly.adminAccess) || variables.requests[0].exactly.adminAccess == false))
-      message: "the exact request of a claim created by the GPU portal controller must be for exactly one device, without admin access"
+      message: "the exact request of a claim created by the GPU portal controller must be for exactly one device, or for 1 to 8 whole cards, without admin access"
       reason: Forbidden
     # The packing shapes: preferred then any, or position, preferred then
     # any; one device each.
@@ -213,32 +235,45 @@ spec:
     - expression: >-
         !variables.checkCreate ||
         (size(variables.ownerReferences) == 1 && size(variables.assignmentControllerRefs) == 1)
-      message: "a claim created by the GPU portal controller must have exactly one owner reference, a controller reference to its GPUAssignment"
+      message: "a claim created by the GPU portal controller must have exactly one owner reference, a controller reference to its GPUReservation"
       reason: Forbidden
-    # Status: only of claims a GPUAssignment controls.
+    # Status: only of claims a GPUReservation controls.
     - expression: "!variables.checkStatus || size(variables.claimControllerUIDs) == 1"
-      message: "the GPU portal controller may write the status only of claims controlled by a GPUAssignment"
+      message: "the GPU portal controller may write the status only of claims controlled by a GPUReservation"
       reason: Forbidden
     # Status: reservedFor.
     - expression: >-
         !variables.checkStatus ||
-        variables.addedEntries.all(e, has(e.apiGroup) && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")
-      message: "the GPU portal controller may add only GPUAssignment entries to status.reservedFor"
+        variables.addedEntries.all(e, has(e.apiGroup) && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations")
+      message: "the GPU portal controller may add only GPUReservation entries to status.reservedFor"
       reason: Forbidden
     - expression: >-
         !variables.checkStatus ||
         variables.addedEntries.all(e, e.uid in variables.claimControllerUIDs)
-      message: "the GPU portal controller may add to status.reservedFor only the GPUAssignment that controls the claim"
+      message: "the GPU portal controller may add to status.reservedFor only the GPUReservation that controls the claim"
       reason: Forbidden
     - expression: >-
         !variables.checkStatus ||
-        variables.removedEntries.all(e, has(e.apiGroup) && e.apiGroup == "gaas.dra-gpu-portal.io" && e.resource == "gpuassignments")
-      message: "the GPU portal controller may remove only GPUAssignment entries from status.reservedFor"
+        variables.removedEntries.all(e,
+          (has(e.apiGroup) && e.apiGroup == "opengpuaas.io" && e.resource == "gpureservations") ||
+          ((!has(e.apiGroup) || e.apiGroup == "") && e.resource == "pods"))
+      message: "the GPU portal controller may remove only GPUReservation and pod entries from status.reservedFor"
       reason: Forbidden
     - expression: >-
         !variables.checkStatus ||
-        variables.removedEntries.all(e, e.uid in variables.claimControllerUIDs)
-      message: "the GPU portal controller may remove from status.reservedFor only the entry of the GPUAssignment that controls the claim"
+        variables.removedEntries.all(e, e.resource == "pods" || e.uid in variables.claimControllerUIDs)
+      message: "the GPU portal controller may remove from status.reservedFor only the entry of the GPUReservation that controls the claim"
+      reason: Forbidden
+    # Pod entries (decision 46): removed only while the assignment's entry
+    # stays and the allocation is unchanged, so pruning never frees the
+    # device in the same write.
+    - expression: >-
+        !variables.checkStatus ||
+        !variables.removedEntries.exists(e, e.resource == "pods") ||
+        (variables.allocationUnchanged &&
+          variables.newReservedFor.exists(e, has(e.apiGroup) && e.apiGroup == "opengpuaas.io" &&
+            e.resource == "gpureservations" && e.uid in variables.claimControllerUIDs))
+      message: "the GPU portal controller may remove pod entries from status.reservedFor only in a write that keeps the GPUReservation's entry and the allocation"
       reason: Forbidden
     # Status: allocation.
     - expression: >-

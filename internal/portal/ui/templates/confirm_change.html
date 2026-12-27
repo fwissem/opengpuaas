@@ -1,0 +1,24 @@
+{{define "title"}}{{.Change.Title}} - OpenGPUaaS{{end}}
+{{define "content"}}
+{{with .Change}}
+<div class="narrow">
+<div class="page-header">
+  <h1>{{.Title}}</h1>
+</div>
+{{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before a change that reduces something. */}}
+<div class="alert alert-warning" role="alert">
+  {{range .Effects}}<p>{{withLocalTimes .}}</p>{{end}}
+  <p>{{withLocalTimes .Undo}}</p>
+</div>
+<section class="card">
+  <form method="post" action="{{.Action}}" class="inline-form confirm-actions">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    {{range $name, $values := .Fields}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">{{end}}{{end}}
+    <input type="hidden" name="confirm" value="yes">
+    <button type="submit" class="btn btn-danger">{{.Verb}}</button>
+    <a href="{{.Back}}">Cancel</a>
+  </form>
+</section>
+</div>
+{{end}}
+{{end}}

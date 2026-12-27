@@ -1,6 +1,6 @@
-# DRA GPU Portal build and verification entry points. Run `make help`.
+# OpenGPUaaS build and verification entry points. Run `make help`.
 
-MODULE := github.com/fwissem/dra-gpu-portal
+MODULE := github.com/fwissem/opengpuaas
 
 STATICCHECK_VERSION ?= v0.8.2
 GOLANGCI_LINT_VERSION ?= v2.15.0
@@ -37,7 +37,8 @@ RACE := -race
 endif
 
 # Dependencies are vendored. Only the tools and vendor targets override this.
-export GOFLAGS := -mod=vendor
+# The caller's other flags stay (GOFLAGS=-p=1 on a machine short of memory).
+export GOFLAGS := $(strip -mod=vendor $(filter-out -mod=%,$(GOFLAGS)))
 
 .DEFAULT_GOAL := help
 
@@ -45,20 +46,54 @@ export GOFLAGS := -mod=vendor
 help: ## Show this help.
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  %-16s %s\n", $$1, $$2}'
 
+# The quick checks (test level L0) come first, the expensive ones after; a
+# failure of a quick check stops the run; the expensive checks are independent
+# and all run (KEEP_GOING), their failures listed at the end, exit non-zero if
+# any failed; nothing is retried. Each check prints its duration on a "timing:"
+# line, also appended to TIMINGS_FILE when it is set (CI: the job summary).
+FAST_CHECKS := fmt-check generate-check vet scripts-check fast-tests lint
+FULL_CHECKS := govulncheck test-unit test-envtest test-openshift-ai
+
 .PHONY: verify
-verify: fmt-check generate-check vet lint govulncheck test-unit test-envtest scripts-check ## Run every check (needs make tools first).
+verify: ## Run every check (needs make tools first): make fast, then the expensive checks.
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FAST_CHECKS)" && \
+	$(MAKE) --no-print-directory run-timed CHECKS="$(FULL_CHECKS)" KEEP_GOING=1
+
+.PHONY: fast
+fast: ## Run the quick checks (L0) before anything expensive.
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FAST_CHECKS)"
+
+.PHONY: verify-after-fast
+verify-after-fast: ## Run the expensive checks of make verify, once make fast passed on the same tree (CI).
+	@$(MAKE) --no-print-directory run-timed CHECKS="$(FULL_CHECKS)" KEEP_GOING=1
+
+.PHONY: run-timed
+run-timed:
+	@failed=""; for c in $(CHECKS); do \
+		s=$$(date +%s); \
+		if $(MAKE) --no-print-directory $$c; then r=ok; else r=FAILED; fi; \
+		line="timing: $$c $$r $$(( $$(date +%s) - s ))s"; echo "$$line"; \
+		if [ -n "$(TIMINGS_FILE)" ]; then echo "$$line" >> "$(TIMINGS_FILE)"; fi; \
+		[ $$r = ok ] || { [ -n "$(KEEP_GOING)" ] || exit 1; failed="$$failed $$c"; }; \
+	done; \
+	[ -z "$$failed" ] || { echo "FAILED checks:$$failed"; exit 1; }
 
 .PHONY: fmt-check
 fmt-check: ## Fail if gofmt would change any file.
-	@out="$$(gofmt -l api cmd internal test)"; \
+	@out="$$(gofmt -l api cmd hack internal test)"; \
 	if [ -n "$$out" ]; then echo "gofmt needed for:"; echo "$$out"; exit 1; fi
 
 # controller-gen only loads this module's own packages. It works with the
 # vendored dependencies (the default GOFLAGS=-mod=vendor), so generating needs
 # no network access.
 .PHONY: generate
-generate: ## Generate deepcopy code for the API types.
+generate: guides ## Generate deepcopy code for the API types and copy the guides the portal embeds.
 	$(CONTROLLER_GEN) object paths=./api/v1alpha1/...
+
+# Edit docs/user and docs/admin only. Numbered parts preserve the old reading order.
+.PHONY: guides
+guides: ## Build complete guides and embed all topics from docs/user and docs/admin.
+	bash hack/guides.sh
 
 .PHONY: manifests
 manifests: ## Generate the CRD manifests into deploy/base/crd.
@@ -68,52 +103,132 @@ manifests: ## Generate the CRD manifests into deploy/base/crd.
 # working tree with uncommitted changes (a plain git status check would not).
 .PHONY: generate-check
 generate-check: ## Fail if generated code or CRDs are stale.
-	@before="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
-	$(MAKE) --no-print-directory generate manifests >/dev/null; \
-	after="$$(find api deploy/base/crd -type f | sort | xargs cksum)"; \
+	@before="$$(find api deploy/base/crd docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs -type f | sort | xargs cksum)"; \
+	$(MAKE) --no-print-directory generate manifests >/dev/null || { echo "make generate manifests failed"; exit 1; }; \
+	after="$$(find api deploy/base/crd docs/user-guide.md docs/admin-guide.md internal/portal/ui/docs -type f | sort | xargs cksum)"; \
 	if [ "$$before" != "$$after" ]; then \
 		echo "generated files are stale, run make generate manifests:"; \
-		git status --porcelain -- api deploy/base/crd; exit 1; \
+		git status --porcelain -- api deploy/base/crd internal/portal/ui/docs; exit 1; \
 	fi
 
 .PHONY: vet
-vet: ## Run go vet, including the e2e package.
+vet: ## Run go vet, including the e2e package in both MIG modes.
 	go vet ./...
 	go vet -tags e2e ./test/e2e/...
+	go vet -tags e2e,dynamic ./test/e2e/...
 
 .PHONY: staticcheck
 staticcheck: ## Run staticcheck alone (fast local loop; make lint runs the same checks).
 	$(STATICCHECK) ./...
 	$(STATICCHECK) -tags e2e ./test/e2e/...
+	$(STATICCHECK) -tags e2e,dynamic ./test/e2e/...
 
 .PHONY: lint
-lint: ## Run golangci-lint (.golangci.yml), including the e2e package.
+lint: ## Run golangci-lint (.golangci.yml), including the e2e package in both MIG modes.
 	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) ./...
 	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e ./test/e2e/...
+	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e,dynamic ./test/e2e/...
 
 # Every script must parse, and ShellCheck (installed by make tools on Linux
 # amd64) must report nothing at style level. SC2181 (check $$? indirectly) is
 # excluded: preflight.sh uses it in three places and is owned elsewhere; drop
 # the exclusion once they are rewritten. A missing ShellCheck fails, it never skips.
 .PHONY: scripts-check
-scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh.
-	@for f in scripts/*.sh; do bash -n "$$f" || exit 1; done
+scripts-check: ## Run bash -n and ShellCheck on scripts/*.sh and hack/*.sh, and the envtest-owned and run-timed tests.
+	@for f in scripts/*.sh hack/*.sh; do bash -n "$$f" || exit 1; done
 	@sc="$(SHELLCHECK)"; [ -x "$$sc" ] || sc="$$(command -v shellcheck)"; \
 	if [ -z "$$sc" ]; then \
 		echo "shellcheck not found: make tools installs it on Linux amd64; elsewhere install it and put it on PATH (apt install shellcheck, brew install shellcheck, winget install koalaman.shellcheck)"; exit 1; \
 	fi; \
-	"$$sc" -S style -e SC2181 scripts/*.sh
+	"$$sc" -S style -e SC2181 scripts/*.sh hack/*.sh
+	@bash hack/envtest-owned-test.sh
+	@bash hack/run-timed-test.sh
+
+# Consistency tests that need no cluster, by package: metric names, policy
+# manifests and parameters, cache and client options, event words, guides,
+# manifests and rights (the late failures of earlier features). The
+# controller's TestMain starts no envtest under OPENGPUAAS_NO_ENVTEST=1, so
+# these run in seconds instead of after the whole envtest suite; test-unit and
+# test-envtest still run every test. A listed name that matches no test fails.
+# Without the manager, collectors fed by it serve nothing here: TestMetricNames
+# sees fewer served series than under envtest, which still checks them all.
+FAST_TESTS_CONTROLLER := \
+	TestMetricNames TestMetricsRegistered TestActivitySourceInfoHelp TestPoolInfo \
+	TestPolicyManifestsAgreeWithDeployment TestE2EPolicyListNamesEveryPolicy TestControllerClusterRoleHasNoDeleteCollection \
+	TestPolicyMaxWholeCardsPinned TestPolicyMinimumDurationPinned TestPolicyMinStopGracePinned \
+	TestPolicyGPUPoolCreateNamesEverySpecField TestPolicyRenewalGuardsDuration TestParamsPolicyBindings \
+	TestReservationDeletesReadNoParameter TestDurationRegexOfCRDAndPolicyAgree TestPolicyParamsPresence TestParsePolicyParams \
+	TestCacheTransformReservation TestCacheTransformClaim TestReadChangedPredicate TestClientOptionsKeepHistoriesUncached \
+	TestHistoryStepSetting TestQueuePredicates TestClaimReleasedPredicate TestSizesPublisherWatchBoundsInformerWait \
+	TestMaintenanceEvents TestActionEventsSurviveDroppedWrite
+FAST_TESTS_PORTAL := \
+	TestJourneyInventory TestEventWords TestEventWordsCoverTheWritersReasons TestEventWordsCoverReasonsFoundInSource \
+	TestMetricNamesOfExpressions TestDashboardUsesOnlyProjectMetrics TestAlertsUseOnlyServedMetrics TestAlertRuleNamesItsNamespace \
+	TestGuidesEmbeddedCopyIsCurrent TestGuidesSayWhatShips TestInstallDocsSayWhatShips TestAdminGuideLinksLand \
+	TestEveryDestructiveWriteConfirms \
+	TestBaseShipsNoPublicURL TestPortalDeployment TestProxyDeployment TestProxyHoldsNoRole TestPortalSecurityContext \
+	TestPortalOAuthClient TestPortalServicesAndRoute TestNetworkPolicies TestBaseKustomizationsHaveNoPatches \
+	TestPortalRole TestPortalRoleAdminAdditions TestPoolsLiteralsMatchPolicies TestPoolsArgIndices \
+	TestPortalHasNoResourceQuotaRights TestPortalAdminHasNoNamespaceOrQuotaRights TestPoliciesGuardUserExtra \
+	TestFenceSystemNamespacesMatchRule TestControllerRestrictionsSystemNamespaceMatchesRule \
+	TestPortalHasNoInstallObjectRight TestLabelerRole
+FAST_TESTS_OPERATOR := \
+	TestOperatorHoldsEveryGrantedRight TestGrantedRulesAreGranted TestOperatorRulesAreNarrow TestOwnRulesGolden \
+	TestGPUPoolRights TestGPUTeamRights TestResourceQuotaRights TestRenderHasNoPortalQuotaProtection \
+	TestInstallScriptDeletesTheObsoletePolicies
+FAST_TESTS_RELEASECHECK := TestRepositoryFollowUpsParse
+
+.PHONY: fast-tests
+fast-tests: ## Run the consistency tests that need no cluster (metrics, policies, cache, events, guides, manifests, rights).
+	@set -e; tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
+	run() { pkg=$$1; shift; re="^($$(echo "$$@" | tr ' ' '|'))$$"; bin="$$tmp/$$(basename $$pkg).test$(GOEXE)"; \
+		go test -c -o "$$bin" ./$$pkg; \
+		listed="$$(cd $$pkg && OPENGPUAAS_NO_ENVTEST=1 "$$bin" -test.list "$$re" 2>&1)" || { printf '%s\n' "$$listed"; exit 1; }; \
+		for n in "$$@"; do printf '%s\n' "$$listed" | grep -qx "$$n" || { echo "fast-tests: $$n matches no test in $$pkg"; exit 1; }; done; \
+		(cd $$pkg && OPENGPUAAS_NO_ENVTEST=1 "$$bin" -test.count=1 -test.run "$$re") || { echo "FAIL $$pkg"; exit 1; }; \
+		echo "ok   $$pkg ($$# tests)"; }; \
+	run internal/controller $(FAST_TESTS_CONTROLLER); \
+	run internal/portal $(FAST_TESTS_PORTAL); \
+	run internal/operator $(FAST_TESTS_OPERATOR); \
+	run hack/release-check $(FAST_TESTS_RELEASECHECK)
 
 .PHONY: govulncheck
 govulncheck: ## Scan dependencies and code for known vulnerabilities.
 	$(GOVULNCHECK) ./...
 
 .PHONY: test-unit
-test-unit: ## Run unit tests (envtest and e2e packages are excluded).
+test-unit: ## Run unit tests (envtest excluded; of test/e2e only the files without a build tag).
 ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
-	go test $(RACE) -count=1 $$(go list ./... | grep -v -e /test/e2e -e /internal/controller)
+	go test $(RACE) -count=1 -timeout 20m $$(go list ./... | grep -v -e /internal/controller)
+
+# Gate before a tag, run by a script (hack/release-check): open follow-ups above Low, known limits
+# above Low without the owner's acceptance, CI not green for the dev tree, tag commit not the gated tree.
+.PHONY: release-check
+release-check: ## Gate before a tag. SKIP_CI=1 offline; TAG_COMMIT=<sha> GATED_TREE=<tree id> (read from the environment) check the tag commit.
+	go run ./hack/release-check $(if $(filter 1,$(SKIP_CI)),-skip-ci)
+
+# Run the portal against local test doubles. The browser is supplied by the
+# caller, and the reports stay outside the source tree by default.
+# Include TestJourneysCI and both TestJourney* and TestCIJourney* harness tests.
+.PHONY: journeys
+journeys: ## Run browser journeys and harness checks (needs JOURNEYS_BROWSER and npm ci in test/workflows).
+	@set -eu; \
+	: "$${JOURNEYS_BROWSER:?set JOURNEYS_BROWSER to the browser executable}"; \
+	if [ -z "$${JOURNEYS_OUT:-}" ]; then JOURNEYS_OUT=$$(mktemp -d); fi; \
+	umask 077; mkdir -p -- "$$JOURNEYS_OUT"; \
+	JOURNEYS_OUT=$$(cd -- "$$JOURNEYS_OUT" && pwd); export JOURNEYS_OUT; \
+	echo "Journey reports: $$JOURNEYS_OUT"; \
+	go test -tags journeys -run '^Test(CI)?Journey' -parallel 2 -timeout 15m -count=1 -v ./internal/portal
+
+# axe-core over every rendered page in both themes (test/a11y/README.md). It
+# needs node, Playwright (A11Y_NODE_MODULES) and a Chromium-based browser
+# (A11Y_BROWSER) and skips where one is missing. CI runs the journey checks above.
+.PHONY: a11y
+a11y: ## Check every portal page for critical and serious accessibility violations (local only).
+	@log=$$(mktemp); go test -count=1 -v -tags a11y -run TestAccessibility ./internal/portal/ > "$$log" 2>&1; status=$$?; \
+	grep -E '^(--- |ok|FAIL|PASS|\s+a11y_test\.go)' "$$log"; rm -f "$$log"; exit $$status
 
 .PHONY: test-envtest
 test-envtest: ## Run the envtest suite against a local kube-apiserver and etcd.
@@ -121,20 +236,96 @@ ifeq ($(GOOS),windows)
 	@echo "notice: GOOS=windows, running without -race (needs cgo)"
 endif
 	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
-		go test $(RACE) -count=1 ./internal/controller/...; rc=$$?; $(MAKE) --no-print-directory envtest-cleanup; exit $$rc
+		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 35m ./internal/controller/... ./internal/billing/
+	KUBEBUILDER_ASSETS="$$($(SETUP_ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN)/k8s -p path)" \
+		bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 10m -tags envtest -run TestNodePatchRefusedOnRecreatedNode ./internal/portal/
 
-# envtest stops its kube-apiserver and etcd with a signal that Windows does not
-# deliver, so every run leaves the two processes behind (118 of them once held
-# 7.6 GB). On Windows, stop the ones started from this checkout's bin/k8s.
-.PHONY: envtest-cleanup
-envtest-cleanup: ## Stop envtest binaries left running (Windows only).
-ifeq ($(GOOS),windows)
-	@powershell -NoProfile -Command 'Get-Process -Name kube-apiserver,etcd -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like "*\bin\k8s\*" } | Stop-Process -Force -ErrorAction SilentlyContinue; exit 0'
-endif
+# The OpenShift AI option (decision 101) on both API servers of the supported
+# OpenShift releases: its policies judge another product's kinds, whose
+# schemas an older API server may read differently. About a minute each.
+ENVTEST_OPENSHIFT_AI_VERSIONS ?= 1.35.0 $(ENVTEST_K8S_VERSION)
+.PHONY: test-openshift-ai
+test-openshift-ai: ## Run the OpenShift AI option's policies and helper against a local kube-apiserver, on Kubernetes 1.35 and the default version.
+	@set -e; for v in $(ENVTEST_OPENSHIFT_AI_VERSIONS); do \
+		echo "== Kubernetes $$v"; \
+		assets="$$($(SETUP_ENVTEST) use $$v --bin-dir $(LOCALBIN)/k8s -p path)"; \
+		KUBEBUILDER_ASSETS="$$assets" bash hack/envtest-owned.sh go test $(RACE) -count=1 -timeout 10m -tags envtest ./internal/openshiftai/; \
+	done
+
+# Build tags of the e2e suite, by the MIG mode of the cluster (decision 26):
+# e2e for static MIG (the default: the simulated driver's base and migMode
+# Static), e2e,dynamic for dynamic MIG (make sim-mode MODE=dynamic first).
+# Static-only files carry e2e && !dynamic, dynamic-only ones e2e && dynamic.
+E2E_TAGS ?= e2e
+# The static suite takes about 66 minutes on the lab cluster.
+E2E_TIMEOUT ?= 120m
+# How many scenarios that call t.Parallel() run at once, after the serial
+# ones. Each holds at most two of the first pool's eight 20Gi slices.
+E2E_PARALLEL ?= 4
+# The dynamic smoke subset: reserve, pack, release, quota, whole card.
+E2E_DYNAMIC_SMOKE ?= ^(TestAssignmentReservesClaim|TestPackingFillsUsedCardFirst|TestNoCapacityThenRelease|TestTeamQuotaSharedAcrossNamespaces|TestWholeCardsOnOneNode)$$
 
 .PHONY: e2e
-e2e: ## Run end-to-end tests against the cluster in KUBECONFIG.
-	go test -tags e2e -count=1 -v ./test/e2e/... -timeout 30m
+e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e).
+	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL)
+
+# sim-mode switches the development cluster's MIG mode: the simulated
+# driver's ConfigMaps and DeviceClasses from hack/sim-driver/deploy/overlays/
+# <MODE> (only those kinds: the DaemonSets keep the image a private overlay
+# set), the application's migMode in the policy parameters (the live
+# equivalent of deploy/overlays/dev-dynamic), a restart of the three driver
+# DaemonSets, then a wait until every GPUPool of the install pool list (the
+# policy parameter pools) has status.migMode MODE (or None: whole GPUs only)
+# with MIGModeMismatch False, and at least one is at MODE. That wait is the
+# guard: the e2e tests never skip on the wrong mode, they fail.
+SIM_NAMESPACE ?= dra-sim-driver
+APP_NAMESPACE ?= opengpuaas
+SIM_MODE_TIMEOUT ?= 300
+# The cluster client: oc, or kubectl (it renders the overlay with kustomize too).
+OC ?= oc
+# Keeps the ConfigMap and DeviceClass documents of a multi-document YAML.
+SIM_KINDS_AWK = /^---$$/ { if (keep) printf "---\n%s", doc; doc = ""; keep = 0; next } \
+	{ doc = doc $$0 "\n" } /^kind: (ConfigMap|DeviceClass)$$/ { keep = 1 } \
+	END { if (keep) printf "---\n%s", doc }
+# Reads name=migMode/MIGModeMismatch lines; prints what keeps the pools of
+# the list pools (comma-separated) from mode w: one off w and None, or not
+# False, missing, or none at w. The controller writes no MIG status for a
+# GPUPool outside the list (the labs keep their own install's A100 pool).
+SIM_POOLS_AWK = BEGIN { n = split(pools, p, ","); for (i = 1; i <= n; i++) { gsub(/ /, "", p[i]); if (p[i] != "") need[p[i]] = 1 } } \
+	NF && ($$1 in need) { seen[$$1] = 1; if ($$2 == w) hit = 1; if (($$2 != w && $$2 != "None") || $$3 != "False") print } \
+	END { for (q in need) if (!(q in seen)) print q "=missing"; if (!hit) print "no listed pool at " w }
+.PHONY: sim-mode
+sim-mode: ## Switch the development cluster to MODE=static|dynamic (simulated driver and migMode), and wait for the GPUPools.
+	@case "$(MODE)" in static) want=Static; ack=false ;; dynamic) want=Dynamic; ack=true ;; \
+		*) echo "usage: make sim-mode MODE=static|dynamic"; exit 2 ;; esac; \
+	$(OC) kustomize hack/sim-driver/deploy/overlays/$(MODE) | awk '$(SIM_KINDS_AWK)' | $(OC) apply -f - || exit 1; \
+	$(OC) -n $(APP_NAMESPACE) patch configmap opengpuaas-policy-params --type merge \
+		-p "{\"data\":{\"migMode\":\"$$want\",\"migTechnologyPreviewAcknowledged\":\"$$ack\"}}" || exit 1; \
+	for d in a b c; do $(OC) -n $(SIM_NAMESPACE) rollout restart ds/dra-sim-driver-$$d || exit 1; done; \
+	for d in a b c; do \
+		$(OC) -n $(SIM_NAMESPACE) rollout status ds/dra-sim-driver-$$d --timeout=$(SIM_MODE_TIMEOUT)s || exit 1; \
+	done; \
+	pools="$$($(OC) -n $(APP_NAMESPACE) get configmap opengpuaas-policy-params -o jsonpath='{.data.pools}')" || exit 1; \
+	end=$$(( $$(date +%s) + $(SIM_MODE_TIMEOUT) )); \
+	while :; do \
+		got="$$($(OC) get gpupools.opengpuaas.io -o jsonpath='{range .items[*]}{.metadata.name}={.status.migMode}/{.status.conditions[?(@.type=="MIGModeMismatch")].status}{" "}{end}')"; \
+		bad="$$(printf '%s\n' $$got | awk -F'[=/]' -v w="$$want" -v pools="$$pools" '$(SIM_POOLS_AWK)')"; \
+		if [ -z "$$bad" ]; then echo "MIG mode $$want: $$got"; break; fi; \
+		if [ "$$(date +%s)" -ge "$$end" ]; then echo "GPUPools not on $$want after $(SIM_MODE_TIMEOUT)s: $$got; pool list $$pools:" $$bad; exit 1; fi; \
+		sleep 5; \
+	done
+
+.PHONY: e2e-dynamic-smoke
+e2e-dynamic-smoke: ## Switch to dynamic MIG, run the dynamic smoke subset, switch back to static (always).
+	$(MAKE) --no-print-directory sim-mode MODE=dynamic || { $(MAKE) --no-print-directory sim-mode MODE=static; exit 1; }; \
+	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL) -run '$(E2E_DYNAMIC_SMOKE)'; rc=$$?; \
+	$(MAKE) --no-print-directory sim-mode MODE=static || rc=1; exit $$rc
+
+.PHONY: e2e-dynamic
+e2e-dynamic: ## Switch to dynamic MIG, run the whole suite on it (before the release audit), switch back to static (always).
+	$(MAKE) --no-print-directory sim-mode MODE=dynamic || { $(MAKE) --no-print-directory sim-mode MODE=static; exit 1; }; \
+	go test -tags e2e,dynamic -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL); rc=$$?; \
+	$(MAKE) --no-print-directory sim-mode MODE=static || rc=1; exit $$rc
 
 .PHONY: build
 build: ## Build the controller and portal binaries into bin/.
@@ -181,15 +372,33 @@ secret-scan: ## Scan the working tree with gitleaks if installed.
 		echo "gitleaks not installed, skipping (CI runs it through its action)"; \
 	fi
 
-# Image reference used by the image and push targets. Override it: make image IMG=registry.example.com/dra-gpu-portal:dev
-IMG ?= quay.io/example/dra-gpu-portal:dev
+# Image reference used by the image and push targets. Override it: make image IMG=registry.example.com/opengpuaas:dev
+IMG ?= quay.io/example/opengpuaas:dev
 CONTAINER_TOOL ?= podman
+
+# The image build copies the whole tree (COPY . .) and embeds directories, so a stray
+# untracked or modified file would ship. The image targets refuse a dirty tree; for a
+# local experiment: make image ALLOW_DIRTY=1. Outside a git checkout the check cannot
+# run, so it fails too. Ignored files are kept out of the build by .containerignore.
+# The bundle and catalog targets run tree-clean as the first line of their recipe, which
+# starts after every generating prerequisite finished (also under -j), so a stale
+# committed bundle is flagged.
+ALLOW_DIRTY ?=
+.PHONY: tree-clean
+tree-clean: ## Fail when git status is not empty or unavailable (ALLOW_DIRTY=1 overrides).
+	@if [ "$(ALLOW_DIRTY)" != 1 ]; then \
+		st="$$(git status --porcelain)" || { echo "refusing to build: not a git checkout, so the tree cannot be checked (ALLOW_DIRTY=1 overrides)"; exit 1; }; \
+		if [ -n "$$st" ]; then \
+			echo "refusing to build: the tree has modified or untracked files (commit or remove them, or set ALLOW_DIRTY=1 for a local experiment):"; \
+			echo "$$st"; exit 1; \
+		fi; \
+	fi
 
 .PHONY: image
 BUILD_JOBS ?=
 # Memory limit for the build container (for example 1800m); empty means no limit.
 BUILD_MEMORY ?=
-image: ## Build the application image with podman from the vendored module (no network needed).
+image: tree-clean ## Build the application image with podman from the vendored module (no network needed).
 	$(CONTAINER_TOOL) build --file Containerfile --build-arg APP_VERSION=$(VERSION) --build-arg APP_COMMIT=$(COMMIT) --build-arg BUILD_JOBS=$(BUILD_JOBS) $(if $(BUILD_MEMORY),--memory=$(BUILD_MEMORY) --memory-swap=$(BUILD_MEMORY)) --tag $(IMG) .
 
 .PHONY: push
@@ -203,16 +412,17 @@ push: ## Push the application image and print its digest.
 # from hack/bundlegen/release.yaml; tests fail when either copy is stale.
 KUSTOMIZE ?= kubectl kustomize
 BUNDLE_VERSION ?= $(shell awk '/^version:/ {print $$2}' hack/bundlegen/release.yaml)
-BUNDLE_IMG ?= quay.io/fer_wissem/dra-gpu-portal-bundle:v$(BUNDLE_VERSION)
-CATALOG_IMG ?= quay.io/fer_wissem/dra-gpu-portal-catalog:v$(BUNDLE_VERSION)
+BUNDLE_IMG ?= quay.io/fer_wissem/opengpuaas-bundle:v$(BUNDLE_VERSION)
+CATALOG_IMG ?= quay.io/fer_wissem/opengpuaas-catalog:v$(BUNDLE_VERSION)
 
 .PHONY: build-operator
 build-operator: ## Build the operator binary into bin/.
 	go build -trimpath -ldflags "$(LDFLAGS)" -o $(LOCALBIN)/operator$(GOEXE) ./cmd/operator
 
 .PHONY: operator-manifests
-operator-manifests: ## Render deploy/base into the operator's embedded copy.
+operator-manifests: ## Render deploy/base and the OpenShift AI option into the operator's embedded copies.
 	$(KUSTOMIZE) deploy/base > internal/operator/manifests/base.yaml
+	$(KUSTOMIZE) deploy/components/openshift-ai > internal/operator/manifests/openshift-ai.yaml
 
 .PHONY: bundle
 bundle: manifests operator-manifests ## Generate the OLM bundle into bundle/.
@@ -224,6 +434,7 @@ bundle-final: manifests operator-manifests ## Generate the bundle, refusing plac
 
 .PHONY: bundle-image
 bundle-image: bundle-final ## Build the bundle image.
+	@$(MAKE) --no-print-directory tree-clean
 	$(CONTAINER_TOOL) build --file bundle/bundle.Dockerfile --tag $(BUNDLE_IMG) bundle
 
 .PHONY: catalog-final
@@ -232,4 +443,5 @@ catalog-final: ## Refuse a catalog whose base image or bundle reference is not p
 
 .PHONY: catalog-image
 catalog-image: catalog-final ## Build the catalog image from catalog/ (after opm render and opm validate).
+	@$(MAKE) --no-print-directory tree-clean
 	$(CONTAINER_TOOL) build --file catalog/Containerfile --tag $(CATALOG_IMG) catalog

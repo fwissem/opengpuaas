@@ -1,0 +1,37 @@
+{{define "observehead"}}{{/* An observePage: how old what it shows is, and what is missing from it. */}}<p class="muted">Layout, holders and health: read {{.Read}}. Ages count from {{template "localtime" .Drawn}}, when this page was drawn.</p>
+{{range .Notes}}<div class="alert alert-warning" role="status">{{.}}</div>
+{{end}}{{with .Form.Problem}}<div class="alert alert-warning" role="status">{{.}}</div>
+{{end}}{{end}}
+{{define "observetabs"}}<nav class="observe-tabs" aria-label="Observe">{{range .Tabs}}<a href="{{.Href}}"{{if .Current}} aria-current="page"{{end}}>{{.Text}}</a>{{end}}</nav>{{end}}
+{{define "observefilters"}}{{$f := .}}<form method="get" action="{{.Action}}" class="filters">
+    <span class="filter"><label for="observe-node">Node</label>
+    <select id="observe-node" name="node"><option value="">All</option>{{range .Nodes}}<option value="{{.}}"{{if eq . $f.Node}} selected{{end}}>{{.}}</option>{{end}}</select></span>
+    <span class="filter"><label for="observe-model">Model</label>
+    <select id="observe-model" name="model"><option value="">All</option>{{range .Models}}<option value="{{.}}"{{if eq . $f.Model}} selected{{end}}>{{.}}</option>{{end}}</select></span>
+    <span class="filter"><label for="observe-pool">Pool</label>
+    <select id="observe-pool" name="pool"><option value="">All</option>{{range .Pools}}<option value="{{.Value}}"{{if eq .Value $f.Pool}} selected{{end}}>{{.Text}}</option>{{end}}</select></span>
+    <span class="filter"><label for="observe-team">Team</label>
+    <select id="observe-team" name="team"><option value="">All</option>{{range .Teams}}<option value="{{.}}"{{if eq . $f.Team}} selected{{end}}>{{.}}</option>{{end}}</select></span>
+    <button type="submit" class="btn btn-secondary">Filter</button>
+    {{if .Chosen}}<a href="{{.Action}}">Clear the filters</a>{{end}}
+  </form>{{end}}
+{{define "outsidenodes"}}{{/* F13: the nodes outside OpenGPUaaS, in none of the figures. */}}{{$file := .OutsideFile}}{{with .Outside}}
+<section class="card" id="outside">
+  <div class="card-title"><h2>Nodes outside OpenGPUaaS</h2><a href="{{$file}}" download aria-label="Download CSV of the nodes outside OpenGPUaaS">Download CSV</a></div>
+  <p class="muted">Not counted in the figures of the pools, unless the line says so.</p>
+  <div class="table-scroll">
+  <table class="table table-compact observe-cards">
+    <thead><tr><th scope="col">Node</th><th scope="col">GPUs</th><th scope="col">Model</th><th scope="col">State</th><th scope="col">Reservations left</th><th scope="col">Figures</th></tr></thead>
+    <tbody>
+    {{range .}}<tr><th scope="row">{{.Name}}</th><td class="nowrap" data-label="GPUs">{{if .GPUs}}{{.GPUs}}{{else}}<span class="muted">not known</span>{{end}}</td><td class="nowrap" data-label="Model">{{if .Model}}{{.Model}}{{else}}<span class="muted">not known</span>{{end}}</td>
+      <td data-label="State"><span class="label">{{withLocalTimes .Phase}}</span>{{with .Outside}} <span class="muted">{{.}}</span>{{end}}</td>
+      <td data-label="Reservations left">{{range .Left}}<div><code>{{.}}</code></div>{{else}}<span class="muted">none</span>{{end}}</td>
+      <td data-label="Figures">{{if or .Counted .LeftOut}}<span class="muted">{{.FiguresText}}</span>{{else}}{{template "nodata" .FiguresText}}{{end}}</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>
+</section>{{end}}{{end}}
+{{define "nodata"}}<span class="muted">no data: {{.}}</span>{{end}}
+{{define "figure"}}{{/* A reading: its value, or no data and why. */}}{{if .Value}}{{.Value}}{{else}}{{template "nodata" .Why}}{{end}}{{end}}
+{{define "cardhealth"}}{{/* A cardRow's health and maintenance. */}}{{if .Health}}<span class="label label-red">Unhealthy: {{.Health}}</span>{{else if .Withdrawn}}<span class="label label-yellow">In maintenance</span>{{else}}<span class="label label-green">Healthy</span>{{if .Maintenance}} <span class="label label-yellow">Maintenance from {{withLocalTimes .Maintenance}}</span>{{end}}{{end}}{{end}}

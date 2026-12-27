@@ -4,21 +4,50 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+	"sync/atomic"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // MaxWriteBodyBytes bounds the body of a state-changing request.
 const MaxWriteBodyBytes = 1 << 20
+
+// maxFieldBytes bounds each value of a form or a query the portal reads; the
+// longest field its pages send is 317 bytes (F1).
+const maxFieldBytes = 1024
+
+// fieldTooLong reports whether a name or a value of v is longer than
+// maxFieldBytes.
+func fieldTooLong(v url.Values) bool {
+	for k, vs := range v {
+		if len(k) > maxFieldBytes {
+			return true
+		}
+		for _, x := range vs {
+			if len(x) > maxFieldBytes {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// refuseFieldTooLong answers 400 to a request with a field longer than
+// maxFieldBytes.
+func (s *Server) refuseFieldTooLong(w http.ResponseWriter, r *http.Request) {
+	s.log.Info("request refused: a field is too long", "path", r.URL.Path, "limit", maxFieldBytes)
+	s.refuse(w, r, refusal{code: http.StatusBadRequest, plain: "a field is too long", title: "Not possible here",
+		text: "A field of this request is longer than any the portal's pages send. Go back and use the page's own form."})
+}
 
 // FreshChecker is all a state-changing handler may use to check rights: the
 // checks that read no cache. The cached methods are deliberately absent, so
@@ -92,21 +121,38 @@ func (s *Server) mutatingAdmin(h MutatingFunc) http.Handler {
 func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.s
 	var id auth.Identity
+	// handled: the handler ran, and logs its own refusals.
+	handled := false
 	if r.URL.Path == routeSignOut {
 		// A sign-out that cannot be done leaves the user signed in: say so.
 		rec := &statusRecorder{ResponseWriter: w}
 		w = rec
 		defer func() {
-			if rec.code == http.StatusServiceUnavailable {
+			if rec.code == http.StatusServiceUnavailable && !handled {
 				s.log.Warn("sign-out failed with 503: the user stays signed in", "user", id.User)
 			}
 		}()
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, MaxWriteBodyBytes)
+	// No page posts multipart, and ParseForm, which the field cap reads,
+	// does not parse it: a multipart body is refused before any parse.
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); strings.HasPrefix(mt, "multipart/") {
+		s.log.Info("write refused: a multipart body", "path", r.URL.Path)
+		s.refuse(w, r, refusal{code: http.StatusUnsupportedMediaType, plain: "multipart bodies are not accepted", title: "Not possible here",
+			text: "This address takes only the portal's own forms. Go back and use the page's own form."})
+		return
+	}
+	sameOrigin := fromPublicOrigin(r, s.publicOrigin)
 	authenticate := func() (auth.Identity, bool) {
+		if !s.allowFreshReview(r, sameOrigin) {
+			s.log.Info("write rate limit of a token exceeded", append([]any{"path", r.URL.Path}, s.claimedAttrs(r)...)...)
+			w.Header().Set("Retry-After", "1")
+			s.refuseTooMany(w, r)
+			return auth.Identity{}, false
+		}
 		id, err := s.authn.AuthenticateFresh(r)
 		if err != nil {
-			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", err.Error()}, s.claimedAttrs(r)...)...)
+			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", auth.RefusalCategory(err)}, s.claimedAttrs(r)...)...)
 			s.refuseAuth(w, r, err)
 			return auth.Identity{}, false
 		}
@@ -135,7 +181,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.renderWritesDisabled(w, r, id, m.admin)
 		return
 	}
-	if !fromPublicOrigin(r, s.publicOrigin) {
+	if !sameOrigin {
 		attrs := []any{"path", r.URL.Path,
 			"origin", len(r.Header.Values("Origin")) > 0, "referer", len(r.Header.Values("Referer")) > 0}
 		if m.admin {
@@ -159,33 +205,130 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.refuseStale(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
 		return
 	}
-	m.h(w, r.WithContext(auth.WithIdentity(r.Context(), id)), id, freshView{checker: s.checker, namespaces: s.namespaces})
+	// Parsed here once: ParseForm keeps its first result, so a handler that
+	// parses again would not see the error.
+	if err := r.ParseForm(); err != nil {
+		s.log.Info("write refused: the form cannot be parsed", "path", r.URL.Path, "user", id.User, "error", err)
+		s.refuseBadForm(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+		return
+	}
+	if fieldTooLong(r.Form) {
+		s.refuseFieldTooLong(w, r.WithContext(auth.WithIdentity(r.Context(), id)))
+		return
+	}
+	// A write, even one that failed half way, may change what the pages list
+	// and what the version poll follows (the inventory's reservations).
+	// Except one the rate limit refused (429): it never reached the API.
+	rec := &statusRecorder{ResponseWriter: w}
+	w = rec
+	mark := &writeMark{}
+	defer func() {
+		// Only a request that sent a write expires the caches: a refused one
+		// would let a person force re-lists by posting refused forms (F8).
+		if mark.wrote.Load() {
+			s.dropListings()
+			s.inventory.Expire()
+		}
+		// F8: a request refused before any write to the API (validation, a
+		// refused value) gives its token back, so a person fixing typos is
+		// not locked out. A write that failed at the API, a page that
+		// answered 2xx or 3xx, a 429 and a 5xx keep it: with the API degraded
+		// the cap must hold.
+		if mark.key != "" && !mark.wrote.Load() && rec.code >= http.StatusBadRequest && rec.code < http.StatusInternalServerError && rec.code != http.StatusTooManyRequests {
+			s.limiter.refund(mark.key)
+		}
+	}()
+	handled = true
+	ctx := context.WithValue(auth.WithIdentity(r.Context(), id), writeMarkKey{}, mark)
+	m.h(w, r.WithContext(ctx), id, freshView{checker: s.checker, namespaces: s.namespaces})
 }
 
-// maxClaimedUserLog bounds the claimed user name written to a log line.
-const maxClaimedUserLog = 64
+// writeMark follows one state-changing request: key is the bucket of the
+// per-identity limit (allowWrite) the request took a token from, wrote is set
+// when the request sent a write to the API (markWrite).
+type writeMark struct {
+	key   string
+	wrote atomic.Bool
+}
 
-// claimedAttrs returns the log attributes that say who a request claims to
-// be, for a refusal that happens before the identity is authenticated:
-//   - claimedUser is the first value of the proxy's user header, never
-//     trusted and only logged (see sanitizeForLog); claimedUserCount is added
-//     when the header is given more than once, which the authenticator refuses;
-//   - tokenHash is the first 8 hex characters of auth.TokenKey of the token
-//     (the token header or, when the portal accepts bearer tokens and the
-//     header is absent, the bearer token), never the token. It is the prefix
-//     of the key of the revocation set, so an operator can correlate them.
-//
-// An absent header adds no attribute.
+type writeMarkKey struct{}
+
+// markWrite records that the request of ctx is about to write to the API. It
+// runs before the call: a write the API refused still reached it.
+func markWrite(ctx context.Context) {
+	if m, ok := ctx.Value(writeMarkKey{}).(*writeMark); ok {
+		m.wrote.Store(true)
+	}
+}
+
+// markingKube is the Kube of the portal's writes: it marks the request before
+// each write. Reads pass through. A new write method of Kube must be marked
+// here too, or a failed write would get its token back.
+type markingKube struct{ Kube }
+
+func (k markingKube) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	markWrite(ctx)
+	return k.Kube.Create(ctx, obj, opts...)
+}
+
+func (k markingKube) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	markWrite(ctx)
+	return k.Kube.Delete(ctx, obj, opts...)
+}
+
+func (k markingKube) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	markWrite(ctx)
+	return k.Kube.Patch(ctx, obj, patch, opts...)
+}
+
+func (k markingKube) Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error {
+	markWrite(ctx)
+	return k.Kube.Update(ctx, obj, opts...)
+}
+
+// markingInstallObject marks the request before the install object's patch.
+type markingInstallObject struct{ InstallObjectClient }
+
+func (c markingInstallObject) Patch(ctx context.Context, token string, patch []byte) error {
+	markWrite(ctx)
+	return c.InstallObjectClient.Patch(ctx, token, patch)
+}
+
+// allowFreshReview takes a token from the bucket a write counts against
+// before its fresh token review, which costs two API calls (F7). The review
+// is what tells who sends a request, so the limit cannot be keyed on the
+// identity it returns. It is keyed instead on the identity an earlier review
+// of the same token cached: a user's tokens share one bucket, which made-up
+// tokens cannot evict. Every token without a cached identity shares one
+// bucket for the whole portal (UnknownTokenReviewRateLimit), so a flood of
+// made-up tokens costs at most that many reviews. A request from another
+// origin (sameOrigin false) counts apart, so forged cross-site writes
+// carrying a victim's token (an admin route reviews the token before the
+// origin check) cannot drain the victim's bucket. A request without a
+// well-formed token is refused by the review, which makes no API call for it.
+func (s *Server) allowFreshReview(r *http.Request, sameOrigin bool) bool {
+	tok, err := s.authn.Token(r)
+	if err != nil {
+		return true
+	}
+	id, ok := s.authn.CachedByKey(auth.TokenKey(tok))
+	if !ok {
+		return s.unknownLimiter.allow("")
+	}
+	key := id.Key()
+	if !sameOrigin {
+		key = "cross-origin\x00" + key
+	}
+	return s.reviewLimiter.allow(key)
+}
+
+// claimedAttrs counts unverified user headers without recording their values.
+// Keep the short token fingerprint for correlating refusals with revocations.
 func (s *Server) claimedAttrs(r *http.Request) []any {
 	var attrs []any
 	if s.cfg.UserHeader != "" {
-		if us := r.Header.Values(s.cfg.UserHeader); len(us) > 0 {
-			if us[0] != "" {
-				attrs = append(attrs, "claimedUser", sanitizeForLog(us[0], maxClaimedUserLog))
-			}
-			if len(us) > 1 {
-				attrs = append(attrs, "claimedUserCount", len(us))
-			}
+		if n := len(r.Header.Values(s.cfg.UserHeader)); n > 0 {
+			attrs = append(attrs, "claimedUserCount", n)
 		}
 	}
 	name := s.cfg.TokenHeader
@@ -204,28 +347,6 @@ func (s *Server) claimedAttrs(r *http.Request) []any {
 	return attrs
 }
 
-// sanitizeForLog cuts an attacker-controlled value to at most limit bytes,
-// dropping a character the cut would split, and replaces control characters,
-// bidirectional and other invisible format characters, and invalid UTF-8 by
-// "?". The JSON log handler escapes most of these already, but the value is
-// also shown by log viewers and terminals, so it is kept plain.
-func sanitizeForLog(v string, limit int) string {
-	if len(v) > limit {
-		cut := limit
-		for cut > 0 && !utf8.RuneStart(v[cut]) {
-			cut--
-		}
-		v = v[:cut]
-	}
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Bidi_Control, r) ||
-			r == utf8.RuneError || r == 0x2028 || r == 0x2029 || r == 0xfeff {
-			return '?'
-		}
-		return r
-	}, v)
-}
-
 // writesDisabledText is what a write answers, and what every page shows,
 // while the portal does not know its public URL.
 const writesDisabledText = "Writes are disabled: the portal does not know its public address. An administrator must set it; see the install guide."
@@ -235,7 +356,7 @@ const writesDisabledText = "Writes are disabled: the portal does not know its pu
 // authenticated yet (the user routes check the origin first).
 func (s *Server) renderWritesDisabled(w http.ResponseWriter, r *http.Request, id auth.Identity, admin bool) {
 	s.renderStatus(w, r, http.StatusServiceUnavailable, "message", pageData{User: id.User, Admin: admin, Message: &messagePage{
-		Title: "Writes disabled", Text: writesDisabledText, Back: routeInventory, BackText: "Back to the inventory",
+		Title: "Writes disabled", Text: writesDisabledText, Back: routeInventory, BackText: "Back to Free GPUs",
 	}})
 }
 

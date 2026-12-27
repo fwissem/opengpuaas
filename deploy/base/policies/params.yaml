@@ -1,36 +1,165 @@
-# Parameters of gpuassignment-policy, the only policy that reads parameters.
+# Parameters of gpureservation-policy, the only policy that reads this ConfigMap.
 # Keep them in step with the controller's arguments in
 # deploy/base/controller/deployment.yaml and with the literal variables of
-# the other policies: an overlay that changes --pools, --opt-in-label
-# or --max-duration must patch the same value here and there.
-# policy-params-protection lets only whoever may update gpuassignment-policy change
-# this ConfigMap.
+# the other policies: an overlay that changes --pools must patch the same
+# value here and there.
+# policy-params-protection lets only whoever may update gpureservation-policy change
+# this ConfigMap, and nobody delete it (decision 67): without it
+# gpureservation-policy refuses every GPUReservation create (updates pass,
+# decision 79). The break-glass is the
+# label opengpuaas.io/allow-delete=true, set by whoever may change it.
 #
-# The keys sizes.<pool> (for example sizes.gpu-b.example.com: 40Gi,80Gi) are
-# written by the controller from the ResourceSlices of each pool in --pools,
-# and removed for pools no longer listed; policy-params-protection lets the
-# controller change those keys and nothing else. Do not set them here or by
-# hand: the controller overwrites them, and a pool without the key is left to
-# the controller's own check. Applying this file again (oc apply) keeps them,
-# since they are not part of it.
+# The sizes each pool offers are not here: the controller publishes them in
+# the status of the pool's GPUPool, which gpureservation-pool-policy reads.
+# The cards reserved for whole-card use are not here either: they are the
+# spec.wholeCardOnlyCards of the pool's GPUPool.
+# The controller only reads this ConfigMap (the keys teamLabel,
+# organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
+# idleReleaseDelay, levels and the levels' durations, migMode,
+# migTechnologyPreviewAcknowledged, stopGracePeriod, billingCurrency,
+# billingPauseWhileCardUnhealthy, reservationDurationFrom, switchGPUStack and
+# openShiftAIProfiles).
+#
+# One optional key is not set here, so that the operator, which owns the keys
+# below, leaves it to the administrator: stopGracePeriod, the longest grace
+# period the controller gives a pod it stops at a stop date (expiry, release,
+# Reclaim now), whatever the pod's own terminationGracePeriodSeconds; a
+# duration from 1m to 720h, 10m when absent, read live by the controller. A
+# shorter forced stop gets the Warning event ForcedStop. controller-restrictions-pods
+# admits a grace period down to 60 seconds, the lowest valid value.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: dra-gpu-portal-policy-params
-  namespace: dra-gpu-portal
+  name: opengpuaas-policy-params
+  namespace: opengpuaas
   labels:
     app.kubernetes.io/component: admission-policies
 data:
-  # Namespace label that must be "true" for a GPUAssignment to be admitted.
-  optInLabel: gaas/enabled
-  # The controller's ServiceAccount: the only identity that removes the
-  # release finalizer.
-  controllerServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller
-  # The portal's ServiceAccount. It may set spec.requester on behalf of a user.
-  portalServiceAccount: system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal
-  # The pools a GPUAssignment may name in spec.pool, comma-separated: the
+  # The team label key and the optional organisation label key (empty: no
+  # organisations). A GPUReservation is admitted only in a namespace whose team
+  # label is set and not empty. The controller and the portal read them live;
+  # the example overlay copies teamLabel into the literal variable of the
+  # policies that take no parameters and of gpureservation-team-policy.
+  teamLabel: opengpuaas.io/team
+  organisationLabel: ""
+  # The default of a GPUPool the controller creates for a listed pool that has
+  # none: "true" opens it to every team, "false" leaves it to be granted team
+  # by team. The controller reads it live; no policy does.
+  newPoolsDefault: "true"
+  # How long a reservation's GPU must go without activity (a peak of 1 % or
+  # more) before its condition Idle turns True, from 1m to 720h. The flag
+  # itself releases nothing. The controller reads it live, and only when it
+  # runs with an activity source (--activity-source); no policy reads it.
+  idleThreshold: 4h
+  # How many months a billing record (GPUUsageRecord) is kept after the month
+  # of its last interval, from 2 to 120; the record of a reservation that
+  # still holds GPUs is never deleted. A lower value deletes the older
+  # records for good. No policy reads it.
+  billingRetentionMonths: "13"
+  # The currency of the pools' prices, a code of three capitals such as EUR;
+  # empty: the prices are cost units. It holds for the prices added or edited
+  # from then on; those the controller has seen keep theirs
+  # (GPUPool.status.appliedPricing). Read live by the controller and the
+  # portal; no policy reads it.
+  billingCurrency: ""
+  # Whether the billing of a reservation pauses while its card is unhealthy
+  # (decision 85): "true" closes its billing interval when the card turns
+  # unhealthy (close reason CardUnhealthy) and opens a new one when it
+  # recovers; "false" (the default until the next minor release) bills the
+  # time on a sick card. The reservation keeps its card and its end date
+  # either way. Read live by the controller, from the next card that turns
+  # unhealthy; no policy reads it.
+  billingPauseWhileCardUnhealthy: "false"
+  # The GPU stack switch of the nodes outside OpenGPUaaS (decision 90, the
+  # classic route only): "true" lets the controller turn a node labelled
+  # opengpuaas.io/managed=false with no reservation left to whole cards (DRA
+  # kubelet plugin off, MIG off, device plugin on) and back when the label
+  # goes; it needs the DRA driver's kubelet plugin installed with the node
+  # affinity opengpuaas.io/gpu-stack NotIn [whole] (docs/install.md).
+  # "false" (the default) only publishes the nodes' phases in the GPUPools.
+  # Read live by the controller; no policy reads it.
+  switchGPUStack: "false"
+  # Whether the controller keeps an OpenShift AI hardware profile for every
+  # reservation marked for it (decision 102). Not to be set by hand: the
+  # component openshift-ai and the operator set "true" once the option is
+  # there, because a profile offered without it starts workloads that have no
+  # GPU. "false" disables every profile. Read live by the controller; no
+  # policy reads it.
+  openShiftAIProfiles: "false"
+  # Where a reservation's duration and its level maximum count from
+  # (decision 85): Creation (the default until the next minor release) or
+  # Reserved, the first time it holds a GPU, so the time a request waits does
+  # not shorten it. A waiting request still expires at its creation +
+  # duration; a reservation that held before the switch keeps its end date.
+  # Read live by the controller; no policy reads it.
+  reservationDurationFrom: Creation
+  # minimumDuration, left out here: the shortest spec.duration a
+  # GPUReservation may ask for (decision 66). Absent, it is the shorter of 10m
+  # and the smallest timedMaximum; set, it is from 1s to 24h and at most every
+  # level's timedMaximum. gpureservation-policy refuses a request or an
+  # extension below it (a shortening passes), and the controller refuses such
+  # a request too (Failed, Rejected); both read it live. The e2e suites set
+  # 1s for their own runs.
+  # How many new GPUReservations a namespace may create per rolling hour,
+  # from 0 to 1000; 0 is no limit. The controller refuses the one over the
+  # limit (Failed, OverCreationLimit) and reads the value live; no policy
+  # reads it.
+  reservationCreationsPerHour: "30"
+  # The release of idle Timed reservations: On or Off. On, a Timed
+  # reservation whose GPU had no activity for idleReleaseDelay (2m to 720h;
+  # idleThreshold when that is longer) is released: Expired, deleted, its
+  # pods stopped. Its user is warned a day before (half the delay when that
+  # is shorter): condition IdleReleaseScheduled and a Warning event. An
+  # active Lifetime reservation is never released for inactivity. Off
+  # withdraws every scheduled release. Read live by the controller, with an
+  # activity source only; no policy reads them.
+  idleRelease: "On"
+  idleReleaseDelay: 48h
+  # The controller's and the portal's ServiceAccounts. No policy reads them
+  # (decision 79): gpureservation-static-policy carries them as literals,
+  # which must be equal to these (scripts/install.sh checks it); tools and
+  # tests read the identities here.
+  controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
+  portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
+  # The pools a GPUReservation may name in spec.pool, comma-separated: the
   # controller's --pools.
-  pools: gpu-a.example.com,gpu-b.example.com
-  # Longest spec.duration, unless the namespace annotation
-  # gaas.dra-gpu-portal.io/max-duration sets another one.
-  maxDuration: 168h
+  pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
+  # The protected DeviceClasses, comma-separated (decision 48): classes that
+  # are not pools and are never offered, but through which no user claims
+  # either, such as the GPU Operator's gpu.nvidia.com, mig.nvidia.com and
+  # vfio.gpu.nvidia.com. Keep it equal to the protectedDeviceClasses literal
+  # of gpu-claim-write-protection, gpu-claim-template-write-protection and
+  # gpu-extended-resource-protection (preflight check 15); never a pool. The
+  # controller and the portal read it; no policy does. Empty: none.
+  protectedDeviceClasses: ""
+  # The service level label key (it differs from teamLabel and
+  # organisationLabel) and the levels, lowest first, comma-separated: the
+  # first is where every namespace starts and opens the default pools; each
+  # next one adds the pools whose GPUPool spec.level names it. Set by a
+  # trusted party, never by the user. A namespace without a configured level
+  # gets no GPU.
+  levelLabel: opengpuaas.io/level
+  levels: default,gold,premium
+  # Per level, the duration the portal proposes for a Timed reservation and
+  # the longest one, counted from its creation: gpureservation-policy and the
+  # controller bound a new request and an extension by it; a lower one never
+  # moves an end date earlier (decision 20). A missing maximum refuses new
+  # requests at that level. A renamed level renames its two keys; the
+  # operator owns both families whatever the names.
+  timedDefault.default: 72h
+  timedMaximum.default: 720h
+  timedDefault.gold: 72h
+  timedMaximum.gold: 720h
+  timedDefault.premium: 72h
+  timedMaximum.premium: 720h
+  # The cluster's MIG mode (decision 26): Static, the supported default (the
+  # driver publishes a fixed layout of pre-cut slices), or Dynamic, a
+  # Technology Preview, not for production, accepted only with
+  # migTechnologyPreviewAcknowledged: "true" (needs OpenShift 5.0 or
+  # Kubernetes 1.36 or later and the driver's alpha DynamicMIG gate). Any
+  # other value is Static (logged). The controller reads it live; sizes and
+  # capacity always come from what the driver publishes, and a mode that
+  # disagrees with the driver only holds new reservations on its pools
+  # (condition MIGModeMismatch). No policy reads it.
+  migMode: Static
+  migTechnologyPreviewAcknowledged: "false"

@@ -1,0 +1,225 @@
+# NVIDIA example overlay: the device attributes of the NVIDIA DRA driver for
+# GPUs, as confirmed on a real driver (static MIG, MIG devices only: no whole
+# GPU was published; whole GPUs are believed to carry uuid rather than
+# parentUUID, to verify before a whole-card pool relies on card exclusions):
+# product productName, card and MIG parent parentUUID, device type type (gpu
+# or mig), driverVersion and cudaDriverVersion; MIG devices also carry profile
+# (for example 1g.10gb), which OpenGPUaaS does not read. The driver publishes
+# no placement attribute, so --position-attribute is empty (no position
+# preference).
+#
+# It builds on the example overlay (images, replacements, the commented
+# patches of every other setting). Copy both directories, side by side and
+# keeping the name example (or change ../example below), to a private
+# location, set the example copy's base path (Kustomize takes only a
+# relative path), fill in its placeholders, then:
+#   scripts/install.sh <your copy of nvidia-example>   (it runs the preflight)
+# (docs/install.md, "The private overlay").
+#
+# deploy/base already sets --type-attribute=type, --parent-attribute=parentUUID,
+# --driver-version-attribute=driverVersion and
+# --cuda-version-attribute=cudaDriverVersion, the NVIDIA names. The patches
+# below set the rest by index; each test op checks that the index still holds
+# the base's argument, so a base whose arguments moved fails to build here
+# instead of patching the wrong one.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../example
+  # One pool DeviceClass per card model (decision 48; see the pools below).
+  - a100-80gb.yaml
+patches:
+  - target:
+      kind: Deployment
+      name: opengpuaas-controller
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/7
+        value: --product-attribute=model
+      - op: replace
+        path: /spec/template/spec/containers/0/args/7
+        value: --product-attribute=productName
+      - op: test
+        path: /spec/template/spec/containers/0/args/8
+        value: --card-attribute=uuid
+      - op: replace
+        path: /spec/template/spec/containers/0/args/8
+        value: --card-attribute=parentUUID
+      - op: test
+        path: /spec/template/spec/containers/0/args/13
+        value: --position-attribute=partition
+      - op: replace
+        path: /spec/template/spec/containers/0/args/13
+        value: --position-attribute=
+  - target:
+      kind: Deployment
+      name: opengpuaas-portal
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/11
+        value: --product-attribute=model
+      - op: replace
+        path: /spec/template/spec/containers/0/args/11
+        value: --product-attribute=productName
+      - op: test
+        path: /spec/template/spec/containers/0/args/12
+        value: --card-attribute=uuid
+      - op: replace
+        path: /spec/template/spec/containers/0/args/12
+        value: --card-attribute=parentUUID
+# The GPU Operator taints its GPU nodes nvidia.com/gpu=present:NoSchedule:
+# then the allocation pod must tolerate the key, in the controller's argument
+# and in the policy literal together (see the example overlay):
+#  - target:
+#      kind: Deployment
+#      name: opengpuaas-controller
+#    patch: |-
+#      - op: test
+#        path: /spec/template/spec/containers/0/args/15
+#        value: --allocation-pod-tolerations=
+#      - op: replace
+#        path: /spec/template/spec/containers/0/args/15
+#        value: --allocation-pod-tolerations=nvidia.com/gpu
+#  - target:
+#      kind: ValidatingAdmissionPolicy
+#      name: controller-restrictions-pods
+#    patch: |-
+#      - op: test
+#        path: /spec/variables/3/expression
+#        value: '[]'
+#      - op: replace
+#        path: /spec/variables/3/expression
+#        value: '["nvidia.com/gpu"]'
+#
+# The pools and the protected classes (decision 48). The GPU Operator owns its
+# DeviceClasses gpu.nvidia.com, mig.nvidia.com and vfio.gpu.nvidia.com and
+# recreates them when deleted. Each selects every device of one type, all card
+# models together, so none can be a pool: they are protected (users and the
+# controller claim nothing through them, nothing offers them). The pools are
+# one DeviceClass per card model (a100-80gb.yaml, the manifest Admin > Pools
+# hands out; one file per model you have), listed everywhere the pools are.
+# Replace the product name and the class name with yours, list every model's
+# class, and keep the protected list equal in the four places below
+# (preflight check 15). With the NVIDIA driver installed by itself, list its
+# own broad classes instead, or disable them in its installation.
+# gpu.nvidia.com must stay protected, never a pool: the GPU Operator
+# re-applies its DCGM exporter and validator templates (admin access on
+# gpu.nvidia.com) at every reconcile, which the policies admit only for a
+# protected class; as a pool its GPUCluster stops reconciling. An interim
+# shape with mig.nvidia.com as the pool keeps gpu.nvidia.com and
+# vfio.gpu.nvidia.com protected.
+  - target:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+    patch: |-
+      - op: test
+        path: /data/pools
+        value: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
+      - op: replace
+        path: /data/pools
+        value: nvidia-a100-sxm4-80gb.gpu.nvidia.com
+      - op: test
+        path: /data/protectedDeviceClasses
+        value: ""
+      - op: replace
+        path: /data/protectedDeviceClasses
+        value: gpu.nvidia.com,mig.nvidia.com,vfio.gpu.nvidia.com
+  - target:
+      kind: ValidatingAdmissionPolicy
+      name: gpu-claim-write-protection
+    patch: |-
+      - op: test
+        path: /spec/variables/1/name
+        value: pools
+      - op: replace
+        path: /spec/variables/1/expression
+        value: '["nvidia-a100-sxm4-80gb.gpu.nvidia.com"]'
+      - op: test
+        path: /spec/variables/2/name
+        value: protectedDeviceClasses
+      - op: replace
+        path: /spec/variables/2/expression
+        value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+  - target:
+      kind: ValidatingAdmissionPolicy
+      name: gpu-claim-template-write-protection
+    patch: |-
+      - op: test
+        path: /spec/variables/1/name
+        value: pools
+      - op: replace
+        path: /spec/variables/1/expression
+        value: '["nvidia-a100-sxm4-80gb.gpu.nvidia.com"]'
+      - op: test
+        path: /spec/variables/2/name
+        value: protectedDeviceClasses
+      - op: replace
+        path: /spec/variables/2/expression
+        value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+  # The GPU Operator device plugin's names (decision 55), refused in
+  # namespaces with a team, as in base: written out so that a site sees and
+  # keeps them (a name ending in * is a prefix; [] turns the rule off).
+  - target:
+      kind: ValidatingAdmissionPolicy
+      name: gpu-extended-resource-protection
+    patch: |-
+      - op: test
+        path: /spec/variables/0/name
+        value: pools
+      - op: replace
+        path: /spec/variables/0/expression
+        value: '["nvidia-a100-sxm4-80gb.gpu.nvidia.com"]'
+      - op: test
+        path: /spec/variables/2/name
+        value: protectedDeviceClasses
+      - op: replace
+        path: /spec/variables/2/expression
+        value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+      - op: test
+        path: /spec/variables/3/name
+        value: devicePluginResourceNames
+      - op: replace
+        path: /spec/variables/3/expression
+        value: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
+  # The pools only, never the protected classes: the controller claims and
+  # offers the pools alone.
+  - target:
+      kind: ValidatingAdmissionPolicy
+      name: gpupool-write-protection
+    patch: |-
+      - op: test
+        path: /spec/variables/1/name
+        value: pools
+      - op: replace
+        path: /spec/variables/1/expression
+        value: '["nvidia-a100-sxm4-80gb.gpu.nvidia.com"]'
+  - target:
+      kind: ValidatingAdmissionPolicy
+      name: controller-restrictions-claims
+    patch: |-
+      - op: test
+        path: /spec/variables/2/name
+        value: pools
+      - op: replace
+        path: /spec/variables/2/expression
+        value: '["nvidia-a100-sxm4-80gb.gpu.nvidia.com"]'
+  - target:
+      kind: Deployment
+      name: opengpuaas-controller
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/3
+        value: --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
+      - op: replace
+        path: /spec/template/spec/containers/0/args/3
+        value: --pools=nvidia-a100-sxm4-80gb.gpu.nvidia.com
+  - target:
+      kind: Deployment
+      name: opengpuaas-portal
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/args/10
+        value: --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
+      - op: replace
+        path: /spec/template/spec/containers/0/args/10
+        value: --pools=nvidia-a100-sxm4-80gb.gpu.nvidia.com

@@ -35,12 +35,12 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // These scenarios need deploy/base installed as shipped: the metrics
 // Services, their serving certificates, the ClusterRole
-// dra-gpu-portal-metrics-reader and the ServiceMonitors. They reach each
+// opengpuaas-metrics-reader and the ServiceMonitors. They reach each
 // metrics Service through "oc port-forward" (E2E_OC, default oc from PATH;
 // skipped when missing), which enters the pod's network namespace and is
 // therefore not subject to the NetworkPolicies, so the token check is what
@@ -52,7 +52,7 @@ import (
 // the querier cannot be reached.
 
 const (
-	metricsReaderRole = "dra-gpu-portal-metrics-reader"
+	metricsReaderRole = "opengpuaas-metrics-reader"
 	// monitoringViewRole lets a ServiceAccount query the platform
 	// monitoring through the Thanos querier.
 	monitoringViewRole = "cluster-monitoring-view"
@@ -68,20 +68,17 @@ type metricsEndpoint struct {
 }
 
 var metricsEndpoints = []metricsEndpoint{
-	{"dra-gpu-portal-controller-metrics", 8443, []string{"gpuportal_", "controller_runtime_reconcile_total"}},
-	{"dra-gpu-portal-portal-metrics", 8444, []string{"portal_sar_total", "portal_http_requests_total"}},
+	{"opengpuaas-controller-metrics", 8443, []string{"opengpuaas_", "controller_runtime_reconcile_total"}},
+	{"opengpuaas-portal-metrics", 8444, []string{"portal_sar_total", "portal_http_requests_total"}},
 }
 
-// ocBinary returns the oc to run, or skips the test.
+// ocBinary returns the oc to run; the metrics scenarios reach the Services
+// through oc port-forward, so a missing oc fails the test.
 func ocBinary(t *testing.T) string {
 	t.Helper()
-	name := os.Getenv(ocEnv)
-	if name == "" {
-		name = "oc"
-	}
-	p, err := exec.LookPath(name)
+	p, err := lookTool(ocEnv, "oc")
 	if err != nil {
-		t.Skipf("oc (%s, or set %s) not found: the metrics scenarios reach the Services through oc port-forward: %v", name, ocEnv, err)
+		t.Fatal(err)
 	}
 	return p
 }
@@ -188,7 +185,7 @@ func bindClusterRole(t *testing.T, ns, sa, role string, access authorizationv1.S
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	crb := &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + strings.TrimPrefix(role, "dra-gpu-portal-") + "-" + ns},
+		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + strings.TrimPrefix(role, "opengpuaas-") + "-" + ns},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: ns}},
 	}
@@ -253,6 +250,7 @@ func metricsGet(t *testing.T, pool *x509.CertPool, service, addr, token string) 
 // not bound to the reader role, 200 with the project's metrics for one that
 // is.
 func TestMetricsEndpointsRequireAuthorization(t *testing.T) {
+	t.Parallel()
 	ns := newTestNamespace(t, "e2e-metrics")
 	reader := serviceAccountToken(t, ns, "metrics-reader")
 	nobody := serviceAccountToken(t, ns, "metrics-nobody")
@@ -297,9 +295,10 @@ type thanosResult struct {
 	} `json:"data"`
 }
 
-// TestPlatformPrometheusScrapes asks the platform Thanos querier whether
-// both targets are up, waiting a few minutes for the first scrapes.
-func TestPlatformPrometheusScrapes(t *testing.T) {
+// thanosQuery returns what asks the platform Thanos querier query. It skips
+// the test where the platform monitoring is absent or out of reach.
+func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
+	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
 	if err != nil {
@@ -310,10 +309,12 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 	route := &unstructured.Unstructured{}
 	route.SetGroupVersionKind(schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"})
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "openshift-monitoring", Name: "thanos-querier"}, route); err != nil {
+		// Skips here stay: platform monitoring is a platform capability, not the gate's environment (0.3 targets plain Kubernetes).
 		t.Skipf("no Route openshift-monitoring/thanos-querier (platform monitoring absent or not readable): %v", err)
 	}
 	host, _, _ := unstructured.NestedString(route.Object, "spec", "host")
 	if host == "" {
+		// Platform capability, see the skip above.
 		t.Skip("the Route openshift-monitoring/thanos-querier has no host")
 	}
 	// A kubeconfig that authenticates by certificate has no token for the
@@ -328,7 +329,6 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 		})
 	}
 	hc := &http.Client{Timeout: 30 * time.Second, Transport: ingressTransport(t, host, discoverOAuth(t))}
-	query := `up{job=~".*dra-gpu-portal.*"}`
 	u := "https://" + host + "/api/v1/query?query=" + url.QueryEscape(query)
 	ask := func() (thanosResult, error) {
 		var r thanosResult
@@ -350,9 +350,19 @@ func TestPlatformPrometheusScrapes(t *testing.T) {
 	if _, err := ask(); err != nil {
 		var netErr net.Error
 		if errors.As(err, &netErr) {
+			// Platform capability, see the skip above.
 			t.Skipf("the Thanos querier at %s is not reachable from here: %v", host, err)
 		}
 	}
+	return ask
+}
+
+// TestPlatformPrometheusScrapes asks the platform Thanos querier whether
+// both targets are up, waiting a few minutes for the first scrapes.
+func TestPlatformPrometheusScrapes(t *testing.T) {
+	t.Parallel()
+	query := `up{job=~".*opengpuaas.*"}`
+	ask := thanosQuery(t, query)
 	want := map[string]bool{}
 	for _, ep := range metricsEndpoints {
 		want[ep.service] = true
@@ -398,19 +408,20 @@ func keys(m map[string]bool) []string {
 // a ServiceAccount bound to the reader role, once an assignment of a test
 // namespace is reserved: the assignment gauge counts it under its phase,
 // pool, published size and namespace, the expiry gauges have the namespace's
-// series, the quota gauges show the limit optIn granted, and the time to
+// series, the team quota gauge shows what its team holds, and the time to
 // reserved of its pool has at least one observation.
 func TestControllerMetricsShowAssignments(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "e2e-metrics-state")
-	optIn(t, ns)
+	joinTeam(t, ns)
 	reader := serviceAccountToken(t, ns, "metrics-reader")
 	bindMetricsReader(t, ns, "metrics-reader")
 	pool := serviceCA(t)
 
 	ga := newAssignment(ns, "e2e-metrics")
 	createAssignment(t, ga)
-	waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 	gpuPool, size := ga.Spec.Pool, ga.Spec.Memory.String()
@@ -421,10 +432,21 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 		name   string
 		labels map[string]string
 	}{
-		{"gpuportal_assignments", map[string]string{"phase": "Reserved", "pool": gpuPool, "size": size, "namespace": ns}},
-		{"gpuportal_assignments_expiring", map[string]string{"pool": gpuPool, "namespace": ns}},
-		{"gpuportal_assignments_expired", map[string]string{"pool": gpuPool, "namespace": ns}},
-		{"gpuportal_quota_hard_devices", map[string]string{"pool": gpuPool, "namespace": ns}},
+		{"opengpuaas_assignments", map[string]string{"phase": "Reserved", "pool": gpuPool, "size": size, "namespace": ns}},
+		{"opengpuaas_assignments_expiring", map[string]string{"pool": gpuPool, "namespace": ns}},
+		{"opengpuaas_assignments_expired", map[string]string{"pool": gpuPool, "namespace": ns}},
+		// joinTeam's team is the namespace's name; no limit is set, so the
+		// usage series is there and the limit series is not.
+		{"opengpuaas_team_quota_used_bytes", map[string]string{"team": ns, "pool": gpuPool}},
+		// The readable name of gpu-a, for joins.
+		{"opengpuaas_pool_info", map[string]string{"pool": "gpu-a.example.com", "name": "SIM-A-80GB 80 GB", "model": "SIM-A-80GB"}},
+	}
+	// One series per listed pool.
+	for _, p := range deployedPools(t) {
+		want = append(want, struct {
+			name   string
+			labels map[string]string
+		}{"opengpuaas_pool_info", map[string]string{"pool": p}})
 	}
 	start := time.Now()
 	poll(t, 2*time.Minute, "the assignment and quota series of "+ns, func(context.Context) (bool, string) {
@@ -442,13 +464,13 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 			if m == nil {
 				return false, fmt.Sprintf("no %s%v", w.name, w.labels)
 			}
-			if w.name == "gpuportal_assignments" && m.GetGauge().GetValue() != 1 {
+			if (w.name == "opengpuaas_assignments" || w.name == "opengpuaas_pool_info") && m.GetGauge().GetValue() != 1 {
 				return false, fmt.Sprintf("%s%v = %g, want 1", w.name, w.labels, m.GetGauge().GetValue())
 			}
 		}
-		h := findSeries(families["gpuportal_time_to_reserved_seconds"], map[string]string{"pool": gpuPool})
+		h := findSeries(families["opengpuaas_time_to_reserved_seconds"], map[string]string{"pool": gpuPool})
 		if h == nil || h.GetHistogram().GetSampleCount() < 1 {
-			return false, "no observation of gpuportal_time_to_reserved_seconds for pool " + gpuPool
+			return false, "no observation of opengpuaas_time_to_reserved_seconds for pool " + gpuPool
 		}
 		return true, ""
 	})

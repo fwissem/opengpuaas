@@ -1,11 +1,16 @@
 package operator
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -13,7 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 func routeWith(host string, ingress ...any) *unstructured.Unstructured {
@@ -149,11 +154,13 @@ func (k *nsKube) List(_ context.Context, list client.ObjectList, _ ...client.Lis
 
 func (k *nsKube) Apply(context.Context, *unstructured.Unstructured) error             { return nil }
 func (k *nsKube) Create(context.Context, client.Object) error                         { return nil }
+func (k *nsKube) TryCreate(context.Context, client.Object) error                      { return nil }
 func (k *nsKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
+func (k *nsKube) Patch(context.Context, client.Object, client.Patch) error            { return nil }
 
 // TestInstallMarker: once the namespace carries the install marker of this
-// DRAGPUPortal, the operator's own ReplicaSet and Pod do not stop the
-// install; without it, or with the marker of another DRAGPUPortal, any
+// OpenGPUaaS, the operator's own ReplicaSet and Pod do not stop the
+// install; without it, or with the marker of another OpenGPUaaS, any
 // workload does, a Deployment with the operator's label and a rendered name
 // included.
 func TestInstallMarker(t *testing.T) {
@@ -164,7 +171,7 @@ func TestInstallMarker(t *testing.T) {
 	}
 	managed := map[string]string{ManagedByLabel: ManagedByValue}
 	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: DefaultNamespace, Labels: map[string]string{ApplicationNamespaceLabel: "true"}}}
-	cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: "cr-uid"}}
+	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, UID: "cr-uid"}}
 	accept := func(marker string, workloads map[string]map[string]string) (bool, []string) {
 		t.Helper()
 		n := *ns.DeepCopy()
@@ -182,7 +189,7 @@ func TestInstallMarker(t *testing.T) {
 	own := map[string]map[string]string{
 		"Deployment/" + PortalDeployment:                managed,
 		"ReplicaSet/" + PortalDeployment + "-7d9f8b6c5": managed,
-		"Pod/" + PortalDeployment + "-7d9f8b6c5-x2k4q":  {"app": "dra-gpu-portal-portal"},
+		"Pod/" + PortalDeployment + "-7d9f8b6c5-x2k4q":  {"app": "opengpuaas-portal"},
 	}
 	if ok, use := accept("cr-uid", own); !ok || len(use) != 0 {
 		t.Errorf("with the marker, the operator's own workloads stop the install: %v", use)
@@ -192,7 +199,7 @@ func TestInstallMarker(t *testing.T) {
 		t.Errorf("without the marker, a labelled Deployment with a rendered name: accepted %v, %v", ok, use)
 	}
 	if ok, use := accept("another-uid", planted); ok || !slices.Equal(use, []string{"Deployment/" + PortalDeployment}) {
-		t.Errorf("with another DRAGPUPortal's marker: accepted %v, %v", ok, use)
+		t.Errorf("with another OpenGPUaaS's marker: accepted %v, %v", ok, use)
 	}
 	rc := map[string]map[string]string{"ReplicationController/old": nil}
 	if ok, use := accept("", rc); ok || !slices.Equal(use, []string{"ReplicationController/old"}) {
@@ -200,5 +207,21 @@ func TestInstallMarker(t *testing.T) {
 	}
 	if ok, _ := accept("", nil); !ok {
 		t.Error("an empty marked namespace refused")
+	}
+}
+
+// TestSettleFenceLogsAFailingProtectOnce: with no OpenGPUaaS no condition
+// reports a write protection that cannot be applied, so the log must, once
+// per distinct message and not once per retry.
+func TestSettleFenceLogsAFailingProtectOnce(t *testing.T) {
+	var buf bytes.Buffer
+	ctx, cancel := context.WithTimeout(logr.NewContext(context.Background(), logr.FromSlogHandler(slog.NewTextHandler(&buf, nil))), 300*time.Millisecond)
+	defer cancel()
+	r := &Reconciler{Kube: &memKube{applyErr: errors.New("policy refused")}, SettleRetry: 10 * time.Millisecond}
+	if err := r.SettleFence(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), "level=ERROR"); n != 1 {
+		t.Fatalf("the error was logged %d times, want once: %s", n, buf.String())
 	}
 }

@@ -1,13 +1,20 @@
 package pools
 
 import (
+	"bufio"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/yaml"
 )
 
 // class returns a DeviceClass with one CEL selector per expression.
@@ -190,6 +197,7 @@ type fixture struct {
 	name                string
 	classes             []resourcev1.DeviceClass
 	pools, acknowledged []string
+	protected           []string
 }
 
 func fixtures() []fixture {
@@ -282,6 +290,15 @@ func fixtures() []fixture {
 		{name: "nvidia pool without class", classes: nvidia, pools: []string{"missing.example.com"}},
 		{name: "unpinned pool", classes: unpinnedPool, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}},
 		{name: "no classes", pools: []string{"gpu-a.example.com"}},
+		// Protected classes (decision 48): not pools, covered by the write
+		// protection, so they bypass nothing and add no pool driver.
+		{name: "nvidia defaults protected", classes: nvidia, pools: []string{"a100-80gb"}, protected: []string{"gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"}},
+		{name: "nvidia defaults one protected", classes: nvidia, pools: []string{"a100-80gb"}, protected: []string{"gpu.nvidia.com"}},
+		{name: "mixed protected", classes: mixed, pools: []string{"gpu-a.example.com", "gpu-b.example.com"}, protected: []string{"raw-a", "everything", "absent"}, acknowledged: []string{"true"}},
+		{name: "outside protected case", classes: outsideClasses(), pools: []string{"p", "missing"}, protected: []string{"z"}, acknowledged: []string{"x", "y"}},
+		{name: "protected adds no pool driver", classes: []resourcev1.DeviceClass{
+			class("pool", `device.driver == "a"`), class("vendor", `device.driver == "b"`), class("raw-b", `device.driver == "b"`),
+		}, pools: []string{"pool"}, protected: []string{"vendor"}},
 	}
 }
 
@@ -336,8 +353,24 @@ func TestBypassing(t *testing.T) {
 		// A pool without a DeviceClass has no driver, so it names none.
 		"nvidia pool without class": nil,
 		// The unpinned pool adds no driver; the callers refuse it first.
-		"unpinned pool": {{"raw-b", "gpu-b.example.com"}},
-		"no classes":    nil,
+		"unpinned pool":                 {{"raw-b", "gpu-b.example.com"}},
+		"no classes":                    nil,
+		"nvidia defaults protected":     nil,
+		"nvidia defaults one protected": {{"mig.nvidia.com", "gpu.nvidia.com"}},
+		"mixed protected": {
+			{"reversed-b", "drv-b.example.com"},
+			{"not-equal", ""},
+			{"starts-with", ""},
+			{"matches", ""},
+			{"by-attribute", ""},
+			{"by-qualified-name", ""},
+			{"or", ""},
+			{"negated", ""},
+			{"several-bypass", "gpu-a.example.com"},
+			{"nil-only", ""},
+		},
+		// vendor pins b, which stays outside the pool drivers: raw-b is safe.
+		"protected adds no pool driver": nil,
 	}
 	// A case pinned to a only, or to no driver, bypasses the pool of a.
 	for i, c := range anchoredCases {
@@ -360,7 +393,7 @@ func TestBypassing(t *testing.T) {
 				t.Fatalf("no expected result for fixture %q", f.name)
 			}
 			drivers, _ := PoolDrivers(f.classes, f.pools)
-			if got, _, _ := Partition(Bypassing(f.classes, f.pools, drivers), f.acknowledged); !slices.Equal(got, w) {
+			if got, _, _ := Partition(Bypassing(f.classes, f.pools, f.protected, drivers), f.acknowledged); !slices.Equal(got, w) {
 				t.Errorf("Bypassing = %v,\nwant %v", got, w)
 			}
 		})
@@ -427,11 +460,16 @@ func outsideClasses() []resourcev1.DeviceClass {
 func TestOutside(t *testing.T) {
 	// x is pinned, perhaps to the driver of a pool without a class: its
 	// acknowledgement does not count.
-	if got := Outside(outsideClasses(), []string{"p"}, []string{"x", "y"}); !slices.Equal(got, []string{"x", "z"}) {
+	if got := Outside(outsideClasses(), []string{"p"}, nil, []string{"x", "y"}); !slices.Equal(got, []string{"x", "z"}) {
 		t.Errorf("Outside = %q", got)
 	}
-	if got := Outside(outsideClasses(), []string{"p", "x", "y", "z"}, nil); got != nil {
+	if got := Outside(outsideClasses(), []string{"p", "x", "y", "z"}, nil, nil); got != nil {
 		t.Errorf("all pools: %q", got)
+	}
+	// A protected class is covered by the write protection: safe whatever
+	// driver it pins, a pool driver unknown or not.
+	if got := Outside(outsideClasses(), []string{"p"}, []string{"x", "z"}, []string{"y"}); got != nil {
+		t.Errorf("protected: %q", got)
 	}
 }
 
@@ -466,5 +504,70 @@ func TestValidateTolerationKeys(t *testing.T) {
 				t.Errorf("error = %v, want one containing %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestSimDriverClasses reads the DeviceClasses the simulated driver ships
+// (hack/sim-driver/deploy/base) and checks them as the portal's rule sees them:
+// each class is pinned to its own driver and only to it, together they leave
+// no class bypassing a pool, and pool C selects whole GPUs only (the full
+// devices only on the dynamic overlay).
+func TestSimDriverClasses(t *testing.T) {
+	f, err := os.Open(filepath.Join("..", "..", "hack", "sim-driver", "deploy", "base", "deviceclass.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	var classes []resourcev1.DeviceClass
+	reader := utilyaml.NewYAMLReader(bufio.NewReader(f))
+	for {
+		doc, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var c resourcev1.DeviceClass
+		if err := yaml.Unmarshal(doc, &c); err != nil {
+			t.Fatal(err)
+		}
+		classes = append(classes, c)
+	}
+	wantPools := []string{"gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"}
+	var names []string
+	for i := range classes {
+		names = append(names, classes[i].Name)
+		if got := Pins(&classes[i]); !slices.Equal(got, []string{classes[i].Name}) {
+			t.Errorf("class %s is pinned to %q, want its own driver only", classes[i].Name, got)
+		}
+	}
+	if !slices.Equal(names, wantPools) {
+		t.Fatalf("the simulated driver ships the classes %q, want %q", names, wantPools)
+	}
+	drivers, unknown := PoolDrivers(classes, wantPools)
+	if !slices.Equal(drivers, wantPools) || len(unknown) != 0 {
+		t.Errorf("PoolDrivers = %q, unknown %q; want %q and none", drivers, unknown, wantPools)
+	}
+	if got := Bypassing(classes, wantPools, nil, drivers); len(got) != 0 {
+		t.Errorf("the simulated driver's classes bypass each other: %v", got)
+	}
+
+	// Static MIG is the base (decision 26): pool C's class selects the whole
+	// GPUs; the dynamic overlay selects the full 80Gi devices instead.
+	const wantC = `device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && ` +
+		`device.attributes["gpu-c.example.com"].type == "gpu"`
+	c := classes[2]
+	if len(c.Spec.Selectors) != 1 || c.Spec.Selectors[0].CEL == nil || c.Spec.Selectors[0].CEL.Expression != wantC {
+		t.Errorf("class gpu-c selectors = %+v, want the one selector %q (whole GPUs only)", c.Spec.Selectors, wantC)
+	}
+	const wantDynamicC = `device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && ` +
+		`device.capacity["gpu-c.example.com"].memory == quantity("80Gi")`
+	overlay, err := os.ReadFile(filepath.Join("..", "..", "hack", "sim-driver", "deploy", "overlays", "dynamic", "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(overlay), "value: '"+wantDynamicC+"'") {
+		t.Errorf("the dynamic overlay does not set pool C's class to %q (full devices only)", wantDynamicC)
 	}
 }

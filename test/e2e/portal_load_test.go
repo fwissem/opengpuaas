@@ -53,12 +53,12 @@ func TestPortalAdminPagesLoadQuickly(t *testing.T) {
 	{
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		var events corev1.EventList
-		err := k8sClient.List(ctx, &events, client.MatchingFields{"involvedObject.kind": "GPUAssignment"})
+		err := k8sClient.List(ctx, &events, client.MatchingFields{"involvedObject.kind": "GPUReservation"})
 		cancel()
 		if err != nil {
-			t.Logf("listing the GPUAssignment events: %v", err)
+			t.Logf("listing the GPUReservation events: %v", err)
 		} else {
-			t.Logf("GPUAssignment events in the cluster: %d", len(events.Items))
+			t.Logf("GPUReservation events in the cluster: %d", len(events.Items))
 		}
 	}
 
@@ -70,8 +70,10 @@ func TestPortalAdminPagesLoadQuickly(t *testing.T) {
 		want int
 	}{
 		{"/admin", http.StatusOK},
-		{"/admin/quotas", http.StatusOK},
-		{"/admin/fragmentation", http.StatusOK},
+		{"/admin/home", http.StatusOK},
+		{"/admin/teams-namespaces", http.StatusOK},
+		{"/admin/settings", http.StatusOK},
+		{"/admin/usage", http.StatusOK},
 		{"/admin/pools", http.StatusOK},
 		{"/inventory", http.StatusOK},
 		{"/namespaces", http.StatusOK},

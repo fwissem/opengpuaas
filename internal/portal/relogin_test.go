@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // Tokens of strictReviewer, beside tokenAlice.
@@ -51,7 +51,7 @@ func (strictReviewer) Create(_ context.Context, tr *authenticationv1.TokenReview
 type tokenObjects struct{}
 
 func (tokenObjects) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-	clients := map[string]string{tokenAlice: "dra-gpu-portal", tokenWideScopes: "dra-gpu-portal", tokenOtherClient: "console"}
+	clients := map[string]string{tokenAlice: "opengpuaas", tokenWideScopes: "opengpuaas", tokenOtherClient: "console"}
 	for tok, c := range clients {
 		if name, _ := auth.AccessTokenObjectName(tok); name == key.Name {
 			u := obj.(*unstructured.Unstructured)
@@ -70,7 +70,7 @@ func newStrictServer(t *testing.T) testServer {
 	s := newTestServer(t)
 	s.srv.authn = auth.NewAuthenticator(strictReviewer{}, auth.AuthenticatorOptions{
 		UserHeader: auth.DefaultUserHeader, CacheTTL: time.Minute, Timeout: time.Second,
-		OAuthClient: "dra-gpu-portal", Tokens: tokenObjects{}, Now: s.clk.Now})
+		OAuthClient: "opengpuaas", Tokens: tokenObjects{}, Now: s.clk.Now})
 	return s
 }
 
@@ -170,7 +170,7 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 					t.Fatalf("second refusal: page lacks %q:\n%s", want, body)
 				}
 			}
-			if strings.Contains(body, "<script") || strings.Contains(body, "alice") || strings.Contains(body, `class="label label-blue"`) {
+			if strings.Contains(noPortalScript(body), "<script") || strings.Contains(body, "alice") || strings.Contains(body, `pf-m-blue`) {
 				t.Fatalf("second refusal: page holds a script or user data:\n%s", body)
 			}
 			if ct := rec.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
@@ -185,12 +185,12 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 	logs := s.logs.String()
 	for _, tok := range []string{tokenAlice, tokenWideScopes, tokenOtherClient, tokenNoObject, "unknown-0123456789", "legacy-0123456789", "not a token"} {
 		if strings.Contains(logs, tok) {
-			t.Fatalf("log holds a token:\n%s", logs)
+			t.Fatal("log holds a token")
 		}
 	}
 	for _, want := range []string{"sending the browser to sign out", "showing the sign-in page", "token issued to another OAuth client", "token scopes are not the required ones"} {
 		if !strings.Contains(logs, want) {
-			t.Fatalf("log lacks %q:\n%s", want, logs)
+			t.Fatalf("log lacks %q", want)
 		}
 	}
 }
@@ -283,7 +283,7 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.tokens.mu.Lock()
-	s.tokens.err = errors.New("timeout")
+	s.tokens.err = errors.New("synthetic-upstream-detail")
 	s.tokens.mu.Unlock()
 	for _, cookie := range []bool{false, true} {
 		r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
@@ -298,6 +298,9 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 		if reloginSetCookie(rec) != nil {
 			t.Fatalf("cookie %v: relogin cookie touched", cookie)
 		}
+	}
+	if strings.Contains(s.logs.String(), "synthetic-upstream-detail") {
+		t.Fatal("page refusal logged external error details")
 	}
 }
 
@@ -316,7 +319,7 @@ func TestTokenObjectFailureIsNotARefusal(t *testing.T) {
 	s := newTestServer(t)
 	s.srv.authn = auth.NewAuthenticator(strictReviewer{}, auth.AuthenticatorOptions{
 		UserHeader: auth.DefaultUserHeader, CacheTTL: time.Minute, Timeout: time.Second,
-		OAuthClient: "dra-gpu-portal", Tokens: failingTokenObjects{}, Now: s.clk.Now})
+		OAuthClient: "opengpuaas", Tokens: failingTokenObjects{}, Now: s.clk.Now})
 	r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
 	r.Header.Set("Accept", "text/html")
 	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
@@ -348,9 +351,9 @@ func TestAcceptedIdentityClearsRelogin(t *testing.T) {
 			t.Fatalf("%s: relogin cookie not cleared: %+v", path, c)
 		}
 	}
-	// Without the cookie, it is not set (the page sets only the CSRF cookie
-	// of its Sign out form).
-	if rec := s.do(http.MethodGet, "/inventory", "alice"); reloginSetCookie(rec) != nil || len(rec.Result().Cookies()) != 1 || csrfCookie(rec) == nil {
+	// Without the cookie, it is not set (the page sets no cookie at all: the
+	// Sign out link needs no CSRF token).
+	if rec := s.do(http.MethodGet, "/inventory", "alice"); reloginSetCookie(rec) != nil || len(rec.Result().Cookies()) != 0 {
 		t.Fatalf("cookies set without a relogin cookie: %v", rec.Result().Cookies())
 	}
 }

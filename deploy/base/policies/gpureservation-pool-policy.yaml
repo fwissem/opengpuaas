@@ -1,0 +1,189 @@
+# What a GPUReservation may ask of its pool's GPUPool (docs/architecture.md,
+# sections 5 and 9): the pool must be switched on, and the size must be one
+# the pool offers. gpureservation-policy, which reads the ConfigMap, checks
+# everything else (team label, duration, the pools list, requester, finalizer); a
+# policy has one paramKind, so the rules that read GPUPool are here.
+#
+# The binding selects every GPUPool (selector {}): the policy is evaluated
+# once per GPUPool, and only the one named by spec.pool counts (thisPool).
+# With no GPUPool at all the request is allowed (parameterNotFoundAction
+# Allow): a missing object counts as enabled with no published sizes, and the
+# controller decides. The policy matches GPUReservation writes only, so it
+# never touches pods or claims. The pools list stays authoritative: a GPUPool
+# whose pool is not listed is refused by rule (c) of gpureservation-policy,
+# and the controller writes no figures on it.
+#
+# The switch refuses a CREATE and a renewal only (a longer spec.duration,
+# which moves the expiry later, as the controller's applyDuration reads
+# it); a shortening passes. The size rule runs only when the size is set.
+# A size that is not a quantity is skipped here, only so that quantity()
+# raises no evaluation error: the CRD and gpureservation-policy refuse it
+# (F15).
+# The mode rules run on CREATE only (memory and cards are immutable): a
+# sliced pool takes spec.memory and no spec.cards, a whole-card pool
+# spec.cards (absent: one card) and no spec.memory, at most as many cards as
+# one node holds (status.cardsPerNode; 0 or absent: not published, the
+# controller decides). A mode changed later stops nothing.
+# The mark for OpenShift AI (spec.openshiftAI, decision 102) is judged only
+# when it is being set, on a CREATE or an UPDATE of a reservation that did not
+# have it: the pool must be open to OpenShift AI (GPUPool spec.openshiftAI). A
+# pool taken out later refuses nothing of its marked reservations, no renewal
+# either. It decides what OpenShift AI offers and is no lock on the GPU.
+# A metadata-only UPDATE, such as the controller removing its release
+# finalizer, and a DELETE always pass, so a release never hangs on a pool
+# switched off or on sizes that changed.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpureservation-pool-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: opengpuaas.io/v1alpha1
+    kind: GPUPool
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gpureservations"]
+  variables:
+    - name: thisPool
+      expression: has(object.spec.pool) && params.metadata.name == object.spec.pool
+    - name: isCreate
+      expression: request.operation == "CREATE"
+    # duration() fails on a malformed or missing string, and with failurePolicy
+    # Fail that would deny every UPDATE of the pool's reservations, the release
+    # finalizer's removal included: both durations are checked first, as
+    # gpureservation-policy does (which refuses a malformed one with its
+    # message). The CRD requires a positive duration today.
+    - name: durationValid
+      expression: >-
+        has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    - name: oldDurationValid
+      expression: >-
+        !variables.isCreate &&
+        has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    # The expiry is the creation time plus spec.duration: a longer duration
+    # renews.
+    - name: renewal
+      expression: >-
+        !variables.isCreate && variables.durationValid && variables.oldDurationValid &&
+        duration(object.spec.duration) > duration(oldObject.spec.duration)
+    - name: marks
+      expression: >-
+        has(object.spec.openshiftAI) && object.spec.openshiftAI &&
+        (variables.isCreate || !has(oldObject.spec.openshiftAI) || !oldObject.spec.openshiftAI)
+    # spec.memory is an int-or-string: string() gives the string as written,
+    # or the integer's digits, which quantity() reads the same.
+    - name: memory
+      expression: 'has(object.spec.memory) ? string(object.spec.memory) : ""'
+    - name: memoryChanged
+      expression: >-
+        variables.isCreate ||
+        variables.memory != (has(oldObject.spec.memory) ? string(oldObject.spec.memory) : "")
+    - name: memoryValid
+      expression: isQuantity(variables.memory)
+    # The sizes the controller published from the pool's ResourceSlices
+    # (Rule 2), canonical quantities, smallest first. None: not published,
+    # and the controller decides (UnknownSize).
+    - name: sizes
+      expression: >-
+        (has(params.status) && has(params.status.sizes) ? params.status.sizes.map(s, string(s)) : [])
+        .filter(s, isQuantity(s))
+    # The listed sizes larger than the request, smallest first (CEL cannot
+    # sort): the first one is the nearest larger size.
+    - name: largerSizes
+      expression: >-
+        variables.sizes.filter(s, variables.memoryValid && quantity(s).isGreaterThan(quantity(variables.memory)))
+    # Bounds the work per request; the CRD allows no more sizes than this.
+    - name: maxSizes
+      expression: "64"
+    # Whole cards: the pool's mode (absent: Sliced), the cards asked for
+    # (absent: one), the most cards one node holds as the controller
+    # published it from the slices (Rule 2; 0: not published) and the CRD's
+    # bound on spec.cards (v1alpha1.MaxWholeCards, pinned by a test).
+    - name: wholeCard
+      expression: has(params.spec.mode) && params.spec.mode == "WholeCard"
+    - name: cards
+      expression: "has(object.spec.cards) ? object.spec.cards : 1"
+    - name: cardsPerNode
+      expression: "has(params.status) && has(params.status.cardsPerNode) ? params.status.cardsPerNode : 0"
+    - name: maxWholeCards
+      expression: "8"
+  validations:
+    # A pool switched off takes no new reservation and no renewal; nothing
+    # running is stopped.
+    - expression: >-
+        !variables.thisPool || !(variables.isCreate || variables.renewal) || !has(params.spec.enabled) || params.spec.enabled
+      message: "the pool is switched off by an administrator"
+      messageExpression: >-
+        "pool " + object.spec.pool + " is switched off by an administrator"
+      reason: Forbidden
+    # Absent is not open, unlike spec.enabled: here off is the safe side.
+    - expression: >-
+        !variables.thisPool || !variables.marks || (has(params.spec.openshiftAI) && params.spec.openshiftAI)
+      message: "the pool is not open to OpenShift AI: ask your administrator, or leave spec.openshiftAI out"
+      messageExpression: >-
+        "pool " + object.spec.pool + " is not open to OpenShift AI: ask your administrator, or leave spec.openshiftAI out"
+      reason: Forbidden
+    # Only a size the pool offers, compared as quantities (40960Mi is 40Gi),
+    # when the size is set or changes. The CRD makes spec.memory and
+    # spec.pool immutable, so in practice on CREATE only.
+    - expression: >-
+        !variables.thisPool || !variables.memoryChanged || variables.sizes.size() <= variables.maxSizes
+      message: "the sizes published for the pool are too many to check: ask an administrator to check the GPUPool"
+      messageExpression: >-
+        "the GPUPool " + object.spec.pool + " lists " + string(variables.sizes.size()) + " sizes, more than " +
+        string(variables.maxSizes) + ": ask an administrator to check its status"
+      reason: Forbidden
+    - expression: >-
+        !variables.thisPool || !variables.memoryChanged || variables.sizes.size() == 0 ||
+        variables.sizes.size() > variables.maxSizes || !variables.memoryValid ||
+        variables.sizes.exists(s, quantity(s).compareTo(quantity(variables.memory)) == 0)
+      message: "spec.memory is not a size the pool offers"
+      messageExpression: >-
+        "pool " + object.spec.pool + " does not offer " + variables.memory + "; sizes: " + variables.sizes.join(", ") +
+        (variables.largerSizes.size() > 0 ? " (nearest larger: " + variables.largerSizes[0] + ")" : "")
+      reason: Forbidden
+    # The shape the pool's mode takes, on CREATE.
+    - expression: >-
+        !variables.thisPool || !variables.isCreate || variables.wholeCard ||
+        (has(object.spec.memory) && !has(object.spec.cards))
+      message: "the pool is sliced: set spec.memory to one of its sizes, not spec.cards"
+      messageExpression: >-
+        "pool " + object.spec.pool + " is sliced: set spec.memory to one of its sizes" +
+        (variables.sizes.size() > 0 && variables.sizes.size() <= variables.maxSizes ? " (" + variables.sizes.join(", ") + ")" : "") +
+        ", not spec.cards"
+      reason: Forbidden
+    - expression: >-
+        !variables.thisPool || !variables.isCreate || !variables.wholeCard || !has(object.spec.memory)
+      message: "the pool takes whole cards: set spec.cards, not spec.memory"
+      messageExpression: >-
+        "pool " + object.spec.pool + " takes whole cards: set spec.cards (1 to " +
+        string(variables.cardsPerNode > 0 && variables.cardsPerNode < variables.maxWholeCards ? variables.cardsPerNode : variables.maxWholeCards) +
+        "), not spec.memory"
+      reason: Forbidden
+    - expression: >-
+        !variables.thisPool || !variables.isCreate || !variables.wholeCard || variables.cardsPerNode == 0 ||
+        variables.cards <= variables.cardsPerNode
+      message: "the pool has fewer cards on one node than spec.cards"
+      messageExpression: >-
+        "pool " + object.spec.pool + " has at most " + string(variables.cardsPerNode) + " cards on one node; " +
+        string(variables.cards) + " cannot be reserved together"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-pool-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-pool-policy
+  paramRef:
+    selector: {}
+    parameterNotFoundAction: Allow
+  validationActions: ["Deny"]

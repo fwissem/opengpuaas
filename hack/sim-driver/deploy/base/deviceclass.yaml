@@ -18,3 +18,16 @@ spec:
   selectors:
     - cel:
         expression: 'device.driver == "gpu-b.example.com" && device.attributes["gpu-b.example.com"].model == "SIM-B-80GB"'
+---
+# Pool C selects the whole GPUs (type "gpu"), as a whole-card class of the
+# NVIDIA driver does with static MIG. overlays/dynamic selects the full 80Gi
+# devices instead: there the card's partitions are published too but belong
+# to no pool.
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: gpu-c.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "gpu-c.example.com" && device.attributes["gpu-c.example.com"].model == "SIM-C-80GB" && device.attributes["gpu-c.example.com"].type == "gpu"'

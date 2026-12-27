@@ -1,13 +1,13 @@
 # Example overlay: copy this directory to a private location, replace the
-# placeholders, then: oc apply -k <your-overlay>
+# placeholders, then: scripts/install.sh <your-overlay> (it runs the preflight)
 # Keep real registry hosts, digests and device class names out of the repository.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../base
 images:
-  - name: example.invalid/dra-gpu-portal
-    newName: registry.example.com/dra-gpu-portal
+  - name: example.invalid/opengpuaas
+    newName: registry.example.com/opengpuaas
     # Placeholder digest. Replace with the digest of the built image.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   # The portal's login proxy: the Red Hat oauth-proxy image, or its copy in
@@ -18,58 +18,177 @@ images:
     newName: registry.redhat.io/openshift4/ose-oauth-proxy-rhel9
     # Placeholder digest. Replace with the digest of the tag you install.
     digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+# Every pod the product starts runs the project image: the allocation pod
+# too (its /usr/local/bin/hold). These replacements copy the controller's
+# image, as set by images: above, into --allocation-pod-image and into the
+# variable allocationPodImage of controller-restrictions-pods, so the one
+# entry above configures all three. Keep them here, in the overlay that sets
+# images: (Kustomize applies a kustomization's images: before its
+# replacements, and the base's own transformations before both).
+replacements:
+  # Namespace rename with the alerts component: without this line the alerts on
+  # a stopped controller and portal fire although all is well, and the one on
+  # the login proxy never fires.
+  # - path: alerts-namespace.yaml
+  - source:
+      kind: Deployment
+      name: opengpuaas-controller
+      fieldPath: spec.template.spec.containers.[name=controller].image
+    targets:
+      - select:
+          kind: Deployment
+          name: opengpuaas-controller
+        fieldPaths:
+          - spec.template.spec.containers.[name=controller].args.[=--allocation-pod-image=example.invalid/opengpuaas:latest]
+        options:
+          delimiter: "="
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-pods
+        fieldPaths:
+          - spec.variables.[name=allocationPodImage].expression
+        options:
+          delimiter: '"'
+          index: 1
+  # The team label key is one line: data.teamLabel of the ConfigMap
+  # opengpuaas-policy-params (patch it below). Kustomize copies it into the
+  # literal variable teamLabel of the cluster-wide policies, which cannot read a
+  # parameter (a missing one must never block pod and claim writes).
+  # organisationLabel and levelLabel are copied into namespace-label-fence
+  # only (decision 24: the labels a portal token may change).
+  - source:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+      fieldPath: data.teamLabel
+    targets:
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-pods
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: controller-restrictions-claims
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: gpureservation-team-policy
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: namespace-label-fence
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: gpu-extended-resource-protection
+        fieldPaths:
+          - spec.variables.[name=teamLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+      fieldPath: data.organisationLabel
+    targets:
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: namespace-label-fence
+        fieldPaths:
+          - spec.variables.[name=organisationLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
+  - source:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+      fieldPath: data.levelLabel
+    targets:
+      - select:
+          kind: ValidatingAdmissionPolicy
+          name: namespace-label-fence
+        fieldPaths:
+          - spec.variables.[name=levelLabel].expression
+        options:
+          delimiter: '"'
+          index: 1
 # The portal's two Secrets are not part of any overlay (no secret in a
 # repository, public or private). Create them once, in the application's
-# namespace, and give the OAuth client dra-gpu-portal the same client secret
+# namespace, and give the OAuth client opengpuaas the same client secret
 # and the Route's callback (after the first apply, once the Route has a host):
 # (bash; no secret appears on a command line: the values go through pipes
 # and a private file, and printf is a shell builtin)
-#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n dra-gpu-portal \
-#     create secret generic dra-gpu-portal-portal-session --from-file=session_secret=/dev/stdin
+#   head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n opengpuaas \
+#     create secret generic opengpuaas-portal-session --from-file=session_secret=/dev/stdin
 #   secret="$(head -c 32 /dev/urandom | base64 | tr -d '/+=\n')"
-#   printf '%s' "$secret" | oc -n dra-gpu-portal \
-#     create secret generic dra-gpu-portal-portal-oauth-client --from-file=client_secret=/dev/stdin
-#   host="$(oc -n dra-gpu-portal get route dra-gpu-portal -o jsonpath='{.spec.host}')"
+#   printf '%s' "$secret" | oc -n opengpuaas \
+#     create secret generic opengpuaas-portal-oauth-client --from-file=client_secret=/dev/stdin
+#   host="$(oc -n opengpuaas get route opengpuaas -o jsonpath='{.spec.host}')"
 #   patch="$(umask 077; mktemp)"
 #   printf '{"secret":"%s","redirectURIs":["https://%s/oauth/callback"]}' "$secret" "$host" > "$patch"
-#   oc patch oauthclient dra-gpu-portal --type=merge --patch-file="$patch"; rm -f "$patch"
+#   oc patch oauthclient opengpuaas --type=merge --patch-file="$patch"; rm -f "$patch"
 # The portal's public URL is not part of any overlay either: the portal
 # accepts a write only from the origin of its Route, read from the ConfigMap
-# dra-gpu-portal-portal-config (key publicURL, https://<route host>, no
+# opengpuaas-portal-config (key publicURL, https://<route host>, no
 # path), which scripts/install.sh writes. Keep it out of the overlay, so that
 # applying the overlay again never overwrites it. Without it the portal
 # serves its pages but refuses every write (503). To set it by hand, with
 # the host read above, then restart the portal, which reads it at start:
-#   oc -n dra-gpu-portal create configmap dra-gpu-portal-portal-config \
-#     --from-literal=publicURL="https://$host" --dry-run=client -o yaml | oc -n dra-gpu-portal apply -f -
-#   oc -n dra-gpu-portal rollout restart deployment/dra-gpu-portal-portal
+#   oc -n opengpuaas create configmap opengpuaas-portal-config \
+#     --from-literal=publicURL="https://$host" --dry-run=client -o yaml | oc -n opengpuaas apply -f -
+#   oc -n opengpuaas rollout restart deployment/opengpuaas-portal
 # Monitoring: deploy/base ships the ServiceMonitors, the reader role bound
 # to the platform Prometheus (openshift-monitoring/prometheus-k8s) and the
 # NetworkPolicies that admit it to the metrics ports (deploy/base/monitoring),
 # and labels the namespace openshift.io/cluster-monitoring=true. When the
 # namespace is renamed, patch the serverName of both ServiceMonitors
 # (<service>.<namespace>.svc), as below; to scrape with another stack,
-# replace those objects here (docs/install.md, "Monitoring").
+# replace those objects here (docs/install.md, "Monitoring"). To scrape with
+# user workload monitoring instead (decision 84; a cluster administrator
+# enables it first), add the component after the alerts if you have them:
+# components:
+#   - ../../components/alerts
+#   - ../../components/user-workload-monitoring
 # patches:
 #   - target:
 #       kind: ServiceMonitor
-#       name: dra-gpu-portal-controller
+#       name: opengpuaas-controller
 #     patch: |-
 #       - op: replace
 #         path: /spec/endpoints/0/tlsConfig/serverName
-#         value: dra-gpu-portal-controller-metrics.my-namespace.svc
+#         value: opengpuaas-controller-metrics.my-namespace.svc
 #   - target:
 #       kind: ServiceMonitor
-#       name: dra-gpu-portal-portal
+#       name: opengpuaas-portal
 #     patch: |-
 #       - op: replace
 #         path: /spec/endpoints/0/tlsConfig/serverName
-#         value: dra-gpu-portal-portal-metrics.my-namespace.svc
+#         value: opengpuaas-portal-metrics.my-namespace.svc
 #   # Namespace rename, mandatory (Kustomize does not rewrite it; without it every
-#   # GPUAssignment write is refused): the binding reads the parameters here.
+#   # GPUReservation create is refused and every update goes unjudged by
+#   # gpureservation-policy): both of its bindings, creates and updates
+#   # (decision 79), read the parameters here. The name is a regular
+#   # expression that matches the two; scripts/install.sh refuses an overlay
+#   # where one of them reads another ConfigMap.
 #   - target:
 #       kind: ValidatingAdmissionPolicyBinding
-#       name: gpuassignment-policy
+#       name: gpureservation-policy(-updates)?
 #     patch: |-
 #       - op: replace
 #         path: /spec/paramRef/namespace
@@ -81,12 +200,77 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/matchConditions/0/expression
-#         value: request.namespace == "my-namespace" && request.name == "dra-gpu-portal-policy-params"
+#         value: request.namespace == "my-namespace" && request.name == "opengpuaas-policy-params"
+# Example: the OpenShift AI option (decision 101; needs OpenShift AI, which the
+# preflight checks), before the component user-workload-monitoring if you
+# have it:
+# components:
+#   - ../../components/openshift-ai
+# With another namespace or another team label key, add these entries to
+# replacements: above; Kustomize does not follow into these fields by itself:
+#   - source:
+#       kind: ConfigMap
+#       name: opengpuaas-policy-params
+#       fieldPath: data.teamLabel
+#     targets:
+#       - select:
+#           kind: ValidatingAdmissionPolicyBinding
+#           name: openshift-ai-(workbenches|model-servers|llm-services)
+#         fieldPaths:
+#           - spec.matchResources.namespaceSelector.matchExpressions.*.key
+#       - select:
+#           kind: MutatingWebhookConfiguration
+#           name: opengpuaas-openshift-ai
+#         fieldPaths:
+#           - webhooks.*.namespaceSelector.matchExpressions.*.key
+#       - select:
+#           kind: ValidatingAdmissionPolicy
+#           name: controller-restrictions-profiles
+#         fieldPaths:
+#           - spec.variables.[name=teamLabel].expression
+#         options:
+#           delimiter: '"'
+#           index: 1
+#   - source:
+#       kind: Service
+#       name: opengpuaas-openshift-ai
+#       fieldPath: metadata.namespace
+#     targets:
+#       - select:
+#           kind: ClusterRoleBinding
+#           name: opengpuaas-controller-openshift-ai
+#         fieldPaths:
+#           - subjects.*.namespace
+#       - select:
+#           kind: ValidatingAdmissionPolicy
+#           name: controller-restrictions-profiles
+#         fieldPaths:
+#           - spec.variables.[name=controllerServiceAccount].expression
+#         options:
+#           delimiter: ":"
+#           index: 2
+#       - select:
+#           kind: MutatingWebhookConfiguration
+#           name: opengpuaas-openshift-ai
+#         fieldPaths:
+#           - webhooks.*.clientConfig.service.namespace
+#       - select:
+#           kind: ServiceMonitor
+#           name: opengpuaas-openshift-ai
+#         fieldPaths:
+#           - spec.endpoints.*.tlsConfig.serverName
+#         options:
+#           delimiter: "."
+#           index: 1
+# An overlay that changes --allocation-pod-tolerations also patches the
+# variable allocationPodTolerationKeys of controller-restrictions-profiles, as
+# it does that of controller-restrictions-pods: the hardware profiles carry
+# the same tolerations.
 # Example: give the portal's Route a fixed host instead of the generated one.
 # patches:
 #   - target:
 #       kind: Route
-#       name: dra-gpu-portal
+#       name: opengpuaas
 #     patch: |-
 #       - op: add
 #         path: /spec/host
@@ -99,10 +283,8 @@ images:
 # deploy/base/controller/deployment.yaml, the index 10 that of --packing,
 # the index 11 that of --serialize-per-pool, the index 12 that of
 # --serialize-timeout, the index 13 that of --position-attribute, the
-# index 14 that of --position-preference, the index 15 that of
-# --move-unused-reservations and the index 16 that of --move-interval (the
-# metrics certificate directory follows it, then
-# --allocation-pod-tolerations at index 18, below).
+# index 14 that of --position-preference (--allocation-pod-tolerations
+# follows it at index 15, below).
 # --packing=least-remaining, the default, makes each claim prefer the card
 # with the least remaining capacity that can take it, then any card;
 # --packing=none lets the scheduler pick any card. The admission policies
@@ -124,22 +306,14 @@ images:
 # across cards through the scheduler's fallback. --serialize-timeout (default
 # 5m) is the longest one request may hold its pool without a reservation;
 # after it the next requests go ahead, so a pool is never blocked for good.
-# --move-unused-reservations=true lets the controller re-point a reservation
-# that no pod uses to a fuller card when that frees a card or leaves fewer
-# partly used cards, at most one move per pool per --move-interval (default
-# 5m); a reservation with a consumer is never moved. Off in deploy/base. The
-# keys moveUnusedReservations ("true"/"false") and moveInterval of the
-# parameter ConfigMap override both without a rollout (see below). How the
-# NVIDIA driver behaves when a reservation is re-pointed is to be verified on
-# real GPUs.
 # patches:
 #   - target:
 #       kind: Deployment
-#       name: dra-gpu-portal-controller
+#       name: opengpuaas-controller
 #     patch: |-
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/3
-#         value: --pools=gpu-a.example.com,gpu-b.example.com
+#         value: --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/10
 #         value: --packing=none
@@ -152,20 +326,14 @@ images:
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/14
 #         value: --position-preference=true
-#       - op: replace
-#         path: /spec/template/spec/containers/0/args/15
-#         value: --move-unused-reservations=true
-#       - op: replace
-#         path: /spec/template/spec/containers/0/args/16
-#         value: --move-interval=10m
 #   # GPU nodes with a taint (the NVIDIA GPU Operator's practice is
 #   # nvidia.com/gpu=present:NoSchedule): the allocation pod must land on
 #   # the node of the claim's device, so it tolerates these taint keys
-#   # (comma-separated; each an Exists toleration of every effect). Index 18
+#   # (comma-separated; each an Exists toleration of every effect). Index 15
 #   # is --allocation-pod-tolerations; the policy controller-restrictions-pods
 #   # must list the same keys in variables[3] (below), or it refuses the pod.
 #       - op: replace
-#         path: /spec/template/spec/containers/0/args/18
+#         path: /spec/template/spec/containers/0/args/15
 #         value: --allocation-pod-tolerations=nvidia.com/gpu
 #   # The portal shows the same pools and attributes. Index 10 is --pools in
 #   # the args of deploy/base/portal/deployment.yaml, 11 --product-attribute
@@ -173,19 +341,25 @@ images:
 #   # parentUUID (the portal's defaults, so the two entries may be dropped).
 #   - target:
 #       kind: Deployment
-#       name: dra-gpu-portal-portal
+#       name: opengpuaas-portal
 #     patch: |-
 #       - op: replace
 #         path: /spec/template/spec/containers/0/args/10
-#         value: --pools=gpu-a.example.com,gpu-b.example.com
+#         value: --pools=gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
 #
 # The admission policies carry the same settings, and overlays that change the
 # controller's args must change them there too, or the policies refuse the
 # controller's allocation pods and claims, or the users' requests:
-#  - gpuassignment-policy reads the ConfigMap dra-gpu-portal-policy-params
-#    (deploy/base/policies/params.yaml): pools (comma-separated), optInLabel, maxDuration,
-#    controllerServiceAccount, portalServiceAccount. The controller adds the
-#    keys sizes.<pool> itself (do not patch them);
+#  - gpureservation-policy reads the ConfigMap opengpuaas-policy-params
+#    (deploy/base/policies/params.yaml): pools (comma-separated), teamLabel,
+#    organisationLabel, and the service levels: levelLabel, levels and, per level,
+#    timedDefault.<level> and timedMaximum.<level> (an upgrade adds them and
+#    may drop maxDuration, which nothing reads any more; a renamed level
+#    renames its two keys; a level without timedMaximum takes no request);
+#  - gpureservation-pool-policy reads the GPUPool objects, which the
+#    controller creates (one per pool in --pools); nothing to patch;
+#  - gpureservation-team-policy reads the GPUTeam objects; its teamLabel
+#    literal is set by the replacements above;
 #  - the other policies take no parameters (a broken ConfigMap must not block
 #    pod and claim writes cluster-wide); their settings are literal CEL
 #    variables, the first entries of spec.variables, patched by index.
@@ -194,95 +368,159 @@ images:
 # patches:
 #   - target:
 #       kind: ConfigMap
-#       name: dra-gpu-portal-policy-params
+#       name: opengpuaas-policy-params
 #     patch: |-
 #       - op: replace
 #         path: /data/pools
-#         value: gpu-a.example.com,gpu-b.example.com
-#       # Optional: cards reserved for whole-card use, per pool, as the
-#       # comma-separated values of the card attribute (--card-attribute) of
-#       # the cards. They take only requests of their full size; smaller
-#       # requests never land on them. The controller reads these keys and
-#       # never writes them; identities that match no card are ignored.
-#       - op: add
-#         path: /data/fullCardOnly.gpu-b.example.com
-#         value: GPU-B-1
-#       # Optional: moving unused reservations, overriding
-#       # --move-unused-reservations and --move-interval. The controller
-#       # reads these keys and never writes them; an invalid value is logged
-#       # and ignored.
-#       - op: add
-#         path: /data/moveUnusedReservations
-#         value: "true"
-#       - op: add
-#         path: /data/moveInterval
-#         value: 10m
-#   # variables[0] controllerServiceAccount: the only identity that may
-#   # change the sizes.* keys of the parameters
-#   - target:
-#       kind: ValidatingAdmissionPolicy
-#       name: policy-params-protection
-#     patch: |-
+#         value: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com
+#       # Optional: another level label key (it differs from teamLabel).
 #       - op: replace
-#         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-#   # variables[0] controllerServiceAccount, [1] pools
+#         path: /data/levelLabel
+#         value: gpu
+#       # The MIG mode: Static (the base's default, supported). Dynamic is a
+#       # Technology Preview, not for production (OpenShift 5.0 or Kubernetes
+#       # 1.36 or later and the driver's alpha DynamicMIG gate); it needs
+#       # migTechnologyPreviewAcknowledged "true". scripts/preflight.sh check 18
+#       # compares it with what the driver publishes.
+#       - op: replace
+#         path: /data/migMode
+#         value: Static
+#       # The protected DeviceClasses (decision 48): a driver's or operator's
+#       # own broad classes, never pools, through which no user claims, such
+#       # as the GPU Operator's (deploy/overlays/nvidia-example sets them).
+#       # Comma-separated, equal to the protectedDeviceClasses literal [2] of
+#       # the three policies below (preflight check 15); empty: none.
+#       - op: replace
+#         path: /data/protectedDeviceClasses
+#         value: gpu.nvidia.com,mig.nvidia.com,vfio.gpu.nvidia.com
+#   # variables[0] controllerServiceAccount, [1] pools, [2] protectedDeviceClasses
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-claim-write-protection
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
-#   # variables[0] controllerServiceAccount, [1] pools
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+#   # variables[0] controllerServiceAccount, [1] pools, [2] protectedDeviceClasses
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-claim-template-write-protection
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/1/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
-#   # variables[0] portalServiceAccount: the only identity whose ResourceQuota writes
-#   # this policy constrains (the portal's own namespace and ServiceAccount name
-#   # when the namespace is renamed). The portal checks the fence at start.
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+#   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy
-#       name: portal-quota-protection
+#       name: claim-label-protection
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
-#   # variables[0] portalServiceAccount, [1] optInLabel: the identity whose
-#   # namespace writes this policy constrains, and the one label it may change
-#   # (--opt-in-label). The portal checks this fence at start too.
-#   - target:
-#       kind: ValidatingAdmissionPolicy
-#       name: portal-namespace-protection
-#     patch: |-
-#       - op: replace
-#         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"'
-#       - op: replace
-#         path: /spec/variables/1/expression
-#         value: '"gaas/enabled"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] pools, [1] extendedResourceNames (the class's
-#   # spec.extendedResourceName, if it sets one)
+#   # spec.extendedResourceName, if it sets one), [2] protectedDeviceClasses,
+#   # [3] devicePluginResourceNames (decision 55: refused in namespaces with
+#   # a team; a name ending in * is a prefix; [] turns the rule off), [4]
+#   # teamLabel (set by the replacements above)
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: gpu-extended-resource-protection
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
 #       - op: replace
 #         path: /spec/variables/1/expression
 #         value: '["example.com/gpu"]'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '["gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"]'
+#       - op: replace
+#         path: /spec/variables/3/expression
+#         value: '["nvidia.com/gpu", "nvidia.com/gpu.shared", "nvidia.com/mig-*"]'
+#   # variables[0] controllerServiceAccount, [1] pools, [2] portalServiceAccount
+#   # ([3] managedPools stays empty: only the operator manages pools)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpupool-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+#       - op: replace
+#         path: /spec/variables/2/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpunodelayout-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] controllerServiceAccount, [1] applicationNamespace
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpuusagerecord-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"opengpuaas"'
+#   # variables[0] controllerServiceAccount, [1] applicationNamespace
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpuusagehistory-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"opengpuaas"'
+#   # variables[0] portalServiceAccount, [1] controllerServiceAccount: with the
+#   # wrong one every write of a GPUTeam's status is refused
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gputeam-write-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] controllerServiceAccount, [1] portalServiceAccount: who
+#   # removes the release finalizer, decides a Lifetime request, sets Reclaim
+#   # now (decision 79); the ConfigMap keys of the same names must be equal
+#   # (scripts/install.sh checks both against the namespace)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpureservation-static-policy
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#       - op: replace
+#         path: /spec/variables/1/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -290,7 +528,7 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -298,40 +536,33 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] allocationPodImage,
-#   # [3] allocationPodTolerationKeys (the keys of --allocation-pod-tolerations,
-#   # a CEL list of strings in the same order; [] in deploy/base)
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] controllerServiceAccount, [3] allocationPodTolerationKeys (the keys of --allocation-pod-tolerations,
+#   # a CEL list of strings in the same order; [] in deploy/base). [2]
+#   # allocationPodImage is the project image and [1] teamLabel the team
+#   # label key: the replacements above set both.
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: controller-restrictions-pods
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-#       - op: replace
-#         path: /spec/variables/1/expression
-#         value: '"gaas/enabled"'
-#       - op: replace
-#         path: /spec/variables/2/expression
-#         value: '"registry.example.com/ubi9/ubi-micro@sha256:0000000000000000000000000000000000000000000000000000000000000000"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/3/expression
 #         value: '["nvidia.com/gpu"]'
-#   # variables[0] controllerServiceAccount, [1] optInLabel, [2] pools
+#   # variables[0] controllerServiceAccount, [2] pools ([1] teamLabel: the
+#   # replacements above set it)
 #   - target:
 #       kind: ValidatingAdmissionPolicy
 #       name: controller-restrictions-claims
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-#       - op: replace
-#         path: /spec/variables/1/expression
-#         value: '"gaas/enabled"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
 #       - op: replace
 #         path: /spec/variables/2/expression
-#         value: '["gpu-a.example.com", "gpu-b.example.com"]'
+#         value: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
 #   # variables[0] controllerServiceAccount
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -339,4 +570,44 @@ images:
 #     patch: |-
 #       - op: replace
 #         path: /spec/variables/0/expression
-#         value: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] controllerServiceAccount
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: controller-restrictions-quotas
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] controllerServiceAccount (decision 90)
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: gpu-stack-node-writes
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+#   # variables[0] allowedServiceAccounts: the ServiceAccounts that may write
+#   # the node label opengpuaas.io/managed (decision 90); none by default (a
+#   # pipeline that labels nodes as a ServiceAccount, for instance).
+#   - target:
+#       kind: ValidatingAdmissionPolicy
+#       name: managed-label-protection
+#     patch: |-
+#       - op: replace
+#         path: /spec/variables/0/expression
+#         value: '["system:serviceaccount:gitops:node-labeler"]'
+# Example: switch the GPU stack of the nodes outside OpenGPUaaS (decision
+# 90, the classic route only): set the key switchGPUStack of the parameter
+# ConfigMap opengpuaas-policy-params to "true" (deploy/base sets "false").
+# The NVIDIA DRA driver's kubelet plugin DaemonSet must first get the node
+# affinity opengpuaas.io/gpu-stack NotIn [whole] (docs/install.md, "Nodes
+# outside OpenGPUaaS").
+# patches:
+#   - target:
+#       kind: ConfigMap
+#       name: opengpuaas-policy-params
+#     patch: |-
+#       - op: replace
+#         path: /data/switchGPUStack
+#         value: "true"

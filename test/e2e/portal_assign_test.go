@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 const csrfField = "csrf_token"
@@ -80,7 +81,7 @@ func pageForm(t *testing.T, body, action string) htmlForm {
 }
 
 // TestPortalAssignThroughRoute walks alice, with the edit role on her
-// namespace, through Assign, My namespaces, Renew and Release through the
+// namespace, through Assign, My reservations, Extend and Release through the
 // Route, as a browser without JavaScript: every POST carries the Origin and
 // Referer of the Route's external URL, and the same form without them, or
 // from another origin, is refused.
@@ -95,7 +96,7 @@ func TestPortalAssignThroughRouteAsAdmin(t *testing.T) {
 	portalAssignScenario(t, "e2e-portal-admin-role", grantAdmin)
 }
 
-// portalAssignScenario is the Assign, Renew and Release walk of alice
+// portalAssignScenario is the Assign, Extend and Release walk of alice
 // through the Route in a fresh namespace where grant gives her a role.
 func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, string)) {
 	t.Helper()
@@ -106,17 +107,9 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	tr := ingressTransport(t, host, oauth)
 
 	pool := firstPool()
-	noQuota := ""
-	for _, p := range paramPools(t, policyParameters(t)) {
-		if p != pool {
-			noQuota = p
-			break
-		}
-	}
 	mine := newTestNamespace(t, prefix)
-	optInOnly(t, mine)
+	labelTeam(t, mine)
 	grant(t, mine)
-	grantPool(t, mine, pool)
 
 	session := portalLogin(t, host, tr, oauth, testUser, password)
 
@@ -130,14 +123,12 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 			return false, err.Error()
 		}
 		body = string(b)
-		return code == http.StatusOK && strings.Contains(body, `<option value="`+mine+`" selected>`) && strings.Contains(body, `method="post" action="/assign"`),
+		return code == http.StatusOK && strings.Contains(body, `<input type="hidden" name="namespace" value="`+mine+`">`) && strings.Contains(body, `method="post" action="/assign"`),
 			fmt.Sprintf("status %d", code)
 	})
-	if !strings.Contains(body, `value="`+pool+`" checked>`) {
+	// The one list of every pool (F9 PR 3): the pool the link names has its row selected.
+	if !regexp.MustCompile(`<option value="` + regexp.QuoteMeta(pool) + `/[^"]+" selected>`).MatchString(body) {
 		t.Errorf("pool %s is not offered as chosen", pool)
-	}
-	if noQuota != "" && (!strings.Contains(body, `value="`+noQuota+`" disabled>`) || !strings.Contains(body, v1alpha1.ReasonNoPoolAccess)) {
-		t.Errorf("pool %s, without quota in %s, is not disabled with %s", noQuota, mine, v1alpha1.ReasonNoPoolAccess)
 	}
 	form := pageForm(t, body, "/assign")
 
@@ -147,7 +138,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		forged[k] = v
 	}
 	forged.Set(csrfField, "forged")
-	forged.Set("size", "20Gi")
+	forged.Set("pick", pool+"/20Gi")
 	forged.Set("duration", "1h")
 	// The refusal is a page that says why and leads back to the form.
 	code, _, refused, err := portalPost(session, host, "/assign", forged)
@@ -160,37 +151,12 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		}
 	}
 
-	// A pool the namespace has no quota for: the form comes back with the
-	// reason the controller would give (NoPoolAccess), and nothing is
-	// created.
-	if noQuota != "" {
-		other := url.Values{}
-		for k, v := range form.fields {
-			other[k] = v
-		}
-		other.Set("pool", noQuota)
-		other.Set("size", "20Gi")
-		other.Set("duration", "1h")
-		other.Set("name", "portal-noquota")
-		code, _, resp, err := portalPost(session, host, "/assign", other)
-		if err != nil || code != http.StatusUnprocessableEntity {
-			t.Fatalf("POST /assign on pool %s without quota: %d (%v), want 422; body %.500s", noQuota, code, err, resp)
-		}
-		if want := "namespace " + mine + " has no GPU quota for pool " + noQuota; !strings.Contains(resp, want) || !strings.Contains(resp, `class="alert alert-danger"`) {
-			t.Errorf("the refusal on pool %s does not say %q; body %.800s", noQuota, want, resp)
-		}
-		noQuotaGA := &v1alpha1.GPUAssignment{}
-		if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: mine, Name: "portal-noquota"}, noQuotaGA); !apierrors.IsNotFound(err) {
-			t.Fatalf("a refused POST /assign created portal-noquota: %v", err)
-		}
-	}
-
 	// The request, with the token of the form.
 	name := "portal-" + mine[len(mine)-8:]
-	form.fields.Set("size", "20Gi")
+	form.fields.Set("pick", pool+"/20Gi") // the row of the one list (a select: the form reader takes inputs only)
 	form.fields.Set("duration", "1h")
 	form.fields.Set("name", name)
-	ga := &v1alpha1.GPUAssignment{}
+	ga := &v1alpha1.GPUReservation{}
 	ga.Namespace, ga.Name = mine, name
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -210,57 +176,72 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 			t.Fatalf("POST /assign %s: %d (%v), want 403", what, code, err)
 		}
 	}
-	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{}); !apierrors.IsNotFound(err) {
+	if err := k8sClient.Get(context.Background(), client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("a refused POST /assign created %s: %v", name, err)
 	}
 	code, loc, resp, err := portalPost(session, host, "/assign", form.fields)
-	if err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
+	back, perr := url.Parse(loc)
+	if err != nil || perr != nil || code != http.StatusSeeOther || back.Path != "/assign" || back.Query().Get("namespace") != mine || back.Query().Get("reserved") != name {
 		t.Fatalf("POST /assign: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
-	reserved := waitForAssignment(t, ga, 3*time.Minute, "the portal's assignment Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	reserved := waitForAssignment(t, ga, 3*time.Minute, "the portal's assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device != "" && g.Status.ExpiresAt != nil
 	})
-	if reserved.Spec.Requester != testUser || reserved.Labels["app.kubernetes.io/managed-by"] != "dra-gpu-portal" ||
-		reserved.Annotations["gaas.dra-gpu-portal.io/requested-by"] != testUser {
+	if reserved.Spec.Requester != testUser || reserved.Labels["app.kubernetes.io/managed-by"] != "opengpuaas" ||
+		reserved.Annotations["opengpuaas.io/requested-by"] != testUser {
 		t.Errorf("the assignment does not record its requester: spec %+v labels %v annotations %v", reserved.Spec, reserved.Labels, reserved.Annotations)
 	}
 
-	// My namespaces lists it with its device and the claim.
+	// My reservations lists it with its device and the claim.
 	code, _, page, err := portalDo(session, http.MethodGet, host, "/namespaces", nil)
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /namespaces: %d (%v)", code, err)
 	}
 	for _, want := range []string{`id="` + mine + "/" + name + `"`, reserved.Status.Device, reserved.Status.ClaimName} {
 		if !strings.Contains(string(page), want) {
-			t.Errorf("My namespaces lacks %q", want)
+			t.Errorf("My reservations lacks %q", want)
 		}
 	}
 
-	// Renew through the page: the controller moves expiresAt.
-	renewPath := "/namespaces/" + mine + "/assignments/" + name + "/renew"
+	// Extend through the page (7k5: Extend replaces Renew): one day more,
+	// and the controller moves expiresAt.
+	renewPath := "/namespaces/" + mine + "/assignments/" + name + "/extend"
 	// The form carries the UID and the generation the page showed; the
 	// controller's status writes since change neither.
 	renew := pageForm(t, string(page), renewPath)
 	if renew.fields.Get("uid") == "" || renew.fields.Get("generation") == "" {
-		t.Fatal("the renew form carries no uid or generation")
+		t.Fatal("the extend form carries no uid or generation")
 	}
-	renew.fields.Set("duration", "3h")
+	renew.fields.Set("days", "1")
 	if code, loc, resp, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusSeeOther || loc != "/namespaces#"+mine+"/"+name {
-		t.Fatalf("POST renew: %d Location %q (%v); body %.500s", code, loc, err, resp)
+		t.Fatalf("POST extend: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
-	// The renewal moved the generation: the same form is now stale.
-	renew.fields.Set("duration", "4h")
+	// The extension moved the generation: the same form is now stale.
 	if code, _, _, err := portalPost(session, host, renewPath, renew.fields); err != nil || code != http.StatusConflict {
-		t.Errorf("POST renew with a stale generation: %d (%v), want 409", code, err)
+		t.Errorf("POST extend with a stale generation: %d (%v), want 409", code, err)
 	}
-	want := reserved.CreationTimestamp.Add(3 * time.Hour)
-	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 3h", func(g *v1alpha1.GPUAssignment) bool {
+	want := reserved.CreationTimestamp.Add(25 * time.Hour)
+	waitForAssignment(t, ga, time.Minute, "expiresAt moved to creation + 1h + 1 day", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
-	// Release through the page: a forged token first, then the page's.
+	// Release through the page (decision 45: every release is confirmed):
+	// the row links to the confirmation, which holds the form; a forged
+	// token first, then the page's.
 	releasePath := "/namespaces/" + mine + "/assignments/" + name + "/release"
-	release := pageForm(t, string(page), releasePath)
+	confirmPath := releasePath + "?uid=" + string(reserved.UID)
+	if !strings.Contains(string(page), `href="`+confirmPath+`"`) {
+		t.Fatalf("My reservations does not link to the release confirmation %s", confirmPath)
+	}
+	code, _, confirm, err := portalDo(session, http.MethodGet, host, confirmPath, nil)
+	// "...; this cannot be undone." or, with pods, "This cannot be undone." (F9 wording M88).
+	if err != nil || code != http.StatusOK || !strings.Contains(strings.ToLower(string(confirm)), "this cannot be undone") {
+		t.Fatalf("GET %s: %d (%v)", confirmPath, code, err)
+	}
+	release := pageForm(t, string(confirm), releasePath)
+	if release.fields.Get("confirm") != "yes" {
+		t.Fatal("the confirmation form carries no confirm=yes")
+	}
 	if code, _, _, err := portalPost(session, host, releasePath, url.Values{csrfField: {"forged"}}); err != nil || code != http.StatusForbidden {
 		t.Fatalf("POST release with a forged CSRF token: %d (%v), want 403", code, err)
 	}
@@ -268,7 +249,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		t.Fatalf("POST release: %d Location %q (%v); body %.500s", code, loc, err, resp)
 	}
 	poll(t, 2*time.Minute, "the released assignment is gone", func(ctx context.Context) (bool, string) {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{})
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(err), fmt.Sprintf("get: %v", err)
 	})
 }

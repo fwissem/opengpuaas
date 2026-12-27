@@ -1,0 +1,129 @@
+# Who may write a GPUPool (docs/architecture.md, section 9). Admission reads
+# GPUPool.status.sizes and spec.enabled (gpureservation-pool-policy), so they
+# are security inputs:
+#  - the status is written by the controller, from the ResourceSlices, and by
+#    cluster administrators (recognised, as by opengpuaas-write-protection,
+#    as whoever may escalate ClusterRoles). A role that grants
+#    gpupools/status to anyone else does not make them a writer;
+#  - the controller creates the GPUPool of a pool it offers, with the
+#    defaults only: a name in its pool list, switched on, Sliced, no display
+#    name, no team quota, level, lifetime limit, cards reserved for
+#    whole-card use or pricing, and not open to OpenShift AI (the controller
+#    never sets a limit, reserves a card, prices a pool or opens it to a
+#    level or to OpenShift AI; default is either value, the newPoolsDefault setting), no owner reference (the garbage
+#    collector would delete a pool switched off, which the controller
+#    recreates switched on) and no finalizer.
+#    It cannot prepare the spec of a pool it would adopt later (it may not
+#    update or delete a GPUPool at all: its ClusterRole grants neither).
+#  - the settings of a managed pool (one with a GPUPoolClass) are created by
+#    the controller closed: switched off and not default, whatever
+#    newPoolsDefault says. Nobody deletes them while the class exists, not
+#    even a cluster administrator or a Git tool that prunes: the price in
+#    force would go with them, and the pool would close under its users.
+#  - the portal's ServiceAccount edits the spec of a GPUPool (the Pools page)
+#    but may not change metadata.ownerReferences or metadata.finalizers: an
+#    owner reference would let the garbage collector delete the pool, which
+#    resets it, and a finalizer would hang an administrator's delete. A
+#    stolen portal token could otherwise do both. What the portal may write
+#    is also bounded by its ClusterRole (update, never create, delete or
+#    status).
+# Cluster administrators keep full control of the rest: they create GPUPools
+# and edit their spec and metadata.
+#
+# The policy matches GPUPool writes only and takes no parameters, so it
+# never blocks anything else. Its settings are the first variables, which
+# overlays patch.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpupool-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["gpupools"]
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["gpupools", "gpupools/status"]
+      # Judged by oldObject: a delete of the collection carries no name.
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["DELETE"]
+        resources: ["gpupools"]
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: pools
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+    - name: portalServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    # The pools that have a GPUPoolClass, also one being deleted; a literal,
+    # so that a class that is missing or late never blocks a write. Empty: no
+    # pool is managed.
+    - name: managedPools
+      expression: '[]'
+    # Which request this is.
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: isPortal
+      expression: request.userInfo.username == variables.portalServiceAccount
+    # An update that leaves the owner references and the finalizers as they were.
+    - name: metadataKept
+      expression: >-
+        request.operation != "UPDATE" || (
+        has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
+        (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
+        has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
+        (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers))
+    - name: isStatus
+      expression: has(request.subResource) && request.subResource == "status"
+  validations:
+    - expression: >-
+        !variables.isStatus || variables.isController ||
+        authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+      message: "the status of a GPUPool is written only by the GPU portal controller and cluster administrators"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || variables.isStatus || request.operation != "CREATE" ||
+        (object.metadata.name in variables.pools &&
+        (object.spec.enabled == true || object.metadata.name in variables.managedPools) &&
+        (!has(object.spec.mode) || object.spec.mode == "Sliced") &&
+        (!has(object.spec.strictOrder) || object.spec.strictOrder == false) &&
+        (!has(object.spec.displayName) || object.spec.displayName == "") &&
+        !has(object.spec.teamQuota) &&
+        !has(object.spec.level) && !has(object.spec.lifetimeLimit) && !has(object.spec.wholeCardOnlyCards) &&
+        !has(object.spec.maintenance) && !has(object.spec.pricing) &&
+        (!has(object.spec.openshiftAI) || object.spec.openshiftAI == false) &&
+        !has(object.metadata.ownerReferences) && !has(object.metadata.finalizers))
+      message: "the GPU portal controller may create a GPUPool only for a pool it offers, switched on (a managed pool: switched off), without a display name, team quota, level, lifetime limit, whole-card-only cards, maintenance, pricing, OpenShift AI, owner or finalizer"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || variables.isStatus || request.operation != "CREATE" ||
+        !(object.metadata.name in variables.managedPools) ||
+        (object.spec.enabled == false && object.spec.default == false)
+      message: "the GPU portal controller creates the settings of a managed pool closed: switched off and not a default pool"
+      reason: Forbidden
+    - expression: 'request.operation != "DELETE" || !(oldObject.metadata.name in variables.managedPools)'
+      message: "the settings of a managed pool cannot be deleted while its GPUPoolClass exists: switch the pool off instead, or delete its GPUPoolClass"
+      reason: Forbidden
+    - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
+      message: "the GPU portal may not change the owner references or finalizers of a GPUPool: only cluster administrators may"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpupool-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpupool-write-protection
+  validationActions: ["Deny"]

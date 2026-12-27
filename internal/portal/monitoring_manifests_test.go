@@ -1,7 +1,10 @@
 package portal
 
 import (
+	"bytes"
 	"net"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -19,14 +22,14 @@ import (
 // These tests check how the platform Prometheus scrapes the controller and
 // the portal (deploy/base/monitoring and the two metrics Services): HTTPS
 // with service-serving certificates, a bearer token checked against
-// dra-gpu-portal-metrics-reader, and network access from the platform
+// opengpuaas-metrics-reader, and network access from the platform
 // Prometheus pods to the metrics ports only.
 
 const (
-	appNamespace        = "dra-gpu-portal"
+	appNamespace        = "opengpuaas"
 	monitoringNamespace = "openshift-monitoring"
 	prometheusSA        = "prometheus-k8s"
-	metricsReaderRole   = "dra-gpu-portal-metrics-reader"
+	metricsReaderRole   = "opengpuaas-metrics-reader"
 	saTokenFile         = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	serviceCAConfigMap  = "openshift-service-ca.crt"
 	serviceCAKey        = "service-ca.crt"
@@ -85,10 +88,10 @@ func controllerDeployment(t *testing.T) appsv1.Deployment {
 }
 
 var metricsTargets = []metricsTarget{
-	{"controller", controllerDeployment, "controller/service.yaml", "dra-gpu-portal-controller-metrics",
-		"dra-gpu-portal-controller", "dra-gpu-portal-controller-metrics", 8443, "dra-gpu-portal-controller-metrics-tls"},
-	{"portal", portalDeployment, "portal/metrics-service.yaml", "dra-gpu-portal-portal-metrics",
-		"dra-gpu-portal-portal", "dra-gpu-portal-portal-metrics", 8444, "dra-gpu-portal-portal-metrics-tls"},
+	{"controller", controllerDeployment, "controller/service.yaml", "opengpuaas-controller-metrics",
+		"opengpuaas-controller", "opengpuaas-controller-metrics", 8443, "opengpuaas-controller-metrics-tls"},
+	{"portal", portalDeployment, "portal/metrics-service.yaml", "opengpuaas-portal-metrics",
+		"opengpuaas-portal", "opengpuaas-portal-metrics", 8444, "opengpuaas-portal-metrics-tls"},
 }
 
 // allServices returns every Service under deploy/base.
@@ -140,7 +143,7 @@ func TestMetricsServices(t *testing.T) {
 			svc.Spec.Ports[0].TargetPort.String() != "metrics" || svc.Spec.Ports[0].Protocol != corev1.ProtocolTCP {
 			t.Errorf("%s: Service ports %+v, want only metrics %d to the metrics port", mt.who, svc.Spec.Ports, mt.port)
 		}
-		if !matches(svc.Spec.Selector, dep.Spec.Template.Labels) && !matches(svc.Spec.Selector, mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "dra-gpu-portal")) {
+		if !matches(svc.Spec.Selector, dep.Spec.Template.Labels) && !matches(svc.Spec.Selector, mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "opengpuaas")) {
 			t.Errorf("%s: Service selector %v does not select the pods of %s", mt.who, svc.Spec.Selector, dep.Name)
 		}
 
@@ -219,7 +222,7 @@ func TestServiceMonitors(t *testing.T) {
 		// every object's labels.
 		var selected []string
 		for _, svc := range services {
-			labels := mergeLabels(svc.Labels, "app.kubernetes.io/name", "dra-gpu-portal")
+			labels := mergeLabels(svc.Labels, "app.kubernetes.io/name", "opengpuaas")
 			if matches(sm.Spec.Selector.MatchLabels, labels) {
 				selected = append(selected, svc.Name)
 			}
@@ -287,7 +290,7 @@ func TestMetricsNetworkPolicies(t *testing.T) {
 			t.Fatalf("no NetworkPolicy %s", mt.policy)
 		}
 		dep := mt.deployment(t)
-		labels := mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "dra-gpu-portal")
+		labels := mergeLabels(dep.Spec.Template.Labels, "app.kubernetes.io/name", "opengpuaas")
 		if len(np.Spec.PodSelector.MatchExpressions) > 0 || !matches(np.Spec.PodSelector.MatchLabels, labels) {
 			t.Errorf("%s selects %v, not the pods of %s", mt.policy, np.Spec.PodSelector, dep.Name)
 		}
@@ -311,7 +314,7 @@ func TestMetricsNetworkPolicies(t *testing.T) {
 	// the portal's pods, only the proxy's pods are admitted to it.
 	portal := portalDeployment(t)
 	portalLabels := portal.Spec.Template.Labels
-	proxyOnly := &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "dra-gpu-portal", "app.kubernetes.io/component": "proxy"}}
+	proxyOnly := &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "opengpuaas", "app.kubernetes.io/component": "proxy"}}
 	for _, np := range basePolicies(t) {
 		if len(np.Spec.PodSelector.MatchLabels) > 0 && !matches(np.Spec.PodSelector.MatchLabels, portalLabels) {
 			continue
@@ -462,6 +465,187 @@ func TestMonitoringWiring(t *testing.T) {
 	decodeOne(t, "controller/namespace.yaml", &ns)
 	if ns.Labels["openshift.io/cluster-monitoring"] != "true" {
 		t.Errorf("namespace %s label openshift.io/cluster-monitoring = %q, want \"true\" (the platform Prometheus reads only such namespaces)", ns.Name, ns.Labels["openshift.io/cluster-monitoring"])
+	}
+}
+
+// userWorkloadOverlay is the test overlay of decision 84: the example
+// overlay with the alerts and the user-workload-monitoring component.
+var userWorkloadOverlay = filepath.Join("..", "pools", "testdata", "overlay-user-workload")
+
+// renderOverlay renders an overlay with kubectl (or oc) kustomize and returns
+// its objects.
+func renderOverlay(t *testing.T, dir string) []map[string]any {
+	t.Helper()
+	var tool string
+	for _, name := range []string{"kubectl", "oc"} {
+		if p, err := exec.LookPath(name); err == nil {
+			tool = p
+			break
+		}
+	}
+	if tool == "" {
+		t.Fatal("neither kubectl nor oc on PATH: the overlay cannot be rendered")
+	}
+	out, err := exec.Command(tool, "kustomize", dir).CombinedOutput()
+	if err != nil {
+		t.Fatalf("kustomize %s: %v: %s", dir, err, out)
+	}
+	var objs []map[string]any
+	for _, doc := range bytes.Split(bytes.ReplaceAll(out, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
+		var m map[string]any
+		if err := yaml.Unmarshal(doc, &m); err != nil {
+			t.Fatal(err)
+		}
+		if len(m) > 0 {
+			objs = append(objs, m)
+		}
+	}
+	return objs
+}
+
+// nested reads a nested field of a rendered object (nil when absent).
+func nested(m map[string]any, path ...string) any {
+	var cur any = m
+	for _, p := range path {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = mm[p]
+	}
+	return cur
+}
+
+// TestUserWorkloadMonitoringComponent (decision 84): the component
+// deploy/components/user-workload-monitoring turns the platform scrape into
+// a user workload monitoring scrape. The namespace loses the platform label
+// and carries the marker install.sh and the preflight read; the
+// ServiceMonitors send the token of a Secret of the render, a
+// service-account-token Secret of the scraper ServiceAccount, with no data
+// in it; the metrics reader is bound to that ServiceAccount only; the
+// platform Prometheus loses its Role; the NetworkPolicies admit the
+// user-workload Prometheus only; the user-workload Prometheus evaluates the
+// alerts. The scraper's objects carry the product's labels.
+func TestUserWorkloadMonitoringComponent(t *testing.T) {
+	t.Parallel()
+	const (
+		scraperSA     = "opengpuaas-metrics-scraper"
+		scraperSecret = "opengpuaas-metrics-scraper-token"
+		uwmNamespace  = "openshift-user-workload-monitoring"
+	)
+	objs := renderOverlay(t, userWorkloadOverlay)
+	byKind := map[string][]map[string]any{}
+	for _, o := range objs {
+		k, _ := o["kind"].(string)
+		byKind[k] = append(byKind[k], o)
+	}
+	named := func(kind, name string) map[string]any {
+		for _, o := range byKind[kind] {
+			if nested(o, "metadata", "name") == name {
+				return o
+			}
+		}
+		return nil
+	}
+	partOf := func(o map[string]any) bool {
+		return nested(o, "metadata", "labels", "app.kubernetes.io/part-of") == "opengpuaas"
+	}
+
+	if len(byKind["Namespace"]) != 1 {
+		t.Fatalf("%d Namespaces rendered, want 1", len(byKind["Namespace"]))
+	}
+	ns := byKind["Namespace"][0]
+	if v := nested(ns, "metadata", "labels", "openshift.io/cluster-monitoring"); v != nil {
+		t.Errorf("namespace label openshift.io/cluster-monitoring = %v, want none (reserved for platform namespaces)", v)
+	}
+	if v := nested(ns, "metadata", "annotations", "opengpuaas.io/monitoring"); v != "user-workload" {
+		t.Errorf("namespace annotation opengpuaas.io/monitoring = %v, want user-workload", v)
+	}
+
+	sa := named("ServiceAccount", scraperSA)
+	if sa == nil {
+		t.Fatalf("no ServiceAccount %s", scraperSA)
+	}
+	if nested(sa, "automountServiceAccountToken") != false || nested(sa, "metadata", "namespace") != appNamespace || !partOf(sa) {
+		t.Errorf("ServiceAccount %s: %v, want automountServiceAccountToken false, namespace %s and the product's labels", scraperSA, sa, appNamespace)
+	}
+	sec := named("Secret", scraperSecret)
+	if sec == nil {
+		t.Fatalf("no Secret %s", scraperSecret)
+	}
+	if nested(sec, "type") != "kubernetes.io/service-account-token" ||
+		nested(sec, "metadata", "annotations", "kubernetes.io/service-account.name") != scraperSA ||
+		nested(sec, "metadata", "namespace") != appNamespace || !partOf(sec) {
+		t.Errorf("Secret %s: %v, want a service-account-token Secret of %s in %s with the product's labels", scraperSecret, sec, scraperSA, appNamespace)
+	}
+	if nested(sec, "data") != nil || nested(sec, "stringData") != nil {
+		t.Errorf("Secret %s carries data in the render: the token controller fills it", scraperSecret)
+	}
+
+	if len(byKind["ServiceMonitor"]) != len(metricsTargets) {
+		t.Fatalf("%d ServiceMonitors, want %d", len(byKind["ServiceMonitor"]), len(metricsTargets))
+	}
+	for _, sm := range byKind["ServiceMonitor"] {
+		eps, _ := nested(sm, "spec", "endpoints").([]any)
+		if len(eps) != 1 {
+			t.Fatalf("%v: %d endpoints, want 1", nested(sm, "metadata", "name"), len(eps))
+		}
+		ep := eps[0].(map[string]any)
+		if _, ok := ep["bearerTokenFile"]; ok {
+			t.Errorf("%v: bearerTokenFile set; user workload monitoring refuses it", nested(sm, "metadata", "name"))
+		}
+		want := map[string]any{"type": "Bearer", "credentials": map[string]any{"name": scraperSecret, "key": "token"}}
+		if !reflect.DeepEqual(ep["authorization"], want) {
+			t.Errorf("%v: authorization %v, want %v", nested(sm, "metadata", "name"), ep["authorization"], want)
+		}
+		if nested(ep, "tlsConfig", "ca", "configMap", "name") != serviceCAConfigMap {
+			t.Errorf("%v: tlsConfig %v, want the service CA kept", nested(sm, "metadata", "name"), ep["tlsConfig"])
+		}
+	}
+
+	if named("Role", prometheusSA) != nil || named("RoleBinding", prometheusSA) != nil {
+		t.Errorf("the Role or RoleBinding %s of the platform Prometheus is still rendered", prometheusSA)
+	}
+	for _, kind := range []string{"RoleBinding", "ClusterRoleBinding"} {
+		for _, b := range byKind[kind] {
+			subjects, _ := b["subjects"].([]any)
+			for _, s := range subjects {
+				if nested(s.(map[string]any), "name") == prometheusSA {
+					t.Errorf("%s %v still binds %s", kind, nested(b, "metadata", "name"), prometheusSA)
+				}
+			}
+		}
+	}
+	crb := named("ClusterRoleBinding", metricsReaderRole)
+	wantSubjects := []any{map[string]any{"kind": "ServiceAccount", "name": scraperSA, "namespace": appNamespace}}
+	if crb == nil || !reflect.DeepEqual(crb["subjects"], wantSubjects) || nested(crb, "roleRef", "name") != metricsReaderRole {
+		t.Errorf("ClusterRoleBinding %s: %v, want %s bound to %v only", metricsReaderRole, crb, metricsReaderRole, wantSubjects)
+	}
+
+	for _, mt := range metricsTargets {
+		np := named("NetworkPolicy", mt.policy)
+		if np == nil {
+			t.Fatalf("no NetworkPolicy %s", mt.policy)
+		}
+		ingress, _ := nested(np, "spec", "ingress").([]any)
+		if len(ingress) != 1 {
+			t.Fatalf("%s: %d ingress rules, want 1", mt.policy, len(ingress))
+		}
+		from, _ := ingress[0].(map[string]any)["from"].([]any)
+		want := []any{map[string]any{
+			"namespaceSelector": map[string]any{"matchLabels": map[string]any{"kubernetes.io/metadata.name": uwmNamespace}},
+			"podSelector": map[string]any{"matchLabels": map[string]any{
+				"app.kubernetes.io/name": "prometheus", "app.kubernetes.io/instance": "user-workload",
+			}},
+		}}
+		if !reflect.DeepEqual(from, want) {
+			t.Errorf("%s: from %v, want the user-workload Prometheus only %v", mt.policy, from, want)
+		}
+	}
+
+	rule := named("PrometheusRule", "opengpuaas")
+	if rule == nil || nested(rule, "metadata", "labels", "openshift.io/prometheus-rule-evaluation-scope") != "leaf-prometheus" {
+		t.Errorf("PrometheusRule opengpuaas: %v, want the label openshift.io/prometheus-rule-evaluation-scope=leaf-prometheus", rule)
 	}
 }
 

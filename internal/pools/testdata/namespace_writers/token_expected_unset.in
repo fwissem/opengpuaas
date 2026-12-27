@@ -1,0 +1,13 @@
+# ack=
+@@who create:pods opengpuaas user system:serviceaccount:opengpuaas:opengpuaas-controller
+@@who create:pods opengpuaas user system:serviceaccount:opengpuaas:deployer
+@@who create:pods/exec opengpuaas user system:serviceaccount:opengpuaas:opengpuaas-controller
+@@who create:pods - user system:serviceaccount:opengpuaas:deployer
+@@who create:pods opengpuaas user system:serviceaccount:opengpuaas:deployer2
+@@who create:pods opengpuaas user system:serviceaccount:opengpuaas-x:deployer
+@@who create:pods opengpuaas user system:serviceaccount:xopengpuaas:deployer
+@@who create:pods opengpuaas group system:serviceaccounts:opengpuaas
+@@who create:pods opengpuaas user deployer
+@@who create:pods opengpuaas user serviceaccount:opengpuaas/deployer
+@@who create:pods opengpuaas group serviceaccount:opengpuaas/deployer
+@@who create:pods opengpuaas user system:serviceaccount:opengpuaas:deployer create:pods opengpuaas

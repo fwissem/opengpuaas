@@ -1,70 +1,99 @@
-{{define "title"}}Assign a GPU - GPU portal{{end}}
+{{define "title"}}Reserve a GPU - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Assign a GPU</h1>
-  <p class="muted">Request a GPU slice for one of your namespaces. Choose the namespace and the pool, then the size and the duration.</p>
+  <h1>Reserve a GPU</h1>
 </div>
 {{with .Assign}}
-{{if .Error}}<div class="alert alert-danger" role="alert">{{.Error}}</div>{{end}}
-{{if not .Namespaces}}
-{{template "nonamespace"}}
+{{if .Error}}<div class="alert alert-danger" role="alert">{{gb .Error}}</div>{{end}}
+{{with .Reserved}}
+{{if eq .Phase "Failed"}}
+{{/* Refused: the controller denied it; Failed: a real failure, a name conflict (owner's rule, F9 wording). */}}
+<div class="alert alert-danger" role="alert" id="reserved">
+  <p><strong>{{.Name}}</strong> {{if eq .Status "Refused"}}was refused{{else}}failed{{end}}.
+  <a href="/namespaces#{{.Anchor}}">See it on My reservations</a></p>
+  {{with .StatusText}}<p>{{withLocalTimes (gb .)}}</p>{{end}}
+</div>
 {{else}}
+<div class="alert alert-success" role="status" id="reserved">
+  <p>Reservation <strong>{{.Name}}</strong> requested.
+  <a href="/namespaces#{{.Anchor}}">See it on My reservations</a></p>
+  {{if $.Assign.Joined}}<p class="muted">The pool is full, so it waits in line.{{with $.Assign.WaitTime}} {{.}}{{end}}</p>
+  {{else}}{{with .StatusText}}<p class="muted">{{withLocalTimes (gb .)}}{{with $.Assign.Reserved.WaitingTime}} {{.}}{{end}}</p>{{end}}{{end}}
+</div>
+{{end}}
+{{end}}
+{{if not .Namespaces}}
+{{template "nonamespace" ""}}
+{{else}}
+{{/* F9 PR 3 (Q4 answer A): one form, one list of every size of every pool; no step to choose the pool first. */}}
 <section class="card">
-  <h2>Namespace and pool</h2>
-  <form method="get" action="/assign" class="form">
-    <div class="field">
-      <label for="namespace">Namespace</label>
-      <select id="namespace" name="namespace">
-        {{if not .Namespace}}<option value="">Choose a namespace</option>{{end}}
-        {{range .Namespaces}}<option value="{{.}}"{{if eq . $.Assign.Namespace}} selected{{end}}>{{.}}</option>{{end}}
-      </select>
-    </div>
-    {{if .Pools}}
-    <fieldset class="field">
-      <legend>Pool</legend>
-      {{range .Pools}}
-      <div class="choice">
-        <input type="radio" id="pool-{{.Name}}" name="pool" value="{{.Name}}"{{if .Selected}} checked{{end}}{{if not .Access}} disabled{{end}}>
-        <label for="pool-{{.Name}}">{{.Name}}</label>
-        {{if .Access}}<span class="muted">quota {{if .Used}}{{.Used}}{{else}}?{{end}} of {{.Hard}} devices used</span>
-        {{else}}<span class="label">{{.Reason}}</span> <span class="muted">{{.Message}}</span>{{end}}
-      </div>
-      {{end}}
-    </fieldset>
-    {{end}}
-    <button type="submit" class="btn btn-secondary">{{if .Pools}}Show sizes{{else}}Show pools{{end}}</button>
+  {{if eq (len .Namespaces) 1}}
+  {{/* One namespace: shown as text. The POST checks the user's access again; this field is never trusted. */}}
+  <p class="field">Namespace <strong>{{index .Namespaces 0}}</strong></p>
+  {{else}}
+  {{/* Several: the list follows the namespace's team and level, so choosing one loads the page again (no script). */}}
+  <form method="get" action="/assign" class="form inline-form">
+    <label for="namespace">Namespace</label>
+    <select id="namespace" name="namespace">
+      {{if not .Namespace}}<option value="">Choose a namespace</option>{{end}}
+      {{range .Namespaces}}<option value="{{.}}"{{if eq . $.Assign.Namespace}} selected{{end}}>{{.}}</option>{{end}}
+    </select>
+    <button type="submit" class="btn btn-secondary">Use this namespace</button>
   </form>
-</section>
-{{if .Ready}}
-<section class="card">
-  <h2>Request</h2>
+  {{end}}
+  {{if .Ready}}
   <form method="post" action="/assign" class="form">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="namespace" value="{{.Namespace}}">
-    <input type="hidden" name="pool" value="{{.Pool}}">
-    <p class="muted">Namespace {{.Namespace}}, pool {{.Pool}}.</p>
+    {{if .MaintenanceNote}}<div class="alert alert-info" role="status">{{withLocalTimes .MaintenanceNote}}</div>{{end}}
     <div class="field">
       <label for="size">Size</label>
-      <select id="size" name="size">
-        {{range .Sizes}}<option value="{{.Memory}}"{{if .Selected}} selected{{end}}>{{.Memory}}{{if .Known}} ({{.Free}} of {{.Total}} free){{end}}</option>{{end}}
+      {{/* F15 d: a pool that cannot be chosen now is a greyed row, last, never offered and then refused. */}}
+      <select id="size" name="pick"{{if .SizeError}} aria-invalid="true" aria-describedby="size-error"{{end}}>
+        {{range .Sizes}}<option value="{{.Pick}}"{{if .Selected}} selected{{end}}{{if or .Over .Offline}} disabled{{end}}>{{.Label}}</option>{{end}}
       </select>
-      {{if not .SizesPublished}}<p class="muted">The pool's sizes are not published yet: these come from the inventory, and the controller checks the size.</p>{{end}}
-      <p class="muted">A size with no free device waits until one is released.</p>
+      {{with .SizeError}}<span class="field-error" id="size-error">{{gb .}}</span>{{end}}
+      {{with .UnpublishedNote}}<p class="muted">{{.}}</p>{{end}}
+      {{/* F9 wording R9, R10: each wait said once, then whether the time runs meanwhile (Q3). */}}
+      {{if .Joins}}<p class="muted">{{range $i, $j := .Joins}}{{if $i}} {{end}}{{$j}}{{end}}</p>{{end}}
+      {{range .ClosedNotes}}<p class="muted">{{gb .}}</p>{{end}}
     </div>
+    {{if .ByDays}}
+    <div class="field">
+      <label for="days">Days</label>
+      <input type="number" id="days" name="days" value="{{.Days}}" min="1" max="{{.DaysMax}}" step="1" required>
+      <span class="label">{{if eq .DaysMax 1}}1 day{{else}}1-{{.DaysMax}} days{{end}}</span> <span class="label">Default {{.DefaultDays}}</span>
+    </div>
+    {{else}}
     <div class="field">
       <label for="duration">Duration</label>
       <input type="text" id="duration" name="duration" value="{{.Duration}}" size="10" maxlength="32" required>
-      <span class="muted">for example 24h or 90m; at most {{.MaxDuration}}</span>
+      <span class="muted">For example 5 days or 24h{{with .MaxDuration}}, at most {{days .}}{{end}}</span>
+    </div>
+    {{end}}
+    {{with .TeamChips}}<p class="team-chips">{{range .}}<span class="label">{{.}}</span> {{end}}</p>{{end}}
+    {{/* Open when a field inside holds a value or an error, so that it is in view. */}}
+    <details class="more-options"{{if or .NameError .Name .Lifetime}} open{{end}}><summary>More options</summary>
+    <div class="field">
+      <input type="checkbox" id="lifetime" name="lifetime" value="yes"{{if .Lifetime}} checked{{end}} aria-describedby="lifetime-note">
+      <label for="lifetime">Request Lifetime</label>
+      <div class="muted" id="lifetime-note"><p>No end date once an administrator approves. Until then it ends like any reservation.</p>{{range .LifetimeLines}}<p>{{gb .}}</p>{{else}}<p>{{gb .LifetimeNote}}</p>{{end}}</div>
     </div>
     <div class="field">
       <label for="name">Name (optional)</label>
-      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([-a-z0-9]*[a-z0-9])?">
+      <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"{{if .NameError}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+      {{with .NameError}}<span class="field-error" id="name-error">{{.}}</span>{{end}}
       <span class="muted">lower-case letters, digits and '-'; generated when empty</span>
     </div>
-    <button type="submit" class="btn btn-primary">Assign GPU</button>
+    </details>
+    <button type="submit" class="btn btn-primary">Reserve</button>
   </form>
+  {{else if .Sizes}}
+  {{/* Nothing to choose now: the rows say why, greyed. */}}
+  <ul class="size-rows">{{range .Sizes}}<li class="muted">{{.Label}}</li>{{end}}</ul>
+  {{range .ClosedNotes}}<p class="muted">{{gb .}}</p>{{end}}
+  {{end}}
 </section>
-{{end}}
 {{end}}
 {{end}}
 {{end}}

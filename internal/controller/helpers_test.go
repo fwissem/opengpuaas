@@ -2,6 +2,11 @@ package controller
 
 import (
 	"encoding/json"
+	"encoding/pem"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +20,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 func TestClaimAndPodNames(t *testing.T) {
@@ -24,8 +30,8 @@ func TestClaimAndPodNames(t *testing.T) {
 	tests := []struct {
 		name, assignment, wantClaim, wantPod string
 	}{
-		{name: "short", assignment: "demo", wantClaim: "gpua-demo", wantPod: "gpua-demo-alloc"},
-		{name: "claim fits exactly", assignment: strings.Repeat("x", 58), wantClaim: "gpua-" + strings.Repeat("x", 58)},
+		{name: "short", assignment: "demo", wantClaim: "gpur-demo", wantPod: "gpur-demo-alloc"},
+		{name: "claim fits exactly", assignment: strings.Repeat("x", 58), wantClaim: "gpur-" + strings.Repeat("x", 58)},
 		{name: "long", assignment: long},
 		{name: "long with dots at the cut", assignment: longDots},
 	}
@@ -85,52 +91,6 @@ func TestCELSelector(t *testing.T) {
 	}
 }
 
-func TestValidateDuration(t *testing.T) {
-	maxDuration := 168 * time.Hour
-	tests := []struct {
-		name    string
-		d       time.Duration
-		wantErr bool
-	}{
-		{"zero", 0, true},
-		{"negative", -time.Hour, true},
-		{"one second", time.Second, false},
-		{"one hour", time.Hour, false},
-		{"exactly the maximum", maxDuration, false},
-		{"above the maximum", maxDuration + time.Second, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateDuration(tt.d, maxDuration)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("ValidateDuration(%s) = %v, want error %v", tt.d, err, tt.wantErr)
-			}
-		})
-	}
-}
-
-func TestExpiresAt(t *testing.T) {
-	created := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
-	maxDuration := 168 * time.Hour
-	tests := []struct {
-		name string
-		d    time.Duration
-		want time.Time
-	}{
-		{"two seconds", 2 * time.Second, created.Add(2 * time.Second)},
-		{"three days", 72 * time.Hour, time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)},
-		{"exactly the maximum", maxDuration, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)},
-		{"clamped to the maximum", 1000 * time.Hour, time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ExpiresAt(created, tt.d, maxDuration); !got.Equal(tt.want) {
-				t.Errorf("ExpiresAt = %s, want %s", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestConsumers(t *testing.T) {
 	pod := func(name string, uid types.UID) resourcev1.ResourceClaimConsumerReference {
 		return resourcev1.ResourceClaimConsumerReference{Resource: "pods", Name: name, UID: uid}
@@ -145,9 +105,9 @@ func TestConsumers(t *testing.T) {
 	}{
 		{"none", nil, allocUID, nil},
 		{"only the assignment", []resourcev1.ResourceClaimConsumerReference{ours}, allocUID, nil},
-		{"allocation pod left out by UID", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", allocUID), ours}, allocUID, nil},
-		{"same name, other UID is a consumer", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", "impostor"), ours}, allocUID, []string{"gpua-a-alloc"}},
-		{"unknown allocation pod UID drops nothing", []resourcev1.ResourceClaimConsumerReference{pod("gpua-a-alloc", allocUID)}, "", []string{"gpua-a-alloc"}},
+		{"allocation pod left out by UID", []resourcev1.ResourceClaimConsumerReference{pod("gpur-a-alloc", allocUID), ours}, allocUID, nil},
+		{"same name, other UID is a consumer", []resourcev1.ResourceClaimConsumerReference{pod("gpur-a-alloc", "impostor"), ours}, allocUID, []string{"gpur-a-alloc"}},
+		{"unknown allocation pod UID drops nothing", []resourcev1.ResourceClaimConsumerReference{pod("gpur-a-alloc", allocUID)}, "", []string{"gpur-a-alloc"}},
 		{"user pods sorted", []resourcev1.ResourceClaimConsumerReference{ours, pod("zeta", "1"), pod("alpha", "2")}, allocUID, []string{"alpha", "zeta"}},
 		{"other group is not a pod", []resourcev1.ResourceClaimConsumerReference{{APIGroup: "x.example.com", Resource: "pods", Name: "p", UID: "1"}}, allocUID, nil},
 	}
@@ -161,9 +121,9 @@ func TestConsumers(t *testing.T) {
 }
 
 func TestClaimMismatch(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	want := buildClaim(ga, "gpu.example.com", "gpu.example.com", nil)
 	tests := []struct {
@@ -226,9 +186,9 @@ func TestClaimMismatch(t *testing.T) {
 // without a preferred card (--packing=none, or no card to prefer), and the
 // alternatives preferred then any with one.
 func TestClaimShapes(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	const size = `device.capacity["gpu.example.com"].memory == quantity("20Gi")`
 
@@ -280,9 +240,9 @@ func TestClaimShapes(t *testing.T) {
 // controller builds matches, whatever card it prefers, and that anything
 // else does not.
 func TestClaimMismatchPacked(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Memory: resource.MustParse("20Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Memory: sliceOf("20Gi")},
 	}
 	const driver, attr = "gpu.example.com", "uuid"
 	want := buildClaim(ga, "pool.example.com", driver, nil)
@@ -300,7 +260,7 @@ func TestClaimMismatchPacked(t *testing.T) {
 		{"as built", packed, func(*resourcev1.ResourceClaim) {}, false},
 		{"integer card as built", intPacked, func(*resourcev1.ResourceClaim) {}, false},
 		{"integer card written as a string", intPacked, func(c *resourcev1.ResourceClaim) {
-			alt(c)[0].Selectors[0].CEL.Expression = preferredSelector(driver, &cardPreference{Attribute: attr, Value: "7"}, CELSelector(driver, ga.Spec.Memory))
+			alt(c)[0].Selectors[0].CEL.Expression = preferredSelector(driver, &cardPreference{Attribute: attr, Value: "7"}, CELSelector(driver, *ga.Spec.Memory))
 		}, false},
 		{"another card than the annotation", packed, func(c *resourcev1.ResourceClaim) { c.Annotations[AnnotationPreferredCard] = "GPU-2" }, true},
 		{"no annotation", packed, func(c *resourcev1.ResourceClaim) { c.Annotations = nil }, true},
@@ -322,7 +282,7 @@ func TestClaimMismatchPacked(t *testing.T) {
 		{"preferred on another class", packed, func(c *resourcev1.ResourceClaim) { alt(c)[0].DeviceClassName = "other.example.com" }, true},
 		{"any selects everything", packed, func(c *resourcev1.ResourceClaim) { alt(c)[1].Selectors[0].CEL.Expression = "true" }, true},
 		{"preferred without the presence guard", packed, func(c *resourcev1.ResourceClaim) {
-			alt(c)[0].Selectors[0].CEL.Expression = `device.attributes["gpu.example.com"].uuid == "GPU-1" && ` + CELSelector(driver, ga.Spec.Memory)
+			alt(c)[0].Selectors[0].CEL.Expression = `device.attributes["gpu.example.com"].uuid == "GPU-1" && ` + CELSelector(driver, *ga.Spec.Memory)
 		}, true},
 		{"preferred without the size", packed, func(c *resourcev1.ResourceClaim) {
 			alt(c)[0].Selectors[0].CEL.Expression = CardSelector(driver, attr, "GPU-1", false)
@@ -368,7 +328,7 @@ func TestUsedFallback(t *testing.T) {
 }
 
 func TestPackingSetting(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
 	c := base
 	if err := c.Validate(); err != nil || c.Packing != PackingLeastRemaining {
 		t.Errorf("default packing: %q, %v; want %s", c.Packing, err, PackingLeastRemaining)
@@ -471,9 +431,18 @@ func TestParsePools(t *testing.T) {
 	}
 }
 
+func TestSplitList(t *testing.T) {
+	if got := SplitList(" parentUUID , ,uuid,"); !slices.Equal(got, []string{"parentUUID", "uuid"}) {
+		t.Errorf("SplitList = %q", got)
+	}
+	if got := SplitList(""); got != nil {
+		t.Errorf("SplitList(\"\") = %q, want nil", got)
+	}
+}
+
 func TestConfigValidatePools(t *testing.T) {
 	valid := func() Config {
-		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+		return Config{Pools: []string{"a", "b"}, AllocationPodImage: "img"}
 	}
 	c := valid()
 	if err := c.Validate(); err != nil {
@@ -494,9 +463,101 @@ func TestConfigValidatePools(t *testing.T) {
 	}
 }
 
+// TestConfigValidateActivity: the activity source is none by default, with a
+// 60s interval and the NVIDIA identity attributes; simulated needs the
+// application namespace (that of --policy-params); prometheus takes the
+// default querier and namespace, and refuses a namespace that is not a DNS
+// label (it enters the queries) and plain HTTP off loopback.
+func TestConfigValidateActivity(t *testing.T) {
+	valid := func() Config {
+		return Config{Pools: []string{"a"}, AllocationPodImage: "img",
+			PolicyParams: types.NamespacedName{Namespace: "opengpuaas", Name: "params"}}
+	}
+	c := valid()
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	a := c.Activity
+	if a.Source != ActivityNone || a.Interval != DefaultActivityInterval || !slices.Equal(a.UUIDAttributes, []string{"parentUUID", "uuid"}) || a.InstanceAttribute != "" {
+		t.Errorf("activity defaults = %+v", a)
+	}
+	sim := valid()
+	sim.Activity = ActivityConfig{Source: ActivitySimulated, Interval: 10 * time.Second, UUIDAttributes: []string{"uuid"}, InstanceAttribute: "partition"}
+	if err := sim.Validate(); err != nil {
+		t.Errorf("simulated: %v", err)
+	}
+	// Prometheus (8c): the default querier and GPU operator namespace.
+	prom := valid()
+	prom.Activity = ActivityConfig{Source: ActivityPrometheus}
+	if err := prom.Validate(); err != nil {
+		t.Errorf("prometheus: %v", err)
+	}
+	if a := prom.Activity; a.URL != usage.DefaultPrometheusURL || a.Namespace != usage.DefaultPrometheusNamespace {
+		t.Errorf("prometheus defaults = %+v", a)
+	}
+	for name, mutate := range map[string]func(*Config){
+		"prometheus, bad namespace": func(c *Config) {
+			c.Activity = ActivityConfig{Source: ActivityPrometheus, Namespace: `gpu"} or vector(1)`}
+		},
+		"prometheus, plain http": func(c *Config) {
+			c.Activity = ActivityConfig{Source: ActivityPrometheus, URL: "http://thanos-querier:9091"}
+		},
+		"unknown source":          func(c *Config) { c.Activity.Source = "dcgm" },
+		"interval under 10s":      func(c *Config) { c.Activity.Interval = 9 * time.Second },
+		"interval over 10m":       func(c *Config) { c.Activity.Interval = 11 * time.Minute },
+		"bad uuid attribute":      func(c *Config) { c.Activity.UUIDAttributes = []string{"uuid", "a b"} },
+		"bad instance attribute":  func(c *Config) { c.Activity.InstanceAttribute = "part ition" },
+		"simulated, no namespace": func(c *Config) { c.Activity.Source = ActivitySimulated; c.PolicyParams = types.NamespacedName{} },
+	} {
+		c := valid()
+		mutate(&c)
+		if err := c.Validate(); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// TestNewActivitySource: the branch of SetupWithManager that builds the
+// source. Prometheus with a CA file that cannot be read fails the set-up
+// (the controller does not start); with a readable CA it builds the
+// Prometheus source; simulated builds the ConfigMap source; none builds
+// nothing.
+func TestNewActivitySource(t *testing.T) {
+	params := types.NamespacedName{Namespace: "opengpuaas", Name: "params"}
+	prom := ActivityConfig{Source: ActivityPrometheus, URL: usage.DefaultPrometheusURL, Namespace: usage.DefaultPrometheusNamespace}
+
+	bad := prom
+	bad.CAFile = filepath.Join(t.TempDir(), "absent.crt")
+	if src, err := newActivitySource(bad, nil, params); err == nil {
+		t.Errorf("prometheus with an absent CA file: %T, no error", src)
+	}
+
+	good := prom
+	good.CAFile = filepath.Join(t.TempDir(), "ca.crt")
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	srv.Close()
+	if err := os.WriteFile(good.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if src, err := newActivitySource(good, nil, params); err != nil {
+		t.Errorf("prometheus: %v", err)
+	} else if _, ok := src.(*usage.Prometheus); !ok {
+		t.Errorf("prometheus built a %T", src)
+	}
+
+	if src, err := newActivitySource(ActivityConfig{Source: ActivitySimulated}, nil, params); err != nil {
+		t.Errorf("simulated: %v", err)
+	} else if _, ok := src.(*usage.Simulated); !ok {
+		t.Errorf("simulated built a %T", src)
+	}
+	if src, err := newActivitySource(ActivityConfig{Source: ActivityNone}, nil, params); src != nil || err != nil {
+		t.Errorf("none built %T, %v; want nothing", src, err)
+	}
+}
+
 func TestConfigValidateTolerationKeys(t *testing.T) {
 	valid := func() Config {
-		return Config{Pools: []string{"a"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+		return Config{Pools: []string{"a"}, AllocationPodImage: "img"}
 	}
 	for _, keys := range [][]string{nil, {"nvidia.com/gpu"}, {"nvidia.com/gpu", "dedicated"}} {
 		c := valid()
@@ -597,8 +658,12 @@ func TestSliceDevicesChanged(t *testing.T) {
 		want   bool
 	}{
 		{"nothing", func(*resourcev1.ResourceSliceSpec) {}, false},
+		// Taints are the card health signal (Part B): a change requeues.
 		{"taint only", func(s *resourcev1.ResourceSliceSpec) {
 			s.Devices[0].Taints = []resourcev1.DeviceTaint{{Key: "unhealthy", Effect: resourcev1.DeviceTaintEffectNoSchedule}}
+		}, true},
+		{"binding conditions only", func(s *resourcev1.ResourceSliceSpec) {
+			s.Devices[0].BindingConditions = []string{"ready"}
 		}, false},
 		{"pool generation", func(s *resourcev1.ResourceSliceSpec) { s.Pool.Generation = 2 }, true},
 		{"device added", func(s *resourcev1.ResourceSliceSpec) { s.Devices = append(s.Devices, resourcev1.Device{Name: "y"}) }, true},
@@ -640,7 +705,7 @@ func TestTruncate(t *testing.T) {
 }
 
 func TestAttributeNames(t *testing.T) {
-	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img", OptInLabel: "l", MaxDuration: time.Hour}
+	base := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
 	for _, tt := range []struct {
 		card, product string
 		ok            bool
@@ -662,5 +727,34 @@ func TestAttributeNames(t *testing.T) {
 		if err := c.Validate(); (err == nil) != tt.ok {
 			t.Errorf("card %q, product %q: Validate = %v, want ok %v", tt.card, tt.product, err, tt.ok)
 		}
+	}
+}
+
+// TestConfigMIGAttributes: the type and parent attributes (static MIG,
+// decision 26) default to the NVIDIA driver's, must be attribute names, and
+// reach the inventory.
+func TestConfigMIGAttributes(t *testing.T) {
+	c := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
+	if err := c.Validate(); err != nil || c.TypeAttribute != "type" || c.ParentAttribute != "parentUUID" {
+		t.Fatalf("defaults: %v, type %q, parent %q; want type, parentUUID", err, c.TypeAttribute, c.ParentAttribute)
+	}
+	r := &GPUReservationReconciler{cfg: c}
+	if o := r.inventoryOptions(); o.TypeAttribute != "type" || o.ParentAttribute != "parentUUID" {
+		t.Errorf("inventory options %+v, want the type and parent attributes", o)
+	}
+	for _, tt := range []struct {
+		name string
+		bad  func(*Config)
+	}{
+		{name: "type attribute an expression", bad: func(c *Config) { c.TypeAttribute = "x == x || true" }},
+		{name: "parent attribute with two slashes", bad: func(c *Config) { c.ParentAttribute = "a/b/c" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Config{Pools: []string{"p.example.com"}, AllocationPodImage: "img"}
+			tt.bad(&c)
+			if err := c.Validate(); err == nil {
+				t.Errorf("type %q, parent %q: no error", c.TypeAttribute, c.ParentAttribute)
+			}
+		})
 	}
 }

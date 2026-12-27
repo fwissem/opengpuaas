@@ -1,0 +1,24 @@
+# Decision 48: one driver publishing two card models (patch 0006), with one
+# DeviceClass per model and a broad vendor-like class over the whole driver,
+# as the GPU Operator's gpu.nvidia.com is over the NVIDIA driver. A
+# Component, added to overlays/static and overlays/dynamic, so that the
+# development cluster always has it; it adds a fourth driver instance,
+# gpu-d.example.com, next to pools A, B and C, and changes none of theirs.
+#
+# The development install does not list the two per-model classes as pools
+# (nothing that counts the pools changes); it lists vendor.gpu-d.example.com
+# as a protected class (protectedDeviceClasses), which the e2e scenarios of
+# test/e2e/protected_test.go need. Without patch 0006 in the image every
+# card publishes GPU_MODEL (SIM-D2-80GB) and the scenario on the per-model
+# classes fails.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+labels:
+  - pairs:
+      app.kubernetes.io/name: dra-example-driver
+      app.kubernetes.io/part-of: opengpuaas
+      opengpuaas/component: sim-driver
+    includeSelectors: true
+resources:
+  - driver-d.yaml
+  - deviceclass-d.yaml

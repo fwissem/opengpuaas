@@ -1,0 +1,81 @@
+# Health and cards
+
+<!-- part 119 -->
+### Put a card in maintenance and warn its teams
+
+1. Open **Pools** in the Administration menu, and go to the pool's **Maintenance** block.
+2. Choose the card, or **Every card of node N in this pool**, and the date and time (UTC, to the minute, in the future) from which it is out of service. Press **Put in maintenance**. Choose the date one expiry grace (`--expiry-grace`, 72 hours by default) before the work: a reservation that ends at the date may hold the card through its grace.
+3. From then on no reservation that would still run at the date lands on the card; reservations that end before it still may. Renewals of reservations on the card end at the date at the latest, and a Lifetime on it is not activated. Nothing running is stopped.
+4. The block lists the reservations on the card, their team and end date, marked "ends after maintenance starts" when they run past it. Press **Copy** under **Teams to warn** and send that text to the teams: the platform sends no mail. With a maintenance webhook set (below) the same warning also goes to your chat or ticket system. The teams also see the chip "Maintenance <date>" (then "In maintenance") on My reservations.
+5. When the work is done, press **Clear** on the card's row and confirm on the page that opens. Waiting requests are placed again; renewals are no longer bounded by the date.
+
+### Maintenance warnings by webhook
+
+Off by default. When set, the leader controller posts one JSON to an https address you choose each time a card's maintenance is scheduled (an entry added, or its date moved), starts (its date passes) or is cleared (the entry removed). A card that leaves the inventory (its node drained for the work, the driver republishing) sends nothing. The Pools page stays the source of truth: each change is announced at most once, and a warning still waiting is lost if the controller restarts before sending it. Two repeats carry the same `id`: a try that gets no 2xx answer is posted again (below), and a card out of the inventory when the controller restarts is scheduled again when it comes back.
+
+1. Create a Secret in the application namespace with the key `url` (`https` only, no user name or fragment) and, as you need, `hmac_key` (at least 32 bytes, used as written, a trailing newline included: the body is signed), `bearer_token` (sent as `Authorization: Bearer`) and `ca.crt` (PEM: the CA of the receiver, which then replaces the system roots). Example: `oc -n opengpuaas create secret generic opengpuaas-maintenance-webhook --from-file=url=url.txt --from-file=hmac_key=key.bin`.
+2. Name it in `OpenGPUaaS.spec.maintenanceWebhook.secret` (operator), or include `deploy/components/maintenance-webhook` in your overlay (it mounts `opengpuaas-maintenance-webhook`; patch the name for another). The Secret is mounted read-only into the controller and read at each send: a rotation needs no restart, and the controller gets no right on Secrets. While the Secret is missing or invalid nothing is sent and `opengpuaas_maintenance_webhook_configured` is 0.
+3. If your site restricts egress, allow the controller pods to reach the receiver's address and port.
+
+The body (`Content-Type: application/json`, version `v1`): `id`, `event` (`scheduled`, `started` or `cleared`), `pool`, `card`, `node`, `from` (RFC 3339 UTC), `reservations` (the count still running past the date), `teams` (at most 16 names) and `text`, one sentence a chat incoming webhook shows as is. No namespace, reservation name, user, price or usage leaves the cluster; the node name does. The header `X-OpenGPUaaS-Delivery` repeats `id`, which is the same for the same change: keep ids 15 minutes and drop a repeat (a retry or a re-send of the same change). With `hmac_key`, check `X-OpenGPUaaS-Signature: t=<unix seconds>,v1=<hex>`: recompute HMAC-SHA256 with the key over `t`, a dot and the raw body, compare in constant time, and refuse a `t` more than 5 minutes away.
+
+Delivery: a 2xx is sent. 408, 429, 5xx or no answer is tried again after 10 s, 30 s and 90 s (each try at most 10 s); any other answer, a redirect included, fails at once. After the last try the GPUPool gets a Warning event `MaintenanceWebhookFailed` (without the address). Targets on loopback, link-local (169.254.0.0/16 with cloud metadata, fe80::/10), 0.0.0.0/8, broadcast or multicast addresses are refused whatever DNS returns; private ranges and cluster Services are allowed. No proxy is used. Logs give only the scheme and host of the address, and for a try with no answer the network error, which can name the address dialed: never the path or query, where many receivers carry a secret. Watch `opengpuaas_maintenance_webhook_deliveries_total{event,result}` (`sent`, `failed`, `dropped` when 256 warnings already wait, `refused` for a configuration or address refused) and `opengpuaas_maintenance_webhook_queue_length`.
+
+Who can change it: whoever may write Secrets in the application namespace (cluster administrators, and holders of a cluster-wide `edit` or `admin` binding) can change the address and read the keys; only cluster administrators and the operator may change `spec.maintenanceWebhook` (a portal token may not). A portal administrator can trigger warnings by setting maintenance, but cannot read or change the address.
+<!-- part 220 -->
+### What each alert means and what to do
+
+- **Mode mismatch** (Pools): the cards of the pool publish another MIG mode than the one set. New reservations in the pool wait. Align the setting with the cards, or the cards with the setting: see [Change the MIG mode](../admin-guide.md#change-the-mig-mode).
+- **Waiting** (Reservations, the user's My reservations; the chip "Waiting" and the place, for example "position 3", best effort): a reservation found no free device of its size and is on the waiting list of its pool and size. The oldest reservation of the list that fits is placed first; its time runs while it waits; nothing is evicted and nothing has a priority. The metrics `opengpuaas_waiting_list_length` and `opengpuaas_waiting_list_oldest_seconds` show the lists. A list that does not move needs capacity (see Pool full).
+- **Pool full** (users read "Pool X is full, contact the administrator."): no slice of a size is free. See **Pools and cards** (each pool's cards, free slices and holders) for what holds the cards; free or add capacity, or ask users to release what they do not use.
+- **Over quota** (Teams): the team holds more than its quota in a pool, usually after the quota was lowered. Nothing running is stopped; new requests and extensions of the team are refused until its use is under the limit. Raise the quota or let reservations end.
+- **No level** (Namespaces, and the user's My reservations): the namespace has a team but no configured level, so it gets no GPU. Set its level.
+- **Card unhealthy** (Reservations, the user's My reservations; "Unhealthy: <reason>" on the card in Free GPUs and Pools and cards): the driver reports the card faulty (memory errors, off the bus, another fault), or publishes no device of the card at all any more. The card takes no new reservation; the reservations on it keep running (unless the driver's taint has effect `NoExecute`: Kubernetes then evicts their pods), are counted and billed until deleted, and cannot be renewed. Ask the team to reserve again for a healthy card and delete the old reservation; have the card repaired. When the driver reports it healthy again the alert clears by itself (see "Card health" below). A slice that disappears while its card stays published (a re-cut) is not this alert: its reservation says only that the slice is no longer published.
+- **Maintenance scheduled / In maintenance** (Reservations, the user's My reservations; "Maintenance from <date>" on the card in Free GPUs and Pools and cards): the reservation holds a card you put in maintenance and runs past the date. It keeps running; ask the team to release it before the date or reserve again on another card (the Pools page's text to copy). "In maintenance" means the date has passed and it still runs: the metric `opengpuaas_reservations_on_maintenance_cards{state="started"}` counts these (not those being deleted). A reservation that ended exactly at the date is Expired and still holds its card during the expiry grace: it shows "In maintenance" and counts as started until it is deleted, which is why the date is best set one grace before the work.
+- **Sharing not safe** (Pools): slices of the pool could be shared between teams on a card that is not cut by MIG. Only MIG slices may be shared; fix the cards or the pool, see the install guide's preflight checks.
+
+<!-- part 355 -->
+## Card health
+
+The DRA driver reports a faulty card with a taint of effect `NoSchedule` or `NoExecute` on a device in its ResourceSlice; the platform only reads it and never taints, drains or deletes anything. One tainted device makes the whole card unhealthy, with the reason from the taint (`memoryErrors`: "memory errors", `offBus`: "off the bus", anything else: "a fault the driver reports"). The taint is kept by the API server only with the `DRADeviceTaints` feature gate on; without it a faulty card is seen only when the driver stops publishing it.
+
+- **The card leaves its pool.** No new reservation lands on any of its slices, whole-card reservations included: the claims rule the card out when its devices carry the card attribute. A request that only that card could take waits with "Pool X is full, contact the administrator.", followed by the figures, for example `(1 of 4 in use, 2 on unhealthy cards)`, and that it waits for a release or a repair. The Free GPUs and Pools and cards pages show "Unhealthy: <reason>" on the card. `GPUPool.status.unhealthyCards` counts such cards and the condition `CardsHealthy` names up to five.
+- **The alert "Card unhealthy".** A reservation holding a slice of the card is told: My reservations and the Reservations page show the chip "Card unhealthy" and the message (condition `CardHealthy=False`, reason `MemoryErrors`, `OffBus`, `Other`, with the Warning event `CardUnhealthy`; or `Gone` when the driver publishes no device of the card any more, as for a card off the bus, without a second event). It keeps running and is counted until it is deleted, and billed as before unless the billing pause is on ([Billing while a card is unhealthy](operations.md#billing-while-a-card-is-unhealthy)); it cannot be renewed or extended. For a reservation of several whole cards the message names each unhealthy card and says how many are billed, with one event each time their number changes. Tell the team to reserve again for a healthy card and delete the old reservation. When the driver drops the taint and the reservation's slice is published, the condition turns `True` (`Recovered`, Normal event `CardRecovered`) and renewals are allowed again.
+- **`NoExecute`.** With that effect Kubernetes itself evicts the pods that use the card; the platform cannot prevent it, says so in the reservation's message, and keeps the reservation with its condition until deleted.
+- **A slice no longer published while its card stays** ("a re-cut or a card fault"): `DevicePublished=False` alone, as after a re-cut, never "Card unhealthy".
+- **Not a guard on its own.** The driver keeps no health state across a restart of its kubelet plugin: a faulty GPU is announced healthy again until its next XID error, so a restart clears "Card unhealthy" too early. Back it with your own monitoring of XID errors, and recheck the cards after any plugin restart ([known-issues.md](../known-issues.md#a-faulty-gpu-is-announced-healthy-after-a-plugin-restart)).
+
+<!-- part 615 -->
+### After any MIG change
+
+1. Reboot the node first when a card on it, or any card of a multi-card node, was switched in or out of MIG mode (one GPU that needs a reset can keep the driver from starting, so the node announces no GPU), then cut the layout and restart the driver's GPU plugin (install guide, "Cut a static MIG layout").
+2. Check that every node publishes devices; a DEVICES column showing `<none>` (on a slice with no shared counters) is a node whose plugin pod needs a restart (preflight check 22 warns about it too; while the controller runs, such a GPU node gets a Warning event `NoDevicesPublished` and counts in `opengpuaas_nodes_without_devices`, also after a reboot where MIG Manager restored the layout):
+
+   ```sh
+   oc get resourceslices.resource.k8s.io -o custom-columns=NODE:.spec.nodeName,DRIVER:.spec.driver,POOL:.spec.pool.name,DEVICES:.spec.devices[*].name,COUNTERS:.spec.sharedCounters[*].name
+   ```
+
+3. Delete the pods that still hold a claim on a whole GPU that is gone (their owner recreates them):
+
+   ```sh
+   oc get events -A -o custom-columns=NAMESPACE:.metadata.namespace,POD:.involvedObject.name,MESSAGE:.message --no-headers | grep 'allocatable not found for device'
+   oc -n <namespace> delete pod <pod>
+   ```
+
+### MIG layout lost after a reboot or preemption
+
+On static MIG the slices are cut by an administrator on the node, and a MIG layout does not survive a node reboot or a preemption of the virtual machine. A GPU reset is not possible inside some cloud virtual machines, so enabling MIG on such a node needs a reboot too, and the layout must be cut again after it.
+
+What the platform does when every slice of a card disappears, and the card returns with other devices or other device names:
+
+- Each reservation on that card is flagged `DevicePublished=False` (message "the slice ... is no longer published by the driver"; Warning event `DeviceNotPublished`) and is shown as such on the Reservations and Pools pages. The reservation is not deleted, its claim is kept, nothing is placed again, and it keeps being counted.
+- While the driver publishes no slice of the pool at all, or only part of its newest generation (a driver restarting), nothing is judged and a flag stays as it was; the flag appears when the driver publishes again without the device.
+- It cannot be renewed: an extension of its duration is not applied, and the expiry it had stays.
+- The pool's sizes and capacity follow what the driver publishes: while the card is gone it offers nothing, and the slices it returns with take new reservations.
+- A reservation stays flagged when the card comes back with names, or memory behind a name, other than the one it holds. It turns `True` again only when the driver publishes its device again with the same memory.
+
+What you do:
+
+1. Cut the MIG layout again on the node (`nvidia-smi mig`), and let the driver republish. Reservations whose device is published again clear by themselves.
+2. For a reservation whose device is not coming back, ask its team to reserve again, or delete it yourself from **Reservations** (Actions, **Delete...**; see "Delete or renew any reservation"). Until then it stays flagged and counted.
+3. Cut the same layout as before when you can: the devices then keep their names and memory, and their reservations are not flagged.

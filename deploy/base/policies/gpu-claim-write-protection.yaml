@@ -3,7 +3,7 @@
 # namespace (docs/architecture.md, section 9; phase 0, checks 4 and 10). The
 # default edit and admin roles grant these writes and RBAC has no deny rule,
 # so this policy is what stops a user from holding a GPU outside a
-# GPUAssignment.
+# GPUReservation.
 # Claims for other device classes are not this policy's business.
 #
 # Only v1 is matched: a request through another served version is converted
@@ -24,6 +24,14 @@
 # and is checked in the validation, since match conditions cannot read
 # variables. Status writes go through the status subresource, which a rule on
 # "resourceclaims" does not match.
+# Break-glass (decision 48): whoever may update this policy, and so could
+# disable it, may DELETE a GPU claim and UPDATE it to remove finalizers (a
+# stuck finalizer, a claim left behind), so that a cluster administrator is
+# never locked out; such an update changes no label, annotation or owner
+# reference (audit R-4, decision 62). A claim's
+# spec is immutable, so an update cannot widen what it requests; CREATE stays
+# refused. The authorizer is asked only for such a write on a GPU claim, and
+# an authorizer error is a refusal (allowed() is false).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -51,27 +59,73 @@ spec:
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: pools
-      expression: '["gpu-a.example.com", "gpu-b.example.com"]'
+      expression: '["gpu-a.example.com", "gpu-b.example.com", "gpu-c.example.com"]'
+    # The protected DeviceClasses (decision 48): not pools, never offered,
+    # but no user claims through them either (the GPU Operator's own broad
+    # classes). [] leaves the policy as it was before them.
+    - name: protectedDeviceClasses
+      expression: '[]'
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
     - name: targets
       expression: >-
         request.operation == "CREATE" ? [object] :
         request.operation == "DELETE" ? [oldObject] : [object, oldObject]
+    # requests is null, not absent, in a claim that requests nothing: has()
+    # is true then, and only the type check keeps exists() from failing
+    # closed on an unrelated claim (F16). A request on a pool is always
+    # refused. A request on a protected class is refused unless every
+    # request of the claim asks admin access (adminAccess: true, which
+    # Kubernetes allows only in namespaces labelled
+    # resource.kubernetes.io/admin-access, and only on an exact request):
+    # the GPU Operator's monitoring claims (decision 48, pending the lab
+    # check of docs/real-gpu-test.md). A mixed claim stays refused, and so
+    # does an admin-access claim with a device configuration or a constraint
+    # (a driver may apply a configuration to the whole device, which another
+    # team may hold); the lab check may show that the GPU Operator's claims
+    # need one, and the rule be relaxed then. A null config or constraints
+    # list counts as none.
     - name: requestsGPU
       expression: >-
         variables.targets.exists(t,
           has(t.spec.devices) && has(t.spec.devices.requests) &&
-          t.spec.devices.requests.exists(r,
+          type(t.spec.devices.requests) == list &&
+          (t.spec.devices.requests.exists(r,
             (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
-            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))))
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))) ||
+           (t.spec.devices.requests.exists(r,
+             (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
+             (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&
+            !(t.spec.devices.requests.all(r, has(r.exactly) && has(r.exactly.adminAccess) && r.exactly.adminAccess == true) &&
+              (!has(t.spec.devices.config) || type(t.spec.devices.config) != list || size(t.spec.devices.config) == 0) &&
+              (!has(t.spec.devices.constraints) || type(t.spec.devices.constraints) != list || size(t.spec.devices.constraints) == 0)))))
+    # Break-glass: a DELETE, or an UPDATE that only removes finalizers, by
+    # whoever may update this policy. Labels, annotations and owner
+    # references stay as they are (audit R-4): without its owner reference
+    # or project label the controller could no longer release the claim.
+    - name: breakGlass
+      expression: >-
+        (request.operation == "DELETE" ||
+         (request.operation == "UPDATE" &&
+          (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+            (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+          (has(object.metadata.annotations) ? object.metadata.annotations : {}) ==
+            (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}) &&
+          (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+            (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []) &&
+          (has(object.metadata.finalizers) ? object.metadata.finalizers : []).all(f,
+            has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))) &&
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+          .name("gpu-claim-write-protection").check("update").allowed()
   validations:
-    - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU
+    - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU || variables.breakGlass
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       messageExpression: >-
         "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
-        variables.pools.join(", ") + "); request a GPU with a GPUAssignment"
+        variables.pools.join(", ") + "); request a GPU with a GPUReservation" +
+        (variables.protectedDeviceClasses.size() > 0 ? " (protected DeviceClasses: " +
+        variables.protectedDeviceClasses.join(", ") + ")" : "")
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

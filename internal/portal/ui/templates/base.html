@@ -1,51 +1,166 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="pf-v6-theme-dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{block "title" .}}GPU portal{{end}}</title>
+<title>{{block "title" .}}OpenGPUaaS{{end}}</title>
 <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<script src="/static/portal.js"></script>
+<link rel="stylesheet" href="/static/vendor/patternfly/patternfly.min.css">
 <link rel="stylesheet" href="/static/portal.css">
 {{block "head" .}}{{end}}
 </head>
-<body>
-<header class="masthead">
-  <span class="brand">GPU portal</span>
-  <nav class="nav" aria-label="Main">
-    <a href="/inventory"{{if eq .Active "inventory"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Inventory</a>
-    <a href="/namespaces"{{if eq .Active "namespaces"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>My namespaces</a>
-    <a href="/assign"{{if eq .Active "assign"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Assign</a>
-    <a href="/help"{{if eq .Active "help"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Help</a>
-    {{if .Admin}}<a href="/admin"{{if eq .Active "admin"}} class="nav-link nav-current" aria-current="page"{{else}} class="nav-link"{{end}}>Admin</a>{{else}}<span class="nav-link nav-disabled" aria-disabled="true">Admin</span>{{end}}
-  </nav>
-  <div class="user">
-    <span class="user-name">{{.User}}</span>
-    {{if .Admin}}<span class="label label-blue">Admin</span>{{end}}
-    {{if .User}}{{if .SignOutLink}}<a href="/sign-out" class="sign-out">Sign out</a>{{else}}<form method="post" action="/sign-out" class="inline-form sign-out">
-      <input type="hidden" name="{{.CSRFField}}" value="{{.CSRF}}">
-      <button type="submit" class="btn btn-secondary">Sign out</button>
-    </form>{{end}}{{end}}
+<body{{if .Live}} data-live="{{.Live}}"{{end}}>
+<div class="pf-v6-c-page shell{{if not .User}} shell-bare{{end}}">
+<a class="pf-v6-c-skip-to-content pf-v6-c-button pf-m-primary" href="#main">Skip to content</a>
+<header class="pf-v6-c-masthead masthead">
+  <div class="pf-v6-c-masthead__main">
+    {{if .User}}<span class="pf-v6-c-masthead__toggle"><a class="nav-toggle" href="#sidebar" aria-controls="sidebar" aria-label="Menu"><svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" focusable="false"><path d="M2 4h16v2H2zm0 5h16v2H2zm0 5h16v2H2z"/></svg></a></span>{{end}}
+    <div class="pf-v6-c-masthead__brand"><span class="pf-v6-c-masthead__logo">{{template "logo"}}</span></div>
   </div>
+  {{if .User}}<div class="pf-v6-c-masthead__content">
+    <div class="user">
+      <button type="button" class="theme-switch" id="theme-switch" aria-pressed="false" hidden>Switch to light theme</button>
+      <span class="user-name">{{.User}}</span>
+      {{/* The bell (decision 41): the count of the Lifetime requests waiting, for an administrator only, never at zero; its name is the count and the words. */}}{{if and .Admin .ApprovalsWaiting}}<a class="bell" id="approvals-bell" href="/admin/approvals"><span class="nav-icon nav-icon-bell" aria-hidden="true"></span><span class="pf-v6-c-badge pf-m-unread">{{.ApprovalsWaiting}}</span><span class="pf-v6-screen-reader"> Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</span></a>{{end}}
+      {{if .Admin}}<span class="label">Admin</span>{{end}}
+      {{/* Signing out ends something: the control leads to the confirmation page (GET /sign-out), which holds the CSRF-protected POST. */}}<a href="/sign-out" class="pf-v6-c-button pf-m-secondary pf-m-small"><span class="pf-v6-c-button__text">Sign out</span></a>
+    </div>
+  </div>{{end}}
 </header>
-<main class="page">
+{{/* The side menu (decisions 34 and 37), written without indentation: the Admin page of 2,000 rows stays under its size bound (admin_load_test.go). Each entry: its icon (decorative, the glyph from portal.css) and its label. */}}
+{{if .User}}<div class="pf-v6-c-page__sidebar sidebar" id="sidebar">
+<div class="pf-v6-c-page__sidebar-body">
+<a class="nav-close" href="#main"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><path d="M5 5l10 10M15 5L5 15"/></svg><span>Close the menu</span></a>
+<nav class="pf-v6-c-nav" aria-label="Main">
+<ul class="pf-v6-c-nav__list" role="list">
+<li class="pf-v6-c-nav__item"><a href="/inventory"{{if eq .Active "inventory"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-inventory" aria-hidden="true"></span><span class="nav-label">Free GPUs</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/namespaces"{{if eq .Active "namespaces"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-namespaces" aria-hidden="true"></span><span class="nav-label">My reservations</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/assign"{{if eq .Active "assign"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-assign" aria-hidden="true"></span><span class="nav-label">Reserve a GPU</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/billing"{{if eq .Active "billing"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-billing" aria-hidden="true"></span><span class="nav-label">Billing</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/help"{{if eq .Active "help"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-help" aria-hidden="true"></span><span class="nav-label">Help</span></a></li>
+</ul>
+{{if .Admin}}{{$s := .AdminSection}}{{/* An Admin page outside the sections (a confirmation) belongs to Reservations. */}}{{if and (eq .Active "admin") (not $s)}}{{$s = "assignments"}}{{end}}<section class="pf-v6-c-nav__section" aria-labelledby="nav-admin">
+<h2 class="pf-v6-c-nav__section-title" id="nav-admin">Administration</h2>
+<ul class="pf-v6-c-nav__list" role="list">
+<li class="pf-v6-c-nav__item"><a href="/admin/home"{{if eq $s "home"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-home" aria-hidden="true"></span><span class="nav-label">Home</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin"{{if eq $s "assignments"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-reservations" aria-hidden="true"></span><span class="nav-label">Reservations</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/teams-namespaces"{{if eq $s "teams"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-teams" aria-hidden="true"></span><span class="nav-label">Teams and namespaces</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/pools"{{if eq $s "pools"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-pools" aria-hidden="true"></span><span class="nav-label">Pools and cards</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/observe"{{if eq $s "observe"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-observe" aria-hidden="true"></span><span class="nav-label">Observe</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/usage"{{if eq $s "usage"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-overview" aria-hidden="true"></span><span class="nav-label">Usage and billing</span></a></li>
+<li class="pf-v6-c-nav__item"><a href="/admin/settings"{{if eq $s "settings"}} aria-current="page" class="pf-v6-c-nav__link pf-m-current"{{else}} class="pf-v6-c-nav__link"{{end}}><span class="nav-icon nav-icon-settings" aria-hidden="true"></span><span class="nav-label">Settings</span></a></li>
+</ul>
+</section>{{end}}
+</nav>
+</div>
+</div>{{end}}
+<div class="pf-v6-c-page__main-container">
+<main class="pf-v6-c-page__main" id="main" tabindex="-1">
+<section class="pf-v6-c-page__main-section"><div class="pf-v6-c-page__main-body">
 {{if .WritesDisabled}}<div class="alert alert-danger" role="alert">{{.WritesDisabled}}</div>{{end}}
+{{if .Flash}}<div class="pf-v6-c-alert pf-m-inline {{if .FlashInfo}}pf-m-info{{else}}pf-m-success{{end}}" role="status" data-toast>
+  <div class="pf-v6-c-alert__icon">{{if .FlashInfo}}<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 3a1 1 0 1 1 0 2 1 1 0 0 1 0-2Zm1.25 8h-2.5v-1h.5V8.5h-.5v-1h2v3.5h.5v1Z"/></svg>{{else}}<svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm3.3 5.3-4 4a.75.75 0 0 1-1.06 0L4.7 8.77a.75.75 0 1 1 1.06-1.06l1 1 3.47-3.47a.75.75 0 1 1 1.06 1.06Z"/></svg>{{end}}</div>
+  <p class="pf-v6-c-alert__title"><span class="pf-v6-screen-reader">{{if .FlashInfo}}Info{{else}}Success{{end}} alert: </span>{{.Flash}}{{with .FlashLink}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</p>
+</div>{{end}}
 {{block "content" .}}{{end}}
+</div></section>
 </main>
+</div>
+<ul class="pf-v6-c-alert-group pf-m-toast" role="list" aria-live="polite" id="toasts"></ul>
+</div>
 </body>
 </html>
-{{define "adminnav"}}
-<nav class="subnav" aria-label="Admin view">
-  <a href="/admin"{{if eq . "assignments"}} class="subnav-current" aria-current="page"{{end}}>Assignments</a>
-  <a href="/admin/quotas"{{if eq . "quotas"}} class="subnav-current" aria-current="page"{{end}}>Namespaces and quotas</a>
-  <a href="/admin/fragmentation"{{if eq . "fragmentation"}} class="subnav-current" aria-current="page"{{end}}>Fragmentation</a>
-  <a href="/admin/pools"{{if eq . "pools"}} class="subnav-current" aria-current="page"{{end}}>Pools</a>
-</nav>
-{{end}}
-{{define "nonamespace"}}
-<section class="card">
-  <h2>No namespace is enabled for you</h2>
-  <p>No namespace you can deploy to is enabled for GPU assignments yet.</p>
-  <p>A portal administrator or cluster administrator must enable the namespace for GPU assignments and give it a GPU quota for at least one pool (portal administrators do both from the Admin view).</p>
-  <p>Meanwhile, see which pools and slice sizes the cluster offers in the <a href="/inventory">Inventory</a>. <a href="/help">How to get GPU access</a></p>
+{{define "tiles"}}{{/* A row of equal tiles (a []tile): the label first, the figure, one line under it, a meter for a share. */}}<dl class="tiles">{{range .}}<div class="tile"><dt>{{.Label}}</dt><dd class="tile-figure">{{.Figure}}</dd>{{if or .Note .Link.Href}}<dd class="tile-note">{{withLocalTimes .Note}}{{with .Link}}{{if .Href}} <a href="{{.Href}}">{{.Text}}</a>{{end}}{{end}}</dd>{{end}}{{with .Lines}}<dd class="tile-note"><ul class="tile-lines">{{range .}}<li><a href="{{.Link.Href}}">{{.Link.Text}}</a>: {{.Text}}</li>{{end}}</ul></dd>{{end}}{{if .Meter}}<dd class="tile-meter"><progress class="bar" max="100" value="{{.Percent}}">{{.Percent}}%</progress></dd>{{end}}</div>{{end}}</dl>{{end}}
+{{define "logo"}}{{/* The logo (decision 39): the brand files as they are, one per theme; portal.css shows the one of the theme. Never the name as text. */}}<img class="logo logo-on-dark" src="/static/brand/opengpuaas-logo-on-dark.svg" alt="OpenGPUaaS" width="632" height="120"><img class="logo logo-on-light" src="/static/brand/opengpuaas-logo.svg" alt="OpenGPUaaS" width="635" height="120">{{end}}
+{{define "emptyicon"}}<div class="pf-v6-c-empty-state__icon"><svg viewBox="0 0 64 40" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" focusable="false"><rect x="1" y="1" width="62" height="38" rx="5"/><rect x="8" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="21" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="34" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/><rect x="47" y="9" width="10" height="22" rx="2" stroke-dasharray="3 3"/></svg></div>{{end}}
+{{define "emptystate"}}{{/* PatternFly's empty state (an emptyState, from the emptyState function): the drawing of a card with empty slots, the title, one sentence, at most one action. */}}
+<section class="pf-v6-c-empty-state">
+  <div class="pf-v6-c-empty-state__content">
+    {{template "emptyicon"}}
+    {{if eq .Heading 4}}<h4 class="pf-v6-c-empty-state__title-text">{{.Title}}</h4>{{else if eq .Heading 3}}<h3 class="pf-v6-c-empty-state__title-text">{{.Title}}</h3>{{else}}<h2 class="pf-v6-c-empty-state__title-text">{{.Title}}</h2>{{end}}
+    <div class="pf-v6-c-empty-state__body"><p>{{.Body}}</p></div>
+    {{if .Href}}<div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="{{.Href}}">{{.Action}}</a></div></div>{{end}}
+  </div>
 </section>
 {{end}}
+{{define "nonamespace"}}
+<section class="pf-v6-c-empty-state">
+  <div class="pf-v6-c-empty-state__content">
+    {{template "emptyicon"}}
+    <h2 class="pf-v6-c-empty-state__title-text">None of your namespaces has a team yet{{with .}}: {{.}}{{end}}</h2>
+    <div class="pf-v6-c-empty-state__body">
+      <p>Ask a cluster administrator to add your namespace to a team.</p>
+      <p>Meanwhile, see what the cluster offers on <a href="/inventory">Free GPUs</a>. <a href="/help#how-to-get-gpu-access">How to get GPU access</a></p>
+    </div>
+    <div class="pf-v6-c-empty-state__footer"><div class="pf-v6-c-empty-state__actions"><a class="btn btn-primary" href="/inventory">See the free GPUs</a></div></div>
+  </div>
+</section>
+{{end}}
+{{define "billingreport"}}
+<div class="alert alert-info" role="status">{{if .Admin}}{{if .OrgOn}}Organisation totals and other teams are for administrators.{{else}}Organisations are off (no organisation label key is set).{{end}} A team sees its own figures only, with one row per namespace.{{else}}{{if gt (len .Teams) 1}}You see the figures of your teams only.{{else}}You see the figures of {{with .Team}}team {{.}}{{else}}one team{{end}} only.{{end}}{{if .AdminLink}} Every team: <a href="/admin/usage?month={{.Month}}">the Admin view's billing report</a>.{{end}}{{end}}</div>
+<section class="card" id="report">
+  <div class="card-title"><h2>{{if .Admin}}Usage and cost, all teams{{else}}Usage and cost{{with .Team}}, team {{.}}{{end}}{{end}}</h2><span class="muted">{{.Month}} (UTC)</span></div>
+  <form method="get" action="{{if .Admin}}/admin/usage{{else}}/billing{{end}}" class="filters">
+    {{if not .Admin}}<label for="billing-team">Team</label>
+    <select id="billing-team" name="team">{{range .Teams}}<option value="{{.}}"{{if eq . $.Team}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
+    <label for="billing-month">Month</label>
+    <select id="billing-month" name="month">{{range .Months}}<option value="{{.}}"{{if eq . $.Month}} selected{{end}}>{{.}}</option>{{end}}</select>
+    <label for="billing-group">Group by</label>
+    <select id="billing-group" name="group">{{range .Groups}}<option value="{{.Value}}"{{if eq .Value $.Group}} selected{{end}}>{{.Text}}</option>{{end}}</select>
+    <button type="submit" class="btn btn-secondary">Show report</button>
+  </form>
+  <dl class="facts">
+    <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">Running month, as of {{template "localtime" .AsOf}}</span>{{else}}<span class="label label-green">Month closed</span>{{end}}</dd>
+    {{/* F9 wording B7-B9, Q6: one short line per term; the fine print (GB of 2^30 bytes, 6 decimals rounded half to even, RFC 3339) is in the Help guide. */}}
+    <dt>Reserved</dt><dd>What is billed. One GB-hour means holding 1 GB of GPU memory for one hour. Reservations in a whole-card pool also count in card-hours; a slice the size of a card counts in GB-hours only. Reserved GPU memory is billed, even when the GPU is idle.</dd>
+    <dt>Used</dt><dd>Hours the GPU was active. Never billed. "Not measured" when readings are missing.</dd>
+    <dt>Cost units</dt><dd>Reserved hours times the pool's price weight. Not money.</dd>
+  </dl>
+  {{if .Lines}}
+  {{if .More}}<div class="alert alert-info" role="status">Showing {{len .Lines}} of {{.Count}} rows. Export for all rows. The total counts every row.</div>{{end}}
+  <div class="table-scroll">
+  <table class="table table-compact">
+    <thead><tr><th scope="col">{{.KeyTitle}}</th>{{if .OrgColumn}}<th scope="col">Organisation</th>{{end}}{{if .TeamColumn}}<th scope="col">Team</th>{{end}}<th scope="col" class="num">Reserved GB-hours</th><th scope="col" class="num">Reserved card-hours</th><th scope="col" class="num">Used GPU-hours</th><th scope="col" class="num">Cost units</th></tr></thead>
+    <tbody>
+    {{range .Lines}}<tr><th scope="row">{{.Key}}{{if .FiguresOnly}} <span class="label" title="A teammate's namespace: not in your export.">Figures only</span>{{end}}</th>{{if $.OrgColumn}}<td class="nowrap">{{.Organisation}}</td>{{end}}{{if $.TeamColumn}}<td class="nowrap">{{.Team}}</td>{{end}}{{template "billingfigures" .}}</tr>
+    {{end}}
+    </tbody>
+    {{with .Total}}<tfoot><tr><th scope="row"{{if gt $.KeyColumns 1}} colspan="{{$.KeyColumns}}"{{end}}>{{if $.Admin}}Total, all teams{{else}}Total, team {{$.Team}}{{end}}</th>{{template "billingfigures" .}}</tr></tfoot>{{end}}
+  </table>
+  </div>
+  {{else if .Admin}}{{template "emptystate" (emptyState 3 "Nothing reserved this month." "Pick another month above, or reserve a GPU.")}}
+  {{else}}{{template "emptystate" (emptyState 3 "Nothing reserved this month." "Pick another month above, or reserve a GPU." "/assign" "Reserve a GPU")}}{{end}}
+  {{if .NotCharged}}<div class="alert alert-warning" role="status" id="not-charged"><strong>{{.NotCharged}} {{if eq .NotCharged 1}}bill has{{else}}bills have{{end}} hours that cannot be right.</strong> {{if eq .NotCharged 1}}It is{{else}}They are{{end}} not charged and not in the figures above ({{.NotChargedGBHours}} GB-hours recorded).{{if .Admin}} A clock of the cluster was wrong, or the controller could not know the time. Correct it, then bill the right hours in your billing system: <a href="/admin/guide#a-bill-with-more-hours-than-possible">the administrator guide</a> says how. The possible hours are those of one row, not of the reservation: do not add them up, the same hours can count in several rows, and look for a Warning BillingHoldNotRecorded, a hold that is in no row.{{else}} An administrator checks this.{{end}}</div>
+  {{if .NotChargedRows}}<div class="table-scroll">
+  <table class="table table-compact" aria-describedby="not-charged">
+    <thead><tr><th scope="col">Reservation</th><th scope="col">Namespace</th><th scope="col">Team</th><th scope="col">From</th><th scope="col">To</th><th scope="col" class="num">Hours recorded</th><th scope="col" class="num">Hours possible, at most</th><th scope="col">Charged</th></tr></thead>
+    <tbody>
+    {{range .NotChargedRows}}<tr><th scope="row">{{.Reservation}}</th><td>{{.Namespace}}</td><td class="nowrap">{{.Team}}</td><td class="nowrap">{{template "localtime" .Start}}</td><td class="nowrap">{{if .End.IsZero}}still held{{else}}{{template "localtime" .End}}{{end}}</td><td class="num">{{.Recorded}}</td><td class="num">{{.Possible}}</td><td><span class="label label-yellow">{{if .Missing}}Hours missing{{else}}Not charged{{end}}</span></td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  </div>{{end}}{{end}}
+  {{if .NotChecked}}<div class="alert alert-info" role="status" id="not-checked">{{.NotChecked}} {{if eq .NotChecked 1}}bill{{else}}bills{{end}} cannot be checked for impossible hours, for example after a restore from a backup. {{if eq .NotChecked 1}}It is{{else}}They are{{end}} charged as recorded; the export marks {{if eq .NotChecked 1}}it{{else}}them{{end}} not_checked.</div>{{end}}
+  {{if .Unpriced}}<div class="alert alert-warning" role="status">{{.Unpriced}} GB-hours have no price yet. They are not in the cost units.{{if .Admin}} Set a price weight on the pool (<a href="/admin/pools">Pools</a> page) so that later hours are priced.{{end}}</div>{{end}}
+</section>
+{{if or .Admin .Team}}
+<section class="card" id="export">
+  <div class="card-title"><h2>Export</h2><span class="muted">{{if .Admin}}every interval of the month, as files for a billing system{{else}}the intervals of your own namespaces{{end}}</span></div>
+  {{if not .Admin}}<p class="muted">The team report gives the month's totals per namespace, pool and kind.</p>{{end}}
+  <div class="actions">
+    <a class="btn btn-secondary" href="{{.Base}}/intervals.csv" download>Export CSV</a>
+    <a class="btn btn-secondary" href="{{.Base}}/intervals.json" download>Export JSON</a>
+  </div>
+  {{/* F9 wording B16: the user's note is short; the administrator's keeps its fine print (the admin-page list comes later). */}}
+  {{if .Admin}}<p class="muted">One row per billable interval, times in UTC (RFC 3339), 6 decimals, and the weight each row was priced at. A file holds at most 50 000 rows: beyond that the answer is "narrow it to one team".</p>
+  <p class="muted">Report per team: <code>{{.Base}}/teams/{team}/report.csv</code> and <code>report.json</code>; per organisation: <code>{{.Base}}/organisations</code> (not found while no organisation key is set).</p>
+  {{else}}<p class="muted">One row per billed period, times in UTC. At most 50 000 rows per file. Only namespaces whose reservations you can see.</p>
+  <p>Team report: <a href="{{.Base}}/report.csv" download>CSV</a>, <a href="{{.Base}}/report.json" download>JSON</a>.</p>{{end}}
+</section>
+{{end}}
+{{end}}
+{{define "billingfigures"}}<td class="num">{{.GBHours}}</td><td class="num">{{if .CardHours}}{{.CardHours}}{{else}}<span class="muted">none</span>{{end}}</td><td class="num">{{if .Used}}{{.Used}}{{else}}<span class="muted">not measured</span>{{end}}</td><td class="num">{{if .Cost}}{{.Cost}}{{if .Unpriced}}<br><span class="label label-yellow">partly unpriced</span> <span class="muted">{{.Unpriced}} GB-hours unpriced</span>{{end}}{{else}}<span class="label label-yellow" title="No price set for these hours. They are not zero.">unpriced</span>{{end}}</td>{{end}}
+{{define "slicebar"}}{{/* A card's slice bar (a *cardBar): the size and state in words in every segment, one line, the whole words in its title; its width a class; the holder's team colour, seg-idle or seg-other as classes after them. */}}{{if .Segments}}<ul class="slicebar" aria-label="{{.Label}}">{{range .Segments}}<li class="seg seg-{{.State}} seg-{{.Units}}{{with .Class}} {{.}}{{end}}" title="{{.Words}}"><strong>{{.Size}}</strong>{{.Text}}</li>{{end}}</ul>{{end}}{{if .FreeUnknown}}<p class="muted bar-note">free memory unknown</p>{{end}}{{end}}
+{{define "localtime"}}{{/* An absolute time (a time.Time or *time.Time, not nil) in UTC; portal.js localTimes() writes it in the reader's zone (decision 33). */}}{{localTime .}}{{end}}
+{{define "endedcell"}}{{/* How a past reservation ended. Nothing keeps a reclaim's reason after the release: the record has none, the reservation is gone, events expire. */}}{{if eq . "Reclaimed"}}Reclaimed <span class="muted">by an administrator. Ask them for the reason.</span>{{else}}{{.}}{{end}}{{end}}

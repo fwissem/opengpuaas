@@ -1,0 +1,46 @@
+# The role scope of the portal's tokens (decisions 24 and 35,
+# docs/architecture.md section 4). The proxy asks for
+# role:opengpuaas-namespace-labeler:* beside user:info and user:check-access,
+# and the OAuth client opengpuaas allows exactly that, so a forwarded token
+# can at most get and patch namespaces, nodes and the install object
+# OpenGPUaaS named cluster, and list pods, and only where its user's own RBAC
+# already allows it (OpenShift authorizes such a token as the user's rights
+# intersected with this role). The name dates from decision 24 and is kept,
+# so that no session has to sign in again.
+#  - Namespaces (the Namespaces page): the policy namespace-label-fence
+#    limits such a patch to the team, organisation and level labels and the
+#    trail annotation.
+#  - The install object (the MIG switch of the Settings page): the operator's
+#    policy opengpuaas-write-protection limits such a patch to spec.mig and
+#    the trail annotation of a trusted spec.
+#  - Nodes (the node switch of Pools and cards, decision 91): the same
+#    namespace-label-fence limits such a patch to the label
+#    opengpuaas.io/managed; get reads a node's whole GPUs, and list on pods
+#    the pods that use them (by spec.nodeName) before a node comes back.
+#    RBAC cannot narrow that list: a stolen portal token reads the pods its
+#    user may read, as the user's own unscoped token already does.
+#
+# Bound to nobody, on purpose: it is a scope reference, not a grant. A
+# binding would give its subjects a namespace write right (preflight check
+# 16 would report them). The portal's ServiceAccount has neither right; the
+# portal writes with the administrator's own token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: opengpuaas-namespace-labeler
+  labels:
+    app.kubernetes.io/component: portal
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "patch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["opengpuaas"]
+    resourceNames: ["cluster"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]

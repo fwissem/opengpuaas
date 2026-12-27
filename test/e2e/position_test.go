@@ -1,4 +1,7 @@
-//go:build e2e
+//go:build e2e && dynamic
+
+// Dynamic MIG only (decision 26): on static MIG the position preference does
+// not apply.
 
 package e2e
 
@@ -20,7 +23,7 @@ func TestPositionOrder(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "position")
-	optIn(t, ns)
+	joinTeam(t, ns)
 
 	card := ""
 	for i := range partitionsPerCard {

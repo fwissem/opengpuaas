@@ -1,20 +1,20 @@
 # The portal's user listener, for the oauth-proxy only (networkpolicy.yaml
 # admits no other client). The service CA signs a certificate for
-# dra-gpu-portal-portal.dra-gpu-portal.svc into the Secret named below, which
+# opengpuaas-portal.opengpuaas.svc into the Secret named below, which
 # the portal serves; the proxy verifies it against the service CA
 # (--upstream-ca).
 apiVersion: v1
 kind: Service
 metadata:
-  name: dra-gpu-portal-portal
+  name: opengpuaas-portal
   labels:
     app.kubernetes.io/component: portal
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-portal-tls
+    service.beta.openshift.io/serving-cert-secret-name: opengpuaas-portal-tls
 spec:
   type: ClusterIP
   selector:
-    app.kubernetes.io/name: dra-gpu-portal
+    app.kubernetes.io/name: opengpuaas
     app.kubernetes.io/component: portal
   ports:
     - name: https

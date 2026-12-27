@@ -1,0 +1,256 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gpupoolclasses.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUPoolClass
+    listKind: GPUPoolClassList
+    plural: gpupoolclasses
+    singular: gpupoolclass
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.model
+      name: Model
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUPoolClass is one pool that the operator manages: it names the cards, and
+          the operator makes the DeviceClass of the same name for them. What an
+          administrator sets on the pool besides (name shown, quotas, prices) is on
+          the GPUPool of the same name. Each pool is its own object, so that the
+          portal and Git never overwrite each other's pools. Only cluster
+          administrators may write one (policy gpupoolclass-write-protection).
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              GPUPoolClassSpec says which cards a managed pool is made of. The nodes are
+              always said: either allNodes is true or nodes lists them. A list whose last
+              line was taken out of a file ("nodes:" and nothing after it) counts as
+              absent for Kubernetes, and must not read as every node.
+            properties:
+              allNodes:
+                description: |-
+                  AllNodes true: every node with a card of the model, also one that comes
+                  later.
+                type: boolean
+              model:
+                description: |-
+                  Model is the product name of the cards, exactly as the GPU driver
+                  publishes it (for example NVIDIA A100-SXM4-80GB): letters, digits,
+                  dots, underscores and hyphens, with single spaces between words. The
+                  characters are limited because the name becomes a quoted text in the
+                  selector of the pool's DeviceClass. It is fixed: another model is a new
+                  pool, since the name, the prices and the history belong to this one.
+                maxLength: 64
+                minLength: 1
+                pattern: ^[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*$
+                type: string
+                x-kubernetes-validations:
+                - message: 'model is fixed: another card model is a new pool'
+                  rule: self == oldSelf
+              nodes:
+                description: |-
+                  Nodes are the names of the nodes whose cards belong to the pool, when
+                  not all do.
+                items:
+                  maxLength: 253
+                  pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                  type: string
+                maxItems: 256
+                minItems: 1
+                type: array
+                x-kubernetes-list-type: set
+              reviewed:
+                description: |-
+                  Reviewed has no effect on the pool. A cluster administrator changes it
+                  (to a date, a ticket, a name) after checking a pool that the operator
+                  reports as WrittenUnprotected: any change of the spec raises
+                  metadata.generation, and this one gives up no node.
+                maxLength: 253
+                type: string
+            required:
+            - model
+            type: object
+            x-kubernetes-validations:
+            - message: 'say which nodes: either allNodes: true, or nodes with at least
+                one name'
+              rule: has(self.nodes) != (has(self.allNodes) && self.allNodes)
+          status:
+            description: |-
+              GPUPoolClassStatus is what the operator reports, and the allocation, which
+              is the controller's. Nobody else writes it.
+            properties:
+              accepted:
+                description: |-
+                  Accepted is the node choice in force: the last one of the spec that the
+                  operator accepted. It is what the pool's requests are placed on, and no
+                  other pool of the same model gets these nodes. A choice that is refused
+                  or not judged yet leaves it as it is. Absent: nothing was accepted, and
+                  the pool gives no GPU; it never means every node.
+                properties:
+                  allNodes:
+                    description: |-
+                      AllNodes true: every node with a card of the model, also one that comes
+                      later.
+                    type: boolean
+                  nodes:
+                    description: Nodes are the names of the nodes, sorted.
+                    items:
+                      maxLength: 253
+                      type: string
+                    maxItems: 256
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+                x-kubernetes-validations:
+                - message: either allNodes is true, or nodes has at least one name
+                  rule: has(self.nodes) != (has(self.allNodes) && self.allNodes)
+              allocation:
+                description: |-
+                  Allocation is where the controller stands with the claims of the pool.
+                  Once the object is being deleted and allocation.slot is absent, no new
+                  claim of the pool can appear.
+                properties:
+                  controller:
+                    description: |-
+                      Controller names the running controller that makes the pool's claims.
+                      One that is not named here makes none.
+                    maxLength: 64
+                    type: string
+                  slot:
+                    description: 'Slot is the reservation whose claim is being made;
+                      absent: none.'
+                    properties:
+                      name:
+                        description: Name is the reservation's.
+                        maxLength: 253
+                        type: string
+                      namespace:
+                        description: Namespace is the reservation's.
+                        maxLength: 63
+                        type: string
+                      since:
+                        description: Since is when the slot was taken, for information.
+                        format: date-time
+                        type: string
+                      uid:
+                        description: UID is the reservation's.
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    - since
+                    - uid
+                    type: object
+                required:
+                - controller
+                type: object
+              conditions:
+                description: Conditions tell the state of the pool in plain words
+                  (Ready).
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec the
+                  status is about.
+                format: int64
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

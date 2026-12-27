@@ -12,6 +12,7 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -21,9 +22,10 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // These scenarios need the admission policies and roles of deploy/base
@@ -31,24 +33,47 @@ import (
 
 const (
 	testUser        = "alice"
-	policyParams    = "dra-gpu-portal-policy-params"
-	policyNamespace = "dra-gpu-portal"
+	policyParams    = "opengpuaas-policy-params"
+	policyNamespace = "opengpuaas"
 	claimDenial     = "GPU claims and their reservations are managed by the GPU portal controller"
+	// claimLabelDenial is the message of claim-label-protection (decision 69).
+	claimLabelDenial = "only the GPU portal controller labels a ResourceClaim app.kubernetes.io/part-of=opengpuaas"
 )
 
 var policyNames = []string{
 	"policy-params-protection",
 	"gpu-claim-write-protection",
 	"gpu-claim-template-write-protection",
+	"claim-label-protection",
 	"gpu-extended-resource-protection",
 	"allocation-pod-write-protection",
 	"pod-access-protection",
-	"gpuassignment-policy",
+	"gpureservation-policy",
+	"gpureservation-static-policy",
+	"gpureservation-pool-policy",
+	"gpureservation-team-policy",
+	"gpureservation-orphan-delete",
+	"gpureservation-ended-claim",
+	"gpupool-write-protection",
+	"gpunodelayout-write-protection",
+	"gputeam-write-protection",
+	"gpuusagerecord-write-protection",
+	// Matches two kinds: the type checker checks its expressions for both
+	// (the fields of one are read through dyn()).
+	"gpuusagehistory-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
-	"portal-quota-protection",
-	"portal-namespace-protection",
+	"controller-restrictions-quotas",
+	"namespace-label-fence",
+	// Takes the Nodes labelled opengpuaas.io/managed=false as parameters.
+	"unmanaged-node-claims",
+	"chosen-node-claims",
+	// Decision 90: the controller's node writes, and who may write
+	// opengpuaas.io/managed.
+	"gpu-stack-node-writes",
+	"managed-label-protection",
+	"managed-node-delete-protection",
 }
 
 // userClient acts as alice through impersonation.
@@ -57,9 +82,9 @@ func userClient(t *testing.T) client.Client {
 	return clientAs(t, testUser)
 }
 
-// clientAs acts as user through impersonation by the kubeconfig user, as
-// oc --as does.
-func clientAs(t *testing.T, user string) client.Client {
+// clientAs acts as user, in groups, through impersonation by the kubeconfig
+// user, as oc --as --as-group does.
+func clientAs(t *testing.T, user string, groups ...string) client.Client {
 	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{}).ClientConfig()
@@ -67,7 +92,7 @@ func clientAs(t *testing.T, user string) client.Client {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
 	cfg.Timeout = 30 * time.Second
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: user}
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: groups}
 	c, err := client.New(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
 		t.Fatalf("build client for %s: %v", user, err)
@@ -88,21 +113,21 @@ func policyParameters(t *testing.T) map[string]string {
 }
 
 // grantEdit binds the default edit role to alice in ns and waits until the
-// aggregated GPUAssignment rights are in effect.
+// aggregated GPUReservation rights are in effect.
 func grantEdit(t *testing.T, ns string) {
 	t.Helper()
 	grantRole(t, ns, testUser, "edit")
 }
 
 // grantAdmin binds the default admin role to alice in ns and waits until the
-// aggregated GPUAssignment rights are in effect.
+// aggregated GPUReservation rights are in effect.
 func grantAdmin(t *testing.T, ns string) {
 	t.Helper()
 	grantRole(t, ns, testUser, "admin")
 }
 
 // grantRole binds the ClusterRole role to user in ns with a RoleBinding
-// (removed with the namespace) and waits until the aggregated GPUAssignment
+// (removed with the namespace) and waits until the aggregated GPUReservation
 // rights are in effect.
 func grantRole(t *testing.T, ns, user, role string) {
 	t.Helper()
@@ -116,12 +141,12 @@ func grantRole(t *testing.T, ns, user, role string) {
 	if err := k8sClient.Create(ctx, rb); err != nil {
 		t.Fatalf("bind %s to %s in %s: %v", role, user, ns, err)
 	}
-	poll(t, time.Minute, user+" may create gpuassignments", func(ctx context.Context) (bool, string) {
+	poll(t, time.Minute, user+" may create gpureservations", func(ctx context.Context) (bool, string) {
 		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User:   user,
 			Groups: []string{"system:authenticated"},
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Namespace: ns, Verb: "create", Group: v1alpha1.GroupVersion.Group, Resource: "gpuassignments",
+				Namespace: ns, Verb: "create", Group: v1alpha1.GroupVersion.Group, Resource: "gpureservations",
 			},
 		}}
 		if err := k8sClient.Create(ctx, sar); err != nil {
@@ -147,6 +172,7 @@ func wantPolicyDenial(t *testing.T, what string, err error, want string) {
 // checking of every installed policy (done by kube-controller-manager)
 // reports no warning.
 func TestPoliciesTypeChecked(t *testing.T) {
+	t.Parallel()
 	for _, name := range policyNames {
 		poll(t, 2*time.Minute, "policy "+name+" type-checked", func(ctx context.Context) (bool, string) {
 			var p admissionregistrationv1.ValidatingAdmissionPolicy
@@ -185,6 +211,7 @@ func TestPoliciesTypeChecked(t *testing.T) {
 // never bound (and matches only ConfigMaps in namespaces carrying a label
 // nobody sets), so it denies nothing.
 func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
+	t.Parallel()
 	suffix := make([]byte, 4)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatalf("random suffix: %v", err)
@@ -192,11 +219,11 @@ func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
 	name := "e2e-typecheck-" + hex.EncodeToString(suffix)
 	fail := admissionregistrationv1.Fail
 	p := &admissionregistrationv1.ValidatingAdmissionPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"dra-gpu-portal/test": "true"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"opengpuaas/test": "true"}},
 		Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
 			FailurePolicy: &fail,
 			MatchConstraints: &admissionregistrationv1.MatchResources{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"dra-gpu-portal/" + name: "never"}},
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"opengpuaas/" + name: "never"}},
 				ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
 					Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
 					Rule:       admissionregistrationv1.Rule{APIGroups: []string{""}, APIVersions: []string{"v1"}, Resources: []string{"configmaps"}},
@@ -242,10 +269,11 @@ func TestTypeCheckDetectsSchemaErrors(t *testing.T) {
 }
 
 func TestUserCannotWriteGPUClaims(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	params := policyParameters(t)
 	ns := newTestNamespace(t, "policy-claims")
-	optIn(t, ns)
+	joinTeam(t, ns)
 	grantEdit(t, ns)
 	alice := userClient(t)
 
@@ -267,11 +295,21 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 		}
 		wantPolicyDenial(t, "claim template create for pool "+pool, alice.Create(ctx, tmpl), claimDenial)
 	}
+	// Decision 69 (S18 M1): nor a claim of any class carrying the label the
+	// controller caches its claims by.
+	labelled := &resourcev1.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "labelled", Namespace: ns, Labels: map[string]string{"app.kubernetes.io/part-of": "opengpuaas"}},
+		Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: []resourcev1.DeviceRequest{{
+			Name:    "gpu",
+			Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: "other.example.com"},
+		}}}},
+	}
+	wantPolicyDenial(t, "labelled claim create", alice.Create(ctx, labelled, client.DryRunAll), claimLabelDenial)
 
 	// The edit role lets alice request a GPU the declarative way.
 	ga := newAssignment(ns, "alice-edit")
 	if err := alice.Create(ctx, ga); err != nil {
-		t.Fatalf("create GPUAssignment as %s with the edit role: %v", testUser, err)
+		t.Fatalf("create GPUReservation as %s with the edit role: %v", testUser, err)
 	}
 	t.Cleanup(func() { deleteAssignment(t, ga) })
 
@@ -288,7 +326,75 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 	}
 }
 
-func deleteAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
+// TestUserCannotCreateAllocationPod proves two things. (a) A namespace editor
+// cannot create a pod carrying the label opengpuaas.io/role=allocation,
+// whatever its image or command: allocation-pod-write-protection matches the
+// label only, and the pod below is a lookalike. (b) The deployed controller
+// passes its own image in --allocation-pod-image. The image and command
+// pinning of controller-restrictions-pods is not tested here; the envtest
+// policy tests cover it (TestPolicyControllerPodCreate in
+// internal/controller/policies_test.go).
+func TestUserCannotCreateAllocationPod(t *testing.T) {
+	t.Parallel()
+	ns := newTestNamespace(t, "policy-allocpod")
+	joinTeam(t, ns)
+	grantEdit(t, ns)
+	alice := userClient(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var dep appsv1.Deployment
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: controllerDeployment}, &dep); err != nil {
+		t.Fatalf("read the controller Deployment %s/%s: %v", policyNamespace, controllerDeployment, err)
+	}
+	image := ""
+	for _, c := range dep.Spec.Template.Spec.Containers {
+		if c.Name != "controller" {
+			continue
+		}
+		image = c.Image
+		seen := false
+		for _, a := range c.Args {
+			if v, ok := strings.CutPrefix(a, "--allocation-pod-image="); ok {
+				seen = true
+				if v != image {
+					t.Errorf("--allocation-pod-image=%s, want the controller's own image %s", v, image)
+				}
+			}
+		}
+		if !seen {
+			t.Errorf("the controller container has no --allocation-pod-image= argument, want the controller's own image %s", image)
+		}
+	}
+	if image == "" {
+		t.Fatalf("no container named controller in %s/%s", policyNamespace, controllerDeployment)
+	}
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "alloc-lookalike", Namespace: ns, Labels: map[string]string{"opengpuaas.io/role": "allocation"}},
+		Spec: corev1.PodSpec{
+			RestartPolicy:                corev1.RestartPolicyNever,
+			AutomountServiceAccountToken: ptr.To(false),
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot:   ptr.To(true),
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			},
+			Containers: []corev1.Container{{
+				Name:    "alloc",
+				Image:   image,
+				Command: []string{"/usr/local/bin/hold"},
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: ptr.To(false),
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+					ReadOnlyRootFilesystem:   ptr.To(true),
+				},
+			}},
+		},
+	}
+	wantPolicyDenial(t, "allocation pod lookalike created by "+testUser, alice.Create(ctx, pod, client.DryRunAll), claimDenial)
+}
+
+func deleteAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -297,24 +403,26 @@ func deleteAssignment(t *testing.T, ga *v1alpha1.GPUAssignment) {
 	}
 }
 
-func TestGPUAssignmentPolicy(t *testing.T) {
+func TestGPUReservationPolicy(t *testing.T) {
+	t.Parallel()
 	requireAssignmentAPI(t)
 	params := policyParameters(t)
-	maxDuration, err := time.ParseDuration(params["maxDuration"])
+	// joinTeam puts the namespace at level default.
+	maxDuration, err := time.ParseDuration(params["timedMaximum.default"])
 	if err != nil {
-		t.Fatalf("policy parameter maxDuration %q: %v", params["maxDuration"], err)
+		t.Fatalf("policy parameter timedMaximum.default %q: %v", params["timedMaximum.default"], err)
 	}
 	ns := newTestNamespace(t, "policy-ga")
-	optIn(t, ns)
+	joinTeam(t, ns)
 	grantEdit(t, ns)
 	alice := userClient(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	tooLong := newAssignment(ns, "too-long")
-	tooLong.Spec.Duration = metav1.Duration{Duration: maxDuration + time.Hour}
+	tooLong.Spec.Duration = &metav1.Duration{Duration: maxDuration + time.Hour}
 	wantPolicyDenial(t, "duration above the maximum", alice.Create(ctx, tooLong, client.DryRunAll),
-		"exceeds the maximum of "+params["maxDuration"])
+		"exceeds the maximum of level default ("+params["timedMaximum.default"])
 
 	unknownPool := newAssignment(ns, "unknown-pool")
 	unknownPool.Spec.Pool = "not-offered.example.com"
@@ -329,13 +437,65 @@ func TestGPUAssignmentPolicy(t *testing.T) {
 	ga := newAssignment(ns, "conforming")
 	ga.Spec.Requester = testUser
 	if err := alice.Create(ctx, ga); err != nil {
-		t.Fatalf("create a conforming GPUAssignment as %s: %v", testUser, err)
+		t.Fatalf("create a conforming GPUReservation as %s: %v", testUser, err)
 	}
 	t.Cleanup(func() { deleteAssignment(t, ga) })
-	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
 	})
 	t.Logf("assignment of %s reserved claim %s, device %s", testUser, got.Status.ClaimName, got.Status.Device)
+}
+
+// TestGPUReservationMetadataPolicy: a user neither presets the controller's
+// release finalizer nor sets the Reclaim-now annotation; a cluster
+// administrator may set it (the portal's ServiceAccount does in
+// TestPortalAdminReclaimNow). Nor does a user delete with orphan
+// propagation, which a cluster administrator may.
+func TestGPUReservationMetadataPolicy(t *testing.T) {
+	t.Parallel()
+	requireAssignmentAPI(t)
+	ns := newTestNamespace(t, "policy-meta")
+	joinTeam(t, ns)
+	grantEdit(t, ns)
+	alice := userClient(t)
+	// Created as the kubeconfig user, which waits out the namespace labels'
+	// admission cache, so the denials below are the metadata rules'.
+	ga := newAssignment(ns, "marked")
+	createAssignment(t, ga)
+
+	preset := newAssignment(ns, "preset")
+	preset.Finalizers = []string{"opengpuaas.io/release"}
+	wantPolicyDenial(t, "a create with the release finalizer", alice.Create(opContext(t), preset, client.DryRunAll),
+		"the finalizer opengpuaas.io/release is added by the GPU portal controller only")
+
+	annotate := client.RawPatch(types.MergePatchType,
+		[]byte(`{"metadata":{"annotations":{"`+v1alpha1.AnnotationReclaim+`":"{\"at\":\"2026-12-04T00:00:00Z\",\"reason\":\"e2e\"}"}}}`))
+	wantPolicyDenial(t, "an annotate with "+v1alpha1.AnnotationReclaim, alice.Patch(opContext(t), ga.DeepCopy(), annotate, client.DryRunAll),
+		"the annotation opengpuaas.io/reclaim is set by an administrator through the portal")
+	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), annotate, client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's annotate with %s: %v, want allowed", v1alpha1.AnnotationReclaim, err)
+	}
+	// Decision 69 (S18 L6): nor does a user remove it once set. The mark is
+	// stored and removed by the cluster administrator; the reservation is
+	// not deleted, so the mark stops nothing.
+	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), annotate); err != nil {
+		t.Fatalf("a cluster administrator's annotate with %s: %v", v1alpha1.AnnotationReclaim, err)
+	}
+	unmark := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"`+v1alpha1.AnnotationReclaim+`":null}}}`))
+	wantPolicyDenial(t, "a removal of "+v1alpha1.AnnotationReclaim, alice.Patch(opContext(t), ga.DeepCopy(), unmark, client.DryRunAll),
+		"the annotation opengpuaas.io/reclaim is removed by an administrator through the portal")
+	if err := k8sClient.Patch(opContext(t), ga.DeepCopy(), unmark); err != nil {
+		t.Errorf("a cluster administrator's removal of %s: %v, want allowed", v1alpha1.AnnotationReclaim, err)
+	}
+
+	// Decision 54 (rule h): a delete with orphan propagation is a cluster
+	// administrator's only.
+	orphan := client.PropagationPolicy(metav1.DeletePropagationOrphan)
+	wantPolicyDenial(t, "a delete with orphan propagation", alice.Delete(opContext(t), ga.DeepCopy(), orphan, client.DryRunAll),
+		"only a cluster administrator deletes a GPUReservation with orphan propagation")
+	if err := k8sClient.Delete(opContext(t), ga.DeepCopy(), orphan, client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's delete with orphan propagation: %v, want allowed", err)
+	}
 }
 
 // paramPools returns the pools of the policy parameters (key pools,

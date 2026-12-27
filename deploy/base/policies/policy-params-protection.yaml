@@ -1,32 +1,35 @@
-# The parameters of gpuassignment-policy are as sensitive as the policy: whoever
+# The parameters of gpureservation-policy are as sensitive as the policy: whoever
 # could edit them could raise the maximum duration, offer another device class
 # or make any identity the portal or the controller. So only whoever may update
-# the policy that reads them, gpuassignment-policy, may create, update or
-# delete the ConfigMap. The check names that policy, so that the right it
+# the policy that reads them, gpureservation-policy, may create or update the
+# ConfigMap: the installing identity (a cluster administrator running
+# install.sh) and the operator. The check names that policy, so that the right it
 # asks for can be granted by name (the operator holds update on
-# gpuassignment-policy only, not on every ValidatingAdmissionPolicy); a
+# gpureservation-policy only, not on every ValidatingAdmissionPolicy); a
 # cluster administrator, or anyone who may update every policy, passes too.
 #
-# One exception: the controller publishes the sizes each pool offers in the
-# keys sizes.<pool> (rule f of gpuassignment-policy reads them). Its
-# ServiceAccount may UPDATE the ConfigMap when every key that differs between
-# the old and the new object, or exists in only one of them, starts with
-# "sizes.", and binaryData, immutable and the metadata (labels, annotations,
-# owner references, finalizers) stay as they are. It may not create
-# or delete the ConfigMap, nor change optInLabel, the identities, pools or
-# maxDuration. Its Role (deploy/base/controller/policy-params-role.yaml)
-# grants get and patch on this ConfigMap only.
+# There is no exception: the controller only reads the ConfigMap (the team and
+# organisation label keys, the settings); its Role
+# (deploy/base/controller/policy-params-role.yaml) grants get, list and watch
+# on this ConfigMap only, no patch. The sizes each pool offers are published in
+# the status of its GPUPool, which gpureservation-pool-policy reads.
 #
-# metadata.managedFields is not compared: the API server rewrites it on every
-# write (the controller's own patch changes it), so a comparison would refuse
-# the controller always. That is acceptable because managedFields only
-# records which field manager owns which field; it changes no value that
-# gpuassignment-policy reads, nor how the ConfigMap is kept or deleted.
+# Nobody deletes the ConfigMap as it is (decision 67, audit R-2):
+# gpureservation-policy reads it for creates with parameterNotFoundAction
+# Deny, so without it every GPUReservation create in the cluster is
+# refused, a cluster administrator's included (updates pass, decision 79). Neither install.sh, nor
+# uninstall.sh (which deletes this binding first, then the namespace), nor
+# the operator deletes it. The break-glass: whoever may change the
+# parameters labels the ConfigMap opengpuaas.io/allow-delete=true (an
+# update, guarded like any other), then may delete it. This binding stays,
+# so creates and updates stay guarded meanwhile; preflight check 24 warns
+# while the label is set and fails when this binding is missing. With the
+# operator, pause or delete the OpenGPUaaS first: it re-creates the
+# ConfigMap at once, with its own keys only.
 #
 # The namespace controller is let through so that deleting the namespace
-# dra-gpu-portal does not hang on the ConfigMap. The policy takes no
-# parameters: it protects them. Its setting, the controller's ServiceAccount,
-# is the literal variable controllerServiceAccount, which overlays patch.
+# opengpuaas does not hang on the ConfigMap. The policy takes no
+# parameters: it protects them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -43,47 +46,23 @@ spec:
         resources: ["configmaps"]
   matchConditions:
     - name: is-the-policy-parameters
-      expression: request.namespace == "dra-gpu-portal" && request.name == "dra-gpu-portal-policy-params"
+      expression: request.namespace == "opengpuaas" && request.name == "opengpuaas-policy-params"
     - name: not-the-namespace-controller
       expression: request.userInfo.username != "system:serviceaccount:kube-system:namespace-controller"
-  variables:
-    - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-    - name: isController
-      expression: request.userInfo.username == variables.controllerServiceAccount
-    # On UPDATE: every key added or changed, and every key removed, starts
-    # with "sizes."; binaryData, immutable and the labels, annotations, owner
-    # references and finalizers are unchanged (an owner reference would let
-    # the garbage collector delete the parameters, a finalizer block it).
-    - name: onlySizesChanged
-      expression: >-
-        request.operation == "UPDATE" &&
-        (!has(object.data) || object.data.all(k, k.startsWith("sizes.") ||
-          (has(oldObject.data) && k in oldObject.data && oldObject.data[k] == object.data[k]))) &&
-        (!has(oldObject.data) || oldObject.data.all(k, k.startsWith("sizes.") ||
-          (has(object.data) && k in object.data))) &&
-        has(object.binaryData) == has(oldObject.binaryData) &&
-        (!has(object.binaryData) || object.binaryData == oldObject.binaryData) &&
-        has(object.immutable) == has(oldObject.immutable) &&
-        (!has(object.immutable) || object.immutable == oldObject.immutable) &&
-        has(object.metadata.labels) == has(oldObject.metadata.labels) &&
-        (!has(object.metadata.labels) || object.metadata.labels == oldObject.metadata.labels) &&
-        has(object.metadata.annotations) == has(oldObject.metadata.annotations) &&
-        (!has(object.metadata.annotations) || object.metadata.annotations == oldObject.metadata.annotations) &&
-        has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
-        (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
-        has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
-        (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers)
   validations:
     - expression: >-
-        (variables.isController && variables.onlySizesChanged) ||
+        request.operation != "DELETE" ||
+        (has(oldObject.metadata.labels) && "opengpuaas.io/allow-delete" in oldObject.metadata.labels &&
+          oldObject.metadata.labels["opengpuaas.io/allow-delete"] == "true" &&
+          authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+            .name("gpureservation-policy").check("update").allowed())
+      message: "the GPU portal policy parameters cannot be deleted: without them every GPUReservation create is refused. Whoever may change them and must remove them labels the ConfigMap opengpuaas.io/allow-delete=true first"
+      reason: Forbidden
+    - expression: >-
+        request.operation == "DELETE" ||
         authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
-          .name("gpuassignment-policy").check("update").allowed()
+          .name("gpureservation-policy").check("update").allowed()
       message: "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
-      messageExpression: >-
-        variables.isController
-        ? "the GPU portal controller may change only the sizes.* keys of the policy parameters"
-        : "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

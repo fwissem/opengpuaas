@@ -1,0 +1,893 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gpupools.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUPool
+    listKind: GPUPoolList
+    plural: gpupools
+    shortNames:
+    - gpup
+    singular: gpupool
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.readableName
+      name: Readable name
+      type: string
+    - jsonPath: .spec.enabled
+      name: Enabled
+      type: boolean
+    - jsonPath: .spec.default
+      name: Default
+      type: boolean
+    - jsonPath: .spec.mode
+      name: Mode
+      type: string
+    - jsonPath: .spec.level
+      name: Level
+      type: string
+    - jsonPath: .spec.teamQuota
+      name: Team quota
+      type: string
+    - jsonPath: .spec.lifetimeLimit
+      name: Lifetime limit
+      priority: 1
+      type: string
+    - jsonPath: .status.cards
+      name: Cards
+      type: integer
+    - jsonPath: .status.sizes
+      name: Sizes
+      type: string
+    - jsonPath: .status.model
+      name: Model
+      priority: 1
+      type: string
+    - jsonPath: .status.cardMemory
+      name: Card memory
+      priority: 1
+      type: string
+    - jsonPath: .status.cardsPerNode
+      name: Cards per node
+      priority: 1
+      type: integer
+    - jsonPath: .spec.deviceClassName
+      name: DeviceClass
+      priority: 1
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="SlicesSeen")].status
+      name: Slices
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUPool is the administrator's view of one pool of GPUs. Its name equals
+          the DeviceClass it describes.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: GPUPoolSpec is written by administrators.
+            properties:
+              default:
+                default: true
+                description: |-
+                  Default opens the pool to every team that has not switched it off. The
+                  controller sets it from the newPoolsDefault setting when it creates the
+                  object; an object created without the field is default. No omitempty:
+                  false must survive.
+                type: boolean
+              deviceClassName:
+                description: DeviceClassName is the DeviceClass that groups the cards
+                  of the pool.
+                maxLength: 253
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
+                x-kubernetes-validations:
+                - message: deviceClassName is immutable
+                  rule: self == oldSelf
+              displayName:
+                description: DisplayName replaces the computed name everywhere a pool
+                  is named.
+                maxLength: 64
+                pattern: ^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$
+                type: string
+              enabled:
+                default: true
+                description: |-
+                  Enabled false closes the pool to new reservations and renewals;
+                  nothing running is stopped. No omitempty: false must survive the default.
+                type: boolean
+              level:
+                description: |-
+                  Level is the lowest service level that opens the pool to a namespace
+                  (that level and every higher one). Empty: a default pool is opened by
+                  every level, any other pool only by a grant. A level that is not
+                  configured opens it by grant only.
+                maxLength: 63
+                pattern: ^([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?$
+                type: string
+              lifetimeLimit:
+                allOf:
+                - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  LifetimeLimit is the GPU memory of active Lifetime reservations each
+                  team may hold in the pool, unless its GPUTeam overrides it. Absent: 0,
+                  so no Lifetime is activated until an administrator chooses a limit. It
+                  counts inside the team quota, never beside it.
+                maxLength: 32
+                type: string
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: lifetimeLimit must be a non-negative quantity
+                  rule: type(self) != int || self >= 0
+                - message: lifetimeLimit must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
+              maintenance:
+                description: |-
+                  Maintenance are the cards an administrator takes out of service from
+                  a date, by the value of the card attribute (--card-attribute), one
+                  date per card. No reservation ending after the date is placed on the
+                  card, renewals on it end at the date at the latest, and running
+                  reservations are warned, never stopped. A date already past means in
+                  maintenance now. A value that names no card of the pool is ignored.
+                  Portal administrators write it (the Pools page) and remove the entry
+                  when the work is done.
+                items:
+                  description: CardMaintenance puts one card in maintenance from a
+                    date.
+                  properties:
+                    card:
+                      description: Card is the value of the card attribute of the
+                        card.
+                      maxLength: 64
+                      minLength: 1
+                      pattern: ^[^\x00-\x1f\x7f,]+$
+                      type: string
+                    from:
+                      description: |-
+                        From is when the maintenance starts, RFC 3339; the portal offers a
+                        UTC date and time to the minute, in the future.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                  required:
+                  - card
+                  - from
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - card
+                x-kubernetes-list-type: map
+              mode:
+                default: Sliced
+                description: |-
+                  Mode is Sliced (reservations ask for a slice size, spec.memory) or
+                  WholeCard (they ask for a number of whole cards on one node,
+                  spec.cards). A change applies to new requests: running reservations
+                  keep their devices. Absent: Sliced (omitempty, so that a client that
+                  leaves it empty gets the default instead of an enum error).
+                enum:
+                - Sliced
+                - WholeCard
+                type: string
+              openshiftAI:
+                description: |-
+                  OpenShiftAI opens the pool to OpenShift AI: while the OpenShift AI option
+                  is on, a reservation of the pool may be marked for it (its
+                  spec.openshiftAI) and OpenShift AI offers its hardware profile. Absent or
+                  false: a mark is refused and nothing is offered, the option on or off. It
+                  is an offer, not a lock: any pod may use a reservation's claim. Taken
+                  back, running work keeps its GPU until its reservation ends.
+                type: boolean
+              pricing:
+                description: |-
+                  Pricing are the pool's weights, each from its date. An hour is priced
+                  at the weight in force at that hour; see status.appliedPricing.
+                items:
+                  description: |-
+                    PriceWeight prices an hour of the pool from From, in the currency of
+                    status.appliedPricing, in cost units without one. At least one of the two
+                    costs is set. On a whole-card pool the card weight applies when set, else
+                    the GB weight.
+                  properties:
+                    costPerCardHour:
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    costPerGBHour:
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    from:
+                      description: |-
+                        From is when the weight applies, RFC 3339 UTC; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
+                  required:
+                  - from
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set costPerGBHour, costPerCardHour or both
+                    rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                maxItems: 32
+                type: array
+                x-kubernetes-list-map-keys:
+                - from
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
+              strictOrder:
+                description: |-
+                  StrictOrder serves the waiting list of a WholeCard pool in strict
+                  order: its oldest request goes first and younger ones wait, even when
+                  they fit, unless the oldest asks for more cards than one node's usable
+                  cards hold. Free cards may then stay idle while the oldest waits.
+                  Absent or false: the oldest request that fits goes first. Ignored on a
+                  Sliced pool, whose lists are already in strict order per size.
+                type: boolean
+              teamQuota:
+                allOf:
+                - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  TeamQuota is the GPU memory each team may hold in the pool, across all
+                  its namespaces, unless its GPUTeam overrides it. Absent: no limit per
+                  team (the capacity of the pool is the only bound). 0: the pool is open
+                  but nothing fits.
+                maxLength: 32
+                type: string
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: teamQuota must be a non-negative quantity
+                  rule: type(self) != int || self >= 0
+                - message: teamQuota must be a quantity, for example 80Gi
+                  rule: isQuantity(self)
+              wholeCardOnlyCards:
+                description: |-
+                  WholeCardOnlyCards are the cards of a Sliced pool reserved for
+                  whole-card use, by the value of the card attribute (--card-attribute)
+                  of each card. A reserved card takes only requests of its full size.
+                  A value that names no card of the pool is ignored (and logged).
+                  Portal administrators write it (the Pools page); a WholeCard pool
+                  holds none.
+                items:
+                  maxLength: 64
+                  pattern: ^[^\x00-\x1f\x7f,]+$
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
+            required:
+            - default
+            - deviceClassName
+            - enabled
+            type: object
+            x-kubernetes-validations:
+            - message: 'a pool opened by a service level is not a default pool: set
+                default to false'
+              rule: '!has(self.level) || size(self.level) == 0 || !self.default'
+            - message: wholeCardOnlyCards applies to a Sliced pool only
+              rule: '!has(self.wholeCardOnlyCards) || size(self.wholeCardOnlyCards)
+                == 0 || !has(self.mode) || self.mode != ''WholeCard'''
+          status:
+            description: |-
+              GPUPoolStatus is written only by the controller, from the ResourceSlices
+              (Rule 2) and the spec.
+            properties:
+              appliedPricing:
+                description: |-
+                  AppliedPricing are the weights of spec.pricing as the controller
+                  applied them, by the clock of its node; an entry is frozen once
+                  effective.
+                items:
+                  description: AppliedPriceWeight is a weight as the controller applied
+                    it.
+                  properties:
+                    costPerCardHour:
+                      description: CostPerCardHour is the cost of a whole card held
+                        for an hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    costPerGBHour:
+                      description: CostPerGBHour is the cost of a GiB held for an
+                        hour.
+                      maxLength: 16
+                      pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                      type: string
+                    currency:
+                      description: |-
+                        Currency is the currency of the costs: the one set
+                        (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                        the entry, or its last edit. A later change of the setting never
+                        changes it. Absent: cost units.
+                      maxLength: 3
+                      pattern: ^[A-Z]{3}$
+                      type: string
+                    currencyUnread:
+                      description: |-
+                        CurrencyUnread: the currency was not known when the entry was seen or
+                        edited. An hour costs it only where that is less than the price before,
+                        in the currency of that one. In force when the currency is known, it
+                        is followed by an entry of the same date that has it.
+                      type: boolean
+                    effectiveFrom:
+                      description: |-
+                        EffectiveFrom is the later of from and the time the controller first
+                        saw the entry, so that a change never rewrites the past.
+                      format: date-time
+                      type: string
+                    from:
+                      description: |-
+                        From is when the weight applies, RFC 3339 UTC; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    levelFactors:
+                      description: |-
+                        LevelFactors multiply the costs for the namespaces of a service level,
+                        from the same date. A level not listed pays the cost as it is.
+                      items:
+                        description: |-
+                          LevelFactor is what the hours of one service level cost, as a multiple of
+                          the price.
+                        properties:
+                          factor:
+                            description: Factor multiplies the costs, from 0 (free)
+                              to 999.999999.
+                            maxLength: 10
+                            minLength: 1
+                            pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                            type: string
+                          level:
+                            description: Level is the value of the level label.
+                            maxLength: 63
+                            minLength: 1
+                            pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                            type: string
+                        required:
+                        - factor
+                        - level
+                        type: object
+                      maxItems: 8
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - level
+                      x-kubernetes-list-type: map
+                  required:
+                  - effectiveFrom
+                  - from
+                  type: object
+                  x-kubernetes-validations:
+                  - message: set costPerGBHour, costPerCardHour or both
+                    rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
+              cardMemory:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  CardMemory is the whole-card size shared by every card; absent when
+                  the cards differ.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: cardMemory must be a quantity, for example 80Gi
+                  rule: size(string(self)) <= 64 && isQuantity(string(self))
+              cards:
+                description: Cards is the number of cards that hold the pool's devices.
+                format: int32
+                minimum: 0
+                type: integer
+              cardsPerNode:
+                description: |-
+                  CardsPerNode is the most cards of the pool that one node holds,
+                  counted from the ResourceSlices (Rule 2); cards published without a
+                  node are not counted. Admission refuses a whole-card request above it.
+                format: int32
+                minimum: 0
+                type: integer
+              conditions:
+                description: |-
+                  Conditions: DeviceClassFound, SlicesSeen, Listed, SharingSafe,
+                  MIGModeMismatch, PricingApplied, CardsHealthy.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              cudaVersion:
+                description: 'CUDAVersion: see DriverVersion.'
+                maxLength: 200
+                type: string
+              demand:
+                description: |-
+                  Demand are the pool's demand figures over the last 24 hours, for
+                  capacity planning, refreshed at most once a minute.
+                properties:
+                  fullSeconds24h:
+                    description: |-
+                      FullSeconds24h is how long, in seconds, the pool had no free device of
+                      any size it offers in the last 24 hours, in whole minutes, up to the
+                      controller's last look at the pool.
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  peakInUse24h:
+                    description: |-
+                      PeakInUse24h is the most devices of the pool held by reservations at
+                      one time in the last 24 hours.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  refused24h:
+                    description: |-
+                      Refused24h are the requests of the pool refused or held back in the
+                      last 24 hours for another reason than capacity, by reason of their
+                      Reserved condition, counted by the hour. Only reasons with a count.
+                    items:
+                      description: DemandReasonCount is a number of requests refused
+                        for one reason.
+                      properties:
+                        count:
+                          format: int32
+                          minimum: 0
+                          type: integer
+                        reason:
+                          maxLength: 64
+                          type: string
+                      required:
+                      - count
+                      - reason
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - reason
+                    x-kubernetes-list-type: map
+                  since:
+                    description: |-
+                      Since is when the controller started keeping the figures; until a day
+                      after it they cover less than 24 hours.
+                    format: date-time
+                    type: string
+                  waiting:
+                    description: |-
+                      Waiting is the number of the pool's requests waiting for capacity now
+                      (Reserved False with NoCapacity or Queued).
+                    format: int32
+                    minimum: 0
+                    type: integer
+                required:
+                - fullSeconds24h
+                - peakInUse24h
+                - since
+                - waiting
+                type: object
+              driverVersion:
+                description: |-
+                  DriverVersion and CUDAVersion are the driver and CUDA versions the
+                  pool's devices publish (the controller's --driver-version-attribute
+                  and --cuda-version-attribute): the one value they agree on, "mixed:
+                  a / b" when they differ. Empty: not published. Informational: they
+                  never decide fit.
+                maxLength: 200
+                type: string
+              maintenance:
+                description: |-
+                  Maintenance are the cards of spec.maintenance the pool has, by card,
+                  with the teams to warn.
+                items:
+                  description: |-
+                    CardMaintenanceStatus is a card of spec.maintenance that the pool has,
+                    with the reservations still running on it then: the teams to warn.
+                  properties:
+                    card:
+                      description: Card is the value of the card attribute of the
+                        card.
+                      maxLength: 64
+                      type: string
+                    from:
+                      description: From is spec's date.
+                      format: date-time
+                      type: string
+                    namespaces:
+                      description: Namespaces are their namespaces, sorted, at most
+                        16.
+                      items:
+                        maxLength: 63
+                        type: string
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                    node:
+                      description: Node is the node of the card, when the driver publishes
+                        it per node.
+                      maxLength: 253
+                      type: string
+                    reservations:
+                      description: |-
+                        Reservations is the number of reservations holding a device of the
+                        card that end after From (or never: an active Lifetime).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    started:
+                      description: Started tells that the date has passed.
+                      type: boolean
+                    teams:
+                      description: Teams are the teams of those reservations, sorted,
+                        at most 16.
+                      items:
+                        maxLength: 63
+                        type: string
+                      maxItems: 16
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - card
+                  - from
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
+              migMode:
+                description: |-
+                  MIGMode is how the pool's driver publishes capacity, detected from all
+                  its ResourceSlices (Rule 2): None (whole GPUs only), Static, Dynamic
+                  or Mixed. Informational: placement detects it again from the slices
+                  and never reads this field.
+                enum:
+                - None
+                - Static
+                - Dynamic
+                - Mixed
+                type: string
+              model:
+                description: Model is the product attribute as published; empty when
+                  devices disagree.
+                maxLength: 64
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec the
+                  status was computed from.
+                format: int64
+                type: integer
+              pricingByServerClock:
+                description: |-
+                  PricingByServerClock are the weights as applied by the API server's
+                  clock, while they are not those of appliedPricing: the two clocks
+                  differed when the prices were changed. An hour costs the lower.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedPriceWeight is a weight as the controller
+                        applied it.
+                      properties:
+                        costPerCardHour:
+                          description: CostPerCardHour is the cost of a whole card
+                            held for an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        costPerGBHour:
+                          description: CostPerGBHour is the cost of a GiB held for
+                            an hour.
+                          maxLength: 16
+                          pattern: ^(0|[1-9][0-9]{0,8})(\.[0-9]{1,6})?$
+                          type: string
+                        currency:
+                          description: |-
+                            Currency is the currency of the costs: the one set
+                            (spec.billing.currency of the OpenGPUaaS) when the controller first saw
+                            the entry, or its last edit. A later change of the setting never
+                            changes it. Absent: cost units.
+                          maxLength: 3
+                          pattern: ^[A-Z]{3}$
+                          type: string
+                        currencyUnread:
+                          description: |-
+                            CurrencyUnread: the currency was not known when the entry was seen or
+                            edited. An hour costs it only where that is less than the price before,
+                            in the currency of that one. In force when the currency is known, it
+                            is followed by an entry of the same date that has it.
+                          type: boolean
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the weight applies, RFC 3339 UTC; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        levelFactors:
+                          description: |-
+                            LevelFactors multiply the costs for the namespaces of a service level,
+                            from the same date. A level not listed pays the cost as it is.
+                          items:
+                            description: |-
+                              LevelFactor is what the hours of one service level cost, as a multiple of
+                              the price.
+                            properties:
+                              factor:
+                                description: Factor multiplies the costs, from 0 (free)
+                                  to 999.999999.
+                                maxLength: 10
+                                minLength: 1
+                                pattern: ^(0|[1-9][0-9]{0,2})(\.[0-9]{1,6})?$
+                                type: string
+                              level:
+                                description: Level is the value of the level label.
+                                maxLength: 63
+                                minLength: 1
+                                pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                                type: string
+                            required:
+                            - factor
+                            - level
+                            type: object
+                          maxItems: 8
+                          type: array
+                          x-kubernetes-list-map-keys:
+                          - level
+                          x-kubernetes-list-type: map
+                      required:
+                      - effectiveFrom
+                      - from
+                      type: object
+                      x-kubernetes-validations:
+                      - message: set costPerGBHour, costPerCardHour or both
+                        rule: has(self.costPerGBHour) || has(self.costPerCardHour)
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+              readableName:
+                description: |-
+                  ReadableName is the name the portal shows: spec.displayName, else
+                  metadata.name.
+                maxLength: 253
+                type: string
+              sizes:
+                description: |-
+                  Sizes are the sizes the pool offers, smallest first, as canonical
+                  quantities. Empty: not published.
+                items:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
+              unhealthyCards:
+                description: |-
+                  UnhealthyCards is the number of the pool's cards the driver reports
+                  unhealthy (a NoSchedule or NoExecute taint on one of their devices):
+                  they take no new reservation.
+                format: int32
+                minimum: 0
+                type: integer
+              unmanagedNodes:
+                description: |-
+                  UnmanagedNodes are the nodes of the pool's cards that are outside
+                  OpenGPUaaS (label opengpuaas.io/managed=false, F13) or coming back from
+                  it, sorted by node, with their phase. The controller writes it alone.
+                items:
+                  description: |-
+                    UnmanagedNodeStatus is a node outside OpenGPUaaS, or coming back, and its
+                    phase. When a figure cannot be read the phase stays as last published.
+                  properties:
+                    gpuPods:
+                      description: |-
+                        GPUPods is, while Returning, the number of pods on the node that
+                        request a device-plugin GPU: nvidia.com/gpu, nvidia.com/gpu.shared or
+                        nvidia.com/mig-* (limits or requests, any namespace). Which pods is not
+                        published here: a reader lists them with its own rights.
+                      format: int32
+                      minimum: 0
+                      type: integer
+                    gpuStack:
+                      description: |-
+                        GPUStack is the step of the node's switch to whole cards or back (the
+                        setting switchGPUStack, decision 90); for a node the switch touched it
+                        stays, read only, while the switch is off or waits (GPUStackMessage
+                        says why); absent for a node it never touched.
+                      enum:
+                      - DRAPluginOff
+                      - MIGOff
+                      - DevicePluginOn
+                      - WholeCards
+                      - DevicePluginOff
+                      - MIGRestore
+                      - DRAPluginOn
+                      type: string
+                    gpuStackMessage:
+                      description: |-
+                        GPUStackMessage says why the step does not go on: a step that waits
+                        longer than its bound, MIG Manager's failure or silence, a claim still
+                        allocated on the node, a write refused, a step shown read only (the
+                        switch off, pods using a device-plugin GPU, a pool still Draining), MIG
+                        devices or devices of another layout. Absent while all goes well.
+                      maxLength: 1024
+                      type: string
+                    lastEnd:
+                      description: |-
+                        LastEnd is, while Draining, when the last of them ends; absent when
+                        one never ends (an active Lifetime) or has no known end (a claim whose
+                        reservation is gone). It may be past while the last are being
+                        released (Releasing, Expired).
+                      format: date-time
+                      type: string
+                    node:
+                      description: Node is the node's name.
+                      maxLength: 253
+                      type: string
+                    phase:
+                      description: 'Phase: Draining, Unmanaged or Returning.'
+                      enum:
+                      - Draining
+                      - Unmanaged
+                      - Returning
+                      type: string
+                    reservations:
+                      description: |-
+                        Reservations is, while Draining, the number of holders of a device on
+                        the node: reservations holding one, and allocated claims there (one
+                        count per reservation and its claim).
+                      format: int32
+                      minimum: 0
+                      type: integer
+                  required:
+                  - node
+                  - phase
+                  type: object
+                maxItems: 256
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must equal spec.deviceClassName
+          rule: self.metadata.name == self.spec.deviceClassName
+    served: true
+    storage: true
+    subresources:
+      status: {}

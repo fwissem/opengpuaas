@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,21 +18,21 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // memKube keeps applied unstructured objects by kind and name, and serves
-// the DRAGPUPortal cr when it is set.
+// the OpenGPUaaS cr when it is set.
 type memKube struct {
 	objs     map[string]*unstructured.Unstructured
-	cr       *v1alpha1.DRAGPUPortal
+	cr       *v1alpha1.OpenGPUaaS
 	applyErr error
 	applies  int
 	uids     int
 }
 
 func (m *memKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
-	if c, ok := obj.(*v1alpha1.DRAGPUPortal); ok {
+	if c, ok := obj.(*v1alpha1.OpenGPUaaS); ok {
 		if m.cr == nil {
 			return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 		}
@@ -78,9 +79,13 @@ func (m *memKube) Apply(_ context.Context, u *unstructured.Unstructured) error {
 
 func (m *memKube) Create(context.Context, client.Object) error { return nil }
 
+func (m *memKube) TryCreate(context.Context, client.Object) error { return nil }
+
 func (m *memKube) Delete(context.Context, client.Object, ...client.DeleteOption) error { return nil }
 
-const testOperatorUser = "system:serviceaccount:dra-gpu-portal-operator:dra-gpu-portal-operator"
+func (m *memKube) Patch(context.Context, client.Object, client.Patch) error { return nil }
+
+const testOperatorUser = "system:serviceaccount:opengpuaas-operator:opengpuaas-operator"
 
 var testID = Identity{User: testOperatorUser, UID: "0b5c6a8e-7f1d-4c2a-9e3b-2d4f6a8c0e1f"}
 
@@ -97,7 +102,7 @@ func TestWriteProtectionPolicy(t *testing.T) {
 	}
 	rules, _, _ := unstructured.NestedSlice(policy.Object, "spec", "matchConstraints", "resourceRules")
 	rule := rules[0].(map[string]any)
-	if !fieldsMatch([]any{"CREATE", "UPDATE", "DELETE"}, rule["operations"]) || !fieldsMatch([]any{"dragpuportals", "dragpuportals/*"}, rule["resources"]) {
+	if !fieldsMatch([]any{"CREATE", "UPDATE", "DELETE"}, rule["operations"]) || !fieldsMatch([]any{"opengpuaas", "opengpuaas/*"}, rule["resources"]) {
 		t.Errorf("resource rule %v", rule)
 	}
 	vars, _, _ := unstructured.NestedSlice(policy.Object, "spec", "variables")
@@ -121,6 +126,100 @@ func TestWriteProtectionPolicy(t *testing.T) {
 	}
 	if len(policy.GetAnnotations()) != 0 {
 		t.Errorf("annotations without a record: %v", policy.GetAnnotations())
+	}
+}
+
+// policyVariables are the write protection's variables by name, and its one
+// validation.
+func policyVariables(t *testing.T) (map[string]string, string) {
+	t.Helper()
+	policy := WriteProtection(testID, nil)[0]
+	vars, _, _ := unstructured.NestedSlice(policy.Object, "spec", "variables")
+	out := map[string]string{}
+	for _, v := range vars {
+		m := v.(map[string]any)
+		out[m["name"].(string)] = m["expression"].(string)
+	}
+	validations, _, _ := unstructured.NestedSlice(policy.Object, "spec", "validations")
+	if len(validations) != 1 {
+		t.Fatalf("validations %v, want one", validations)
+	}
+	return out, validations[0].(map[string]any)["expression"].(string)
+}
+
+// TestWriteProtectionPortalTokenBranch: decision 35. A request whose token
+// carries the portal's role scope meets only the scoped branch: an update of
+// the main resource of a trusted spec, changing spec.mig and the trail alone,
+// that the token itself may patch. Every other request meets the branch of
+// decision 19 unchanged, so a cluster administrator's scoped token can do no
+// more than the scoped branch allows.
+func TestWriteProtectionPortalTokenBranch(t *testing.T) {
+	vars, validation := policyVariables(t)
+	const decision19 = `variables.isClusterAdmin || (variables.isOperator && (variables.subResource == "status" || (variables.subResource == "" && request.operation == "UPDATE" && object.spec == oldObject.spec)))`
+	want := `variables.isPortalToken ? (variables.subResource == "" && request.operation == "UPDATE" && variables.trusted && variables.migOnly && ` +
+		`authorizer.group("opengpuaas.io").resource("opengpuaas").name("cluster").check("patch").allowed()) : (` + decision19 + `)`
+	if validation != want {
+		t.Errorf("validation\n%s\nwant\n%s", validation, want)
+	}
+	scope := vars["isPortalToken"]
+	if !strings.HasPrefix(scope, "has(request.userInfo.extra) && ") ||
+		!strings.Contains(scope, `request.userInfo.extra["scopes.authorization.openshift.io"].exists(s, s.startsWith("role:opengpuaas-namespace-labeler:"))`) {
+		t.Errorf("isPortalToken %q: want has() first and the labeler role scope prefix", scope)
+	}
+	if got := vars["trusted"]; got != `!has(oldObject.status) || !has(oldObject.status.untrustedGeneration) || oldObject.status.untrustedGeneration < oldObject.metadata.generation` {
+		t.Errorf("trusted %q", got)
+	}
+	migOnly := vars["migOnly"]
+	for _, want := range []string{
+		`(has(object.metadata.labels) ? object.metadata.labels : {}) == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})`,
+		`(has(object.metadata.finalizers) ? object.metadata.finalizers : []) == (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : [])`,
+		`(has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])`,
+		`variables.newAnnotations.all(k, k == "opengpuaas.io/trail" || (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k]))`,
+		`variables.oldAnnotations.all(k, k == "opengpuaas.io/trail" || k in variables.newAnnotations)`,
+	} {
+		if !strings.Contains(migOnly, want) {
+			t.Errorf("migOnly lacks %s", want)
+		}
+	}
+	if strings.Contains(migOnly, "spec.mig") {
+		t.Errorf("migOnly compares spec.mig: %s", migOnly)
+	}
+}
+
+// TestWriteProtectionMIGOnlyCoversEverySpecField: every field of
+// OpenGPUaaSSpec but mig is compared in migOnly, so a field added later
+// cannot be written with a portal token unnoticed; and spec.mig holds only
+// the two fields the portal writes.
+func TestWriteProtectionMIGOnlyCoversEverySpecField(t *testing.T) {
+	vars, _ := policyVariables(t)
+	tags := func(v any) []string {
+		var out []string
+		ty := reflect.TypeOf(v)
+		for i := range ty.NumField() {
+			name, _, _ := strings.Cut(ty.Field(i).Tag.Get("json"), ",")
+			out = append(out, name)
+		}
+		return out
+	}
+	spec := tags(v1alpha1.OpenGPUaaSSpec{})
+	if len(spec) < 20 {
+		t.Fatalf("OpenGPUaaSSpec fields %v", spec)
+	}
+	for _, f := range spec {
+		if f == "mig" {
+			continue
+		}
+		// CEL escapes a property named like a reserved word.
+		if f == "namespace" {
+			f = "__namespace__"
+		}
+		want := fmt.Sprintf("has(object.spec.%[1]s) == has(oldObject.spec.%[1]s) && (!has(object.spec.%[1]s) || object.spec.%[1]s == oldObject.spec.%[1]s)", f)
+		if !strings.Contains(vars["migOnly"], want) {
+			t.Errorf("migOnly does not compare spec.%s", f)
+		}
+	}
+	if mig := tags(v1alpha1.OpenGPUaaSMIG{}); !slices.Equal(mig, []string{"mode", "technologyPreviewAcknowledged"}) {
+		t.Errorf("OpenGPUaaSMIG fields %v: the portal's switch writes mode and technologyPreviewAcknowledged only; review the scoped branch", mig)
 	}
 }
 
@@ -211,7 +310,7 @@ func TestCheckWriteProtection(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.field) {
 				t.Fatalf("got %v, want a problem naming %s", err, c.field)
 			}
-			if _, ok := err.(*NotGuardingError); !ok {
+			if _, ok := errors.AsType[*NotGuardingError](err); !ok {
 				t.Errorf("error %T, want *NotGuardingError", err)
 			}
 		})
@@ -232,7 +331,7 @@ func TestCheckWriteProtection(t *testing.T) {
 }
 
 // TestEnsureWriteProtectionRecordsUntrusted: creating or repairing the
-// write protection records the generation of the DRAGPUPortal on the
+// write protection records the generation of the OpenGPUaaS on the
 // policy; a check that passes changes nothing.
 func TestEnsureWriteProtectionRecordsUntrusted(t *testing.T) {
 	ctx := context.Background()
@@ -257,23 +356,23 @@ func TestEnsureWriteProtectionRecordsUntrusted(t *testing.T) {
 	if err != nil || repaired || again == nil || *again != *record || kube.applies != applies {
 		t.Fatalf("second ensure = %+v, %v, %v (%d applies)", again, repaired, err, kube.applies-applies)
 	}
-	// Without a DRAGPUPortal there is nothing untrusted, but the record is
+	// Without a OpenGPUaaS there is nothing untrusted, but the record is
 	// still made, to be settled.
 	kube = &memKube{objs: map[string]*unstructured.Unstructured{}}
 	if record, _, err := EnsureWriteProtection(ctx, kube, testID, noCR, t0); err != nil || record.UntrustedGeneration != 0 || record.Settled {
-		t.Fatalf("without a DRAGPUPortal: %+v, %v", record, err)
+		t.Fatalf("without a OpenGPUaaS: %+v, %v", record, err)
 	}
 	// A record a cluster administrator mangled is a problem, repaired.
 	kube.objs["ValidatingAdmissionPolicy/"+WriteProtectionPolicy].SetAnnotations(map[string]string{AnnotationUntrustedGeneration: "x"})
 	if _, err := CheckWriteProtection(ctx, kube, testID); err == nil {
 		t.Error("a mangled record accepted")
 	}
-	// The DRAGPUPortal cannot be read: the protection is applied all the
+	// The OpenGPUaaS cannot be read: the protection is applied all the
 	// same, nothing recorded as untrusted yet and the record unsettled.
 	kube = &memKube{objs: map[string]*unstructured.Unstructured{}}
 	failing := func(context.Context) (int64, string, error) { return 0, "", errors.New("unavailable") }
 	if record, repaired, err := EnsureWriteProtection(ctx, kube, testID, failing, t0); err != nil || !repaired || record.UntrustedGeneration != 0 || record.Settled {
-		t.Fatalf("with the DRAGPUPortal unreadable: %+v, %v, %v", record, repaired, err)
+		t.Fatalf("with the OpenGPUaaS unreadable: %+v, %v, %v", record, repaired, err)
 	}
 	if _, err := CheckWriteProtection(ctx, kube, testID); err != nil {
 		t.Fatalf("not in place after a failed read: %v", err)
@@ -282,7 +381,7 @@ func TestEnsureWriteProtectionRecordsUntrusted(t *testing.T) {
 
 // TestWriteProtectionChangedSinceApplied: a policy or binding whose spec
 // changed since the operator applied it, even back to what the operator
-// renders, or that was created again, is repaired and the DRAGPUPortal
+// renders, or that was created again, is repaired and the OpenGPUaaS
 // untrusted; a policy without a record is recorded as it is.
 func TestWriteProtectionChangedSinceApplied(t *testing.T) {
 	ctx := context.Background()
@@ -333,7 +432,7 @@ func TestWriteProtectionChangedSinceApplied(t *testing.T) {
 	}
 }
 
-// TestCheckTrustIdentityAndDeletion: once settled, a DRAGPUPortal with
+// TestCheckTrustIdentityAndDeletion: once settled, a OpenGPUaaS with
 // another UID than the record's is trusted when it was created more than a
 // settle period after the due time; the one the record names is trusted
 // past the untrusted generation, but deleted after the settling read it
@@ -374,8 +473,8 @@ func TestCheckTrustIdentityAndDeletion(t *testing.T) {
 		"another UID, deleted, created after":      {settled, "new", 2, time.Hour, at(time.Hour), true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{
-				Name: v1alpha1.DRAGPUPortalName, UID: types.UID(c.uid), Generation: c.gen,
+			cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{
+				Name: v1alpha1.OpenGPUaaSName, UID: types.UID(c.uid), Generation: c.gen,
 				CreationTimestamp: *at(c.created), DeletionTimestamp: c.deleted,
 			}}
 			_, untrusted := r.checkTrust(cr, c.record)
@@ -407,8 +506,8 @@ func TestProtectSettles(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	now := t0
-	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 3}}}
-	r := &Reconciler{Kube: kube, OperatorNamespace: "dra-gpu-portal-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
+	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 3}}}
+	r := &Reconciler{Kube: kube, OperatorNamespace: "opengpuaas-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
 	trusted := func(gen int64) bool {
 		t.Helper()
 		record, err := r.Protect(ctx)
@@ -473,7 +572,7 @@ func TestIsOpenShiftDefaultRoleBinding(t *testing.T) {
 }
 
 // TestProtectRecordsDeletion: the settling read records whether the
-// DRAGPUPortal was already deleted, so that its deletion is counted in the
+// OpenGPUaaS was already deleted, so that its deletion is counted in the
 // untrusted generation and a review after it is trusted.
 func TestProtectRecordsDeletion(t *testing.T) {
 	ctx := context.Background()
@@ -482,8 +581,8 @@ func TestProtectRecordsDeletion(t *testing.T) {
 	// The deletionTimestamp is far behind the operator's clock: it plays no
 	// part.
 	deleted := metav1.NewTime(t0.Add(-24 * time.Hour))
-	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: "cr-uid", Generation: 4, DeletionTimestamp: &deleted}}}
-	r := &Reconciler{Kube: kube, OperatorNamespace: "dra-gpu-portal-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
+	kube := &memKube{objs: map[string]*unstructured.Unstructured{}, cr: &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, UID: "cr-uid", Generation: 4, DeletionTimestamp: &deleted}}}
+	r := &Reconciler{Kube: kube, OperatorNamespace: "opengpuaas-operator", OperatorUID: testID.UID, FenceSettle: 30 * time.Second, Now: func() time.Time { return now }}
 	if _, err := r.Protect(ctx); err != nil {
 		t.Fatal(err)
 	}

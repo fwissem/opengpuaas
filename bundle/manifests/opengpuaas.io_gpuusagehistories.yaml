@@ -1,0 +1,369 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gpuusagehistories.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUUsageHistory
+    listKind: GPUUsageHistoryList
+    plural: gpuusagehistories
+    shortNames:
+    - gpuuh
+    singular: gpuusagehistory
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.reservation.name
+      name: Reservation
+      type: string
+    - jsonPath: .spec.card.id
+      name: Card
+      type: string
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
+    - jsonPath: .spec.fine.end
+      name: Last
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUUsageHistory is the bounded usage history of one reservation or one
+          card (decision 38): GPU memory, utilisation and, on whole cards, power and
+          temperature, over 24 hours and 14 days. Written only by the controller; a
+          reservation's history is owned by it and goes with it.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              GPUUsageHistorySpec is the whole history: it has no status. Exactly one of
+              reservation and card names its subject; neither changes, nor does the pool.
+            properties:
+              card:
+                description: |-
+                  Card is the card whose usage the history keeps, in the application
+                  namespace, without owner.
+                properties:
+                  id:
+                    description: ID is the card's identity in the inventory (the pool
+                      page's card).
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                  node:
+                    description: Node is the card's node; absent when its slice names
+                      none.
+                    maxLength: 253
+                    type: string
+                required:
+                - id
+                type: object
+              coarse:
+                description: |-
+                  Coarse is the last 14 days (336 slots) by the hour, each the roll-up
+                  of the fine slots of its hour.
+                properties:
+                  eccUncorrected:
+                    description: |-
+                      ECCUncorrected is the number of uncorrected (double-bit) ECC errors
+                      the card's counter gained in the slot, 9999 for more. No reading when
+                      the monitoring does not collect the counter. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  end:
+                    description: End is the start of the newest slot, UTC, a multiple
+                      of the step.
+                    format: date-time
+                    type: string
+                  memoryMiB:
+                    description: |-
+                      MemoryMiB is the highest GPU memory used in the slot, in MiB (the sum
+                      over the cards of a reservation of several).
+                    items:
+                      format: int32
+                      maximum: 16777215
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  powerWatts:
+                    description: PowerWatts is the mean power draw of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 10000
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  state:
+                    description: |-
+                      State is a card's state in the slot: 0 in service, bit 1 unhealthy,
+                      bit 2 in maintenance. Cards only.
+                    items:
+                      format: int32
+                      maximum: 3
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  stepSeconds:
+                    description: StepSeconds is the time between two slots.
+                    format: int32
+                    maximum: 3600
+                    minimum: 30
+                    type: integer
+                  temperatureCelsius:
+                    description: |-
+                      TemperatureCelsius is the highest GPU temperature of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 150
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  utilizationPercent:
+                    description: |-
+                      UtilizationPercent is the time-weighted mean GPU utilisation of the
+                      slot, 0 to 100.
+                    items:
+                      format: int32
+                      maximum: 100
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  xidCode:
+                    description: |-
+                      XidCode is the last Xid error code read for the card in the slot: a
+                      code, not a count. It stays while the monitoring keeps reporting it, so
+                      equal codes in a row are one report. 0 means the monitoring reports no
+                      error, and never replaces a code read before it in the slot; a card
+                      without any Xid has 0 or no reading, as its exporter does. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - end
+                - memoryMiB
+                - stepSeconds
+                - utilizationPercent
+                type: object
+                x-kubernetes-validations:
+                - message: every array of a series has the same length
+                  rule: size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts)
+                    || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius)
+                    || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state)
+                    || size(self.state) == size(self.memoryMiB)) && (!has(self.xidCode)
+                    || size(self.xidCode) == size(self.memoryMiB)) && (!has(self.eccUncorrected)
+                    || size(self.eccUncorrected) == size(self.memoryMiB))
+              fine:
+                description: Fine is the last 24 hours (288 slots) at the fine step.
+                properties:
+                  eccUncorrected:
+                    description: |-
+                      ECCUncorrected is the number of uncorrected (double-bit) ECC errors
+                      the card's counter gained in the slot, 9999 for more. No reading when
+                      the monitoring does not collect the counter. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  end:
+                    description: End is the start of the newest slot, UTC, a multiple
+                      of the step.
+                    format: date-time
+                    type: string
+                  memoryMiB:
+                    description: |-
+                      MemoryMiB is the highest GPU memory used in the slot, in MiB (the sum
+                      over the cards of a reservation of several).
+                    items:
+                      format: int32
+                      maximum: 16777215
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  powerWatts:
+                    description: PowerWatts is the mean power draw of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 10000
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  state:
+                    description: |-
+                      State is a card's state in the slot: 0 in service, bit 1 unhealthy,
+                      bit 2 in maintenance. Cards only.
+                    items:
+                      format: int32
+                      maximum: 3
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  stepSeconds:
+                    description: StepSeconds is the time between two slots.
+                    format: int32
+                    maximum: 3600
+                    minimum: 30
+                    type: integer
+                  temperatureCelsius:
+                    description: |-
+                      TemperatureCelsius is the highest GPU temperature of the slot, whole
+                      cards only.
+                    items:
+                      format: int32
+                      maximum: 150
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  utilizationPercent:
+                    description: |-
+                      UtilizationPercent is the time-weighted mean GPU utilisation of the
+                      slot, 0 to 100.
+                    items:
+                      format: int32
+                      maximum: 100
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  xidCode:
+                    description: |-
+                      XidCode is the last Xid error code read for the card in the slot: a
+                      code, not a count. It stays while the monitoring keeps reporting it, so
+                      equal codes in a row are one report. 0 means the monitoring reports no
+                      error, and never replaces a code read before it in the slot; a card
+                      without any Xid has 0 or no reading, as its exporter does. Cards only.
+                    items:
+                      format: int32
+                      maximum: 9999
+                      minimum: -1
+                      type: integer
+                    maxItems: 336
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - end
+                - memoryMiB
+                - stepSeconds
+                - utilizationPercent
+                type: object
+                x-kubernetes-validations:
+                - message: every array of a series has the same length
+                  rule: size(self.utilizationPercent) == size(self.memoryMiB) && (!has(self.powerWatts)
+                    || size(self.powerWatts) == size(self.memoryMiB)) && (!has(self.temperatureCelsius)
+                    || size(self.temperatureCelsius) == size(self.memoryMiB)) && (!has(self.state)
+                    || size(self.state) == size(self.memoryMiB)) && (!has(self.xidCode)
+                    || size(self.xidCode) == size(self.memoryMiB)) && (!has(self.eccUncorrected)
+                    || size(self.eccUncorrected) == size(self.memoryMiB))
+              pool:
+                description: Pool is the subject's pool.
+                maxLength: 253
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: pool is immutable
+                  rule: self == oldSelf
+              reservation:
+                description: |-
+                  Reservation is the reservation of the same name and namespace whose
+                  usage the history keeps; it owns the history.
+                properties:
+                  name:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  uid:
+                    description: |-
+                      UID is a type that holds unique ID values, including UUIDs.  Because we
+                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                      intent and helps make sure that UIDs and names do not get conflated.
+                    maxLength: 36
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                - uid
+                type: object
+            required:
+            - pool
+            type: object
+            x-kubernetes-validations:
+            - message: 'a usage history has exactly one subject: a reservation or
+                a card'
+              rule: has(self.reservation) != has(self.card)
+            - message: reservation is immutable
+              rule: has(self.reservation) == has(oldSelf.reservation) && (!has(self.reservation)
+                || self.reservation == oldSelf.reservation)
+            - message: card is immutable
+              rule: has(self.card) == has(oldSelf.card) && (!has(self.card) || self.card
+                == oldSelf.card)
+            - message: fine holds at most 288 slots of 30 seconds to 5 minutes
+              rule: '!has(self.fine) || (self.fine.stepSeconds >= 30 && self.fine.stepSeconds
+                <= 300 && size(self.fine.memoryMiB) <= 288)'
+            - message: coarse holds hourly slots
+              rule: '!has(self.coarse) || self.coarse.stepSeconds == 3600'
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

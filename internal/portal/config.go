@@ -15,8 +15,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
 )
 
 // Defaults of the portal's settings.
@@ -24,24 +24,15 @@ const (
 	DefaultListen               = "127.0.0.1:8080"
 	DefaultProbeAddr            = ":8081"
 	DefaultMetricsAddr          = "127.0.0.1:8082"
-	DefaultOptInLabel           = "gaas/enabled"
-	DefaultAdminClusterRole     = "gaas-admin"
-	DefaultOAuthClient          = "dra-gpu-portal"
+	DefaultAdminClusterRole     = "opengpuaas-admin"
+	DefaultOAuthClient          = "opengpuaas"
 	DefaultSARCacheTTL          = 30 * time.Second
 	DefaultIdentityCacheTTL     = 60 * time.Second
 	DefaultNamespaceConcurrency = 8
 	DefaultRequestTimeout       = 15 * time.Second
-	// DefaultAssignmentDuration is the duration the Assign form proposes.
-	DefaultAssignmentDuration = 24 * time.Hour
-	// DefaultMaxDuration is the longest duration offered, the controller's
-	// default --max-duration.
-	DefaultMaxDuration = 168 * time.Hour
 
 	// MaxSARCacheTTL caps --sar-cache-ttl.
 	MaxSARCacheTTL = 5 * time.Minute
-
-	// OptInValue is the value the opt-in label must have.
-	OptInValue = "true"
 
 	maxNamespaceConcurrency = 64
 )
@@ -75,8 +66,6 @@ type Config struct {
 	// serves plain HTTP without authentication, on loopback only.
 	MetricsTLSCertFile string
 	MetricsTLSKeyFile  string
-	// OptInLabel is the namespace label that must be OptInValue.
-	OptInLabel string
 	// TokenHeader carries the user's access token, which a TokenReview
 	// turns into the identity.
 	TokenHeader string
@@ -110,32 +99,38 @@ type Config struct {
 	// RequestTimeout bounds the API calls made for one request. It must be
 	// shorter than the listener's WriteTimeout.
 	RequestTimeout time.Duration
+	// ExpiryGrace is the controller's --expiry-grace, checked against the
+	// controller's bounds. Since decision 65 the Release page computes the
+	// stop date from ReleaseStopDelay instead.
+	ExpiryGrace time.Duration
+	// ReleaseStopDelay is the controller's --release-stop-delay: the Release
+	// page computes from it when the controller stops the pods that still
+	// use a released reservation (decision 65). Zero stops them at once.
+	ReleaseStopDelay time.Duration
 	// Pools are the DeviceClasses the portal shows, as the controller's
 	// --pools: the allowlist of pools. Required and non-empty.
 	Pools []string
+	// ManagedPools are those of Pools that have a GPUPoolClass, as the
+	// controller's --managed-pools: their cards are those of the nodes the
+	// operator accepted. Needs get on gpupoolclasses.
+	ManagedPools []string
 	// ProductAttribute is the device attribute that holds the product name.
 	// Empty means controller.DefaultProductAttribute.
 	ProductAttribute string
 	// CardAttribute is the device attribute that identifies the parent card.
 	// Empty means controller.DefaultCardAttribute.
 	CardAttribute string
-	// PolicyParams is the parameter ConfigMap of gpuassignment-policy, read
+	// TypeAttribute and ParentAttribute are the controller's (static MIG,
+	// decision 26). Empty means the inventory's defaults.
+	TypeAttribute, ParentAttribute string
+	// DriverVersionAttribute and CUDAVersionAttribute are the controller's
+	// (the pools' driver and CUDA versions, informational). Empty means the
+	// inventory's defaults.
+	DriverVersionAttribute, CUDAVersionAttribute string
+	// PolicyParams is the parameter ConfigMap of gpureservation-policy, read
 	// for the cards reserved for whole-card use (the portal never writes
 	// it). The zero name turns the reading off.
 	PolicyParams types.NamespacedName
-	// DefaultDuration is the duration the Assign form proposes, capped at
-	// the namespace's maximum.
-	DefaultDuration time.Duration
-	// MaxDuration is the longest duration the portal asks for, the same as
-	// the controller's --max-duration. A namespace's own maximum (its
-	// annotation, else the policy parameters' maxDuration), when shorter,
-	// applies instead, as admission enforces it.
-	MaxDuration time.Duration
-	// Namespace is the portal's own namespace, where the quota and namespace
-	// fence checks (CheckQuotaFence, CheckNamespaceFence) make their dry
-	// runs. Empty: unknown, and the Admin view's quota and namespace writes
-	// stay disabled.
-	Namespace string
 	// PublicURL is the portal's external URL, the Route's
 	// (https://host[:port]), from --public-url or else the environment
 	// variable PublicURLEnv. A state-changing request is accepted only from
@@ -143,8 +138,8 @@ type Config struct {
 	// does not stop the portal: writes answer 503 and pages say why, reads
 	// keep working.
 	PublicURL string
-	// DocsURL is the https URL of the full user guide, shown on the Help
-	// page. Empty: the page says the guide ships with the release.
+	// DocsURL is the https URL where the same user guide is published,
+	// linked from the Help page. Empty: no link.
 	DocsURL string
 }
 
@@ -154,7 +149,6 @@ func DefaultConfig() Config {
 		Listen:               DefaultListen,
 		ProbeAddr:            DefaultProbeAddr,
 		MetricsAddr:          DefaultMetricsAddr,
-		OptInLabel:           DefaultOptInLabel,
 		TokenHeader:          auth.DefaultTokenHeader,
 		RequiredScopes:       auth.ParseScopes(auth.DefaultRequiredScopes),
 		UserHeader:           auth.DefaultUserHeader,
@@ -164,11 +158,11 @@ func DefaultConfig() Config {
 		SARCacheTTL:          DefaultSARCacheTTL,
 		NamespaceConcurrency: DefaultNamespaceConcurrency,
 		RequestTimeout:       DefaultRequestTimeout,
+		ExpiryGrace:          controller.DefaultExpiryGrace,
+		ReleaseStopDelay:     controller.DefaultReleaseStopDelay,
 		ProductAttribute:     controller.DefaultProductAttribute,
 		CardAttribute:        controller.DefaultCardAttribute,
 		PolicyParams:         mustPolicyParams(controller.DefaultPolicyParams),
-		DefaultDuration:      DefaultAssignmentDuration,
-		MaxDuration:          DefaultMaxDuration,
 	}
 }
 
@@ -238,17 +232,16 @@ func (c *Config) Validate() error {
 	if samePort(c.ProbeAddr, c.MetricsAddr) {
 		errs = append(errs, errors.New("the health probe and metrics listeners must not share a port"))
 	}
-	if c.OptInLabel == "" {
-		errs = append(errs, errors.New("opt-in label must be set"))
-	} else if bad := validation.IsQualifiedName(c.OptInLabel); len(bad) > 0 {
-		errs = append(errs, fmt.Errorf("opt-in label %q: %s", c.OptInLabel, strings.Join(bad, "; ")))
-	}
 	if !validHeaderName(c.TokenHeader) {
 		errs = append(errs, fmt.Errorf("token header %q is not a header name", c.TokenHeader))
 	}
 	if c.UserHeader != "" {
 		if !validHeaderName(c.UserHeader) {
 			errs = append(errs, fmt.Errorf("user header %q is not a header name", c.UserHeader))
+		}
+		switch textproto.CanonicalMIMEHeaderKey(c.UserHeader) {
+		case "Authorization", "Proxy-Authorization", "Cookie":
+			errs = append(errs, errors.New("the user header must not carry credentials"))
 		}
 		if textproto.CanonicalMIMEHeaderKey(c.UserHeader) == textproto.CanonicalMIMEHeaderKey(c.TokenHeader) {
 			errs = append(errs, errors.New("user and token headers must differ"))
@@ -286,8 +279,19 @@ func (c *Config) Validate() error {
 	if c.RequestTimeout <= 0 || c.RequestTimeout >= WriteTimeout {
 		errs = append(errs, fmt.Errorf("request timeout must be positive and shorter than the write timeout (%s), got %s", WriteTimeout, c.RequestTimeout))
 	}
+	if err := controller.ValidateExpiryGrace(c.ExpiryGrace); err != nil {
+		errs = append(errs, err)
+	}
+	if err := controller.ValidateStopDelay("release stop delay", c.ReleaseStopDelay); err != nil {
+		errs = append(errs, err)
+	}
 	if len(c.Pools) == 0 {
 		errs = append(errs, errors.New("at least one pool must be set (--pools)"))
+	}
+	for _, p := range c.ManagedPools {
+		if !slices.Contains(c.Pools, p) {
+			errs = append(errs, fmt.Errorf("managed pool %q is not one of the pools (--managed-pools, --pools)", p))
+		}
 	}
 	for i, p := range c.Pools {
 		if bad := validation.IsDNS1123Subdomain(p); len(bad) > 0 {
@@ -311,22 +315,17 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
-	if c.Namespace != "" {
-		if bad := validation.IsDNS1123Label(c.Namespace); len(bad) > 0 {
-			errs = append(errs, fmt.Errorf("namespace %q: %s", c.Namespace, strings.Join(bad, "; ")))
-		}
-	}
 	if _, err := ParseDocsURL(c.DocsURL); err != nil {
 		errs = append(errs, err)
 	}
-	if c.MaxDuration <= 0 {
-		errs = append(errs, fmt.Errorf("max duration must be positive, got %s", c.MaxDuration))
-	}
-	if c.DefaultDuration <= 0 || c.DefaultDuration > c.MaxDuration {
-		errs = append(errs, fmt.Errorf("default duration must be positive and at most the max duration (%s), got %s", c.MaxDuration, c.DefaultDuration))
-	}
 	for flagName, name := range map[string]string{"product attribute": c.ProductAttribute, "card attribute": c.CardAttribute} {
 		if err := validateAttributeName(name); err != nil {
+			errs = append(errs, fmt.Errorf("%s %q: %w", flagName, name, err))
+		}
+	}
+	for flagName, name := range map[string]string{"type attribute": c.TypeAttribute, "parent attribute": c.ParentAttribute,
+		"driver version attribute": c.DriverVersionAttribute, "cuda version attribute": c.CUDAVersionAttribute} {
+		if err := validateAttributeName(name); name != "" && err != nil {
 			errs = append(errs, fmt.Errorf("%s %q: %w", flagName, name, err))
 		}
 	}

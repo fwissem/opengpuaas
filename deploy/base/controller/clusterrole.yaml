@@ -1,29 +1,67 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: dra-gpu-portal-controller
+  name: opengpuaas-controller
   labels:
     app.kubernetes.io/component: controller
 rules:
-  # Reconcile GPUAssignment objects. Finalizers are updated to hold an assignment
+  # Reconcile GPUReservation objects. Finalizers are updated to hold an assignment
   # until its claim and pods are cleaned up. Delete an expired assignment at its
   # deletion date (expiry plus --expiry-grace).
-  - apiGroups: ["gaas.dra-gpu-portal.io"]
-    resources: ["gpuassignments"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations"]
     verbs: ["get", "list", "watch", "update", "patch", "delete"]
-  - apiGroups: ["gaas.dra-gpu-portal.io"]
-    resources: ["gpuassignments/finalizers"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations/finalizers"]
     verbs: ["update"]
   # Write the phase, expiry, claim name and conditions of each assignment.
-  - apiGroups: ["gaas.dra-gpu-portal.io"]
-    resources: ["gpuassignments/status"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations/status"]
     verbs: ["get", "patch"]
+  # Create the GPUPool of each listed pool and write its status, from the
+  # ResourceSlices. The spec belongs to the administrators: no update or patch
+  # on the main resource.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupools"]
+    verbs: ["get", "list", "watch", "create"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupools/status"]
+    verbs: ["update", "patch"]
+  # Observe GPU node layouts and publish only their status. No request or node write.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpunodelayouts"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpunodelayouts/status"]
+    verbs: ["update", "patch"]
+  # Write the usage histories (decision 38): a reservation's in its
+  # namespace, the cards' in the application namespace, the pools'. Read by
+  # name only and never cached: no list and no watch, so no informer can hold
+  # them (F3, F8). gpuusagehistory-write-protection fences what it writes.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpuusagehistories", "gpupoolhistories"]
+    verbs: ["get", "create", "patch", "delete"]
+  # Read the GPUTeams and write only their status (namespaces, count,
+  # organisations, conditions). The controller creates none.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gputeams"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gputeams/status"]
+    verbs: ["update", "patch"]
+  # Read the write protection of the GPUPoolClasses before a claim is made in a
+  # managed pool: without it, the operator's verdict there could be anybody's.
+  # By name only; no list, no watch, no write.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources: ["validatingadmissionpolicies", "validatingadmissionpolicybindings"]
+    resourceNames: ["gpupoolclass-write-protection"]
+    verbs: ["get"]
   # Create the claim that backs an assignment and delete it on release. The
   # claim spec is immutable, so no update or patch on the main resource.
   - apiGroups: ["resource.k8s.io"]
     resources: ["resourceclaims"]
     verbs: ["get", "list", "watch", "create", "delete"]
-  # Add and remove the reservedFor entry for the GPUAssignment, and clear
+  # Add and remove the reservedFor entry for the GPUReservation, and clear
   # status.allocation on release (the resourceclaim controller does not do this
   # for non-pod entries). Kubernetes 1.36 additionally authorises changes to
   # status.allocation and status.reservedFor through the virtual subresource
@@ -52,16 +90,43 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch", "create", "delete"]
-  # Read namespaces to find those carrying the opt-in label (gaas/enabled=true).
+  # Keep the ResourceQuota opengpuaas-reservations in every namespace with a
+  # team (decision 70): it bounds the GPUReservations a namespace stores, at
+  # the API server, before storage. RBAC cannot narrow create by name;
+  # controller-restrictions-quotas admits only that name, counting only
+  # GPUReservations, with no scope, finalizer or owner reference. Every
+  # other verb is by name, so the controller reads, changes and deletes no
+  # other quota (list and watch carry a metadata.name field selector).
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["resourcequotas"]
+    resourceNames: ["opengpuaas-reservations"]
+    verbs: ["get", "list", "watch", "update", "delete"]
+  # Read namespaces for their team label (the key in the policy parameters).
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
-  # List and watch the resource quotas of a namespace, to refuse a request with
-  # a clear message when the GPU quota is used up, before the API server would.
+  # Tell whether the node of a reserved device still exists once its
+  # resource pool publishes no slice (decision 49), and whether a node whose
+  # driver publishes no device carries the GPU Operator's GPU labels
+  # (decision 59). List the nodes labelled opengpuaas.io/managed=false,
+  # which leave every pool (F13), and watch them so that the pool figures
+  # follow a label change (decision 89). The controller asks for the
+  # metadata only, by name or by that label selector, and caches the
+  # metadata of the labelled nodes only; the right itself reads the whole
+  # Node (addresses, node info, images, labels, annotations), which RBAC
+  # cannot narrow. No credential is in a Node. Patch: the GPU stack switch
+  # of the nodes outside OpenGPUaaS (decision 90), off unless the setting
+  # switchGPUStack is on; RBAC cannot narrow it either, so the policy
+  # gpu-stack-node-writes admits only its three labels and one annotation,
+  # on those nodes only.
   - apiGroups: [""]
-    resources: ["resourcequotas"]
-    verbs: ["list", "watch"]
-  # Record events on assignments, for example when one is flagged as expired.
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch", "patch"]
+  # Record events on assignments, for example when one is flagged as expired,
+  # and on a GPU node whose driver publishes no device.
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]

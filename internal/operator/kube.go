@@ -10,10 +10,9 @@ import (
 )
 
 // FieldManager is the server-side apply field manager of the operator. It
-// owns only the fields the operator renders; fields other managers set (the
-// controller's sizes.* keys, the administrators' fullCardOnly.* and move
-// keys of the parameter ConfigMap) stay theirs.
-const FieldManager = "dra-gpu-portal-operator"
+// owns only the fields the operator renders; fields other managers set (any
+// other key of the parameter ConfigMap) stay theirs.
+const FieldManager = "opengpuaas-operator"
 
 // Kube is what the operator needs from the API server. Reads go to the API
 // server directly, not through a cache: a cache would need list and watch
@@ -27,9 +26,15 @@ type Kube interface {
 	// Create creates the object (a namespace that must not exist yet, a
 	// SelfSubjectAccessReview).
 	Create(ctx context.Context, obj client.Object) error
+	// TryCreate asks the API server whether it would create the object (a dry
+	// run): admission answers, nothing is stored.
+	TryCreate(ctx context.Context, obj client.Object) error
 	// Delete deletes the object; an object or kind that does not exist is
 	// not an error.
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+	// Patch patches the object as FieldManager: for a field another manager
+	// owns, which apply cannot remove (the platform monitoring label).
+	Patch(ctx context.Context, obj client.Object, patch client.Patch) error
 }
 
 // NewKube returns a Kube that writes with c and reads with reader (the
@@ -59,6 +64,14 @@ func (k *kube) Apply(ctx context.Context, obj *unstructured.Unstructured) error 
 
 func (k *kube) Create(ctx context.Context, obj client.Object) error {
 	return k.c.Create(ctx, obj, client.FieldOwner(FieldManager))
+}
+
+func (k *kube) TryCreate(ctx context.Context, obj client.Object) error {
+	return k.c.Create(ctx, obj, client.FieldOwner(FieldManager), client.DryRunAll)
+}
+
+func (k *kube) Patch(ctx context.Context, obj client.Object, patch client.Patch) error {
+	return k.c.Patch(ctx, obj, patch, client.FieldOwner(FieldManager))
 }
 
 func (k *kube) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {

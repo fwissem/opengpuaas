@@ -8,6 +8,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
+
+	"github.com/fwissem/opengpuaas/internal/notify"
 )
 
 var descName = regexp.MustCompile(`fqName: "([^"]+)"`)
@@ -17,10 +19,17 @@ var descName = regexp.MustCompile(`fqName: "([^"]+)"`)
 // (internal/portal) sees every name and no other.
 func TestMetricNames(t *testing.T) {
 	collectors := []prometheus.Collector{poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength,
-		fullCardOnlyCards, reservationMoves, expiryPodsStopped, expiryDeleted, stateMetrics}
+		fullCardOnlyCards, expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
+		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance, stateMetrics,
+		activitySourceUp, activitySourceInfo, activityPolls, activityDevicesUnmatched, nodesWithoutDevices, poolNodesWithDevicePluginGPUs,
+		billingHoldNotRecorded, billingStoreUnwritable, billingLedgerReady, billingUpdateErrors, billingClockDifference,
+		billingMetrics, billingRecordWrites, billingWriteFailures, billingRecordsRetired, billingOrphansClosed, billingSplitsExhausted,
+		requestsRejectedByPool, requestsWaited, demandMetrics, waitlistMetrics, historyWrites, historyBytes, reconcileConflicts, requestsHeld, poolRequestsHeld,
+		policyParamsPresent, unmanagedNodesReadFailures}
+	collectors = append(collectors, notify.Collectors()...)
 	var want []string
 	for _, c := range collectors {
-		ch := make(chan *prometheus.Desc, 16)
+		ch := make(chan *prometheus.Desc, 64) // Describe blocks on a full channel
 		c.Describe(ch)
 		close(ch)
 		for d := range ch {
@@ -32,7 +41,7 @@ func TestMetricNames(t *testing.T) {
 		}
 	}
 	for _, s := range []string{"_bucket", "_sum", "_count"} {
-		want = append(want, metricTimeToReserved+s)
+		want = append(want, metricTimeToReserved+s, metricActivityPollDuration+s)
 	}
 	got := MetricNames()
 	slices.Sort(want)
@@ -41,12 +50,12 @@ func TestMetricNames(t *testing.T) {
 		t.Errorf("MetricNames() = %v, want %v", got, want)
 	}
 
-	// Every gpuportal_ family the registry serves is listed.
+	// Every opengpuaas_ family the registry serves is listed.
 	for name, f := range gather(t) {
 		if f.GetType() == dto.MetricType_HISTOGRAM {
 			name += "_bucket"
 		}
-		if strings.HasPrefix(name, "gpuportal_") && !slices.Contains(got, name) {
+		if strings.HasPrefix(name, "opengpuaas_") && !slices.Contains(got, name) {
 			t.Errorf("registered metric %s is not in MetricNames", name)
 		}
 	}

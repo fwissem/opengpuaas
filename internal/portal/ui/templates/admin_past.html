@@ -1,0 +1,44 @@
+{{define "title"}}Past reservations - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Past reservations</h1>
+  <p class="muted">The GPU reservations that ended, from the billing records.</p>
+</div>
+{{with .AdminPast}}{{$p := .}}
+<section class="card">
+  <div class="card-title">
+    <h2>Past reservations</h2>
+    <span class="muted">Showing {{len .Rows}} of {{.Matching}}</span>
+  </div>
+  <p class="muted">Ended reservations with a billing record in {{.Month}} UTC. Latest end first. Only reservations that held a GPU have records. Retention / {{.RetentionMonths}} months. The team filter uses the team billed at the end. <a href="/admin">Back to Reservations</a> / <a href="/admin/usage?month={{.Month}}">Billing for all intervals</a></p>
+  {{if gt .Matching (len .Rows)}}<div class="alert alert-warning" role="status">First {{.TableCap}} reservations. Filter to see others.</div>{{end}}
+  <form method="get" action="/admin/past" class="filters">
+    <span class="filter"><label for="past-month">Month</label>
+    <select id="past-month" name="month">{{range .Months}}<option value="{{.}}"{{if eq . $p.Month}} selected{{end}}>{{.}}</option>{{end}}</select></span>
+    <span class="filter"><label for="past-namespace">Namespace</label>
+    <input type="text" id="past-namespace" name="namespace" list="past-namespaces" value="{{$p.Namespace}}" maxlength="63" placeholder="all">
+    <datalist id="past-namespaces">{{range .Namespaces}}<option value="{{.}}">{{end}}</datalist></span>
+    <span class="filter"><label for="past-team">Team</label>
+    <select id="past-team" name="team"><option value="">All</option>{{range .Teams}}<option value="{{.}}"{{if eq . $p.Team}} selected{{end}}>{{.}}</option>{{end}}</select></span>
+    <span class="filter"><label for="past-pool">Pool</label>
+    <select id="past-pool" name="pool"><option value="">All</option>{{range .Pools}}<option value="{{.Value}}"{{if eq .Value $p.Pool}} selected{{end}}>{{.Text}}</option>{{end}}</select></span>
+    {{with .Sort}}<input type="hidden" name="sort" value="{{.}}">{{end}}
+    <button type="submit" class="btn btn-secondary">Filter</button>
+  </form>
+  {{if or .Rows .Namespace .Team .Pool}}
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Team</th><th scope="col">Pool and slice</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "from"}} pf-m-selected{{end}}"{{with $p.SortState "from"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "from"}}"><span class="pf-v6-c-table__text">From</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">To</th><th scope="col">Ended</th><th scope="col">Duration</th></tr></thead>
+    <tbody>
+    {{range .Rows}}
+<tr><th scope="row"><span class="nowrap">{{.Namespace}}/{{.Name}}</span></th><td class="nowrap">{{.Team}}</td><td class="nowrap">{{.PoolSize}}</td><td>{{template "localtime" .From}}</td><td>{{template "localtime" .To}}{{if .WrongDates}} <span class="label label-yellow">Wrong dates</span>{{end}}</td><td>{{if eq .Ended "Reclaimed"}}Reclaimed <span class="muted">by an administrator. The reclaim event recorded the reason. Events expire.</span>{{else}}{{.Ended}}{{end}}</td><td>{{.Duration}}</td></tr>
+    {{else}}
+      <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}
+  {{template "emptystate" (emptyState 3 "No reservation ended in this period" (printf "None ended in %s (UTC); pick another month above." .Month))}}
+  {{end}}
+</section>
+{{end}}
+{{end}}

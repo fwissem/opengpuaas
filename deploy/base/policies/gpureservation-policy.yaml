@@ -1,0 +1,306 @@
+# What a GPUReservation may ask for (docs/architecture.md, sections 4, 5 and 9).
+# The controller checks the same limits and recomputes the expiry from the
+# creation time and the current duration on every reconcile, so a renewal
+# within the limits takes effect. Each service level has its Timed maximum
+# (the keys timedMaximum.<level>); a lower one applies to new requests and
+# extensions only (decision 20), so a shortening passes even above it. This
+# policy refuses a bad request up front
+# with a message that says what to fix. The rules that read the pool's
+# GPUPool (switched off, sizes offered) are in gpureservation-pool-policy: a
+# policy reads one kind of parameters. The rules that read no configuration
+# value (b, b2, d, e to e4, f to f3, g, g2: who writes the finalizers, the
+# approval, the Reclaim-now annotation and the requester, and the shape of
+# the duration, the memory and the owner references) are in
+# gpureservation-static-policy, which takes no parameters (decision 79).
+#
+# This policy is bound twice to its parameter ConfigMap: the binding
+# gpureservation-policy judges creates and refuses every one while the
+# ConfigMap is missing (parameterNotFoundAction Deny); the binding
+# gpureservation-policy-updates judges updates and lets every one through
+# while it is missing (Allow), so the release finalizer can still be
+# removed (audit M4): gpureservation-static-policy still judges the update,
+# and the controller, which keeps the last valid settings, holds a renewal
+# it cannot bound.
+#
+# Nobody is exempt from the spec rules, the controller included: it never
+# writes the spec. The namespace, duration and pool rules run only
+# when the spec changes (on CREATE, or an UPDATE that edits the field
+# concerned). An UPDATE that touches only metadata, such as the controller
+# adding or removing its finalizer, is not re-validated against them: an
+# assignment admitted before its namespace lost its team label, or before the
+# maximum was lowered, can still be released.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpureservation-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  paramKind:
+    apiVersion: v1
+    kind: ConfigMap
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gpureservations"]
+  variables:
+    - name: isCreate
+      expression: request.operation == "CREATE"
+    # The namespace's team: the value of the team label, "" when the label is
+    # absent or empty (no team).
+    - name: team
+      expression: >-
+        has(namespaceObject.metadata.labels) && params.data.teamLabel in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels[params.data.teamLabel] : ""
+    - name: specChanged
+      expression: variables.isCreate || object.spec != oldObject.spec
+    # spec.duration is optional in the schema (a CRD rule requires it):
+    # comparing a missing one would fail to evaluate, so presence comes first.
+    - name: durationChanged
+      expression: >-
+        variables.isCreate || has(object.spec.duration) != has(oldObject.spec.duration) ||
+        (has(object.spec.duration) && object.spec.duration != oldObject.spec.duration)
+    # duration() fails on a malformed string, which would deny with an
+    # evaluation error instead of a message, so the format of spec.duration,
+    # which must also be positive, and of the old one is checked first
+    # (maximumValid below does the same for the level's maximum). The CRD
+    # already requires a positive duration.
+    - name: durationValid
+      expression: >-
+        has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
+        duration(object.spec.duration) > duration('0s')
+    - name: oldDurationValid
+      expression: >-
+        !variables.isCreate &&
+        has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    # A renewal: an UPDATE whose spec.duration moves the expiry later (the
+    # expiry is the creation time plus spec.duration), as
+    # gpureservation-pool-policy reads it. A shortening is no renewal.
+    - name: renewal
+      expression: >-
+        !variables.isCreate && variables.durationChanged && variables.durationValid && variables.oldDurationValid &&
+        duration(object.spec.duration) > duration(oldObject.spec.duration)
+    # The team the controller recorded when it admitted the assignment; ""
+    # before admission.
+    - name: oldTeam
+      expression: >-
+        !variables.isCreate && has(oldObject.status) && has(oldObject.status.team) ? oldObject.status.team : ""
+    # The pools the portal offers, from the comma-separated parameter.
+    - name: pools
+      expression: params.data.pools.split(",").map(p, p.trim()).filter(p, p != "")
+    # spec.pool is required and immutable (CRD); checked when it is set or
+    # changes. An assignment stored before spec.deviceClassName became
+    # spec.pool has no pool: the guards keep every UPDATE of it, the
+    # controller's finalizer removal included, from failing to evaluate.
+    - name: pool
+      expression: 'has(object.spec.pool) ? object.spec.pool : ""'
+    - name: poolChanged
+      expression: >-
+        variables.isCreate ||
+        variables.pool != (has(oldObject.spec.pool) ? oldObject.spec.pool : "")
+    # Service levels (step 7). The level rule (a3) reads level, levels,
+    # levelKnown and approvalChanged (an approval decision, fenced by
+    # gpureservation-static-policy, asks for no GPU); the level maximum (b)
+    # reads level, levelKnown and maximum. Variables are evaluated only when
+    # a rule reads them.
+    # The namespace's level: the value of the level label, "" when the key or
+    # the label is absent or empty.
+    - name: level
+      expression: >-
+        has(namespaceObject.metadata.labels) && "levelLabel" in params.data &&
+        params.data.levelLabel in namespaceObject.metadata.labels
+        ? namespaceObject.metadata.labels[params.data.levelLabel] : ""
+    - name: levels
+      expression: >-
+        ("levels" in params.data ? params.data.levels : "").split(",").map(l, l.trim()).filter(l, l != "")
+    # The levels parameter as the controller reads it (teams.ParseLevels): at
+    # least one and at most 8 items, none empty, none twice. An invalid list
+    # admits no level here, where the controller keeps its last valid one:
+    # both refuse rather than disagree. The size is checked first, so the
+    # duplicate check runs on at most 8 items.
+    - name: levelItems
+      expression: >-
+        ("levels" in params.data ? params.data.levels : "").split(",").map(l, l.trim())
+    - name: levelsValid
+      expression: >-
+        size(variables.levelItems) <= 8 && variables.levelItems.all(l, l != "") &&
+        variables.levelItems.all(l, variables.levelItems.filter(m, m == l).size() == 1)
+    - name: levelKnown
+      expression: variables.levelsValid && variables.level != "" && variables.level in variables.levels
+    # An update that only shortens the reservation (its kind kept): it asks
+    # for no GPU, so rule (a3) lets it pass, as rule (a2) lets it pass after a
+    # team move.
+    - name: shortened
+      expression: >-
+        !variables.isCreate && variables.durationChanged && variables.durationValid && variables.oldDurationValid &&
+        duration(object.spec.duration) < duration(oldObject.spec.duration) &&
+        (has(object.spec.kind) ? object.spec.kind : "") == (has(oldObject.spec.kind) ? oldObject.spec.kind : "")
+    # The minimum duration (decision 66): the key minimumDuration; when absent,
+    # the shorter of 10m and the smallest positive timedMaximum of the levels
+    # (reservation.DefaultMinimum). Only a value of at most 32 characters with
+    # at most 5 digits of hours (8 of seconds, and so on) is read as a
+    # duration: duration() cannot overflow on it, which would be an
+    # evaluation error instead of the message. The levels are at most 8
+    # (levelsValid), so the smallest is found by comparing each with all.
+    - name: maxima
+      expression: >-
+        variables.levelsValid
+        ? variables.levels.map(l, "timedMaximum." + l).filter(k, k in params.data &&
+          size(params.data[k]) <= 32 &&
+          params.data[k].matches(r'^([0-9]{1,14}(\.[0-9]+)?(ns|us|µs)|[0-9]{1,11}(\.[0-9]+)?ms|[0-9]{1,8}(\.[0-9]+)?s|[0-9]{1,6}(\.[0-9]+)?m|[0-9]{1,5}(\.[0-9]+)?h)+$') &&
+          duration(params.data[k]) > duration('0s')).map(k, params.data[k])
+        : []
+    - name: minimum
+      expression: >-
+        "minimumDuration" in params.data ? params.data.minimumDuration :
+        (variables.maxima + ["10m"]).filter(m, (variables.maxima + ["10m"]).all(o, duration(m) <= duration(o)))[0]
+    # An explicit minimum is a duration from 1s to 24h, as the CRD and the
+    # controller require.
+    - name: minimumValid
+      expression: >-
+        !("minimumDuration" in params.data) ||
+        (size(variables.minimum) <= 32 &&
+        variables.minimum.matches(r'^([0-9]{1,14}(\.[0-9]+)?(ns|us|µs)|[0-9]{1,11}(\.[0-9]+)?ms|[0-9]{1,8}(\.[0-9]+)?s|[0-9]{1,6}(\.[0-9]+)?m|[0-9]{1,5}(\.[0-9]+)?h)+$') &&
+        duration(variables.minimum) >= duration('1s') && duration(variables.minimum) <= duration('24h'))
+    - name: maxKey
+      expression: '"timedMaximum." + variables.level'
+    - name: maximum
+      expression: >-
+        variables.levelKnown && variables.maxKey in params.data ? params.data[variables.maxKey] : ""
+    - name: maximumValid
+      expression: variables.maximum.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+    - name: approvalChanged
+      expression: >-
+        variables.isCreate ? has(object.spec.approval) :
+        has(object.spec.approval) != has(oldObject.spec.approval) ||
+        (has(object.spec.approval) && object.spec.approval != oldObject.spec.approval)
+  validations:
+    # (a) Only namespaces with a team: the team label set, not empty.
+    - expression: "!variables.specChanged || variables.team != \"\""
+      message: "this namespace has no team: ask a cluster administrator to set the team label"
+      messageExpression: >-
+        "namespace " + request.namespace + " has no team: ask a cluster administrator to set the label " +
+        params.data.teamLabel
+      reason: Forbidden
+    # (a3) Only namespaces with a configured service level: the level label
+    # set to one of the levels (no level, no GPU). A namespace without a team
+    # is refused by (a) alone. Whether the level opens the pool is the
+    # controller's to judge: a grant opens a pool whatever the level, and this
+    # policy cannot see GPUTeam. A shortening and an approval decision (fenced
+    # by f and f2) ask for no GPU and pass. A missing or invalid levels
+    # parameter refuses every other spec change; a missing levelLabel too,
+    # with the static message.
+    - expression: >-
+        !variables.specChanged || variables.team == "" || variables.shortened ||
+        (!variables.isCreate && variables.approvalChanged) || variables.levelKnown
+      message: "this namespace has no GPU service level: ask a cluster administrator to set the level label"
+      messageExpression: >-
+        !variables.levelsValid ? "the levels parameter is invalid: ask a cluster administrator" :
+        variables.level == "" ?
+        "namespace " + request.namespace + " has no GPU service level: ask a cluster administrator to set the label " +
+        params.data.levelLabel + " (levels: " + variables.levels.join(", ") + ")" :
+        "namespace " + request.namespace + " has the GPU service level " + variables.level + ", which is not one of " +
+        variables.levels.join(", ") + ": ask a cluster administrator to set the label " + params.data.levelLabel
+      reason: Forbidden
+    # (a2) A renewal only in the team the assignment was admitted in: after
+    # its namespace moved to another team it runs to its expiry, and a new
+    # request is judged under the new team.
+    - expression: >-
+        !variables.renewal || variables.team == "" || variables.oldTeam == "" || variables.oldTeam == variables.team
+      message: "the namespace moved to another team: this reservation cannot be renewed; request a new one"
+      messageExpression: >-
+        "namespace " + request.namespace + " moved from team " + variables.oldTeam + " to team " + variables.team +
+        ": this reservation cannot be renewed; request a new one"
+      reason: Forbidden
+    # (b) spec.duration within the Timed maximum of the namespace's level, on
+    # a new request or an extension only: a shortening passes even above a
+    # maximum lowered since (decision 20), and so does any other update. A
+    # level that is not known, or whose maximum is missing or not a duration,
+    # refuses (the controller holds such an extension too: DurationAllowed).
+    - expression: >-
+        !(variables.isCreate || variables.renewal) ||
+        (variables.maximumValid && variables.durationValid &&
+        duration(object.spec.duration) <= duration(variables.maximum))
+      message: "spec.duration exceeds the maximum of this namespace's service level, or the level has none: request a shorter duration, or ask an administrator"
+      messageExpression: >-
+        !variables.levelKnown
+        ? "namespace " + request.namespace + " has no GPU service level: ask an administrator to set it"
+        : !variables.maximumValid
+        ? "the Timed durations of level " + variables.level + " are not configured: ask an administrator"
+        : "spec.duration " + object.spec.duration + " exceeds the maximum of level " + variables.level +
+          " (" + variables.maximum + "; the default is " +
+          (("timedDefault." + variables.level) in params.data ? params.data["timedDefault." + variables.level] : "not set") +
+          "): request at most " + variables.maximum + " in total"
+      reason: Forbidden
+    # (b3) spec.duration at least the minimum duration (decision 66), on a new
+    # request or an extension only, as the maximum: a shortening, which ends
+    # the reservation sooner, and any other update pass. A duration that is
+    # not one is refused by (b) alone (gpureservation-static-policy); a minimum that is not a duration from
+    # 1s to 24h refuses, as a maximum does. The minimum binds requests and
+    # extensions only: Release ends a reservation early anyway.
+    - expression: >-
+        !(variables.isCreate || variables.renewal) || !variables.durationValid ||
+        (variables.minimumValid && duration(object.spec.duration) >= duration(variables.minimum))
+      message: "spec.duration is below the minimum duration of a reservation: request a longer duration"
+      messageExpression: >-
+        !variables.minimumValid
+        ? "the minimum duration of a reservation (minimumDuration) is not a duration from 1s to 24h: ask an administrator"
+        : "spec.duration " + object.spec.duration + " is below the minimum of " + variables.minimum +
+          ": request at least " + variables.minimum
+      reason: Forbidden
+    # (c) Only the pools the portal offers.
+    # A missing pool passes only on an UPDATE that leaves it missing.
+    - expression: "!variables.poolChanged || variables.pool in variables.pools"
+      message: "spec.pool names a pool the GPU portal does not offer"
+      messageExpression: >-
+        "spec.pool " + variables.pool + " is not offered; pools: " + variables.pools.join(", ")
+      reason: Forbidden
+---
+# Creates: refused while the parameter ConfigMap is missing.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-policy
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-policy
+  paramRef:
+    name: opengpuaas-policy-params
+    namespace: opengpuaas
+    parameterNotFoundAction: Deny
+  matchResources:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["gpureservations"]
+  validationActions: ["Deny"]
+---
+# Updates: let through while the parameter ConfigMap is missing, so the
+# release finalizer can be removed (decision 79); gpureservation-static-policy
+# still judges them. It reads the same ConfigMap as gpureservation-policy:
+# an overlay that moves the namespace patches both (scripts/install.sh
+# refuses an overlay where they differ).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpureservation-policy-updates
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpureservation-policy
+  paramRef:
+    name: opengpuaas-policy-params
+    namespace: opengpuaas
+    parameterNotFoundAction: Allow
+  matchResources:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["gpureservations"]
+  validationActions: ["Deny"]

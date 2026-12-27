@@ -1,0 +1,46 @@
+# Development only: the simulated GPU activity source. A development overlay
+# includes it after deploy/base:
+#   components:
+#     - ../../components/sim-activity    (the path from your overlay)
+# It never goes into deploy/base, and the operator does not offer it: anyone
+# who may edit the application namespace can write the ConfigMap, so on a
+# production cluster they could fake GPU activity, or mark every reservation
+# idle and have it released for inactivity (deleted, its pods stopped).
+# Development clusters only.
+#
+# The controller then reads GPU usage from the ConfigMap opengpuaas-sim-activity
+# (sim-activity.yaml), in Prometheus text format with the DCGM names, every
+# 10s, and joins it to devices by the simulated driver's attributes uuid (the
+# card) and partition (the slice; the full device has none: a whole card).
+# Without the ConfigMap, or without the Role, every reservation's usage is
+# unknown: never idle.
+#
+# The usage histories step by 30s instead of 5m (--usage-history-step), so
+# the e2e suites see a written slot within a minute and a pool's hour within
+# 6 minutes (decision 38). Development clusters only.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - sim-activity.yaml
+patches:
+  # Appended after the base's arguments, so the indices the example overlay
+  # patches by position keep their places.
+  - target:
+      kind: Deployment
+      name: opengpuaas-controller
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --activity-source=simulated
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --activity-interval=10s
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --activity-uuid-attributes=uuid
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --activity-instance-attribute=partition
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --usage-history-step=30s

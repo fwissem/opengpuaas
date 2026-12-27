@@ -1,24 +1,37 @@
 # What the controller's ServiceAccount may delete or update among
-# GPUAssignments (docs/architecture.md, section 9, "Constraining the
+# GPUReservations (docs/architecture.md, section 9, "Constraining the
 # controller itself").
-# Its ClusterRole has delete on gpuassignments so that it can delete an
+# Its ClusterRole has delete on gpureservations so that it can delete an
 # expired assignment at its deletion date (internal/controller/expiry.go,
 # deleteExpired). RBAC cannot narrow that right to expired assignments; this
 # policy does: the controller may delete an assignment only when the stored
 # object (oldObject) is in phase Expired, its Expired condition is True and
-# it carries a published deletion date (status.deleteAfter).
+# it carries a published deletion date (status.deleteAfter), and never an
+# active Lifetime reservation, which never expires (step 7k3).
+# It may also delete a reservation refused for good at admission (F3,
+# internal/controller/stock.go, deleteRefused): the stored object is in
+# phase Failed, its Reserved condition is False with reason
+# OverCreationLimit or OverStock, it never had a claim (no
+# status.claimName) and it carries a published deletion date, its refusal
+# plus refusedReservationTTL. Such a reservation was never admitted and
+# never held a GPU, so deleting it stops nothing and leaves no billing
+# record.
 #
 # Admission CEL has no clock, so the policy cannot check that the date has
 # passed; the controller acts on a date only once it has read it back from
 # the API server, so the date was visible to users before. The controller
 # also writes the status itself: a stolen token could mark an assignment
 # Expired first, which is a status write the assignment's users see, before
-# it could delete it. A deletecollection request is admitted object by object
+# it could delete it. Every rule here reads only status the controller
+# writes (phase, conditions, deleteAfter, the Lifetime condition), so this
+# policy holds a stolen token back only by that visible write: an accepted
+# residual (decision 62, audit R-6), since fencing those status writes
+# would also fence the controller's own expiry. A deletecollection request is admitted object by object
 # as DELETE, and the ClusterRole does not grant it.
 #
-# The ClusterRole also has update and patch on gpuassignments, which the
+# The ClusterRole also has update and patch on gpureservations, which the
 # controller uses only to add and remove its release finalizer
-# (internal/controller/gpuassignment_controller.go). On the main resource
+# (internal/controller/gpureservation_controller.go). On the main resource
 # it may therefore change neither the spec nor metadata.ownerReferences: an
 # owner reference to a missing owner would let the garbage collector delete
 # a live assignment under its own identity, around the DELETE check above.
@@ -40,10 +53,10 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: ["gaas.dra-gpu-portal.io"]
+      - apiGroups: ["opengpuaas.io"]
         apiVersions: ["*"]
         operations: ["UPDATE", "DELETE"]
-        resources: ["gpuassignments"]
+        resources: ["gpureservations"]
   matchConditions:
     - name: is-a-service-account
       expression: request.userInfo.username.startsWith("system:serviceaccount:")
@@ -51,7 +64,7 @@ spec:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     # Which request this is.
     - name: isController
       expression: request.userInfo.username == variables.controllerServiceAccount
@@ -72,22 +85,42 @@ spec:
         oldObject.status.conditions.exists(c, c.type == "Expired" && c.status == "True")
     - name: hasDeleteAfter
       expression: has(oldObject.status) && has(oldObject.status.deleteAfter)
+    # The stored reservation refused for good at admission, with no claim.
+    - name: refusedForGood
+      expression: >-
+        has(oldObject.status) && has(oldObject.status.phase) && oldObject.status.phase == "Failed" &&
+        !has(oldObject.status.claimName) && has(oldObject.status.conditions) &&
+        oldObject.status.conditions.exists(c, c.type == "Reserved" && c.status == "False" &&
+        c.reason in ["OverCreationLimit", "OverStock"])
+    # An active Lifetime (reservation.LifetimeActive): kind Lifetime,
+    # approved, and the controller's Lifetime condition True. The condition is
+    # read too, so an approved request that was never activated (over its
+    # team's lifetime limit) still expires and is deleted like a Timed one.
+    - name: lifetimeActive
+      expression: >-
+        has(oldObject.spec.kind) && oldObject.spec.kind == "Lifetime" &&
+        has(oldObject.spec.approval) && oldObject.spec.approval.decision == "Approved" &&
+        has(oldObject.status) && has(oldObject.status.conditions) &&
+        oldObject.status.conditions.exists(c, c.type == "Lifetime" && c.status == "True")
   validations:
     - expression: >-
         !variables.checkDelete ||
-        (variables.expiredPhase && variables.expiredCondition && variables.hasDeleteAfter)
-      message: "the GPU portal controller may delete only an expired GPUAssignment (phase Expired, condition Expired True) with a published deletion date (status.deleteAfter)"
+        (variables.hasDeleteAfter && ((variables.expiredPhase && variables.expiredCondition) || variables.refusedForGood))
+      message: "the GPU portal controller may delete only an expired GPUReservation (phase Expired, condition Expired True) or one refused for good at admission without a claim (phase Failed, reason OverCreationLimit or OverStock), with a published deletion date (status.deleteAfter)"
+      reason: Forbidden
+    - expression: "!variables.checkDelete || !variables.lifetimeActive"
+      message: "the GPU portal controller never deletes an active Lifetime reservation; an administrator deletes it"
       reason: Forbidden
     - expression: >-
         !variables.checkUpdate ||
         (has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
         (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences))
-      message: "the GPU portal controller may not change the owner references of a GPUAssignment"
+      message: "the GPU portal controller may not change the owner references of a GPUReservation"
       reason: Forbidden
     - expression: >-
         !variables.checkUpdate ||
         (has(object.spec) == has(oldObject.spec) && (!has(object.spec) || object.spec == oldObject.spec))
-      message: "the GPU portal controller may not change the spec of a GPUAssignment"
+      message: "the GPU portal controller may not change the spec of a GPUReservation"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

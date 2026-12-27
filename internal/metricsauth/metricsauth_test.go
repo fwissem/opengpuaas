@@ -26,7 +26,7 @@ const (
 	scopedUser   = "alice"
 	scopesExtra  = "scopes.authorization.openshift.io"
 	metricsPath  = "/metrics"
-	metricsReply = "dra_gpu_portal_example 1\n"
+	metricsReply = "opengpuaas_example 1\n"
 )
 
 // fakeReviews answers TokenReviews from a token table and
@@ -141,7 +141,7 @@ func TestGuard(t *testing.T) {
 				t.Fatalf("status %d, want %d", w.Code, tc.want)
 			}
 			body := w.Body.String()
-			if tc.want != http.StatusOK && strings.Contains(body, "dra_gpu_portal") {
+			if tc.want != http.StatusOK && strings.Contains(body, "opengpuaas") {
 				t.Errorf("refused request got the metrics: %q", body)
 			}
 			if tc.want == http.StatusOK && tc.method == http.MethodGet && body != metricsReply {

@@ -1,95 +1,118 @@
-{{define "title"}}Admin: assignments - GPU portal{{end}}
+{{define "title"}}Reservations - OpenGPUaaS{{end}}
 {{define "content"}}
 <div class="page-header">
-  <h1>Admin view</h1>
-  <p class="muted">The GPU assignments of every namespace, with renew and delete, and their history.</p>
+  <h1>Reservations</h1>
+  <p class="muted">Reservations across all namespaces. Renew or delete a reservation, or check its history.</p>
 </div>
-{{template "adminnav" .AdminSection}}
+{{/* F9 Q5 answer B: the Lifetime requests waiting, before the filters; the forms are Approvals'. */}}{{with .AdminL}}<section class="card" id="waiting-for-you">
+  <div class="card-title">
+    <h2>Waiting for you</h2>
+    <span class="muted">{{.Total}} Lifetime request{{if ne .Total 1}}s{{end}}</span>
+  </div>
+  {{if .Problem}}<p class="muted">{{.Problem}} <a href="/admin/approvals">Open Approvals</a></p>
+  {{else}}{{template "approvalstable" $}}
+  {{if .Capped}}<p class="muted">The {{.Cap}} oldest are shown. <a href="/admin/approvals">See all requests on Approvals</a></p>{{end}}{{end}}
+</section>{{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
-{{with .AdminA}}
+{{with .AdminA}}{{$key := .TeamLabel}}{{$p := .}}
+{{template "tiles" .Tiles}}
 {{if .Problem}}<div class="alert alert-warning" role="status">{{.Problem}}</div>{{end}}
 <section class="card">
   <div class="card-title">
-    <h2>Assignments</h2>
+    <h2>Reservations</h2>
     <span class="muted">Showing {{len .Assignments}} of {{.Matching}}{{if ne .Matching .Total}} matching the filters ({{.Total}} in all){{end}}</span>
   </div>
-  {{if .Capped}}<div class="alert alert-warning" role="status">The table shows the first {{.TableCap}} assignments, by namespace and name: filter by namespace or phase to see the others.</div>{{end}}
+  {{if .Capped}}<div class="alert alert-warning" role="status">First {{.TableCap}} reservations / {{or .SortLabel "namespace and name"}}. Use filters to narrow the list.</div>{{end}}
   <form method="get" action="/admin" class="filters">
-    <label for="filter-namespace">Namespace</label>
+    <span class="filter"><label for="filter-namespace">Namespace</label>
     <select id="filter-namespace" name="namespace">
       <option value="">All</option>
       {{$sel := .Namespace}}{{range .Namespaces}}<option value="{{.}}"{{if eq . $sel}} selected{{end}}>{{.}}</option>{{end}}
-    </select>
-    <label for="filter-phase">Phase</label>
+    </select></span>
+    <span class="filter"><label for="filter-phase">Phase</label>
     <select id="filter-phase" name="phase">
       <option value="">All</option>
-      {{$ph := .Phase}}{{range .Phases}}<option value="{{.}}"{{if eq . $ph}} selected{{end}}>{{.}}</option>{{end}}
-    </select>
+      {{$ph := .Phase}}{{range .Phases}}<option value="{{.Value}}"{{if eq .Value $ph}} selected{{end}}>{{.Label}}</option>{{end}}
+    </select></span>
+    {{with .Sort}}<input type="hidden" name="sort" value="{{.}}">{{end}}
     <button type="submit" class="btn btn-secondary">Filter</button>
   </form>
-  <table class="table table-compact">
-    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Requester</th><th scope="col">Pool and size</th><th scope="col">Phase</th><th scope="col">Device and card</th><th scope="col" class="num">Pods</th><th scope="col">Expires</th><th scope="col">Deleted on / pods stopped on</th><th scope="col">Actions</th></tr></thead>
+  {{if .Total}}
+  <table class="table table-compact admin-table">
+    <thead><tr><th scope="col">Namespace / name</th><th scope="col">Requester</th><th scope="col">Pool and slice</th><th scope="col">Status</th><th scope="col" class="pf-v6-c-table__sort{{if $p.SortState "peak"}} pf-m-selected{{end}}"{{with $p.SortState "peak"}} aria-sort="{{.}}"{{end}}><a class="pf-v6-c-table__button" href="{{$p.SortURL "peak"}}"><span class="pf-v6-c-table__text">Usage</span><span class="pf-v6-c-table__sort-indicator" aria-hidden="true"></span></a></th><th scope="col">Ends</th><th scope="col">Actions</th></tr></thead>
     <tbody>
-    {{range .Assignments}}
-      <tr id="{{.Anchor}}">
-        <th scope="row">{{.Namespace}}/{{.Name}}</th>
-        <td>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>{{.Pool}}, {{.Memory}}</td>
-        <td><span class="label label-blue">{{if .Phase}}{{.Phase}}{{else}}New{{end}}</span>
-          {{if .Expired}}<span class="label label-red">expired</span>{{else if .Expiring}}<span class="label label-orange">expiring</span>{{end}}
-          {{if .Deleting}}<span class="label">being released</span>{{end}}
-          {{if .Reason}}<br><span class="muted">{{.Reason}}{{if .Message}}: {{.Message}}{{end}}</span>{{end}}
-          {{if .Notice}}<br><span class="muted">{{.Notice}}</span>{{end}}</td>
-        <td>{{if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}{{if .Card}}<br><span class="muted">{{.Card}}</span>{{end}}</td>
-        <td class="num">{{.Consumers}}</td>
-        <td>{{if .ExpiresText}}{{.ExpiresText}}{{else}}<span class="muted">not set yet</span>{{end}}<br><span class="muted">duration {{.Duration}}</span></td>
-        <td>{{if .StopText}}pods stopped on {{.StopText}}{{else if .DeleteText}}{{.DeleteText}}{{else}}<span class="muted">-</span>{{end}}</td>
-        <td>
-          {{if .CanRenew}}
-          <form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/renew" class="inline-form">
-            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-            <input type="hidden" name="uid" value="{{.UID}}">
-            <input type="hidden" name="generation" value="{{.Generation}}">
-            <label for="renew-{{.Anchor}}">Duration from creation</label>
-            <input type="text" id="renew-{{.Anchor}}" name="duration" value="{{.RenewDefault}}" size="6" maxlength="32" required>
-            <button type="submit" class="btn btn-secondary">Renew</button>
-          </form>
-          {{end}}
-          {{if .CanRelease}}{{if .Consumers}}
-          <a class="btn btn-danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete...</a>
-          {{else}}
-          <form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/delete" class="inline-form">
-            <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-            <input type="hidden" name="uid" value="{{.UID}}">
-            <button type="submit" class="btn btn-danger">Delete</button>
-          </form>
-          {{end}}{{end}}
-        </td>
-      </tr>
+    {{range .Assignments}}{{/* 200 rows at most: the row markup is kept unindented so the page stays small. */}}
+<tr id="{{.Anchor}}">
+<th scope="row"><a class="toggle" href="#detail-{{.Anchor}}">{{.Anchor}}</a></th>
+<td class="nowrap">{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created with oc)</span>{{end}}</td>
+<td class="nowrap">{{gb .PoolSlice}}</td>
+<td class="status-cell"><span class="status status-{{.StatusIcon}}"><span class="label{{with .StatusClass}} {{.}}{{end}}">{{.Status}}</span></span>{{if .Lifetime}} <span class="label">Lifetime</span>{{end}}{{with .Problem}} <span class="label label-orange">{{.}}</span>{{end}}</td>
+<td class="usage-cell">{{/* A releasing reservation has no usage to show and no end (round 6). */}}{{if .Freeing}}<span class="muted">-</span>{{else}}{{with .Usage}}<span class="label{{with .StateClass}} {{.}}{{end}}">{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}</span>{{with .PeakOfReserved}} <span class="nowrap">{{gb .}}</span>{{end}}{{else}}<span class="muted">Not measured</span>{{end}}{{end}}</td>
+<td class="nowrap">{{if .Lifetime}}never{{else if .Freeing}}<span class="muted">-</span>{{else if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{if .EndsSoon}} <span class="label label-yellow">in {{.EndsIn}}</span>{{end}}{{else}}<span class="muted">not set yet</span>{{end}}</td>
+<td>{{if or .CanRenew .CanRelease .CanMakeLifetime .Decide .Consumers}}<details class="kebab"><summary class="pf-v6-c-menu-toggle" aria-label="Actions"><span aria-hidden="true">&#8942;</span></summary>
+<div class="kebab-menu"><ul>
+{{if .CanRenew}}<li><form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/renew" class="inline-form">
+<input type="hidden" name="{{$field}}" value="{{$csrf}}">
+<input type="hidden" name="uid" value="{{.UID}}">
+<input type="hidden" name="generation" value="{{.Generation}}">
+<label>New duration from creation: <input type="text" name="duration" value="{{.RenewDefault}}" size="8" maxlength="32" required></label>
+<button type="submit" class="btn btn-secondary">Renew</button>
+</form></li>{{end}}
+{{if .CanMakeLifetime}}<li><a href="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime?uid={{.UID}}">Make Lifetime…</a></li>{{end}}
+{{if .Decide}}<li><a href="/admin/approvals#req-{{.Namespace}}-{{.Name}}">Approve or refuse…</a></li>{{end}}
+{{/* Every delete is confirmed first (decision 45). */}}{{if .CanRelease}}<li><a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/delete?uid={{.UID}}">Delete…</a></li>{{end}}
+{{if .Consumers}}<li><a class="danger" href="/admin/assignments/{{.Namespace}}/{{.Name}}/reclaim?uid={{.UID}}">Reclaim now…</a></li>{{end}}
+</ul></div></details>{{else}}<span class="muted">-</span>{{end}}</td>
+</tr>
+<tr class="detail" id="detail-{{.Anchor}}"><td colspan="7"><dl class="facts">
+{{with .ProblemText}}<dt>Problem</dt><dd>{{withLocalTimes .}}</dd>{{end}}
+{{if .Reason}}<dt>Status</dt><dd>{{.Reason}}{{if .Message}}: {{withLocalTimes (gb .Message)}}{{end}}</dd>{{end}}
+<dt>Device and card</dt><dd>{{if .ReadableDevice}}{{.ReadableDevice}}{{else if .Device}}{{.Device}}{{else}}<span class="muted">none yet</span>{{end}}</dd>
+<dt>Pods</dt><dd>{{.Consumers}}</dd>
+{{with .Usage}}<dt>Peak / reserved</dt><dd>{{gb (or .PeakOfReserved "-")}}</dd>
+<dt>GPU use (avg / peak)</dt><dd>{{or .UseShort "-"}}</dd>
+<dt>Last activity</dt><dd>{{with .LastActivity}}{{template "localtime" .}}, {{end}}{{.Ago}}</dd>
+<dt>Usage state</dt><dd>{{.StateWord}}{{with .StateAt}} {{template "localtime" .}}{{end}}{{with .StateNote}}; {{.}}{{end}}</dd>
+<dt>Suggested size</dt><dd>{{gb .Suggested}}</dd>{{end}}
+{{if and .Duration (not .Lifetime)}}<dt>Duration</dt><dd>{{days .Duration}}</dd>{{end}}
+{{if .StopText}}<dt>Deleted on / pods stopped on</dt><dd>pods stopped on {{template "localtime" .PodsStopAt}}</dd>{{else if .DeleteText}}<dt>Deleted on / pods stopped on</dt><dd>{{if .StopEarly}}pods stopped on {{template "localtime" .PodsStopAt}}, deleted on {{end}}{{template "localtime" .DeleteAfter}}</dd>{{end}}
+<dt>Team access</dt><dd>{{if .AccessWithdrawn}}<span class="label label-orange">{{.AccessWithdrawn}}, until {{if .ExpiresAt}}{{template "localtime" .ExpiresAt}}{{else}}its expiry{{end}}</span>
+{{if eq .AccessReason "TeamDisabled"}}<p>To give it back, an administrator switches the GPUTeam of team {{.Team}} on.</p>{{else if and $key .Team (or (eq .AccessReason "NoTeamLabel") (eq .AccessReason "TeamChanged"))}}<p>To give it back, a cluster administrator runs:</p>
+<div class="code-block"><pre class="snippet" id="team-{{.Anchor}}" tabindex="0"><code>oc label namespace {{.Namespace}} {{$key}}={{.Team}}</code></pre>
+<button type="button" class="btn btn-link" data-copy="team-{{.Anchor}}" hidden>Copy</button></div>{{end}}{{else if .Team}}{{.Team}}{{else}}<span class="muted">-</span>{{end}}
+{{if and .Notice (or .Reclaimed (not .AccessWithdrawn))}}<p>{{gb .Notice}}</p>{{end}}{{range .Holds}}<p>{{gb .}}</p>{{end}}</dd>
+{{if .Lifetime}}<dt>Lifetime</dt><dd>{{withLocalTimes .LifetimeText}}</dd>{{end}}
+{{if .Chip}}<dt>Lifetime request</dt><dd><span class="label{{with .ChipClass}} {{.}}{{end}}">{{.Chip}}</span>{{with .ChipNote}} {{.}}{{end}}</dd>{{end}}
+{{if not .Consumers}}<dt>Reclaim now</dt><dd>No pods use this reservation.{{if and .HoldsDevice .CanRelease}} Delete returns the GPU immediately.{{end}}</dd>{{end}}
+<dt>Technical details</dt><dd><details class="tech"><summary>Show</summary>DeviceClass <code>{{.Pool}}</code>{{if .Device}}, device <code>{{.Device}}</code>{{end}}{{if .Card}}, card <code>{{.Card}}</code>{{end}}{{if .ResourcePool}}, node <code>{{.ResourcePool}}</code>{{end}}{{if .ClaimName}}, claim <code>{{.ClaimName}}</code>{{end}}</details></dd>
+</dl></td></tr>
     {{else}}
-      <tr><td colspan="9" class="muted">No assignment{{if or .Namespace .Phase}} matches the filters{{end}}.</td></tr>
+      <tr><td colspan="7" class="muted">No reservation matches the filters.</td></tr>
     {{end}}
     </tbody>
   </table>
-  <p class="muted">Deleting an assignment releases its GPU: the controller removes its claim once no pod uses it any more (while pods still use it, the assignment waits with ClaimInUse until the date shown as "pods stopped on", when the controller stops them: the assignment's deletion date if it had one, otherwise the later of its expiry plus the controller's grace, --expiry-grace, and the deletion plus that grace). An expired assignment is deleted by the controller on the date in the Deleted on column, set at its expiry and never moved earlier: the controller first stops the pods that still use its claim, then releases the claim. Renewing sets the duration counted from creation, within the namespace's maximum; an assignment of a namespace that is no longer enabled cannot be renewed.</p>
+  {{else}}{{template "emptystate" (emptyState 3 "No reservations yet" "Reservations appear here when a team reserves a GPU." "/inventory" "See the free GPUs")}}{{end}}
+  {{if .SourceDown}}<p class="muted table-note">No device has reported usage since {{withLocalTimes .SourceDown}}. Usage is unavailable. See <a href="/admin/settings">Settings</a>.</p>{{end}}
+  <p class="muted table-note">See <a href="/admin/guide#how-deleting-and-expiry-work">How deleting and expiry work</a> in the administrator guide.</p>
+  <p class="muted table-note">The reservations that ended: <a href="/admin/past">Past reservations</a>.</p>
 </section>
 <section class="card">
   <div class="card-title">
     <h2>History</h2>
-    <span class="muted">The last {{len .Events}} events of GPU assignments, newest first</span>
+    <span class="muted">Latest events{{if not .EventsProblem}} / {{len .Events}}{{end}} / Reservations, pools and teams / Newest first</span>
   </div>
-  <p class="muted">The history is best effort: events expire, and the source is claimed by the writer and can be forged (whoever may create events in a namespace may write one). Rows that do not claim the portal or the controller as their source are marked. The audit record is the portal's log. The history is read at most every {{.HistorySeconds}} seconds.</p>
+  <p class="muted">Events expire. Anyone allowed to create events can falsify their source. We mark events whose claimed source is neither the portal nor the controller. Unmarked events can also be forged. Use the portal log for audits. Minimum time between reads / {{.HistorySeconds}} seconds</p>
   {{if .EventsProblem}}<div class="alert alert-danger" role="status">{{.EventsProblem}}</div>{{end}}
-  {{if .EventsCapped}}<div class="alert alert-warning" role="status">There are more events than the portal reads at once ({{.EventsRead}}): some may be missing.</div>{{end}}
+  {{if .EventsCapped}}<div class="alert alert-warning" role="status">Some events may be missing. Read limit / {{.EventsRead}} per kind and 5 seconds</div>{{end}}
   <table class="table table-compact">
-    <thead><tr><th scope="col">When (UTC)</th><th scope="col">Assignment</th><th scope="col">Reason</th><th scope="col">Message</th><th scope="col">Source</th></tr></thead>
+    <thead><tr><th scope="col">When</th><th scope="col">Object</th><th scope="col">Reason</th><th scope="col">Message</th><th scope="col">Source</th></tr></thead>
     <tbody>
     {{range .Events}}
-      <tr><td>{{.When}}{{if gt .Count 1}} <span class="muted">({{.Count}} times)</span>{{end}}</td><td>{{.Namespace}}/{{.Name}}</td>
-        <td>{{if eq .Type "Warning"}}<span class="label label-orange">{{.Reason}}</span>{{else}}{{.Reason}}{{end}}</td><td>{{.Message}}</td>
+      <tr><td>{{template "localtime" .When}}{{if gt .Count 1}} <span class="muted">({{.Count}} times)</span>{{end}}</td><td>{{.Object}}</td>
+        {{$words := .Reason}}{{if not .Unverified}}{{$words = eventWords .Reason}}{{end}}<td>{{if eq .Type "Warning"}}<span class="label label-orange">{{$words}}</span>{{else}}{{$words}}{{end}}{{if ne $words .Reason}}<details><summary>Raw name</summary><code>{{.Reason}}</code></details>{{end}}</td><td>{{withLocalTimes (gb .Message)}}</td>
         <td>{{if .Source}}<code>{{.Source}}</code>{{else}}<span class="muted">none</span>{{end}}{{if .Unverified}} <span class="label label-orange">other source</span>{{end}}</td></tr>
     {{else}}
-      <tr><td colspan="5" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>
+      {{if not .EventsProblem}}<tr><td colspan="5" class="muted">No event (events are kept for a limited time by the cluster).</td></tr>{{end}}
     {{end}}
     </tbody>
   </table>

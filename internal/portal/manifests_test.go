@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,11 +18,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
-	"github.com/fwissem/dra-gpu-portal/internal/controller"
-	"github.com/fwissem/dra-gpu-portal/internal/sysns"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/sysns"
 )
 
 // These tests read the raw files of deploy/base, which are the source of
@@ -37,11 +38,11 @@ const (
 	portalContainer = "portal"
 	proxyContainer  = "oauth-proxy"
 	servingCertKey  = "service.beta.openshift.io/serving-cert-secret-name"
-	oauthClientName = "dra-gpu-portal"
-	portalSA        = "dra-gpu-portal-portal"
-	proxySA         = "dra-gpu-portal-proxy"
+	oauthClientName = "opengpuaas"
+	portalSA        = "opengpuaas-portal"
+	proxySA         = "opengpuaas-proxy"
 	// publicURLConfigMap holds the public URL, written by the install step.
-	publicURLConfigMap = "dra-gpu-portal-portal-config"
+	publicURLConfigMap = "opengpuaas-portal-config"
 )
 
 // TestBaseShipsNoPublicURL checks that no file under deploy/base holds the
@@ -110,21 +111,6 @@ func decodeOne(t *testing.T, name string, out any) {
 	if err := yaml.UnmarshalStrict(docs[0], out); err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
-}
-
-// controllerArg returns the value of the controller's --name flag in
-// deploy/base/controller/deployment.yaml.
-func controllerArg(t *testing.T, name string) string {
-	t.Helper()
-	var dep appsv1.Deployment
-	decodeOne(t, "controller/deployment.yaml", &dep)
-	for _, c := range dep.Spec.Template.Spec.Containers {
-		if v, ok := parseArgs(t, c.Name, c.Args)[name]; ok {
-			return v
-		}
-	}
-	t.Fatalf("the controller sets no --%s", name)
-	return ""
 }
 
 func portalDeployment(t *testing.T) appsv1.Deployment {
@@ -282,11 +268,18 @@ func TestPortalDeployment(t *testing.T) {
 		"token-header":              "X-Forwarded-Access-Token",
 		"user-header":               "X-Forwarded-User",
 		"oauth-client":              oauthClientName,
-		"pools":                     "gpu-a.example.com,gpu-b.example.com",
+		"pools":                     "gpu-a.example.com,gpu-b.example.com,gpu-c.example.com",
 		"product-attribute":         "model",
 		"card-attribute":            "uuid",
-		"default-duration":          "24h",
-		"max-duration":              controllerArg(t, "max-duration"),
+		"type-attribute":            "type",
+		"parent-attribute":          "parentUUID",
+		"driver-version-attribute":  "driverVersion",
+		"cuda-version-attribute":    "cudaDriverVersion",
+		// The defaults written out, in the slots of --max-duration and
+		// --default-duration (the Timed durations are per level since 7k2),
+		// so the entries the example overlay patches by position stay.
+		"request-timeout": DefaultRequestTimeout.String(),
+		"sar-cache-ttl":   DefaultSARCacheTTL.String(),
 	} {
 		if v, set := pf[k]; !set || v != want {
 			t.Errorf("portal --%s=%q (set %v), want %q", k, v, set, want)
@@ -320,6 +313,14 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.ProductAttribute = v
 		case "card-attribute":
 			cfg.CardAttribute = v
+		case "type-attribute":
+			cfg.TypeAttribute = v
+		case "parent-attribute":
+			cfg.ParentAttribute = v
+		case "driver-version-attribute":
+			cfg.DriverVersionAttribute = v
+		case "cuda-version-attribute":
+			cfg.CUDAVersionAttribute = v
 		case "policy-params":
 			cfg.PolicyParams, _ = controller.ParsePolicyParams(v)
 		case "listen":
@@ -339,23 +340,21 @@ func TestPortalDeployment(t *testing.T) {
 			cfg.MetricsTLSCertFile = v
 		case "metrics-tls-key-file":
 			cfg.MetricsTLSKeyFile = v
-		case "opt-in-label":
-			cfg.OptInLabel = v
 		case "token-header":
 			cfg.TokenHeader = v
 		case "user-header":
 			cfg.UserHeader = v
 		case "oauth-client":
 			cfg.OAuthClient = v
-		case "default-duration", "max-duration":
+		case "request-timeout", "sar-cache-ttl":
 			d, err := time.ParseDuration(v)
 			if err != nil {
 				t.Errorf("portal --%s=%q: %v", k, v, err)
 			}
-			if k == "default-duration" {
-				cfg.DefaultDuration = d
+			if k == "request-timeout" {
+				cfg.RequestTimeout = d
 			} else {
-				cfg.MaxDuration = d
+				cfg.SARCacheTTL = d
 			}
 		default:
 			t.Errorf("portal flag --%s is not checked here; add it to the test", k)
@@ -384,14 +383,14 @@ func TestPortalDeployment(t *testing.T) {
 	if m := mounts["tls"]; m.MountPath != "/etc/tls/private" || !m.ReadOnly {
 		t.Errorf("portal mounts tls at %q (read-only %v), want /etc/tls/private read-only", m.MountPath, m.ReadOnly)
 	}
-	if v := volume(&dep, "tls"); v.Secret == nil || v.Secret.SecretName != "dra-gpu-portal-portal-tls" {
-		t.Errorf("portal volume tls %+v, want Secret dra-gpu-portal-portal-tls", v.VolumeSource)
+	if v := volume(&dep, "tls"); v.Secret == nil || v.Secret.SecretName != "opengpuaas-portal-tls" {
+		t.Errorf("portal volume tls %+v, want Secret opengpuaas-portal-tls", v.VolumeSource)
 	}
 	if m := mounts["metrics-tls"]; m.MountPath != "/etc/metrics/tls" || !m.ReadOnly {
 		t.Errorf("portal mounts metrics-tls at %q (read-only %v), want /etc/metrics/tls read-only", m.MountPath, m.ReadOnly)
 	}
-	if v := volume(&dep, "metrics-tls"); v.Secret == nil || v.Secret.SecretName != "dra-gpu-portal-portal-metrics-tls" {
-		t.Errorf("portal volume metrics-tls %+v, want Secret dra-gpu-portal-portal-metrics-tls", v.VolumeSource)
+	if v := volume(&dep, "metrics-tls"); v.Secret == nil || v.Secret.SecretName != "opengpuaas-portal-metrics-tls" {
+		t.Errorf("portal volume metrics-tls %+v, want Secret opengpuaas-portal-metrics-tls", v.VolumeSource)
 	}
 	if v := volume(&dep, "tmp"); v.EmptyDir == nil {
 		t.Error("portal volume tmp must be an emptyDir")
@@ -422,17 +421,19 @@ func TestProxyDeployment(t *testing.T) {
 		"provider":           "openshift",
 		"https-address":      ":8443",
 		"http-address":       "",
-		"upstream":           "https://dra-gpu-portal-portal.dra-gpu-portal.svc:8443",
+		"upstream":           "https://opengpuaas-portal.opengpuaas.svc:8443",
 		"upstream-ca":        "/etc/proxy/upstream-ca/service-ca.crt",
 		"client-id":          oauthClientName,
 		"client-secret-file": "/etc/proxy/secrets/client_secret",
 		"cookie-secret-file": "/etc/proxy/secrets/session_secret",
 		"tls-cert":           "/etc/tls/private/tls.crt",
 		"tls-key":            "/etc/tls/private/tls.key",
-		"scope":              "user:info user:check-access",
-		"email-domain":       "*",
-		"cookie-name":        "dra-gpu-portal",
-		"cookie-samesite":    "lax",
+		// The scopes the portal requires (decision 24: the labeler role scope
+		// too), space-separated.
+		"scope":           strings.Join(auth.ParseScopes(auth.DefaultRequiredScopes), " "),
+		"email-domain":    "*",
+		"cookie-name":     "opengpuaas",
+		"cookie-samesite": "lax",
 	}
 	wantBools := map[string]bool{
 		"pass-access-token":    true,
@@ -504,8 +505,8 @@ func TestProxyDeployment(t *testing.T) {
 	if len(mounts) != 4 {
 		t.Errorf("proxy mounts %d volumes, want 4", len(mounts))
 	}
-	if v := volume(&dep, "tls"); v.Secret == nil || v.Secret.SecretName != "dra-gpu-portal-proxy-tls" {
-		t.Errorf("proxy volume tls %+v, want Secret dra-gpu-portal-proxy-tls", v.VolumeSource)
+	if v := volume(&dep, "tls"); v.Secret == nil || v.Secret.SecretName != "opengpuaas-proxy-tls" {
+		t.Errorf("proxy volume tls %+v, want Secret opengpuaas-proxy-tls", v.VolumeSource)
 	}
 	if v := volume(&dep, "upstream-ca"); v.ConfigMap == nil || v.ConfigMap.Name != "openshift-service-ca.crt" ||
 		len(v.ConfigMap.Items) != 1 || v.ConfigMap.Items[0].Key != "service-ca.crt" || v.ConfigMap.Items[0].Path != "service-ca.crt" {
@@ -524,8 +525,8 @@ func TestProxyDeployment(t *testing.T) {
 	}
 	slices.Sort(secretSources)
 	if want := []string{
-		"dra-gpu-portal-portal-oauth-client/client_secret->client_secret",
-		"dra-gpu-portal-portal-session/session_secret->session_secret",
+		"opengpuaas-portal-oauth-client/client_secret->client_secret",
+		"opengpuaas-portal-session/session_secret->session_secret",
 	}; !slices.Equal(secretSources, want) {
 		t.Errorf("volume proxy-secrets projects %v, want %v", secretSources, want)
 	}
@@ -536,7 +537,7 @@ func TestProxyDeployment(t *testing.T) {
 	// The upstream is the portal's Service, on its TLS port.
 	var svc corev1.Service
 	decodeOne(t, "portal/portal-service.yaml", &svc)
-	if want := "https://" + svc.Name + ".dra-gpu-portal.svc:8443"; xf["upstream"] != want || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 8443 {
+	if want := "https://" + svc.Name + ".opengpuaas.svc:8443"; xf["upstream"] != want || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].Port != 8443 {
 		t.Errorf("proxy --upstream=%s, portal Service %s ports %+v; want %s", xf["upstream"], svc.Name, svc.Spec.Ports, want)
 	}
 }
@@ -547,11 +548,11 @@ func TestProxyDeployment(t *testing.T) {
 func reachesProxy(s rbacv1.Subject) bool {
 	switch s.Kind {
 	case rbacv1.ServiceAccountKind:
-		return s.Name == proxySA && (s.Namespace == "" || s.Namespace == "dra-gpu-portal")
+		return s.Name == proxySA && (s.Namespace == "" || s.Namespace == "opengpuaas")
 	case rbacv1.UserKind:
-		return s.Name == "system:serviceaccount:dra-gpu-portal:"+proxySA
+		return s.Name == "system:serviceaccount:opengpuaas:"+proxySA
 	case rbacv1.GroupKind:
-		return slices.Contains([]string{"system:serviceaccounts:dra-gpu-portal", "system:serviceaccounts", "system:authenticated"}, s.Name)
+		return slices.Contains([]string{"system:serviceaccounts:opengpuaas", "system:serviceaccounts", "system:authenticated"}, s.Name)
 	}
 	return false
 }
@@ -587,7 +588,7 @@ func TestProxyHoldsNoRole(t *testing.T) {
 				if reachesProxy(s) {
 					t.Errorf("%s %s (%s) binds %s to %s %s, which covers the proxy's ServiceAccount; it must hold no role", head.Kind, b.Name, path, b.RoleRef.Name, s.Kind, s.Name)
 				}
-				if b.RoleRef.Name == portalSA && (s.Kind != rbacv1.ServiceAccountKind || s.Name != portalSA || s.Namespace != "dra-gpu-portal") {
+				if b.RoleRef.Name == portalSA && (s.Kind != rbacv1.ServiceAccountKind || s.Name != portalSA || s.Namespace != "opengpuaas") {
 					t.Errorf("%s %s binds the portal's ClusterRole to %s %s", head.Kind, b.Name, s.Kind, s.Name)
 				}
 			}
@@ -678,9 +679,6 @@ func TestPortalOAuthClient(t *testing.T) {
 		} `json:"metadata"`
 		GrantMethod              string `json:"grantMethod"`
 		AccessTokenMaxAgeSeconds *int32 `json:"accessTokenMaxAgeSeconds"`
-		ScopeRestrictions        []struct {
-			Literals []string `json:"literals"`
-		} `json:"scopeRestrictions"`
 	}
 	if err := yaml.Unmarshal(docs[0], &client); err != nil {
 		t.Fatal(err)
@@ -694,8 +692,27 @@ func TestPortalOAuthClient(t *testing.T) {
 	if client.AccessTokenMaxAgeSeconds == nil || *client.AccessTokenMaxAgeSeconds != 28800 {
 		t.Errorf("accessTokenMaxAgeSeconds %v, want 28800 (8 hours)", client.AccessTokenMaxAgeSeconds)
 	}
-	if len(client.ScopeRestrictions) != 1 || !slices.Equal(client.ScopeRestrictions[0].Literals, []string{"user:info", "user:check-access"}) {
-		t.Errorf("scopeRestrictions %+v, want exactly the literals user:info and user:check-access", client.ScopeRestrictions)
+	// Exactly the scopes the portal requires: the two literals and the
+	// labeler role scope (decision 24), which cannot escalate. A wider
+	// restriction would let the proxy mint wider tokens.
+	gotRestrictions, err := yaml.Marshal(obj["scopeRestrictions"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRestrictions, err := yaml.Marshal([]any{
+		map[string]any{"literals": []string{"user:info", "user:check-access"}},
+		map[string]any{"clusterRole": map[string]any{
+			"roleNames": []string{auth.LabelerRole}, "namespaces": []string{"*"}, "allowEscalation": false,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotRestrictions, wantRestrictions) {
+		t.Errorf("scopeRestrictions\n%s\nwant exactly\n%s", gotRestrictions, wantRestrictions)
+	}
+	if want := []string{"user:info", "user:check-access", "role:" + auth.LabelerRole + ":*"}; !slices.Equal(auth.ParseScopes(auth.DefaultRequiredScopes), want) {
+		t.Errorf("the portal's default required scopes %q, want %v: the proxy asks for them and the OAuthClient allows them", auth.DefaultRequiredScopes, want)
 	}
 	for _, field := range []string{"secret", "additionalSecrets", "redirectURIs", "respondWithChallenges"} {
 		if _, set := obj[field]; set {
@@ -746,8 +763,8 @@ func checkService(t *testing.T, file string, port int32, secret string, dep apps
 // portal's Service carries its own serving certificate.
 func TestPortalServicesAndRoute(t *testing.T) {
 	t.Parallel()
-	proxySvc := checkService(t, "portal/service.yaml", 443, "dra-gpu-portal-proxy-tls", proxyDeployment(t))
-	checkService(t, "portal/portal-service.yaml", 8443, "dra-gpu-portal-portal-tls", portalDeployment(t))
+	proxySvc := checkService(t, "portal/service.yaml", 443, "opengpuaas-proxy-tls", proxyDeployment(t))
+	checkService(t, "portal/portal-service.yaml", 8443, "opengpuaas-portal-tls", portalDeployment(t))
 
 	var route struct {
 		Kind     string `json:"kind"`
@@ -808,7 +825,7 @@ func TestNetworkPolicies(t *testing.T) {
 	t.Parallel()
 	var deny networkingv1.NetworkPolicy
 	decodeOne(t, "network/default-deny.yaml", &deny)
-	if deny.Name != "dra-gpu-portal-default-deny" || len(deny.Spec.PodSelector.MatchLabels) > 0 || len(deny.Spec.PodSelector.MatchExpressions) > 0 ||
+	if deny.Name != "opengpuaas-default-deny" || len(deny.Spec.PodSelector.MatchLabels) > 0 || len(deny.Spec.PodSelector.MatchExpressions) > 0 ||
 		len(deny.Spec.Ingress) > 0 || !slices.Equal(deny.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}) {
 		t.Errorf("want a default-deny ingress policy selecting every pod, got %+v", deny)
 	}
@@ -853,7 +870,7 @@ func TestNetworkPolicies(t *testing.T) {
 		return r
 	}
 
-	r := rule("dra-gpu-portal-proxy", proxy)
+	r := rule("opengpuaas-proxy", proxy)
 	if p := r.From[0]; p.PodSelector != nil || p.NamespaceSelector == nil || len(p.NamespaceSelector.MatchExpressions) > 0 ||
 		len(p.NamespaceSelector.MatchLabels) != 1 {
 		t.Errorf("proxy peers %+v, want only the router namespaces", r.From)
@@ -861,7 +878,7 @@ func TestNetworkPolicies(t *testing.T) {
 		t.Errorf("proxy peers %+v, want only the router namespaces", r.From)
 	}
 
-	r = rule("dra-gpu-portal-portal", portal)
+	r = rule("opengpuaas-portal", portal)
 	p := r.From[0]
 	if p.NamespaceSelector != nil || p.PodSelector == nil || len(p.PodSelector.MatchLabels) == 0 || len(p.PodSelector.MatchExpressions) > 0 {
 		t.Fatalf("portal peers %+v, want only the proxy's pods in this namespace", r.From)
@@ -954,23 +971,48 @@ func TestPortalRole(t *testing.T) {
 		// Read only: the portal creates no DeviceClass (a pool is created by a
 		// cluster administrator with the allowlists).
 		"resource.k8s.io/deviceclasses": read,
-		// Admin view, /admin/quotas: the opt-in label and the max-duration
-		// annotation (portal-namespace-protection); no update.
-		"/namespaces": append(slices.Clone(read), "patch"),
-		// Admin view, /admin/quotas: the quotas the portal manages; no update.
-		"/resourcequotas": append(slices.Clone(read), "create", "patch", "delete"),
+		// The pools' names, sizes and switches the controller publishes (step 4);
+		// the Pools page writes the spec (step 6d): never create, delete or status.
+		"opengpuaas.io/gpupools": {"get", "list", "watch", "update"},
+		// The portal reads namespaces and writes none (step 5b).
+		"/namespaces": read,
+		// The nodes outside OpenGPUaaS leave the pools (F13): list by label,
+		// metadata only; never get, watch or a write.
+		"/nodes": {"list"},
 		// Admin view, /admin: the history, and the events of admin writes.
 		"/events":                                   {"list", "create"},
 		"authentication.k8s.io/tokenreviews":        {"create"},
 		"authorization.k8s.io/subjectaccessreviews": {"create"},
-		"gaas.dra-gpu-portal.io/gpuassignments":     {"get", "list", "watch", "create", "update", "patch", "delete"},
-		"oauth.openshift.io/oauthaccesstokens":      {"get"},
+		"opengpuaas.io/gpureservations":             {"get", "list", "watch", "create", "update", "patch", "delete"},
+		// My reservations reads the usage history of each reservation it shows,
+		// by name (decision 38): get only, never list, watch or a write. The
+		// Pools page reads each card's the same way, in the application
+		// namespace.
+		"opengpuaas.io/gpuusagehistories": {"get"},
+		// The Overview reads each listed pool's history by name (decision 38).
+		"opengpuaas.io/gpupoolhistories": {"get"},
+		// The Teams page creates a team's object on a first save and updates
+		// its spec (step 6d): never delete or status.
+		"opengpuaas.io/gputeams":               {"get", "list", "watch", "create", "update"},
+		"oauth.openshift.io/oauthaccesstokens": {"get"},
+		// The Namespaces page reads namespace-label-fence and its binding by
+		// name before each label write (decision 24, O2); the only rule with
+		// resource names.
+		"admissionregistration.k8s.io/validatingadmissionpolicies":       {"get"},
+		"admissionregistration.k8s.io/validatingadmissionpolicybindings": {"get"},
 	}
-	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates"}
+	banned := []string{"pods", "secrets", "configmaps", "resourceclaims", "resourceclaimtemplates", "resourcequotas"}
 	got := map[string][]string{}
 	for _, rule := range role.Rules {
-		if len(rule.NonResourceURLs) > 0 || len(rule.ResourceNames) > 0 {
+		// The two policies that fence the administrator's token (decisions
+		// 24 and 35), get by name only.
+		fence := slices.Equal(rule.APIGroups, []string{"admissionregistration.k8s.io"}) &&
+			slices.Equal(rule.ResourceNames, []string{fencePolicy, writeProtectionPolicy}) && slices.Equal(rule.Verbs, []string{"get"})
+		if len(rule.NonResourceURLs) > 0 || (len(rule.ResourceNames) > 0 && !fence) {
 			t.Errorf("rule %+v: no non-resource URLs or resource names expected", rule)
+		}
+		if slices.Contains(rule.APIGroups, "admissionregistration.k8s.io") && !fence {
+			t.Errorf("rule %+v: the portal may get namespace-label-fence and opengpuaas-write-protection only, by name", rule)
 		}
 		for _, v := range rule.Verbs {
 			if strings.Contains(v, "*") {
@@ -1022,8 +1064,8 @@ func TestPortalRole(t *testing.T) {
 	if err := yaml.UnmarshalStrict(docs[1], &prb); err != nil {
 		t.Fatal(err)
 	}
-	if pr.Namespace != "dra-gpu-portal" || prb.Namespace != "dra-gpu-portal" {
-		t.Errorf("Role namespace %q, RoleBinding namespace %q, want dra-gpu-portal", pr.Namespace, prb.Namespace)
+	if pr.Namespace != "opengpuaas" || prb.Namespace != "opengpuaas" {
+		t.Errorf("Role namespace %q, RoleBinding namespace %q, want opengpuaas", pr.Namespace, prb.Namespace)
 	}
 	// The ConfigMap the Role names is the one --policy-params points at.
 	params := controller.DefaultPolicyParams
@@ -1043,11 +1085,11 @@ func TestPortalRole(t *testing.T) {
 		t.Fatalf("Role %s %s with %d rules, want %s-params with one rule", pr.Kind, pr.Name, len(pr.Rules), portalSA)
 	}
 	if r := pr.Rules[0]; !slices.Equal(r.APIGroups, []string{""}) || !slices.Equal(r.Resources, []string{"configmaps"}) ||
-		!slices.Equal(r.ResourceNames, []string{"dra-gpu-portal-policy-params"}) || !slices.Equal(r.Verbs, []string{"get"}) || len(r.NonResourceURLs) > 0 {
-		t.Errorf("params Role rule %+v, want only get on configmaps named dra-gpu-portal-policy-params", r)
+		!slices.Equal(r.ResourceNames, []string{"opengpuaas-policy-params"}) || !slices.Equal(r.Verbs, []string{"get"}) || len(r.NonResourceURLs) > 0 {
+		t.Errorf("params Role rule %+v, want only get on configmaps named opengpuaas-policy-params", r)
 	}
 	if prb.RoleRef.Kind != "Role" || prb.RoleRef.Name != pr.Name || len(prb.Subjects) != 1 ||
-		prb.Subjects[0].Kind != rbacv1.ServiceAccountKind || prb.Subjects[0].Name != portalSA || prb.Subjects[0].Namespace != "dra-gpu-portal" {
+		prb.Subjects[0].Kind != rbacv1.ServiceAccountKind || prb.Subjects[0].Name != portalSA || prb.Subjects[0].Namespace != "opengpuaas" {
 		t.Errorf("RoleBinding %+v, want %s bound to the ServiceAccount %s only", prb, pr.Name, portalSA)
 	}
 
@@ -1055,25 +1097,22 @@ func TestPortalRole(t *testing.T) {
 	decodeOne(t, "portal/clusterrolebinding.yaml", &binding)
 	if binding.RoleRef.Kind != "ClusterRole" || binding.RoleRef.Name != role.Name ||
 		len(binding.Subjects) != 1 || binding.Subjects[0].Kind != rbacv1.ServiceAccountKind ||
-		binding.Subjects[0].Name != portalSA || binding.Subjects[0].Namespace != "dra-gpu-portal" {
-		t.Errorf("ClusterRoleBinding %+v, want %s bound to the ServiceAccount dra-gpu-portal/%s only", binding, role.Name, portalSA)
+		binding.Subjects[0].Name != portalSA || binding.Subjects[0].Namespace != "opengpuaas" {
+		t.Errorf("ClusterRoleBinding %+v, want %s bound to the ServiceAccount opengpuaas/%s only", binding, role.Name, portalSA)
 	}
 }
 
 // TestPortalRoleAdminAdditions checks the rules the Admin view added, each
 // its own rule with exactly its verbs and a comment naming its page: list
-// and create on core events (/admin), create, patch and delete on
-// resourcequotas and patch on namespaces (/admin/quotas). DeviceClasses stay
-// read only: the portal creates no pool. Namespaces get patch only: no
-// update (a full object), create or delete.
+// and create on core events (/admin). DeviceClasses stay read only: the portal
+// creates no pool. Namespaces stay read only too (step 5b), and the portal has
+// no right on resourcequotas at all (step 6c).
 func TestPortalRoleAdminAdditions(t *testing.T) {
 	t.Parallel()
 	var role rbacv1.ClusterRole
 	decodeOne(t, "portal/clusterrole.yaml", &role)
 	want := []rbacv1.PolicyRule{
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"list", "create"}},
-		{APIGroups: []string{""}, Resources: []string{"resourcequotas"}, Verbs: []string{"create", "patch", "delete"}},
-		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"patch"}},
 	}
 	for _, w := range want {
 		if !slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool {
@@ -1087,15 +1126,15 @@ func TestPortalRoleAdminAdditions(t *testing.T) {
 		if slices.Contains(r.Resources, "deviceclasses") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
 			t.Errorf("the portal role grants %v on %v, want read only", r.Verbs, r.Resources)
 		}
-		if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) && !slices.Equal(r.Verbs, []string{"patch"}) {
-			t.Errorf("the portal role grants %v on namespaces, want read, and patch in a rule of its own", r.Verbs)
+		if slices.Contains(r.Resources, "namespaces") && !slices.Equal(r.Verbs, []string{"get", "list", "watch"}) {
+			t.Errorf("the portal role grants %v on namespaces, want read only", r.Verbs)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(baseDir, "portal/clusterrole.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, page := range []string{"# Admin view, /admin (", "# Admin view, /admin/quotas:", "# Admin view, /admin/quotas (Enable namespace"} {
+	for _, page := range []string{"# Admin view, /admin ("} {
 		if !strings.Contains(string(data), page) {
 			t.Errorf("no rule comment names the page: %q", page)
 		}
@@ -1104,7 +1143,7 @@ func TestPortalRoleAdminAdditions(t *testing.T) {
 
 // TestPoolsLiteralsMatchPolicies checks the overlay patches the pools page
 // writes for a new pool: each write-protection policy whose allowlist is a
-// literal (a policy without parameters; gpuassignment-policy reads the
+// literal (a policy without parameters; gpureservation-policy reads the
 // pools from the parameters, which the page patches too) has its pools
 // variable at the index the page patches, and no
 // other policy has one.
@@ -1160,110 +1199,33 @@ func TestPoolsArgIndices(t *testing.T) {
 	}
 }
 
-// TestQuotaFenceDenialMatchesPolicy checks that the denial the quota fence
-// check waits for is the message of portal-quota-protection's first
-// validation, the rule the probe (no label) breaks first.
-func TestQuotaFenceDenialMatchesPolicy(t *testing.T) {
+// TestPortalHasNoResourceQuotaRights: no rule of the portal's ClusterRole names
+// resourcequotas, and the policy that fenced the portal's quota writes is gone
+// from the base, its kustomization and the overlay example.
+func TestPortalHasNoResourceQuotaRights(t *testing.T) {
 	t.Parallel()
-	docs := manifestDocs(t, "policies/portal-quota-protection.yaml")
-	var p admissionregistrationv1.ValidatingAdmissionPolicy
-	if err := yaml.Unmarshal(docs[0], &p); err != nil {
-		t.Fatal(err)
-	}
-	if p.Name != "portal-quota-protection" || len(p.Spec.Validations) == 0 {
-		t.Fatalf("policy %s with %d validations", p.Name, len(p.Spec.Validations))
-	}
-	if got := p.Spec.Validations[0].Message; !strings.HasPrefix(got, fenceDenial) {
-		t.Errorf("first validation message %q, the fence check waits for %q", got, fenceDenial)
-	}
-	if !strings.Contains(p.Spec.Validations[0].Expression, "app.kubernetes.io/managed-by") {
-		t.Errorf("the first validation is not the label rule: %s", p.Spec.Validations[0].Expression)
-	}
-}
-
-// TestNamespaceFenceMatchesPolicy checks what the namespace fence check and
-// the handlers rely on in portal-namespace-protection: its settings are the
-// portal's identity and the --opt-in-label of the portal's Deployment, the
-// probes' denials are the messages of its system namespace and label rules,
-// and it refuses the same system namespaces as sysns.IsSystem.
-func TestNamespaceFenceMatchesPolicy(t *testing.T) {
-	t.Parallel()
-	docs := manifestDocs(t, "policies/portal-namespace-protection.yaml")
-	if len(docs) != 2 {
-		t.Fatalf("the policy file holds %d objects, want the policy and its binding", len(docs))
-	}
-	var p admissionregistrationv1.ValidatingAdmissionPolicy
-	if err := yaml.UnmarshalStrict(docs[0], &p); err != nil {
-		t.Fatal(err)
-	}
-	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
-	if err := yaml.UnmarshalStrict(docs[1], &b); err != nil {
-		t.Fatal(err)
-	}
-	if p.Name != "portal-namespace-protection" || b.Spec.PolicyName != p.Name ||
-		!slices.Equal(b.Spec.ValidationActions, []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}) ||
-		b.Spec.ParamRef != nil || b.Spec.MatchResources != nil {
-		t.Fatalf("policy %s, binding %+v: want the binding to deny, unscoped, without parameters", p.Name, b.Spec)
-	}
-	if p.Spec.FailurePolicy == nil || *p.Spec.FailurePolicy != admissionregistrationv1.Fail || p.Spec.ParamKind != nil {
-		t.Errorf("failurePolicy %v, paramKind %v: want Fail and no parameters", p.Spec.FailurePolicy, p.Spec.ParamKind)
-	}
-	rules := p.Spec.MatchConstraints.ResourceRules
-	if len(rules) != 1 || !slices.Equal(rules[0].Resources, []string{"namespaces", "namespaces/*"}) ||
-		!slices.Equal(rules[0].Operations, []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"}) {
-		t.Errorf("match rules %+v: want CREATE, UPDATE and DELETE of namespaces and their subresources", rules)
-	}
-	optIn := DefaultOptInLabel
-	for _, a := range portalDeployment(t).Spec.Template.Spec.Containers[0].Args {
-		if v, ok := strings.CutPrefix(a, "--opt-in-label="); ok {
-			optIn = v
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/clusterrole.yaml", &role)
+	for _, r := range role.Rules {
+		if slices.Contains(r.Resources, "resourcequotas") {
+			t.Errorf("the portal role has the rule %+v on resourcequotas", r)
 		}
 	}
-	v := p.Spec.Variables
-	if len(v) < 3 || v[0].Name != "portalServiceAccount" || v[0].Expression != strconv.Quote("system:serviceaccount:dra-gpu-portal:"+portalSA) ||
-		v[1].Name != "optInLabel" || v[1].Expression != strconv.Quote(optIn) ||
-		v[2].Name != "maxDurationAnnotation" || v[2].Expression != strconv.Quote(AnnotationMaxDuration) {
-		t.Errorf("variables %+v: want the portal's identity, --opt-in-label %s and %s first", v, optIn, AnnotationMaxDuration)
+	if _, err := os.Stat(filepath.Join(baseDir, "policies/portal-quota-protection.yaml")); err == nil {
+		t.Error("policies/portal-quota-protection.yaml still exists")
 	}
-	var system string
-	for _, x := range v {
-		if x.Name == "isSystem" {
-			system = x.Expression
+	for _, f := range []string{"policies/kustomization.yaml", "../overlays/example/kustomization.yaml"} {
+		data, err := os.ReadFile(filepath.Join(baseDir, f))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	var wantRules []string
-	for _, n := range sysns.Names() {
-		wantRules = append(wantRules, "request.name == "+strconv.Quote(n))
-	}
-	for _, pre := range sysns.Prefixes() {
-		wantRules = append(wantRules, "request.name.startsWith("+strconv.Quote(pre)+")")
-	}
-	for _, want := range wantRules {
-		if !strings.Contains(system, want) {
-			t.Errorf("isSystem %q lacks %s, which sysns.IsSystem refuses", system, want)
-		}
-	}
-	if strings.Count(system, "request.name") != len(wantRules) {
-		t.Errorf("isSystem %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
-	}
-	val := p.Spec.Validations
-	if len(val) != 7 {
-		t.Fatalf("%d validations, want 7", len(val))
-	}
-	if !strings.HasPrefix(val[1].Message, nsFenceDenialSystem) || !strings.Contains(val[1].Expression, "isSystem") {
-		t.Errorf("validation 1 %q: the fence check waits for %q", val[1].Message, nsFenceDenialSystem)
-	}
-	if !strings.HasPrefix(val[2].Message, nsFenceDenialLabel) || !strings.HasPrefix(val[2].MessageExpression, `"`+nsFenceDenialLabel) {
-		t.Errorf("validation 2 %q / %q: the fence check waits for %q", val[2].Message, val[2].MessageExpression, nsFenceDenialLabel)
-	}
-	for i, x := range val {
-		if x.Reason == nil || *x.Reason != metav1.StatusReasonForbidden {
-			t.Errorf("validation %d: reason %v, want Forbidden", i, x.Reason)
+		if strings.Contains(string(data), "portal-quota-protection") {
+			t.Errorf("%s still names portal-quota-protection", f)
 		}
 	}
 }
 
-// TestPortalAdminHasNoNamespaceOrQuotaRights checks that gaas-admin grants
+// TestPortalAdminHasNoNamespaceOrQuotaRights checks that opengpuaas-admin grants
 // nothing on namespaces or resource quotas, nor anything in the core group:
 // a portal administrator changes them only through the portal, whose writes
 // are checked, logged and recorded as events. With oc, only a cluster admin
@@ -1271,22 +1233,98 @@ func TestNamespaceFenceMatchesPolicy(t *testing.T) {
 func TestPortalAdminHasNoNamespaceOrQuotaRights(t *testing.T) {
 	t.Parallel()
 	var role rbacv1.ClusterRole
-	decodeOne(t, "rbac/gaas-admin.yaml", &role)
-	if role.Name != "gaas-admin" || role.AggregationRule != nil {
-		t.Fatalf("ClusterRole %s (aggregation %v), want gaas-admin without aggregation", role.Name, role.AggregationRule)
+	decodeOne(t, "rbac/opengpuaas-admin.yaml", &role)
+	if role.Name != "opengpuaas-admin" || role.AggregationRule != nil {
+		t.Fatalf("ClusterRole %s (aggregation %v), want opengpuaas-admin without aggregation", role.Name, role.AggregationRule)
 	}
 	for _, r := range role.Rules {
 		for _, g := range r.APIGroups {
 			if g == "" || g == "*" {
-				t.Errorf("gaas-admin rule %+v grants in the core group (or every group)", r)
+				t.Errorf("opengpuaas-admin rule %+v grants in the core group (or every group)", r)
 			}
 		}
 		for _, res := range r.Resources {
 			base, _, _ := strings.Cut(res, "/")
 			if base == "namespaces" || base == "resourcequotas" || strings.Contains(res, "*") {
-				t.Errorf("gaas-admin rule %+v grants %s", r, res)
+				t.Errorf("opengpuaas-admin rule %+v grants %s", r, res)
 			}
 		}
+	}
+}
+
+// TestPoliciesGuardUserExtra: request.userInfo.extra is absent for an
+// identity without extra (an x509 user such as a break-glass kubeconfig, a
+// legacy ServiceAccount token), and reading it then is an evaluation error.
+// In a match condition that error falls to the policy's failurePolicy, so
+// every expression that reads it must test has(request.userInfo.extra)
+// first: namespace-label-fence (failurePolicy Fail) would otherwise refuse
+// every namespace update in the cluster.
+func TestPoliciesGuardUserExtra(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob(filepath.Join(baseDir, "policies", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		for _, d := range manifestDocs(t, filepath.Join("policies", filepath.Base(f))) {
+			var p admissionregistrationv1.ValidatingAdmissionPolicy
+			if err := yaml.Unmarshal(d, &p); err != nil || p.Kind != "ValidatingAdmissionPolicy" {
+				continue
+			}
+			var exprs []string
+			for _, c := range p.Spec.MatchConditions {
+				exprs = append(exprs, c.Expression)
+			}
+			for _, v := range p.Spec.Variables {
+				exprs = append(exprs, v.Expression)
+			}
+			for _, v := range p.Spec.Validations {
+				exprs = append(exprs, v.Expression)
+			}
+			for _, e := range exprs {
+				if strings.Contains(e, "request.userInfo.extra") && !strings.Contains(e, "has(request.userInfo.extra)") {
+					t.Errorf("policy %s reads request.userInfo.extra without has(request.userInfo.extra): %s", p.Name, e)
+				}
+			}
+		}
+	}
+}
+
+// TestFenceSystemNamespacesMatchRule pins the system-namespace validation
+// of namespace-label-fence to the rule of sysns.IsSystem, which the
+// Namespaces page applies too.
+func TestFenceSystemNamespacesMatchRule(t *testing.T) {
+	t.Parallel()
+	var system string
+	for _, d := range manifestDocs(t, "policies/namespace-label-fence.yaml") {
+		var p admissionregistrationv1.ValidatingAdmissionPolicy
+		if err := yaml.Unmarshal(d, &p); err != nil || p.Kind != "ValidatingAdmissionPolicy" {
+			continue
+		}
+		for _, v := range p.Spec.Validations {
+			if strings.Contains(v.Expression, "object.metadata.name in") {
+				system = v.Expression
+			}
+		}
+	}
+	if system == "" {
+		t.Fatal("namespace-label-fence has no system-namespace validation")
+	}
+	quoted := make([]string, 0, len(sysns.Names()))
+	for _, n := range sysns.Names() {
+		quoted = append(quoted, strconv.Quote(n))
+	}
+	want := []string{"object.metadata.name in [" + strings.Join(quoted, ", ") + "]"}
+	for _, pre := range sysns.Prefixes() {
+		want = append(want, "object.metadata.name.startsWith("+strconv.Quote(pre)+")")
+	}
+	for _, w := range want {
+		if !strings.Contains(system, w) {
+			t.Errorf("the fence's system-namespace rule %q lacks %s, which sysns.IsSystem refuses", system, w)
+		}
+	}
+	if strings.Count(system, "object.metadata.name") != len(want) {
+		t.Errorf("the fence's system-namespace rule %q: want exactly the %d rules of sysns.IsSystem", system, len(want))
 	}
 }
 
@@ -1325,5 +1363,94 @@ func TestControllerRestrictionsSystemNamespaceMatchesRule(t *testing.T) {
 	}
 	if strings.Count(system, "request.namespace") != len(wantRules) {
 		t.Errorf("systemNamespace %q: want exactly the %d rules of sysns.IsSystem", system, len(wantRules))
+	}
+}
+
+// TestPortalHasNoInstallObjectRight: decision 35 gives the portal's
+// ServiceAccount no right on the install object; the MIG switch writes it
+// with the administrator's own token. Neither the portal's ClusterRole nor
+// its Role on the parameters holds a rule on opengpuaas (TestPortalRole pins
+// the ClusterRole's exact rules).
+func TestPortalHasNoInstallObjectRight(t *testing.T) {
+	t.Parallel()
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/clusterrole.yaml", &role)
+	rules := role.Rules
+	for _, doc := range manifestDocs(t, "portal/params-role.yaml") {
+		var r rbacv1.Role
+		if err := yaml.Unmarshal(doc, &r); err != nil {
+			t.Fatal(err)
+		}
+		rules = append(rules, r.Rules...)
+	}
+	installObject := func(res string) bool {
+		return res == "*" || res == "opengpuaas" || strings.HasPrefix(res, "opengpuaas/")
+	}
+	for _, r := range rules {
+		if slices.ContainsFunc(r.Resources, installObject) && (slices.Contains(r.APIGroups, "opengpuaas.io") || slices.Contains(r.APIGroups, "*")) {
+			t.Errorf("the portal's ServiceAccount holds %+v on the install object", r)
+		}
+	}
+}
+
+// TestLabelerRole checks the role scope target of decisions 24 and 35: the
+// ClusterRole opengpuaas-namespace-labeler grants exactly get and patch on
+// namespaces and on the install object OpenGPUaaS named cluster, and (decision
+// 91) get and patch on nodes and list on pods, and no
+// binding anywhere in deploy/base names it. It is the reference of the scope
+// role:opengpuaas-namespace-labeler:*, which narrows an administrator's own
+// token to what that user may already do; bound to a subject it would be a
+// grant.
+func TestLabelerRole(t *testing.T) {
+	t.Parallel()
+	var role rbacv1.ClusterRole
+	decodeOne(t, "portal/labeler-clusterrole.yaml", &role)
+	want := []rbacv1.PolicyRule{
+		{APIGroups: []string{""}, Resources: []string{"namespaces"}, Verbs: []string{"get", "patch"}},
+		{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"opengpuaas"}, ResourceNames: []string{"cluster"}, Verbs: []string{"get", "patch"}},
+		// The node switch (decision 91): the label, a node's whole GPUs, the
+		// pods that use them.
+		{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "patch"}},
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"list"}},
+	}
+	if role.Kind != "ClusterRole" || role.Name != auth.LabelerRole || role.AggregationRule != nil || !reflect.DeepEqual(role.Rules, want) {
+		t.Errorf("%s %s (aggregation %v) rules %+v, want ClusterRole %s with exactly %+v", role.Kind, role.Name, role.AggregationRule, role.Rules, auth.LabelerRole, want)
+	}
+	for k := range role.Labels {
+		if strings.HasPrefix(k, "rbac.authorization.k8s.io/aggregate-to-") {
+			t.Errorf("the labeler role is aggregated (%s)", k)
+		}
+	}
+	err := filepath.WalkDir(baseDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Ext(p) != ".yaml" {
+			return err
+		}
+		rel, err := filepath.Rel(baseDir, p)
+		if err != nil {
+			return err
+		}
+		for _, doc := range manifestDocs(t, rel) {
+			var b struct {
+				Kind    string         `json:"kind"`
+				RoleRef rbacv1.RoleRef `json:"roleRef"`
+			}
+			if err := yaml.Unmarshal(doc, &b); err != nil {
+				return err
+			}
+			if (b.Kind == "ClusterRoleBinding" || b.Kind == "RoleBinding") && b.RoleRef.Name == auth.LabelerRole {
+				t.Errorf("%s binds %s: the role is a scope target and must be bound to nobody", rel, auth.LabelerRole)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(baseDir, "portal", "kustomization.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "- labeler-clusterrole.yaml") {
+		t.Error("portal/kustomization.yaml does not list labeler-clusterrole.yaml")
 	}
 }

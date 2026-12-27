@@ -1,19 +1,18 @@
 package portal
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // serviceHost is the Host the portal sees behind the oauth-proxy: its own
 // Service, never the Route's host.
-const serviceHost = "dra-gpu-portal-portal.dra-gpu-portal.svc:8443"
+const serviceHost = "opengpuaas-portal.opengpuaas.svc:8443"
 
 // newTestServerPublicURL is newTestServer with another public URL.
 func newTestServerPublicURL(t *testing.T, publicURL string) testServer {
@@ -26,8 +25,6 @@ func newTestServerPublicURL(t *testing.T, publicURL string) testServer {
 		t.Fatal(err)
 	}
 	srv.now = s.clk.Now
-	srv.CheckQuotaFence(context.Background())
-	srv.CheckNamespaceFence(context.Background())
 	s.srv, s.handler = srv, srv.Handler()
 	return s
 }
@@ -133,7 +130,7 @@ func TestParsePublicURL(t *testing.T) {
 		"HTTPS://Portal.Apps.Example.COM":        "https://portal.apps.example.com",
 		"https://portal.apps.example.com:443":    "https://portal.apps.example.com",
 		"https://portal.apps.example.com:8443":   "https://portal.apps.example.com:8443",
-		" https://portal.apps.example.com\n":     "https://portal.apps.example.com",
+		" https://portal.apps.example.com\n":     "https://portal.apps.example.com", //nolint:gocritic // the whitespace is the input under test
 		"https://portal-1.apps.example.com:0443": "https://portal-1.apps.example.com",
 	} {
 		got, err := ParsePublicURL(in)
@@ -182,8 +179,6 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				t.Fatalf("public origin %q from %q", s.srv.publicOrigin, publicURL)
 			}
 			ga := idleAssignment(s, "team-b", "gpu-x")
-			s.kube.quotas = append(s.kube.quotas, managedQuota("team-b", "pool-b", 1))
-			quotas := len(s.kube.quotas)
 			fill := strings.NewReplacer("{namespace}", "team-b", "{name}", "gpu-x")
 			n := 0
 			for key := range s.srv.writes {
@@ -196,7 +191,6 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				form.Set(fieldNamespace, "team-b")
 				form.Set(fieldPool, "pool-a")
 				form.Set(fieldSize, "20Gi")
-				form.Set(fieldDevices, "2")
 				form.Set("pool", "pool-a")
 				rec := s.adminPost(t, fill.Replace(p), user, form, true)
 				body := rec.Body.String()
@@ -210,12 +204,11 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				checkSecurityHeaders(t, rec.Header())
 				n++
 			}
-			if n != 12 {
-				t.Errorf("%d write routes checked, want 12", n)
+			if n != 21 {
+				t.Errorf("%d write routes checked, want 21", n)
 			}
 			if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.created) != 0 || len(s.kube.patches) != 0 ||
-				len(s.kube.quotas) != quotas || len(s.kube.quotaPatches) != 0 || len(s.kube.recorded) != 0 ||
-				len(s.kube.namespacePatches()) != 0 {
+				len(s.kube.recorded) != 0 || len(s.kube.namespacePatches()) != 0 {
 				t.Fatal("a write went through without a public URL")
 			}
 			// A user who is not an administrator still gets 404 on an admin
@@ -226,7 +219,7 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 			// The reads work, with the banner.
 			for _, rt := range []struct{ path, user string }{
 				{"/inventory", "alice"}, {"/namespaces", "alice"}, {"/assign", "alice"},
-				{"/admin", "root"}, {"/admin/quotas", "root"},
+				{"/admin", "root"}, {"/admin/pools", "root"},
 			} {
 				rec := s.do("GET", rt.path, rt.user)
 				body := rec.Body.String()

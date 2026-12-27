@@ -1,0 +1,163 @@
+Several card models under one driver (development-only simulated DRA driver,
+decision 48).
+
+Applies on top of 0005-driver-versions.patch with `patch -p1`.
+
+Adds --gpu-models (env GPU_MODELS). Empty (the default) keeps today's
+behaviour byte for byte: every card publishes GPU_MODEL. Set, it is one
+model per card separated by ";", the last one repeating for the remaining
+cards (as MIG_LAYOUT's groups), so one driver instance publishes cards of
+two models, as one real driver does on a node with two GPU models. The MIG
+slices and partitions of a card carry its model. An empty model in the list
+panics at startup. OpenGPUaaS uses it to prove one pool per card model
+under one driver, next to a broad class over the whole driver listed as
+protected.
+
+diff --git a/cmd/dra-example-kubeletplugin/main.go b/cmd/dra-example-kubeletplugin/main.go
+index ef0565e..ac7057a 100644
+--- a/cmd/dra-example-kubeletplugin/main.go
++++ b/cmd/dra-example-kubeletplugin/main.go
+@@ -65,6 +65,7 @@ type Flags struct {
+ 	simulateHealthChanges         bool
+ 	gpuPartitions                 int
+ 	gpuModel                      string
++	gpuModels                     string
+ 	gpuMemory                     string
+ 	migLayout                     string
+ 	unhealthyCards                string
+@@ -90,7 +91,7 @@ type Config struct {
+ 
+ var validProfiles = map[string]func(flags Flags) profiles.Profile{
+ 	gpu.ProfileName: func(flags Flags) profiles.Profile {
+-		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel).WithMemory(flags.gpuMemory).WithMIGLayout(flags.migLayout).WithUnhealthyCards(flags.unhealthyCards, flags.driverName)
++		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel).WithModels(flags.gpuModels).WithMemory(flags.gpuMemory).WithMIGLayout(flags.migLayout).WithUnhealthyCards(flags.unhealthyCards, flags.driverName)
+ 	},
+ 	cpu.ProfileName: func(flags Flags) profiles.Profile {
+ 		return cpu.NewProfile(flags.nodeName, flags.driverName, flags.cpuNUMANodes, flags.cpusPerNUMANode)
+@@ -245,6 +246,12 @@ func newApp() *cli.App {
+ 			Destination: &flags.gpuModel,
+ 			EnvVars:     []string{"GPU_MODEL"},
+ 		},
++		&cli.StringFlag{
++			Name:        "gpu-models",
++			Usage:       "One model per card, separated by ';' (the last one repeats for the remaining cards), e.g. SIM-D-40GB;SIM-D-80GB: one driver publishing cards of several models. Empty: every card is GPU_MODEL.",
++			Destination: &flags.gpuModels,
++			EnvVars:     []string{"GPU_MODELS"},
++		},
+ 		&cli.StringFlag{
+ 			Name:        "gpu-memory",
+ 			Usage:       "Memory of each GPU as a resource quantity (e.g. 80Gi). Partitions get an equal share.",
+diff --git a/internal/profiles/gpu/gpu.go b/internal/profiles/gpu/gpu.go
+index ab641fe..f4568fa 100644
+--- a/internal/profiles/gpu/gpu.go
++++ b/internal/profiles/gpu/gpu.go
+@@ -62,6 +62,7 @@ type Profile struct {
+ 	driverVersion            string
+ 	cudaVersion              string
+ 	model                    string
++	models                   []string
+ 	memory                   string
+ 	migLayout                [][]resource.Quantity
+ 	unhealthy                map[int64]string
+@@ -92,6 +93,33 @@ func (p Profile) WithModel(model string) Profile {
+ 	return p
+ }
+ 
++// WithModels returns a copy of the profile that publishes one model per card:
++// models separated by ";", the last one repeating for the remaining cards, as
++// one real driver publishes cards of several models on a node. Empty keeps
++// the one model of WithModel. An empty model in the list panics at startup.
++func (p Profile) WithModels(models string) Profile {
++	if models == "" {
++		return p
++	}
++	p.models = nil
++	for _, m := range strings.Split(models, ";") {
++		m = strings.TrimSpace(m)
++		if m == "" {
++			panic(fmt.Sprintf("GPU_MODELS %q: a model is empty", models))
++		}
++		p.models = append(p.models, m)
++	}
++	return p
++}
++
++// modelOf is the model of card i.
++func (p Profile) modelOf(i int) string {
++	if len(p.models) == 0 {
++		return p.model
++	}
++	return p.models[min(i, len(p.models)-1)]
++}
++
+ // WithMemory returns a copy of the profile whose cards each have the given memory
+ // (a resource quantity such as "40Gi"). An empty value keeps DefaultMemory. An
+ // invalid quantity panics at startup, like the former hardcoded constant would.
+@@ -257,7 +285,7 @@ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
+ 				StringValue: ptr.To(uuid),
+ 			},
+ 			"model": {
+-				StringValue: ptr.To(p.model),
++				StringValue: ptr.To(p.modelOf(i)),
+ 			},
+ 			"driverVersion": {
+ 				VersionValue: ptr.To(p.publishedDriverVersion()),
+diff --git a/internal/profiles/gpu/models_test.go b/internal/profiles/gpu/models_test.go
+new file mode 100644
+index 0000000..194e9e7
+--- /dev/null
++++ b/internal/profiles/gpu/models_test.go
+@@ -0,0 +1,53 @@
++package gpu
++
++import (
++	"testing"
++)
++
++// TestWithModels: each card publishes its model, the last one repeating,
++// its MIG slices included; no setting keeps the one model of WithModel.
++func TestWithModels(t *testing.T) {
++	for _, layout := range []string{"", "40Gi,40Gi;none"} {
++		p := NewProfile("node", 3, 2, false, false, false, false, nil).WithModel("ONE").WithModels("SIM-D-40GB; SIM-D-80GB").
++			WithMemory("80Gi").WithMIGLayout(layout)
++		res, err := p.EnumerateDevices()
++		if err != nil {
++			t.Fatal(err)
++		}
++		want := map[string]string{}
++		for i, uuid := range generateUUIDs("node", 3) {
++			want[uuid] = "SIM-D-80GB"
++			if i == 0 {
++				want[uuid] = "SIM-D-40GB"
++			}
++		}
++		seen := map[string]bool{}
++		for _, s := range res.Pools["node"].Slices {
++			for _, d := range s.Devices {
++				uuid, m := *d.Attributes["uuid"].StringValue, *d.Attributes["model"].StringValue
++				seen[uuid] = true
++				if m != want[uuid] {
++					t.Errorf("layout %q, device %s: model %q, want %q", layout, d.Name, m, want[uuid])
++				}
++			}
++		}
++		if len(seen) != len(want) {
++			t.Errorf("layout %q: devices of %d cards, want %d", layout, len(seen), len(want))
++		}
++	}
++	res, err := NewProfile("node", 2, 0, false, false, false, false, nil).WithModel("ONE").WithModels("").EnumerateDevices()
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, d := range res.Pools["node"].Slices[0].Devices {
++		if m := *d.Attributes["model"].StringValue; m != "ONE" {
++			t.Errorf("device %s: model %q without GPU_MODELS, want ONE", d.Name, m)
++		}
++	}
++	defer func() {
++		if recover() == nil {
++			t.Error("an empty model in GPU_MODELS did not panic")
++		}
++	}()
++	NewProfile("node", 1, 0, false, false, false, false, nil).WithModels("A;;B")
++}

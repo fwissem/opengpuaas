@@ -1,0 +1,14 @@
+# Static MIG (decision 26): the base's layouts, the default since step 8s-c
+# (see deploy/base/configmap.yaml). Kept so that make sim-mode MODE=static
+# applies overlays/<mode> in both modes. Like the base it needs an image
+# built with patch 0003: set images: in an overlay that lists this one.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+# Driver D, two card models under one driver and a broad protected class
+# (decision 48, patch 0006); and a broad protected class over pool C's
+# driver, the NVIDIA shape.
+components:
+  - ../../components/models-d
+  - ../../components/protected-c

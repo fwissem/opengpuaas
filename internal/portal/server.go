@@ -11,15 +11,17 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
-	"github.com/fwissem/dra-gpu-portal/internal/metricsauth"
-	"github.com/fwissem/dra-gpu-portal/internal/portal/ui"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
 // Timeouts and limits of every listener.
@@ -83,20 +85,34 @@ func RegisterMetrics(reg prometheus.Registerer) error {
 	if err := reg.Register(httpRequestDuration); err != nil {
 		return err
 	}
+	if err := reg.Register(fenceGauge); err != nil {
+		return err
+	}
+	if err := reg.Register(signOutsRefused); err != nil {
+		return err
+	}
+	// Every reason is served at 0 from the start: increase() over a series
+	// that appears at its first increment misses that first refusal.
+	for _, reason := range []string{"user", "list", "other"} {
+		signOutsRefused.WithLabelValues(reason)
+	}
 	return auth.RegisterMetrics(reg)
 }
 
-// Kube is what the portal needs of the API: reads, and the GPUAssignment
+// Kube is what the portal needs of the API: reads, and the GPUReservation
 // writes it makes on a user's behalf after checking the user. A
 // controller-runtime client.Client is one.
 //
-// The Admin view also writes ResourceQuotas, Events, and the opt-in label
-// and max-duration annotation of Namespaces through it, after IsAdminFresh.
+// The Admin view also writes Events through it, after IsAdminFresh, and the
+// spec of a GPUPool (Update) and of a GPUTeam (Create on a first save, Update).
+// It never writes a Namespace or a ResourceQuota, a status, or deletes a
+// GPUPool or a GPUTeam: the ClusterRole grants no more.
 type Kube interface {
 	client.Reader
 	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
 	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
 	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+	Update(ctx context.Context, obj client.Object, opts ...client.UpdateOption) error
 }
 
 // Server serves the portal's routes. Read routes (GET, HEAD) are in api and
@@ -114,43 +130,100 @@ type Server struct {
 	inventory  *Inventory
 	kube       Kube
 	limiter    *rateLimiter
+	// reviewLimiter and unknownLimiter bound the writes sent before their
+	// fresh token review: per cached identity, and all tokens without one
+	// together (mutating.go).
+	reviewLimiter, unknownLimiter *rateLimiter
+	// signOutFullLogged is when a full sign-out list was last logged
+	// (signout.go), in Unix nanoseconds.
+	signOutFullLogged atomic.Int64
+	// billingLimiter bounds the billing requests of one identity
+	// (billing.go).
+	billingLimiter *rateLimiter
+	// namespacesLimiter bounds the loads of My reservations of one identity
+	// (assignments.go).
+	namespacesLimiter *rateLimiter
 	// publicOrigin is the canonical origin of cfg.PublicURL, the only one
 	// writes are accepted from; empty when the URL is missing or invalid,
 	// and writes then answer 503 (mutating.go).
 	publicOrigin string
-	// fence and nsFence are the states of the quota fence check and of the
-	// namespace fence check (admin_fence.go).
-	fence, nsFence fenceState
 	// history is the cache of the Admin view's history (admin.go).
 	history historyCache
-	now     func() time.Time
-	pages   map[string]*template.Template
-	static  fs.FS
-	log     *slog.Logger
-	api     map[string]http.HandlerFunc
+	// historyTime bounds the wait for the history, less than a request's.
+	historyTime time.Duration
+	// eventTurn is held by the one event list the portal reads at a time
+	// (observe_events.go).
+	eventTurn chan struct{}
+	// waiting is the count of the Lifetime requests waiting for a decision,
+	// shown on every administrator page (admin_approvals.go).
+	waiting waitingCount
+	// listings are the cluster-wide lists of My reservations (assignments.go).
+	listings listingCache
+	// teamSets are the readers' teams of the Inventory and the pools whose
+	// card nodes they see (readerTeams), kept per identity for the access
+	// cache's TTL.
+	teamSets *auth.Cache[*readerTeamSet]
+	// liveSets are the users' last warm answers of the version poll
+	// (live.go), kept per identity for liveSetTTL.
+	liveSets *auth.Cache[*liveSet]
+	// listingKeys are the keys of the namespace listings (listingTeamKeys).
+	listingKeys keysCache
+	// patchNamespace writes a namespace's labels with an administrator's
+	// own token (the Namespaces page); nil writes none.
+	patchNamespace NamespacePatcher
+	// installObject reads and writes the OpenGPUaaS with an administrator's
+	// own token (the MIG switch of the Settings page); nil writes nothing.
+	installObject InstallObjectClient
+	// nodes reads and labels the GPU nodes with an administrator's own token
+	// (the node switch of Pools and cards); nil writes nothing.
+	nodes NodeClient
+	// clusterVersion reads the cluster's Kubernetes version (the MIG switch).
+	clusterVersion ClusterVersion
+	now            func() time.Time
+	// billing reads the billing records (billing.go); nil without an
+	// application namespace.
+	billing billing.Store
+	// billingRecords caches each month's records (billing.go).
+	billingRecords billingCache
+	pages          map[string]*template.Template
+	static         fs.FS
+	log            *slog.Logger
+	api            map[string]http.HandlerFunc
 	// writes maps "METHOD /path" to a handler made by mutating.
 	writes map[string]http.Handler
 }
 
 // NewServer returns a server for cfg, which must be valid.
 // A template that does not parse is an error the caller must treat as fatal.
-// kube reads the objects behind the pages and makes the GPUAssignment
+// kube reads the objects behind the pages and makes the GPUReservation
 // writes.
 func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, namespaces *Namespaces, csrf *auth.CSRF, inv *Inventory, kube Kube, log *slog.Logger) (*Server, error) {
 	pages, err := parsePages(ui.Templates())
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: kube,
-		now: time.Now, pages: pages, static: ui.Static(), log: log}
+	s := &Server{cfg: cfg, authn: authn, checker: checker, namespaces: namespaces, csrf: csrf, inventory: inv, kube: markingKube{Kube: kube},
+		now: time.Now, pages: pages, static: ui.Static(), log: log, eventTurn: make(chan struct{}, 1),
+		history: historyCache{turn: make(chan struct{}, 1)}, historyTime: historyReadTime}
+	// One reader of the team label keys: a finder made without keys lists
+	// by the server's.
+	if namespaces != nil && namespaces.keys == nil {
+		namespaces.keys = s.listingTeamKeys
+	}
 	s.publicOrigin, _ = ParsePublicURL(cfg.PublicURL)
-	s.fence.reason = fenceNotChecked
-	s.nsFence.reason = nsFenceNotChecked
-	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, func() time.Time { return s.now() })
+	clock := func() time.Time { return s.now() }
+	s.limiter = newRateLimiter(WriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
+	s.reviewLimiter = newRateLimiter(TokenWriteRateLimit, WriteRateWindow, maxRateBuckets, clock)
+	s.unknownLimiter = newRateLimiter(UnknownTokenReviewRateLimit, WriteRateWindow, 1, clock)
+	s.billingLimiter = newRateLimiter(BillingReadRateLimit, time.Minute, maxRateBuckets, clock)
+	s.namespacesLimiter = newRateLimiter(NamespacesReadRateLimit, namespacesReadWindow, maxRateBuckets, clock)
+	s.teamSets = auth.NewCache[*readerTeamSet](cfg.SARCacheTTL, auth.DefaultCacheSize, clock)
+	s.liveSets = auth.NewCache[*liveSet](liveSetTTL, auth.DefaultCacheSize, clock)
 	s.api = map[string]http.HandlerFunc{
 		routeMe:             s.handleMe,
 		routeNamespaces:     s.handleNamespaces,
 		routeAPIInventory:   s.handleInventoryAPI,
+		routeVersion:        s.handleVersionAPI,
 		routeInventory:      s.handleInventoryPage,
 		routeRoot:           s.handleRoot,
 		routeNamespacesPage: s.handleNamespacesPage,
@@ -160,31 +233,112 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeSignOut:        s.handleSignOutPage,
 		routeHelp:           s.handleHelpPage,
 		// The Admin view: route checks IsAdminFresh first (404 otherwise).
-		routeAdmin:              s.handleAdminPage,
-		routeAdminDelete:        s.handleAdminDeleteConfirm,
-		routeAdminQuotas:        s.handleAdminQuotasPage,
-		routeAdminFragmentation: s.handleAdminFragmentationPage,
-		routeAdminPools:         s.handleAdminPoolsPage,
+		routeAdmin:                s.handleAdminPage,
+		routeAdminHome:            s.handleAdminHomePage,
+		routeAdminOverview:        redirectTo(routeObserveTime),
+		routeAdminDelete:          s.handleAdminDeleteConfirm,
+		routeAdminReclaim:         s.handleAdminReclaimConfirm,
+		routeAdminFragmentation:   redirectTo(routeObserveCards),
+		routeAdminPools:           s.handleAdminPoolsPage,
+		routeAdminTeams:           redirectTo(routeAdminTeamsNamespaces + "#teams"),
+		routeAdminTeamsNamespaces: s.handleAdminTeamsNamespacesPage,
+		routeAdminTeam:            s.handleAdminTeamPage,
+		routeAdminSettings:        s.handleAdminSettingsPage,
+		routeAdminSettingsPreview: s.handleAdminSettingsPreview,
+		routeAdminSettingsMIG:     s.handleAdminSettingsMIGConfirm,
+		routeAdminNode:            s.handleAdminNodeConfirm,
+		routeAdminApprovals:       s.handleAdminApprovalsPage,
+		routeAdminLifetime:        s.handleAdminLifetimeConfirm,
+		routeAdminNamespaces:      redirectTo(routeAdminTeamsNamespaces + "#namespaces"),
+		routeAdminGuide:           s.handleAdminGuidePage,
+		// Past reservations, from the billing records (admin_past.go).
+		routeAdminPast: s.handleAdminPastPage,
+		// Observe (F3): the fleet, its cards, one card, the problems and the pools
+		// over time, read only.
+		routeObserve:         s.handleObservePage,
+		routeObserveCards:    s.handleObserveCardsPage,
+		routeObserveCard:     s.handleObserveCardPage,
+		routeObserveProblems: s.handleObserveProblemsPage,
+		routeObserveTime:     s.handleObserveTimePage,
+		// Their tables as CSV files (observe_files.go).
+		routeObserveModelsCSV:   s.handleObserveFile(observeTableModels),
+		routeObserveOutsideCSV:  s.handleObserveFile(observeTableOutside),
+		routeObserveCardsCSV:    s.handleObserveFile(observeTableCards),
+		routeObserveProblemsCSV: s.handleObserveFile(observeTableProblems),
+		routeObserveSlicesCSV:   s.handleObserveFile(observeTableSlices),
+		routeObserveEventsCSV:   s.handleObserveFile(observeTableEvents),
+		// Those of Over time (observe_time_files.go).
+		routeObserveHoursCSV: s.handleObserveTimeFile(observeTableHours),
+		routeObserveDaysCSV:  s.handleObserveTimeFile(observeTableDays),
+		routeObserveTeamsCSV: s.handleObserveTimeFile(observeTableTeams),
+		routeObserveUsageCSV: s.handleObserveUsageFile,
+		// The billing report and its files (decision 16), read only; each
+		// handler checks who may read whose figures (billing.go).
+		routeBilling:                  s.handleBillingPage,
+		routeAdminBilling:             redirectBilling,
+		routeAdminUsage:               s.handleAdminBillingPage,
+		routeBillingTeam:              s.handleBillingTeam(billingFile{}),
+		routeBillingTeamReportCSV:     s.handleBillingTeam(billingFile{ext: "csv"}),
+		routeBillingTeamReportJSON:    s.handleBillingTeam(billingFile{ext: "json"}),
+		routeBillingTeamIntervalsCSV:  s.handleBillingTeam(billingFile{intervals: true, ext: "csv"}),
+		routeBillingTeamIntervalsJSON: s.handleBillingTeam(billingFile{intervals: true, ext: "json"}),
+		routeBillingOrganisations:     s.handleBillingOrganisations,
+		routeBillingIntervalsCSV:      s.handleBillingIntervals("csv"),
+		routeBillingIntervalsJSON:     s.handleBillingIntervals("json"),
+	}
+	for path := range userTopics() {
+		s.api[path] = s.handleHelpPage
+	}
+	for path := range adminTopics() {
+		s.api[path] = s.handleAdminGuidePage
+	}
+	// The billing records, read in the application namespace only, from the
+	// API server (kube reads no cache).
+	if ns := cfg.PolicyParams.Namespace; ns != "" {
+		s.billing = &billing.CRStore{Reader: kube, Namespace: ns, Now: func() time.Time { return s.now() }}
 	}
 	// Every state-changing route, each through s.mutating (s.mutatingAdmin
 	// for the Admin view).
 	s.writes = map[string]http.Handler{
-		http.MethodPost + " " + routeAssign:           s.mutating(s.handleAssign),
-		http.MethodPost + " " + routeRelease:          s.mutating(s.handleRelease),
-		http.MethodPost + " " + routeRenew:            s.mutating(s.handleRenew),
-		http.MethodPost + " " + routeSignOut:          s.mutating(s.handleSignOut),
-		http.MethodPost + " " + routeAdminRenew:       s.mutatingAdmin(s.handleAdminRenew),
-		http.MethodPost + " " + routeAdminDelete:      s.mutatingAdmin(s.handleAdminDelete),
-		http.MethodPost + " " + routeAdminQuotaCreate: s.mutatingAdmin(s.handleAdminQuotaCreate),
-		http.MethodPost + " " + routeAdminQuotaUpdate: s.mutatingAdmin(s.handleAdminQuotaUpdate),
-		http.MethodPost + " " + routeAdminQuotaDelete: s.mutatingAdmin(s.handleAdminQuotaDelete),
-		// The namespace writes (admin_namespaces.go).
-		http.MethodPost + " " + routeAdminNamespaceEnable:      s.mutatingAdmin(s.handleAdminNamespaceEnable),
-		http.MethodPost + " " + routeAdminNamespaceDisable:     s.mutatingAdmin(s.handleAdminNamespaceDisable),
-		http.MethodPost + " " + routeAdminNamespaceMaxDuration: s.mutatingAdmin(s.handleAdminNamespaceMaxDuration),
+		http.MethodPost + " " + routeAssign:      s.mutating(s.handleAssign),
+		http.MethodPost + " " + routeRelease:     s.mutating(s.handleRelease),
+		http.MethodPost + " " + routeRenew:       s.mutating(s.handleRenew),
+		http.MethodPost + " " + routeExtend:      s.mutating(s.handleExtend),
+		http.MethodPost + " " + routeLifetime:    s.mutating(s.handleLifetime),
+		http.MethodPost + " " + routeSignOut:     s.mutating(s.handleSignOut),
+		http.MethodPost + " " + routeAdminRenew:  s.mutatingAdmin(s.handleAdminRenew),
+		http.MethodPost + " " + routeAdminDelete: s.mutatingAdmin(s.handleAdminDelete),
+		// Reclaim now: the annotation, then the delete.
+		http.MethodPost + " " + routeAdminReclaim: s.mutatingAdmin(s.handleAdminReclaim),
+		// The Pools and Teams pages: the spec of a GPUPool or a GPUTeam.
+		http.MethodPost + " " + routeAdminPool:          s.mutatingAdmin(s.handleAdminPoolSave),
+		http.MethodPost + " " + routeAdminTeamEnabled:   s.mutatingAdmin(s.handleAdminTeamEnabled),
+		http.MethodPost + " " + routeAdminTeamPool:      s.mutatingAdmin(s.handleAdminTeamPoolSave),
+		http.MethodPost + " " + routeAdminTeamPoolReset: s.mutatingAdmin(s.handleAdminTeamPoolReset),
+		http.MethodPost + " " + routeAdminTeamPoolsOff:  s.mutatingAdmin(s.handleAdminTeamPoolsOff),
+		http.MethodPost + " " + routeAdminTeamPoolsOn:   s.mutatingAdmin(s.handleAdminTeamPoolsOn),
+		// The Approvals page and the direct switch: spec.approval (and kind)
+		// of a GPUReservation, by the portal for the administrator.
+		http.MethodPost + " " + routeAdminApprove:  s.mutatingAdmin(s.handleAdminApprove),
+		http.MethodPost + " " + routeAdminRefuse:   s.mutatingAdmin(s.handleAdminRefuse),
+		http.MethodPost + " " + routeAdminLifetime: s.mutatingAdmin(s.handleAdminMakeLifetime),
+		// The Namespaces page: a namespace's labels, written with the
+		// administrator's own token (decision 24).
+		http.MethodPost + " " + routeAdminNamespace: s.mutatingAdmin(s.handleAdminNamespaceSave),
+		// The Settings page's MIG switch: the OpenGPUaaS's spec.mig, written
+		// with the administrator's own token (decision 35).
+		http.MethodPost + " " + routeAdminSettingsMIG: s.mutatingAdmin(s.handleAdminSettingsMIG),
+		// The node switch of Pools and cards: the node label
+		// opengpuaas.io/managed, written with the administrator's own token
+		// (decision 91).
+		http.MethodPost + " " + routeAdminNode: s.mutatingAdmin(s.handleAdminNodeSwitch),
 	}
 	return s, nil
 }
+
+// maxRoutePath bounds the path matched against a route pattern; the longest
+// route path, with a namespace and a 253-byte name, is under 400 bytes.
+const maxRoutePath = 2048
 
 // matchRoute matches path against a route pattern, whose segments are
 // literal or {name} (exactly one non-empty segment). It returns the values
@@ -193,10 +347,11 @@ func matchRoute(pattern, path string) ([]string, bool) {
 	if !strings.Contains(pattern, "{") {
 		return nil, pattern == path
 	}
-	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
-	if len(ps) != len(xs) {
+	// Counted, not split: a long path is never split once per pattern (F12).
+	if len(path) > maxRoutePath || strings.Count(path, "/") != strings.Count(pattern, "/") {
 		return nil, false
 	}
+	ps, xs := strings.Split(pattern, "/"), strings.Split(path, "/")
 	var vals []string
 	for i, p := range ps {
 		if name, ok := strings.CutPrefix(p, "{"); ok && strings.HasSuffix(name, "}") {
@@ -335,9 +490,14 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case allow == "":
 		s.refuseNotFound(w, r)
+	case !known && isAdminPath(r.URL.Path) && (r.Method == http.MethodGet || r.Method == http.MethodHead) && s.unknownPostOnlyObject(r):
+		s.refuseNotFound(w, r)
 	case !known || (r.Method != http.MethodGet && r.Method != http.MethodHead):
 		w.Header().Set("Allow", allow)
 		s.refuseMethod(w, r)
+	case fieldTooLong(r.URL.Query()):
+		// A write's query is in the form the write guard caps.
+		s.refuseFieldTooLong(w, r)
 	default:
 		h(w, r)
 	}
@@ -435,7 +595,7 @@ func plain(w http.ResponseWriter, code int, msg string) {
 }
 
 // pageCSP is the Content-Security-Policy of every response.
-const pageCSP = "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+const pageCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 // securityHeaders sets the security headers on every response.
 func securityHeaders(next http.Handler) http.Handler {

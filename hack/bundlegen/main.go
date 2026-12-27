@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 
-	"github.com/fwissem/dra-gpu-portal/internal/operator/bundle"
+	"github.com/fwissem/opengpuaas/internal/operator/bundle"
 )
 
 func main() {

@@ -98,7 +98,7 @@ func pool(gen int64) resourcev1.ResourcePool {
 func devicesSlice(name string, devs ...resourcev1.Device) resourcev1.ResourceSlice {
 	return resourcev1.ResourceSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       resourcev1.ResourceSliceSpec{Driver: driver, Pool: pool(1), AllNodes: ptr.To(true), Devices: devs},
+		Spec:       resourcev1.ResourceSliceSpec{Driver: driver, Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 1}, AllNodes: ptr.To(true), Devices: devs},
 	}
 }
 
@@ -118,6 +118,18 @@ func allocatedOn(name, drv, pool, dev string) resourcev1.ResourceClaim {
 			Results: []resourcev1.DeviceRequestAllocationResult{{Request: "gpu", Driver: drv, Pool: pool, Device: dev}},
 		}}},
 	}
+}
+
+// adminOn is a claim whose results hold the devices of the driver's pool
+// node with admin access.
+func adminOn(name string, devs ...string) resourcev1.ResourceClaim {
+	c := resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "nvidia-gpu-operator"},
+		Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{}}}
+	for _, d := range devs {
+		c.Status.Allocation.Devices.Results = append(c.Status.Allocation.Devices.Results,
+			resourcev1.DeviceRequestAllocationResult{Request: "admin-gpus", Driver: driver, Pool: node, Device: d, AdminAccess: ptr.To(true)})
+	}
+	return c
 }
 
 // sizes renders the sizes as "memory:free/total", smallest first.
@@ -174,6 +186,12 @@ func TestBuildSizesAndFree(t *testing.T) {
 				allocatedOn("b", "gpu-b.example.com", node, "gpu-0-full"),
 				allocatedOn("c", driver, "node-z", "gpu-0-full"),
 			}, "40Gi:2/2 80Gi:1/1"},
+		// Kubernetes does not count an admin-access allocation as in use
+		// (the GPU Operator's DCGM exporter holds every GPU that way).
+		{"admin-access allocations are not in use",
+			simCards(1, 2), []resourcev1.ResourceClaim{adminOn("dcgm", "gpu-0-full", "gpu-0-partition-0")}, "40Gi:2/2 80Gi:1/1"},
+		{"an admin-access result next to a plain one: only the plain one counts",
+			simCards(1, 2), []resourcev1.ResourceClaim{adminOn("dcgm", "gpu-0-full"), allocatedOn("mine", driver, node, "gpu-0-partition-0")}, "40Gi:1/2 80Gi:0/1"},
 		{"claim without allocation is ignored",
 			simCards(1, 2), []resourcev1.ResourceClaim{{ObjectMeta: metav1.ObjectMeta{Name: "pending"}}}, "40Gi:2/2 80Gi:1/1"},
 		{"devices without counters",
@@ -250,7 +268,7 @@ func TestBuildCards(t *testing.T) {
 	for _, c := range p.Cards {
 		got = append(got, fmt.Sprintf("%s=%v remaining=%v", c.ID, c.Devices, c.Remaining != nil))
 	}
-	want := []string{"GPU-0=[d-0 d-1] remaining=false", "d-2=[d-2] remaining=false"}
+	want := []string{"GPU-0=[d-0 d-1] remaining=false", "node-a/device/d-2=[d-2] remaining=false"}
 	if !slices.Equal(got, want) {
 		t.Errorf("cards = %v, want %v", got, want)
 	}
@@ -318,6 +336,8 @@ func TestBuildSelectors(t *testing.T) {
 	}{
 		{"no selector selects every device of the driver", class(), "40Gi:2/2 80Gi:1/1"},
 		{"two selectors must both match", class(fmt.Sprintf("device.driver == %q", driver), `device.capacity["`+driver+`"].memory == quantity("40Gi")`), "40Gi:2/2"},
+		{"a whole-card class selects the full devices only", class(fmt.Sprintf(`device.driver == %q && device.attributes[%q].model == %q && device.capacity[%q].memory == quantity("80Gi")`,
+			driver, driver, model, driver)), "80Gi:1/1"},
 		{"a selector on another driver matches nothing", class(`device.driver == "gpu-b.example.com"`), ""},
 		{"an attribute lookup that fails matches nothing", class(`device.attributes["` + driver + `"].missing == "x"`), ""},
 	}
@@ -344,7 +364,10 @@ func TestBuildUnpublishedCounters(t *testing.T) {
 	if got, want := sizes(build(t, simClass(), sl, nil)), "40Gi:0/2 80Gi:0/1"; got != want {
 		t.Errorf("without the compute counter: sizes = %q, want %q", got, want)
 	}
-	if got, want := sizes(build(t, simClass(), sl[1:], nil)), "40Gi:0/2 80Gi:0/1"; got != want {
+	// The devices slice alone, published as the whole generation.
+	devices := sl[1].DeepCopy()
+	devices.Spec.Pool.ResourceSliceCount = 1
+	if got, want := sizes(build(t, simClass(), []resourcev1.ResourceSlice{*devices}, nil)), "40Gi:0/2 80Gi:0/1"; got != want {
 		t.Errorf("without the counter slice: sizes = %q, want %q", got, want)
 	}
 }
@@ -491,5 +514,386 @@ func TestFullSizeWithoutWholeDevice(t *testing.T) {
 	}
 	if c := p.Cards[0]; c.FullSize.Cmp(q("40Gi")) != 0 {
 		t.Errorf("card without a whole device: full size %s, want 40Gi, its largest", c.FullSize.String())
+	}
+}
+
+// poolSlice is one slice of generation gen of the resource pool node, which
+// its driver publishes in count slices.
+func poolSlice(name string, gen int64, count int64, devs ...resourcev1.Device) resourcev1.ResourceSlice {
+	s := devicesSlice(name, devs...)
+	s.Spec.Pool = resourcev1.ResourcePool{Name: node, Generation: gen, ResourceSliceCount: count}
+	return s
+}
+
+// A resource pool counts by its newest generation only, as in the scheduler:
+// complete, it is what the pool offers.
+func TestBuildNewestGenerationComplete(t *testing.T) {
+	t.Parallel()
+	sl := []resourcev1.ResourceSlice{
+		poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
+		poolSlice("g1-b", 1, 2, device("old-1", "40Gi", "GPU-1")),
+		poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		poolSlice("g2-b", 2, 2, device("new-1", "10Gi", "GPU-3")),
+	}
+	if got, want := sizes(build(t, simClass(), sl, nil)), "10Gi:1/1 80Gi:1/1"; got != want {
+		t.Errorf("sizes = %q, want %q", got, want)
+	}
+}
+
+// The scheduler refuses a resource pool whose newest generation is not
+// published in full ("still being updated"), and an older generation is not
+// a fallback: the pool is unreadable until the driver has finished.
+func TestBuildNewestGenerationIncompleteIsAnError(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		slices []resourcev1.ResourceSlice
+		want   string // what the error says was found
+	}{
+		{"1 of 2 slices of generation 2, generation 1 complete", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
+			poolSlice("g1-b", 1, 2, device("old-1", "40Gi", "GPU-1")),
+			poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		}, "generation 2 has 1 slices, ResourceSliceCount says 2"},
+		{"no generation complete", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 2, device("old-0", "20Gi", "GPU-0")),
+			poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		}, "generation 2 has 1 slices, ResourceSliceCount says 2"},
+		{"more slices than the count", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 1, device("d-0", "20Gi", "GPU-0")),
+			poolSlice("g1-b", 1, 1, device("d-1", "20Gi", "GPU-0")),
+		}, "generation 1 has 2 slices, ResourceSliceCount says 1"},
+		{"slices of one generation state different counts", []resourcev1.ResourceSlice{
+			poolSlice("g1-a", 1, 2, device("d-0", "20Gi", "GPU-0")),
+			poolSlice("g1-b", 1, 1, device("d-1", "20Gi", "GPU-0")),
+		}, "generation 1 has 2 slices, ResourceSliceCount says 1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := Build(context.Background(), simClass(), driver, tt.slices, nil, opts)
+			if err == nil || !strings.Contains(err.Error(), node) || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Build error = %v, want one naming the resource pool %s and saying %q", err, node, tt.want)
+			}
+		})
+	}
+}
+
+// A node-local driver names its devices the same on every node: without
+// counters or a card attribute each node's device is a card of its own.
+func TestBuildSameDeviceNameOnTwoNodesIsTwoCards(t *testing.T) {
+	t.Parallel()
+	a := poolSlice("a", 1, 1, device("gpu-0", "40Gi", ""))
+	b := poolSlice("b", 1, 1, device("gpu-0", "40Gi", ""))
+	b.Spec.Pool.Name = "node-b"
+	p := build(t, simClass(), []resourcev1.ResourceSlice{a, b}, nil)
+	var got []string
+	for _, c := range p.Cards {
+		got = append(got, c.ID)
+	}
+	if want := []string{"node-a/device/gpu-0", "node-b/device/gpu-0"}; !slices.Equal(got, want) {
+		t.Errorf("cards = %v, want %v", got, want)
+	}
+}
+
+// A counter-less device named like a counter set of its resource pool is not
+// on that set's card: the two ids are in different namespaces.
+func TestBuildFallbackCardIDDoesNotCollideWithACounterSet(t *testing.T) {
+	t.Parallel()
+	sl := simCards(1, 2)
+	sl[1].Spec.Devices = append(sl[1].Spec.Devices, device("gpu-0-counters", "40Gi", ""))
+	p := build(t, simClass(), sl, nil)
+	var got []string
+	for _, c := range p.Cards {
+		got = append(got, c.ID)
+	}
+	if want := []string{node + "/device/gpu-0-counters", node + "/gpu-0-counters"}; !slices.Equal(got, want) {
+		t.Errorf("cards = %v, want %v", got, want)
+	}
+}
+
+// Which generation is newest does not depend on the order of the slices.
+func TestBuildOlderGenerationListedAfterTheNewer(t *testing.T) {
+	t.Parallel()
+	sl := []resourcev1.ResourceSlice{
+		poolSlice("g2-a", 2, 2, device("new-0", "80Gi", "GPU-2")),
+		poolSlice("g2-b", 2, 2, device("new-1", "10Gi", "GPU-3")),
+		poolSlice("g1-a", 1, 1, device("old-0", "20Gi", "GPU-0")),
+	}
+	if got, want := sizes(build(t, simClass(), sl, nil)), "10Gi:1/1 80Gi:1/1"; got != want {
+		t.Errorf("sizes = %q, want %q", got, want)
+	}
+}
+
+// One resource pool that is not published in full makes the class unreadable,
+// and the error names that pool, not a complete one.
+func TestBuildSeveralPoolsOneIncomplete(t *testing.T) {
+	t.Parallel()
+	ok := poolSlice("a", 1, 1, device("d-0", "20Gi", "GPU-0"))
+	bad := poolSlice("b", 3, 2, device("d-1", "20Gi", "GPU-1"))
+	bad.Spec.Pool.Name = "node-b"
+	_, err := Build(context.Background(), simClass(), driver, []resourcev1.ResourceSlice{ok, bad}, nil, opts)
+	if err == nil || !strings.Contains(err.Error(), "resource pool node-b ") || strings.Contains(err.Error(), "node-a") {
+		t.Fatalf("Build error = %v, want one naming node-b only", err)
+	}
+}
+
+// The sharing check reads two facts the driver and the class publish: a
+// class with a device configuration, and the devices of the driver that may
+// be allocated more than once, whether or not the class selects them.
+func TestBuildSharingFacts(t *testing.T) {
+	t.Parallel()
+	shared := device("shared-0", "20Gi", "GPU-0")
+	shared.AllowMultipleAllocations = ptr.To(true)
+	off := device("off-0", "20Gi", "GPU-0")
+	off.AllowMultipleAllocations = ptr.To(false)
+	configured := simClass()
+	configured.Spec.Config = []resourcev1.DeviceClassConfiguration{{}}
+	// The selector excludes the shared device: it still counts, as the driver publishes it.
+	other := shared.DeepCopy()
+	other.Name, other.Attributes["model"] = "other-0", resourcev1.DeviceAttribute{StringValue: ptr.To("OTHER")}
+
+	cases := []struct {
+		name       string
+		class      *resourcev1.DeviceClass
+		devices    []resourcev1.Device
+		wantConfig bool
+		wantShared int
+	}{
+		{"clean", simClass(), []resourcev1.Device{device("d-0", "20Gi", "GPU-0"), off}, false, 0},
+		{"class with config", configured, []resourcev1.Device{device("d-0", "20Gi", "GPU-0")}, true, 0},
+		{"shared device", simClass(), []resourcev1.Device{device("d-0", "20Gi", "GPU-0"), shared}, false, 1},
+		{"shared device outside the class", simClass(), []resourcev1.Device{device("d-0", "20Gi", "GPU-0"), *other}, false, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			p := build(t, c.class, []resourcev1.ResourceSlice{devicesSlice("s", c.devices...)}, nil)
+			if p.ClassHasConfig != c.wantConfig || p.SharedDevices != c.wantShared {
+				t.Errorf("ClassHasConfig %v, SharedDevices %d, want %v, %d", p.ClassHasConfig, p.SharedDevices, c.wantConfig, c.wantShared)
+			}
+		})
+	}
+}
+
+// onNode moves simulated slices to another node: their resource pool, node
+// name and slice names.
+func onNode(sl []resourcev1.ResourceSlice, n string) []resourcev1.ResourceSlice {
+	for i := range sl {
+		sl[i].Name = strings.Replace(sl[i].Name, node, n, 1)
+		sl[i].Spec.Pool.Name, sl[i].Spec.NodeName = n, ptr.To(n)
+	}
+	return sl
+}
+
+// TestWholeCards: per node, the cards whose whole device is free. A card
+// with one slice allocated is not free; a card published for all nodes has
+// no node and is never counted; most is the largest card count on one node,
+// best the largest free count.
+func TestWholeCards(t *testing.T) {
+	t.Parallel()
+	shared := devicesSlice("shared", device("gpu-s", "80Gi", "GPU-S"))
+	shared.Spec.Pool.Name = "shared"
+	sl := append(simCards(2, 4), onNode(simCards(1, 4), "node-b")...)
+	sl = append(sl, shared)
+
+	for _, tt := range []struct {
+		name       string
+		claims     []resourcev1.ResourceClaim
+		best, most int
+	}{
+		{"all free", nil, 2, 2},
+		{"a slice of card 0 on node-a taken", allocated("gpu-0-partition-0"), 1, 2},
+		{"both cards of node-a taken whole", allocated("gpu-0-full", "gpu-1-full"), 1, 2},
+		{"every card taken", append(allocated("gpu-0-full", "gpu-1-partition-3"),
+			allocatedOn("b", driver, "node-b", "gpu-0-full")), 0, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := build(t, simClass(), sl, tt.claims)
+			if best, most := p.WholeCards(); best != tt.best || most != tt.most {
+				t.Errorf("WholeCards() = %d, %d, want %d, %d", best, most, tt.best, tt.most)
+			}
+		})
+	}
+
+	p := build(t, simClass(), sl, nil)
+	nodes := map[string]string{}
+	for _, c := range p.Cards {
+		nodes[c.ID] = c.Node
+	}
+	want := map[string]string{node + "/gpu-0-counters": node, node + "/gpu-1-counters": node,
+		"node-b/gpu-0-counters": "node-b", "GPU-S": ""}
+	if fmt.Sprint(nodes) != fmt.Sprint(want) {
+		t.Errorf("card nodes = %v, want %v", nodes, want)
+	}
+}
+
+// TestWholeCardsNeedAWholeDevice: a card is taken whole through a device that
+// consumes its whole counter set, or its single sized device. A card of two
+// 40Gi devices and no counters (grouped by the card attribute) has neither:
+// it is never counted as a whole card, and the pool has no card memory for
+// whole cards, though its largest size is still the card's full size.
+func TestWholeCardsNeedAWholeDevice(t *testing.T) {
+	t.Parallel()
+	static := devicesSlice("static", device("gpu-p0", "40Gi", "GPU-P"), device("gpu-p1", "40Gi", "GPU-P"))
+	static.Spec.Pool.Name, static.Spec.AllNodes, static.Spec.NodeName = "node-p", nil, ptr.To(node)
+	p := build(t, simClass(), append(simCards(1, 4), static), nil)
+	for _, c := range p.Cards {
+		if want := c.ID != "GPU-P"; c.Whole() != want {
+			t.Errorf("card %s: Whole() = %v, want %v", c.ID, c.Whole(), want)
+		}
+	}
+	if best, most := p.WholeCards(); best != 1 || most != 1 {
+		t.Errorf("WholeCards() = %d, %d, want 1, 1: the card of two 40Gi devices is not a whole card", best, most)
+	}
+	if _, ok := p.WholeCardMemory(); ok {
+		t.Error("a card memory for whole cards while one card cannot be taken whole")
+	}
+	single := build(t, simClass(), []resourcev1.ResourceSlice{devicesSlice("one", device("gpu-x", "80Gi", "GPU-X"))}, nil)
+	if m, ok := single.WholeCardMemory(); !ok || m.Cmp(q("80Gi")) != 0 || !single.Cards[0].Whole() {
+		t.Errorf("a single sized device: WholeCardMemory = %s, %v; Whole %v", m.String(), ok, single.Cards[0].Whole())
+	}
+}
+
+// TestBuildUnmanagedNodes: a node outside OpenGPUaaS (Options.UnmanagedNodes,
+// the label opengpuaas.io/managed=false) leaves the pool. Its cards are in
+// neither the cards nor the sizes, so the pool's capacity and placement
+// ignore them, and an allocation on it counts nowhere; they are listed apart
+// (Pool.Unmanaged) so that claims can rule them out.
+func TestBuildUnmanagedNodes(t *testing.T) {
+	t.Parallel()
+	sl := append(simCards(2, 4), onNode(simCards(1, 4), "node-b")...)
+	unmanaged := opts
+	unmanaged.UnmanagedNodes = map[string]bool{"node-b": true}
+	p, err := Build(context.Background(), simClass(), driver, sl, append(allocated("gpu-0-partition-0"),
+		allocatedOn("b", driver, "node-b", "gpu-0-partition-1")), unmanaged)
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if got, want := sizes(p), "20Gi:7/8 80Gi:1/2"; got != want {
+		t.Errorf("sizes = %s, want %s (node-b left out)", got, want)
+	}
+	var ids []string
+	for _, c := range p.Cards {
+		ids = append(ids, c.ID)
+	}
+	if want := []string{node + "/gpu-0-counters", node + "/gpu-1-counters"}; !slices.Equal(ids, want) {
+		t.Errorf("cards = %v, want %v", ids, want)
+	}
+	if best, most := p.WholeCards(); best != 1 || most != 2 {
+		t.Errorf("WholeCards() = %d, %d, want 1, 2", best, most)
+	}
+	if len(p.Unmanaged) != 1 || p.Unmanaged[0].Node != "node-b" || p.Unmanaged[0].Attribute != "GPU-0" ||
+		!p.Unmanaged[0].Unmanaged || !p.Unmanaged[0].Offers(q("20Gi")) {
+		t.Errorf("unmanaged cards = %+v, want the card GPU-0 of node-b, marked, offering 20Gi", p.Unmanaged)
+	}
+
+	// Every node managed: the pool is the same as without the option.
+	all := build(t, simClass(), sl, nil)
+	if got, want := sizes(all), "20Gi:12/12 80Gi:3/3"; got != want || len(all.Unmanaged) != 0 {
+		t.Errorf("without unmanaged nodes: sizes = %s, unmanaged = %d; want %s, 0", got, len(all.Unmanaged), want)
+	}
+}
+
+// TestBuildChosenNodes: a pool of chosen nodes (Options.Nodes) offers the
+// cards of those nodes only. The others are listed apart, not as cards of a
+// node outside OpenGPUaaS; a node that is both chosen and outside is outside.
+func TestBuildChosenNodes(t *testing.T) {
+	t.Parallel()
+	perDevice := devicesSlice("per-device", device("own-b", "10Gi", "GPU-B9"), device("own-c", "10Gi", "GPU-C9"), device("nowhere", "10Gi", "GPU-N9"))
+	perDevice.Spec.Pool.Name, perDevice.Spec.AllNodes, perDevice.Spec.PerDeviceNodeSelection = "per-device", nil, ptr.To(true)
+	perDevice.Spec.Devices[0].NodeName, perDevice.Spec.Devices[1].NodeName = ptr.To("node-b"), ptr.To("node-c")
+	perDevice.Spec.Devices[2].AllNodes = ptr.To(true)
+	everywhere := devicesSlice("everywhere", device("gpu-s", "80Gi", "GPU-S"))
+	everywhere.Spec.Pool.Name = "everywhere"
+	sl := slices.Concat(simCards(2, 4), onNode(simCards(1, 4), "node-b"), onNode(simCards(3, 4), "node-c"),
+		[]resourcev1.ResourceSlice{perDevice, everywhere})
+	claims := []resourcev1.ResourceClaim{allocatedOn("b", driver, "node-b", "gpu-0-partition-1"), allocatedOn("c", driver, "node-c", "gpu-0-partition-1")}
+	set := func(names ...string) map[string]bool {
+		m := map[string]bool{}
+		for _, n := range names {
+			m[n] = true
+		}
+		return m
+	}
+	tests := []struct {
+		name                       string
+		nodes, outside             map[string]bool
+		sizes                      string
+		cards, unlisted, unmanaged int
+	}{
+		{name: "every node", sizes: "10Gi:3/3 20Gi:22/24 80Gi:5/7", cards: 10},
+		{name: "one node", nodes: set("node-b"), sizes: "10Gi:1/1 20Gi:3/4 80Gi:0/1", cards: 2, unlisted: 8},
+		{name: "two nodes", nodes: set("node-b", "node-c"), sizes: "10Gi:2/2 20Gi:14/16 80Gi:2/4", cards: 6, unlisted: 4},
+		{name: "a name that is no node", nodes: set("node-b", "node-z"), sizes: "10Gi:1/1 20Gi:3/4 80Gi:0/1", cards: 2, unlisted: 8},
+		{name: "no name matches", nodes: set("node-z"), unlisted: 10},
+		{name: "an empty list is no node, never every node", nodes: set(), unlisted: 10},
+		{name: "chosen and outside", nodes: set("node-b", "node-c"), outside: set("node-b"), sizes: "10Gi:1/1 20Gi:11/12 80Gi:2/3", cards: 4, unlisted: 4, unmanaged: 2},
+		{name: "not chosen and outside", nodes: set("node-b"), outside: set("node-c"), sizes: "10Gi:1/1 20Gi:3/4 80Gi:0/1", cards: 2, unlisted: 4, unmanaged: 4},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			o := opts
+			o.Nodes, o.UnmanagedNodes = tt.nodes, tt.outside
+			p, err := Build(context.Background(), simClass(), driver, sl, claims, o)
+			if err != nil {
+				t.Fatalf("Build: %v", err)
+			}
+			if got := sizes(p); got != tt.sizes {
+				t.Errorf("sizes = %q, want %q", got, tt.sizes)
+			}
+			if len(p.Cards) != tt.cards || len(p.Unlisted) != tt.unlisted || len(p.Unmanaged) != tt.unmanaged {
+				t.Errorf("%d cards, %d not chosen, %d outside; want %d, %d, %d", len(p.Cards), len(p.Unlisted), len(p.Unmanaged), tt.cards, tt.unlisted, tt.unmanaged)
+			}
+			for _, c := range p.Unlisted {
+				if c.Unmanaged || tt.nodes[c.Node] {
+					t.Errorf("card %s of node %q, outside %t: not a card of an unchosen node", c.ID, c.Node, c.Unmanaged)
+				}
+			}
+		})
+	}
+}
+
+// TestBuildUnchosenNodeLeavesModeAndSharing: what a node publishes that is
+// not chosen (another MIG layout, a device several requests may allocate)
+// changes neither the pool's mode nor its sharing facts, model or versions.
+func TestBuildUnchosenNodeLeavesModeAndSharing(t *testing.T) {
+	t.Parallel()
+	other := onNode(simCards(1, 4), "node-b")
+	other[1].Spec.Devices[0].AllowMultipleAllocations = ptr.To(true)
+	shared := devicesSlice("for-all", device("gpu-s", "80Gi", "GPU-S", resourcev1.DeviceCounterConsumption{CounterSet: "s", Counters: counters("80Gi", 4)}))
+	shared.Spec.Pool.Name = "for-all"
+	o := opts
+	o.Nodes = map[string]bool{node: true}
+	p := buildStatic(t, slices.Concat(staticCards(), other, []resourcev1.ResourceSlice{shared}), nil, o)
+	if p.Mode != ModeStatic || p.SharedDevices != 0 {
+		t.Errorf("mode %s, shared %d; want Static, 0", p.Mode, p.SharedDevices)
+	}
+	if got, want := sizes(p), "20Gi:6/6 40Gi:1/1"; got != want {
+		t.Errorf("sizes = %s, want %s", got, want)
+	}
+}
+
+// TestBuildUnmanagedNodeLeavesModeAndSharing (decision 88, review L2): a
+// node outside OpenGPUaaS that publishes another layout (dynamic MIG beside a
+// static pool, as while its GPU stack is switched) or a device that allows
+// several allocations changes neither the pool's mode nor its sharing facts.
+func TestBuildUnmanagedNodeLeavesModeAndSharing(t *testing.T) {
+	t.Parallel()
+	outside := onNode(simCards(1, 4), "node-b")
+	outside[1].Spec.Devices[0].AllowMultipleAllocations = ptr.To(true)
+	sl := append(staticCards(), outside...)
+	if p := buildStatic(t, sl, nil, opts); p.Mode != ModeMixed || p.SharedDevices != 1 {
+		t.Fatalf("every node managed: mode %s, shared %d; want Mixed, 1 (the test's premise)", p.Mode, p.SharedDevices)
+	}
+	o := opts
+	o.UnmanagedNodes = map[string]bool{"node-b": true}
+	p := buildStatic(t, sl, nil, o)
+	if p.Mode != ModeStatic || p.SharedDevices != 0 {
+		t.Errorf("node-b outside: mode %s, shared %d; want Static, 0", p.Mode, p.SharedDevices)
+	}
+	if got, want := sizes(p), "20Gi:6/6 40Gi:1/1"; got != want {
+		t.Errorf("sizes = %s, want %s", got, want)
 	}
 }

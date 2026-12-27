@@ -20,23 +20,31 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/yaml"
 
-	"github.com/fwissem/dra-gpu-portal/internal/operator"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
 // Package is the OLM package name.
-const Package = "dra-gpu-portal"
+const Package = "opengpuaas"
 
 // Names of the operator's own objects.
 const (
-	OperatorName           = "dra-gpu-portal-operator"
-	OperatorServiceAccount = "dra-gpu-portal-operator"
-	SuggestedNamespace     = "dra-gpu-portal-operator"
+	OperatorName           = "opengpuaas-operator"
+	OperatorServiceAccount = "opengpuaas-operator"
+	SuggestedNamespace     = "opengpuaas-operator"
 )
 
 // CRD files copied from deploy/base/crd.
 var CRDFiles = []string{
-	"gaas.dra-gpu-portal.io_dragpuportals.yaml",
-	"gaas.dra-gpu-portal.io_gpuassignments.yaml",
+	"opengpuaas.io_opengpuaas.yaml",
+	"opengpuaas.io_gpureservations.yaml",
+	"opengpuaas.io_gpupools.yaml",
+	"opengpuaas.io_gpupoolclasses.yaml",
+	"opengpuaas.io_gpunodelayouts.yaml",
+	"opengpuaas.io_gputeams.yaml",
+	"opengpuaas.io_gpuusagerecords.yaml",
+	"opengpuaas.io_gpuusagehistories.yaml",
+	"opengpuaas.io_gpupoolhistories.yaml",
 }
 
 // Release is the input of a bundle (hack/bundlegen/release.yaml).
@@ -52,10 +60,9 @@ type Release struct {
 	// the bundle never blocks a cluster upgrade.
 	OpenShiftVersions string `json:"openshiftVersions"`
 	Images            struct {
-		Operator      string `json:"operator"`
-		Application   string `json:"application"`
-		OAuthProxy    string `json:"oauthProxy"`
-		AllocationPod string `json:"allocationPod"`
+		Operator    string `json:"operator"`
+		Application string `json:"application"`
+		OAuthProxy  string `json:"oauthProxy"`
 	} `json:"images"`
 }
 
@@ -89,7 +96,7 @@ func (r Release) Check(final bool) error {
 	if len(r.Channels) == 0 || !contains(r.Channels, r.DefaultChannel) {
 		errs = append(errs, "defaultChannel must be one of channels")
 	}
-	for name, img := range map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauthProxy": r.Images.OAuthProxy, "allocationPod": r.Images.AllocationPod} {
+	for name, img := range map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauthProxy": r.Images.OAuthProxy} {
 		if !digested.MatchString(img) {
 			errs = append(errs, fmt.Sprintf("images.%s %q is not pinned by digest", name, img))
 		} else if final && strings.HasSuffix(img, placeholder) {
@@ -164,21 +171,21 @@ func bundleLabels(r Release) map[string]string {
 	}
 }
 
-const description = `DRA GPU Portal assigns slices of GPUs to namespaces through Kubernetes
-Dynamic Resource Allocation: users request a GPUAssignment, from the portal or
+const description = `OpenGPUaaS assigns slices of GPUs to namespaces through Kubernetes
+Dynamic Resource Allocation: users request a GPUReservation, from the portal or
 as a manifest, and the controller reserves a device of the chosen pool for the
 assignment's duration.
 
 Install: create the namespace, label it
-gaas.dra-gpu-portal.io/application-namespace=true, and create the two Secrets
-of the login proxy (docs/install.md), then the DRAGPUPortal named cluster with
+opengpuaas.io/application-namespace=true, and create the two Secrets
+of the login proxy (docs/install.md), then the OpenGPUaaS named cluster with
 your pools. The operator renders the application from the same manifests as
 the Kustomize install, applies the admission policies before any role or
 Deployment, and reports each part in the status. Only cluster administrators
-may write the DRAGPUPortal: the operator guards it with the admission policy
-dragpuportal-write-protection, since OLM aggregates the CRD's roles into the
-cluster's admin and edit roles. Deleting the DRAGPUPortal removes the
-application in the documented order, and is refused while any GPUAssignment
+may write the OpenGPUaaS: the operator guards it with the admission policy
+opengpuaas-write-protection, since OLM aggregates the CRD's roles into the
+cluster's admin and edit roles. Deleting the OpenGPUaaS removes the
+application in the documented order, and is refused while any GPUReservation
 exists. Removing the operator alone leaves the application, and its
 protections, in place.`
 
@@ -188,13 +195,15 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 		return nil, err
 	}
 	sample := []map[string]any{{
-		"apiVersion": "gaas.dra-gpu-portal.io/v1alpha1",
-		"kind":       "DRAGPUPortal",
+		"apiVersion": "opengpuaas.io/v1alpha1",
+		"kind":       "OpenGPUaaS",
 		"metadata":   map[string]any{"name": "cluster"},
 		"spec": map[string]any{
-			"namespace":  operator.DefaultNamespace,
-			"pools":      []string{"gpu-a.example.com", "gpu-b.example.com"},
-			"optInLabel": operator.DefaultOptInLabel,
+			"namespace": operator.DefaultNamespace,
+			"pools":     operator.DefaultPools,
+			"teamLabel": operator.DefaultTeamLabel,
+			// Static MIG, the supported default (decision 26).
+			"mig": map[string]any{"mode": v1alpha1.MIGModeStatic},
 		},
 	}}
 	examples, err := json.Marshal(sample)
@@ -219,7 +228,7 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 		"categories":     "AI/Machine Learning",
 		"containerImage": r.Images.Operator,
 		"description":    "Self-service GPU slices for namespaces through Dynamic Resource Allocation.",
-		"repository":     "https://github.com/fwissem/dra-gpu-portal",
+		"repository":     "https://github.com/fwissem/opengpuaas",
 		"support":        "Community",
 		"operatorframework.io/suggested-namespace":         SuggestedNamespace,
 		"features.operators.openshift.io/disconnected":     "true",
@@ -233,19 +242,19 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 		"features.operators.openshift.io/cni":              "false",
 		"features.operators.openshift.io/csi":              "false",
 		"operators.openshift.io/infrastructure-features":   `["disconnected"]`,
-		"operators.operatorframework.io/uninstall-message": "Removing the operator leaves the application installed. Delete the DRAGPUPortal named cluster first to remove the application (refused while GPUAssignments exist).",
+		"operators.operatorframework.io/uninstall-message": "Removing the operator leaves the application installed. Delete the OpenGPUaaS named cluster first to remove the application (refused while GPUReservations exist).",
 	}
 	if r.SkipRange != "" {
 		annotations["olm.skipRange"] = r.SkipRange
 	}
 	spec := map[string]any{
-		"displayName":    "DRA GPU Portal",
+		"displayName":    "OpenGPUaaS",
 		"description":    description,
 		"version":        r.Version,
 		"maturity":       "alpha",
 		"minKubeVersion": r.MinKubeVersion,
-		"provider":       map[string]any{"name": "DRA GPU Portal project"},
-		"links":          []any{map[string]any{"name": "Source", "url": "https://github.com/fwissem/dra-gpu-portal"}},
+		"provider":       map[string]any{"name": "OpenGPUaaS project"},
+		"links":          []any{map[string]any{"name": "Source", "url": "https://github.com/fwissem/opengpuaas"}},
 		"keywords":       []any{"gpu", "dra", "dynamic resource allocation", "self-service"},
 		"installModes": []any{
 			map[string]any{"type": "OwnNamespace", "supported": false},
@@ -256,14 +265,48 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 		"customresourcedefinitions": map[string]any{
 			"owned": []any{
 				map[string]any{
-					"name": "dragpuportals.gaas.dra-gpu-portal.io", "version": "v1alpha1", "kind": "DRAGPUPortal",
-					"displayName": "DRA GPU Portal",
+					"name": "opengpuaas.opengpuaas.io", "version": "v1alpha1", "kind": "OpenGPUaaS",
+					"displayName": "OpenGPUaaS",
 					"description": "Configuration of the application: one instance, named cluster.",
 				},
 				map[string]any{
-					"name": "gpuassignments.gaas.dra-gpu-portal.io", "version": "v1alpha1", "kind": "GPUAssignment",
+					"name": "gpureservations.opengpuaas.io", "version": "v1alpha1", "kind": "GPUReservation",
 					"displayName": "GPU Assignment",
 					"description": "A GPU slice of a pool reserved for a namespace for a duration.",
+				},
+				map[string]any{
+					"name": "gpupools.opengpuaas.io", "version": "v1alpha1", "kind": "GPUPool",
+					"displayName": "GPU Pool",
+					"description": "One pool of GPUs: its sizes mirror the driver, and an administrator can name it or switch it off.",
+				},
+				map[string]any{
+					"name": "gpupoolclasses.opengpuaas.io", "version": "v1alpha1", "kind": "GPUPoolClass",
+					"displayName": "GPU Pool Class",
+					"description": "The cards of one managed pool: a card model, on every node or on chosen ones. Written by cluster administrators only.",
+				},
+				map[string]any{
+					"name": "gpunodelayouts.opengpuaas.io", "version": "v1alpha1", "kind": "GPUNodeLayout",
+					"displayName": "GPU Node Layout", "description": "A node layout request and its read-only planning status.",
+				},
+				map[string]any{
+					"name": "gputeams.opengpuaas.io", "version": "v1alpha1", "kind": "GPUTeam",
+					"displayName": "GPU Team",
+					"description": "The settings of one team, and the namespaces that belong to it.",
+				},
+				map[string]any{
+					"name": "gpuusagerecords.opengpuaas.io", "version": "v1alpha1", "kind": "GPUUsageRecord",
+					"displayName": "GPU Usage Record",
+					"description": "The billing record of one reservation: the intervals it held GPUs and what each was billed as.",
+				},
+				map[string]any{
+					"name": "gpuusagehistories.opengpuaas.io", "version": "v1alpha1", "kind": "GPUUsageHistory",
+					"displayName": "GPU Usage History",
+					"description": "The usage of one reservation or card over 24 hours and 14 days: memory, utilisation, and power and temperature where the source gives them.",
+				},
+				map[string]any{
+					"name": "gpupoolhistories.opengpuaas.io", "version": "v1alpha1", "kind": "GPUPoolHistory",
+					"displayName": "GPU Pool History",
+					"description": "One pool's capacity, held and idle memory by the hour over 30 days, and its refusals and waits by day.",
 				},
 			},
 		},
@@ -283,7 +326,6 @@ func clusterServiceVersion(r Release) ([]byte, error) {
 			map[string]any{"name": "operator", "image": r.Images.Operator},
 			map[string]any{"name": "application", "image": r.Images.Application},
 			map[string]any{"name": "oauth-proxy", "image": r.Images.OAuthProxy},
-			map[string]any{"name": "allocation-pod", "image": r.Images.AllocationPod},
 		},
 	}
 	if r.Replaces != "" {
@@ -361,7 +403,6 @@ func operatorDeployment(r Release) appsv1.DeploymentSpec {
 					Env: []corev1.EnvVar{
 						{Name: "RELATED_IMAGE_APPLICATION", Value: r.Images.Application},
 						{Name: "RELATED_IMAGE_OAUTH_PROXY", Value: r.Images.OAuthProxy},
-						{Name: "RELATED_IMAGE_ALLOCATION_POD", Value: r.Images.AllocationPod},
 						{Name: "OPERATOR_NAMESPACE", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.namespace"}}},
 					},
 					Ports: []corev1.ContainerPort{{Name: "health", ContainerPort: 8081, Protocol: corev1.ProtocolTCP}},

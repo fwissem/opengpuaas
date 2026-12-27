@@ -1,14 +1,14 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: dra-gpu-portal-portal
+  name: opengpuaas-portal
   labels:
     app.kubernetes.io/component: portal
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: dra-gpu-portal-portal
+  name: opengpuaas-portal
 subjects:
   - kind: ServiceAccount
-    name: dra-gpu-portal-portal
-    namespace: dra-gpu-portal
+    name: opengpuaas-portal
+    namespace: opengpuaas

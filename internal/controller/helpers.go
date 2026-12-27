@@ -1,16 +1,14 @@
 package controller
 
 import (
-	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/fwissem/dra-gpu-portal/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // DriverName returns the DRA driver a DeviceClass selects (pools.DriverName).
@@ -20,24 +18,6 @@ func DriverName(class *resourcev1.DeviceClass) string { return pools.DriverName(
 // driver with exactly the given memory capacity.
 func CELSelector(driver string, memory resource.Quantity) string {
 	return fmt.Sprintf("device.capacity[%q].memory == quantity(%q)", driver, memory.String())
-}
-
-// ValidateDuration checks that an assignment's duration is positive and not
-// longer than the maximum.
-func ValidateDuration(d, maxDuration time.Duration) error {
-	switch {
-	case d <= 0:
-		return errors.New("duration must be positive")
-	case d > maxDuration:
-		return fmt.Errorf("duration %s exceeds the maximum of %s", d, maxDuration)
-	}
-	return nil
-}
-
-// ExpiresAt is when an assignment created at created with duration d ends.
-// It is never later than created + maxDuration, whatever the spec says.
-func ExpiresAt(created time.Time, d, maxDuration time.Duration) time.Time {
-	return created.Add(min(d, maxDuration))
 }
 
 // Consumers returns the sorted names of the pods in reservedFor, leaving out

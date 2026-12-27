@@ -3,7 +3,7 @@
 # reservation is in place, or editing it, would interfere with the allocation.
 #
 # The objectSelector does the cheap filtering: only pods labelled
-# gaas.dra-gpu-portal.io/role=allocation reach the policy. For an UPDATE the
+# opengpuaas.io/role=allocation reach the policy. For an UPDATE the
 # selector matches when the old or the new object carries the label, so
 # neither adding nor removing it escapes the policy; for a DELETE it is
 # evaluated against the pod being deleted; for pods/ephemeralcontainers the
@@ -11,13 +11,18 @@
 #
 # Allowed writers. The fixed Kubernetes identities are excluded by the match
 # condition: the resourceclaim controller, the garbage collector (it deletes
-# the pod of a deleted GPUAssignment), the namespace controller, the pod
+# the pod of a deleted GPUReservation), the namespace controller, the pod
 # garbage collector and system:kube-scheduler (preemption); for DELETE only,
 # the nodes (a kubelet deletes a pod once it has terminated) and the taint
 # eviction controller (NoExecute taints). The controller's ServiceAccount, which
 # an overlay may rename, is a variable checked in the validation. Status
 # writes use pods/status and are not matched. Eviction, exec and attach are
 # covered by pod-access-protection.
+# Break-glass (decision 48): whoever may update this policy, and so could
+# disable it, may DELETE an allocation pod (one stuck on a dead node, say), so
+# that a cluster administrator is never locked out; CREATE and UPDATE stay
+# refused. The authorizer is asked only for a DELETE, by this policy's name,
+# and an authorizer error is a refusal (allowed() is false).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -29,7 +34,7 @@ spec:
   matchConstraints:
     objectSelector:
       matchLabels:
-        gaas.dra-gpu-portal.io/role: allocation
+        opengpuaas.io/role: allocation
     resourceRules:
       - apiGroups: [""]
         apiVersions: ["v1"]
@@ -55,9 +60,15 @@ spec:
   variables:
     # Settings: overlays patch these variables.
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    # Break-glass: a DELETE by whoever may update this policy.
+    - name: breakGlass
+      expression: >-
+        request.operation == "DELETE" &&
+        authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
+          .name("allocation-pod-write-protection").check("update").allowed()
   validations:
-    - expression: request.userInfo.username == variables.controllerServiceAccount
+    - expression: request.userInfo.username == variables.controllerServiceAccount || variables.breakGlass
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       reason: Forbidden
 ---

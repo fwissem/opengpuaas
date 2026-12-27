@@ -2,20 +2,20 @@
 # deploy/base/network). Kubelet probes are not filtered by NetworkPolicy, so
 # the probe port 8081 (/healthz and /readyz only) needs no rule. The metrics
 # port 8444 is admitted only from the platform Prometheus, by the policy
-# dra-gpu-portal-portal-metrics in deploy/base/monitoring; policies add up,
+# opengpuaas-portal-metrics in deploy/base/monitoring; policies add up,
 # so the user listener 8443 stays reachable from the proxy alone.
 #
 # The proxy accepts connections only from the router, on its HTTPS port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: dra-gpu-portal-proxy
+  name: opengpuaas-proxy
   labels:
     app.kubernetes.io/component: proxy
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
       app.kubernetes.io/component: proxy
   policyTypes:
     - Ingress
@@ -34,13 +34,13 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: dra-gpu-portal-portal
+  name: opengpuaas-portal
   labels:
     app.kubernetes.io/component: portal
 spec:
   podSelector:
     matchLabels:
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
       app.kubernetes.io/component: portal
   policyTypes:
     - Ingress
@@ -48,7 +48,7 @@ spec:
     - from:
         - podSelector:
             matchLabels:
-              app.kubernetes.io/name: dra-gpu-portal
+              app.kubernetes.io/name: opengpuaas
               app.kubernetes.io/component: proxy
       ports:
         - port: 8443

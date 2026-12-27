@@ -1,0 +1,686 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gpureservations.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUReservation
+    listKind: GPUReservationList
+    plural: gpureservations
+    shortNames:
+    - gpur
+    singular: gpureservation
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.team
+      name: Team
+      type: string
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .spec.approval.decision
+      name: Approval
+      priority: 1
+      type: string
+    - jsonPath: .spec.pool
+      name: Pool
+      type: string
+    - jsonPath: .spec.memory
+      name: Memory
+      type: string
+    - jsonPath: .spec.cards
+      name: Cards
+      type: integer
+    - jsonPath: .status.model
+      name: Model
+      priority: 1
+      type: string
+    - jsonPath: .status.readableDevice
+      name: GPU
+      type: string
+    - jsonPath: .status.node
+      name: Node
+      type: string
+    - jsonPath: .status.device
+      name: Device
+      priority: 1
+      type: string
+    - jsonPath: .status.expiresAt
+      name: Expires
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Idle")].status
+      name: Idle
+      priority: 1
+      type: string
+    - jsonPath: .status.usage.peakMemory
+      name: Peak
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: GPUReservation assigns a GPU slice to a namespace for a limited
+          time.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: GPUReservationSpec is the desired state of a GPUReservation.
+            properties:
+              approval:
+                description: |-
+                  Approval is an administrator's decision on a Lifetime request: only the
+                  portal (for a holder of the administrator marker, on update) and
+                  cluster administrators set it. It cannot change once set.
+                properties:
+                  by:
+                    description: By is the administrator's user name.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                  decision:
+                    description: ApprovalDecision is an administrator's decision on
+                      a Lifetime request.
+                    enum:
+                    - Approved
+                    - Refused
+                    type: string
+                  reason:
+                    description: Reason is shown to the requester; required for Refused.
+                    maxLength: 200
+                    pattern: ^[^\x00-\x1f\x7f-\x9f\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{FEFF}]*$
+                    type: string
+                required:
+                - by
+                - decision
+                type: object
+                x-kubernetes-validations:
+                - message: a refusal needs a reason
+                  rule: self.decision == 'Approved' || (has(self.reason) && size(self.reason)
+                    > 0)
+              cards:
+                description: |-
+                  Cards is the number of whole cards on a whole-card pool, all on one
+                  node. Absent on a whole-card pool: one card. Immutable.
+                format: int32
+                maximum: 8
+                minimum: 1
+                type: integer
+                x-kubernetes-validations:
+                - message: cards is immutable
+                  rule: self == oldSelf
+              duration:
+                description: |-
+                  Duration is how long the assignment is valid, counted from its
+                  creation, for example 72h. The limits of the namespace apply. A longer
+                  value renews the assignment, a shorter one shortens it. Required for
+                  both kinds (a rule on the spec); ignored once a Lifetime is active.
+                maxLength: 32
+                type: string
+                x-kubernetes-validations:
+                - message: spec.duration is not a positive duration such as 72h
+                  rule: self.matches('^([0-9]+([.][0-9]+)?(ns|us|µs|ms|s|m|h))+$')
+                    && duration(self) > duration('0s')
+              kind:
+                default: Timed
+                description: |-
+                  Kind is Timed (the default) or Lifetime (a request until an
+                  administrator decides). It may change from Timed to Lifetime (a
+                  request) and back (withdrawn) until a decision.
+                enum:
+                - Timed
+                - Lifetime
+                type: string
+              memory:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  Memory is the size of the GPU slice on a sliced pool, one of the sizes
+                  the pool offers, for example 20Gi. It is matched against the memory
+                  capacity the DRA driver advertises for the pool's devices. Required
+                  on a sliced pool (admission and the controller), absent on a
+                  whole-card pool. Immutable. A quantity of at most 64 characters (the
+                  rule refuses strings such as 1e1.5, which the pattern admits but no
+                  client can decode) of at least one byte (the CRD refuses 0, below 0 and
+                  less than a byte, whatever the pool publishes; every whole byte count
+                  passes, in decimal or binary form). Rules need CRD validation ratcheting
+                  (Kubernetes 1.30 and later): an old object with an unchanged memory
+                  stays updatable and deletable.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: memory must be a quantity, for example 40Gi
+                  rule: size(string(self)) <= 64 && isQuantity(string(self))
+                - message: memory must be at least one byte, for example 40Gi
+                  rule: '!isQuantity(string(self)) || !quantity(string(self)).isLessThan(quantity(''1''))'
+                - message: memory is immutable
+                  rule: self == oldSelf
+              openshiftAI:
+                description: |-
+                  OpenShiftAI marks the reservation for OpenShift AI: a workbench or a
+                  model server of this namespace whose hardware profile has the name of
+                  the reservation's claim (status.claimName) gets its GPU. It has an
+                  effect only while an administrator has switched the OpenShift AI option
+                  on. It can be set only in a pool that is open to OpenShift AI (GPUPool
+                  spec.openshiftAI), and cleared at any time; clearing it stops new use
+                  only, and is no access control: work that has the claim keeps it until
+                  it names another hardware profile or the reservation ends.
+                type: boolean
+              pool:
+                description: |-
+                  Pool is the GPU pool to assign from: the name of the DeviceClass that
+                  groups the cards of one model. The controller accepts only the pools it
+                  is configured to offer.
+                maxLength: 253
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
+                x-kubernetes-validations:
+                - message: pool is immutable
+                  rule: self == oldSelf
+              requester:
+                description: |-
+                  Requester records who asked for the assignment. It is set by the portal
+                  or written by the author of the manifest.
+                maxLength: 253
+                type: string
+            required:
+            - pool
+            type: object
+            x-kubernetes-validations:
+            - message: set memory (a sliced pool) or cards (a whole-card pool), not
+                both
+              rule: '!(has(self.memory) && has(self.cards))'
+            - message: memory and cards cannot be added or removed after creation
+              rule: has(self.memory) == has(oldSelf.memory) && has(self.cards) ==
+                has(oldSelf.cards)
+            - message: a reservation needs a duration; a Lifetime request runs as
+                Timed with it until an administrator approves it
+              rule: has(self.duration)
+            - message: only a Lifetime request is approved or refused
+              rule: '!has(self.approval) || self.kind == ''Lifetime'''
+            - message: 'an approval decision is final: delete the reservation instead'
+              rule: '!has(oldSelf.approval) || (has(self.approval) && self.approval
+                == oldSelf.approval)'
+            - message: the kind cannot change after an administrator decided
+              rule: '!has(oldSelf.approval) || self.kind == oldSelf.kind'
+          status:
+            description: GPUReservationStatus is the observed state of a GPUReservation.
+            properties:
+              billedSince:
+                description: |-
+                  BilledSince is when the current number of billed cards of a reservation
+                  of several whole cards began: the start of its interval in the billing
+                  record. Absent while the number never changed since condition Reserved
+                  turned True.
+                format: date-time
+                type: string
+              billingPausedAt:
+                description: |-
+                  BillingPausedAt is when the billing of a hold last paused because its
+                  card turned unhealthy (condition CardHealthy False, billing setting
+                  billingPauseWhileCardUnhealthy, decision 85): its interval closed there
+                  (close reason CardUnhealthy) and the next opens when CardHealthy turns
+                  True. It belongs to the current or last hold, whatever its date says (the
+                  controller's clock can change during a hold): it goes when condition
+                  Reserved turns True. Absent while that hold never paused.
+                  Of several whole cards only the unhealthy ones pause (cardStates): it is
+                  when the number of billed cards last changed downwards or upwards, the
+                  end of the interval before, and billedSince is the start of the next.
+                format: date-time
+                type: string
+              card:
+                description: |-
+                  Card identifies the physical card the allocated device is part of, read
+                  from the device's attributes in the driver's ResourceSlices. It is
+                  display data supplied by the driver, cut to 64 characters.
+                maxLength: 64
+                type: string
+              cardStates:
+                description: |-
+                  CardStates are the cards of a reservation of several whole cards, in the
+                  order of devices, as the billing pause follows them. Absent for one card
+                  or a slice, whose billing follows condition CardHealthy.
+                items:
+                  description: CardState is one card of a reservation of several whole
+                    cards.
+                  properties:
+                    billingPaused:
+                      description: BillingPaused is true while the card is not billed.
+                      type: boolean
+                    card:
+                      description: |-
+                        Card is its physical card (as status.card), kept when the device leaves
+                        the driver's ResourceSlices.
+                      maxLength: 64
+                      type: string
+                    device:
+                      description: Device is the allocated device, as in status.devices.
+                      maxLength: 128
+                      type: string
+                    unhealthy:
+                      description: Unhealthy is true from its fault until it is healthy
+                        and published again.
+                      type: boolean
+                    unhealthySince:
+                      description: |-
+                        UnhealthySince is when an unhealthy card that is still billed failed
+                        during the hold: the billing setting was off, and the card pauses from
+                        here if it is turned on. Absent for a card that was unhealthy when it was
+                        given: that one is billed until it has recovered once.
+                      format: date-time
+                      type: string
+                  required:
+                  - device
+                  type: object
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
+              claimCreated:
+                description: |-
+                  ClaimCreated is when the claim of the current or last hold was created,
+                  by the API server's clock: the hold started after it, whatever the
+                  controller's clock says (decision 103).
+                format: date-time
+                type: string
+              claimName:
+                description: ClaimName is the name of the ResourceClaim created for
+                  the assignment.
+                type: string
+              conditions:
+                description: Conditions describe the assignment in detail.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              consumers:
+                description: Consumers lists the pods currently using the claim.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              deleteAfter:
+                description: |-
+                  DeleteAfter is when the controller deletes an expired assignment, or,
+                  for an assignment being deleted while pods still use its claim, when
+                  it stops those pods. For an expired assignment it is the latest of
+                  expiresAt plus the controller's --expiry-grace and its first
+                  publication plus the grace; once published it only moves later. It is
+                  cleared when a renewal moves the expiry into the future. Once it has
+                  passed the controller deletes the assignment, stops the pods that
+                  still use the claim and releases the claim.
+                format: date-time
+                type: string
+              device:
+                description: Device is the name of the allocated device. It is informational.
+                type: string
+              devices:
+                description: |-
+                  Devices are every allocated device, for a reservation of several
+                  whole cards; device, resourcePool, model and card keep the first one.
+                items:
+                  maxLength: 128
+                  type: string
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
+              expiresAt:
+                description: ExpiresAt is when the assignment ends.
+                format: date-time
+                type: string
+              holdEndedAt:
+                description: |-
+                  HoldEndedAt is when the reservation last stopped holding a device
+                  (condition Reserved turned False). It stays when the reservation is
+                  placed again. Absent while the reservation never stopped holding.
+
+                  Deprecated: replaced by pendingCloses (decision 86). Still written and
+                  read for one release, so that a downgraded controller closes a missed
+                  hold there (decision 78).
+                format: date-time
+                type: string
+              joinedWaitingListAt:
+                description: |-
+                  JoinedWaitingListAt is when the reservation first had a place on a
+                  waiting list. Set once by the controller and never cleared: a
+                  reservation that had a place is never judged again by the bound on a
+                  team's waiting requests (decision 80), whatever made it leave the list
+                  for a while. Absent while it never waited for capacity.
+                format: date-time
+                type: string
+              model:
+                description: |-
+                  Model is the product name of the allocated device, read from the
+                  device's attributes in the driver's ResourceSlices. It is display data
+                  supplied by the driver, cut to 64 characters.
+                maxLength: 64
+                type: string
+              node:
+                description: |-
+                  Node is the node of the allocated devices (all on one node), read
+                  from the driver's ResourceSlices at placement; informational, display
+                  data. Absent when the driver names no single node.
+                maxLength: 253
+                type: string
+              observedGeneration:
+                description: ObservedGeneration is the generation the status was computed
+                  from.
+                format: int64
+                type: integer
+              openshiftAIProfile:
+                description: |-
+                  OpenShiftAIProfile names the OpenShift AI hardware profile, in this
+                  namespace, that the controller keeps enabled for the reservation. It
+                  is set before the profile is made or enabled and cleared after it is
+                  disabled: a reservation without it has no enabled profile. Whether
+                  OpenShift AI offers the profile is condition OpenShiftAIReady.
+                maxLength: 253
+                type: string
+              pendingCloses:
+                description: |-
+                  PendingCloses are the holds that ended (condition Reserved turned from
+                  True) and that the billing record may not show yet. Each is added in
+                  the status write that ends its hold and dropped once the record shows
+                  it. The record writes them in the order held when its store answers, so
+                  every hold of a store outage is billed and the time between two holds
+                  is not (decision 86). At most 16 (MaxPendingCloses): a later end is not
+                  kept, and a BillingHoldNotRecorded Warning (reason pending_full) says
+                  so.
+                items:
+                  description: PendingClose is a hold that ended, [Start, End), for
+                    the billing record.
+                  properties:
+                    claimCreated:
+                      description: |-
+                        ClaimCreated is the creation of the hold's claim (status.claimCreated),
+                        and Undated tells that its start or its end is not sure
+                        (status.undated).
+                      format: date-time
+                      type: string
+                    end:
+                      description: |-
+                        End is when condition Reserved turned from True, or when the billing
+                        paused for an unhealthy card (status.billingPausedAt).
+                      format: date-time
+                      type: string
+                    pausedCards:
+                      description: |-
+                        PausedCards is how many of several whole cards were not billed during
+                        the hold (pausedCards of its interval).
+                      format: int32
+                      maximum: 7
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        Reason is the close reason of its interval in the billing record:
+                        Released, AllocationLost, CardUnhealthy or CardRecovered.
+                      maxLength: 64
+                      type: string
+                    start:
+                      description: |-
+                        Start is when the hold began: the last turn of condition Reserved to
+                        True before it ended, or the card's recovery after a pause.
+                      format: date-time
+                      type: string
+                    undated:
+                      type: boolean
+                  required:
+                  - end
+                  - reason
+                  - start
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-type: atomic
+              phase:
+                description: Phase is the lifecycle phase.
+                enum:
+                - Pending
+                - Reserved
+                - Expired
+                - Releasing
+                - Failed
+                type: string
+              podsStopAt:
+                description: |-
+                  PodsStopAt is when the controller stops the pods that still use the
+                  claim (decision 65). After a release: the release plus the
+                  controller's --release-stop-delay, or an earlier stop date already
+                  published. After an expiry: expiresAt plus --expiry-stop-delay, at
+                  most deleteAfter; the reservation stays, renewable and counted in its
+                  team's quota, until deleteAfter. An expiry's date only moves later
+                  once published, and a renewal clears it. Absent when no stop is
+                  scheduled.
+                format: date-time
+                type: string
+              readableDevice:
+                description: |-
+                  ReadableDevice names the allocated device the way the portal does, for
+                  example "SIM-A-80GB #1, 20 GB slice": the pool's display name or model,
+                  the card's number in the pool, and the size. It is recomputed on each
+                  reconcile while reserved, so a renumbering of the cards or a new
+                  display name shows after the next one.
+                maxLength: 128
+                type: string
+              reservedAt:
+                description: |-
+                  ReservedAt is when the reservation first held a device (condition
+                  Reserved first True), set once when the controller counts durations
+                  from Reserved (reservationDurationFrom, decision 85): the duration and
+                  the level maximum then count from it. Never moved, not even by a lost
+                  and re-placed hold. Absent: they count from the creation, as for a
+                  reservation that held before the setting.
+                format: date-time
+                type: string
+              resourcePool:
+                description: |-
+                  ResourcePool is the driver's resource pool that holds the allocated
+                  device, usually the node. Device names are unique only within a
+                  resource pool, so a node-local driver reuses them on every node.
+                  On assignments reserved before the field existed it fills in on their
+                  next reconcile while reserved, which sets it every time.
+                type: string
+              team:
+                description: |-
+                  Team is the value of the namespace's team label when the controller
+                  admitted the assignment. It is never changed afterwards: a namespace
+                  that moves to another team keeps its assignments bound to this one,
+                  and they can then no longer be renewed (condition TeamAccess).
+                maxLength: 63
+                type: string
+              undated:
+                description: |-
+                  Undated is true when the current or last billed hold began or ended while
+                  the controller had no time of the API server to check its own clock with
+                  (decision 103): its hours are not charged. Absent otherwise: when the
+                  controller's clock is wrong, the turns have the API server's time.
+                type: boolean
+              usage:
+                description: |-
+                  Usage is what the reservation does with its GPU, as the controller's
+                  activity source measures it. Absent when no source is configured.
+                properties:
+                  averageGPUPercent:
+                    description: AverageGPUPercent is the mean GPU activity over the
+                      time measured.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  gpuSeconds:
+                    description: |-
+                      GPUSeconds is the activity-weighted time measured (mean percent times
+                      the time, over 100). Best effort: a controller restart loses at most 5
+                      minutes of it.
+                    format: int64
+                    type: integer
+                  idleSince:
+                    description: |-
+                      IdleSince is when the current stretch without GPU activity began;
+                      absent while the GPU is in use. A gap in the measurements restarts it.
+                    format: date-time
+                    type: string
+                  lastActivity:
+                    description: |-
+                      LastActivity is the end of the last measured window with GPU activity
+                      (a peak of 1 % or more).
+                    format: date-time
+                    type: string
+                  observedSeconds:
+                    description: ObservedSeconds is the time measured.
+                    format: int64
+                    type: integer
+                  peakGPUPercent:
+                    description: PeakGPUPercent is the highest GPU activity seen,
+                      in percent.
+                    format: int32
+                    maximum: 100
+                    minimum: 0
+                    type: integer
+                  peakMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: PeakMemory is the highest GPU memory used.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  releaseAt:
+                    description: |-
+                      ReleaseAt is when this idle Timed reservation will be released for
+                      inactivity unless its GPU is used: published a warning lead before it
+                      (condition IdleReleaseScheduled), it only moves later while it stands,
+                      and it is removed when the release is withdrawn.
+                    format: date-time
+                    type: string
+                  sampledAt:
+                    description: SampledAt is the end of the last measured window.
+                    format: date-time
+                    type: string
+                  suggestedSize:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: |-
+                      SuggestedSize is the smallest size the pool offers that holds
+                      peakMemory, when it is smaller than the reserved size. Absent before
+                      any GPU activity.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  unknownSince:
+                    description: |-
+                      UnknownSince is when the measurements of this reservation stopped:
+                      the source is unavailable or reports nothing for its device.
+                    format: date-time
+                    type: string
+                type: object
+              waiting:
+                description: |-
+                  Waiting is the reservation's place in the waiting list of its pool and
+                  size (or the pool's whole cards) while it waits for capacity (Reserved
+                  False, NoCapacity); absent otherwise. The list is in creation order.
+                  Informational and best effort: it is output only, never read back.
+                properties:
+                  length:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  position:
+                    format: int32
+                    minimum: 1
+                    type: integer
+                required:
+                - length
+                - position
+                type: object
+            type: object
+        required:
+        - spec
+        type: object
+    selectableFields:
+    - jsonPath: .status.claimName
+    served: true
+    storage: true
+    subresources:
+      status: {}

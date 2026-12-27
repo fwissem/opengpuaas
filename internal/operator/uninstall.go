@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -11,52 +13,60 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// errFinalizerRemoved ends the reconcile of a removed DRAGPUPortal: there
+// errFinalizerRemoved ends the reconcile of a removed OpenGPUaaS: there
 // is no status left to write.
 var errFinalizerRemoved = errors.New("finalizer removed")
 
 // Reasons of the Deleting condition.
 const (
 	ReasonAssignmentsExist     = "AssignmentsExist"
+	ReasonBillingRecordsExist  = "BillingRecordsExist"
 	ReasonRemovingBindings     = "RemovingBindings"
 	ReasonNamespaceTerminating = "NamespaceTerminating"
 	ReasonRemovingCluster      = "RemovingClusterObjects"
 )
 
 // UninstallSteps lists the kinds removed by each step, in order
-// (docs/architecture.md, section 9): first the bindings, so that nobody
-// who recreates the namespace and the ServiceAccounts inherits the
+// (docs/architecture.md, section 9): first the webhook configuration of the
+// OpenShift AI option, so that the API server stops calling a service that
+// goes with the namespace; then the bindings, those of the rights before
+// those of the policies that narrow them, so that nobody who recreates the namespace and the ServiceAccounts inherits the
 // controller's rights and exemptions; then the namespace with everything in
 // it, Secrets included; then the remaining cluster-scoped objects. The CRD
-// of GPUAssignment stays: OLM owns it, and deleting it would delete the
-// users' assignments. So does the write protection of the DRAGPUPortal.
+// of GPUReservation stays: OLM owns it, and deleting it would delete the
+// users' assignments. So does the write protection of the OpenGPUaaS.
+// The usage histories refuse nothing (unlike the billing records): a
+// reservation's goes with its reservation, a card's with the application
+// namespace, a pool's with its GPUPool, and all of them with their CRDs.
 var UninstallSteps = [][]string{
-	{"ValidatingAdmissionPolicyBinding", "ClusterRoleBinding"},
+	{"MutatingWebhookConfiguration"},
+	{"ClusterRoleBinding", "ValidatingAdmissionPolicyBinding"},
 	{"Namespace"},
 	{"ValidatingAdmissionPolicy", "OAuthClient", "ClusterRole"},
 }
 
-// uninstall removes the application of a DRAGPUPortal being deleted.
+// uninstall removes the application of a OpenGPUaaS being deleted.
 //
 // Progress is read from the cluster, never from the status: until the
 // deletion of the application namespace has started (the namespace carries
-// a deletionTimestamp or is gone), every pass counts the GPUAssignments and
+// a deletionTimestamp or is gone), every pass counts the GPUReservations and
 // refuses while any exists, whatever is left of the bindings: they may have
 // been removed by an earlier pass or by someone else. The Deleting condition
 // only reports progress. Only status.namespace says where the application
 // is, and only objects that carry the operator's managed-by label are
-// deleted; the namespace only when it also carries this DRAGPUPortal's
+// deleted; the namespace only when it also carries this OpenGPUaaS's
 // install marker (InstallMarkerAnnotation), which goes with it. A marker
-// with another UID was written for another DRAGPUPortal and is not
+// with another UID was written for another OpenGPUaaS and is not
 // trusted: the namespace is left in place.
-func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
+func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
 		return ctrl.Result{}, errFinalizerRemoved
@@ -65,12 +75,15 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 	if ns == "" {
 		// status.namespace is recorded as soon as the namespace is applied:
 		// without it nothing was installed by this resource.
-		log.Info("nothing to remove: the application was never installed by this DRAGPUPortal")
+		log.Info("nothing to remove: the application was never installed by this OpenGPUaaS")
 		return r.removeFinalizer(ctx, cr)
 	}
 
+	// With the OpenShift AI option, whatever the spec says now: it may have
+	// gone off a moment ago, with its objects still there.
 	spec := baseSpec()
 	spec.Namespace = ns
+	spec.OpenShiftAI.Enabled = true
 	rendered, err := Render(FromSpec(spec, Images{}))
 	if err != nil {
 		return ctrl.Result{}, err
@@ -79,6 +92,9 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 		var out []*unstructured.Unstructured
 		for _, kind := range kinds {
 			for _, p := range InstallOrder {
+				if p == PartOpenShiftAI { // judged one by one (option, below)
+					continue
+				}
 				for _, u := range rendered[p] {
 					if u.GetKind() == kind {
 						out = append(out, u)
@@ -90,7 +106,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 	}
 
 	// The namespace: whether its deletion has started decides whether the
-	// GPUAssignments are counted.
+	// GPUReservations are counted.
 	var current corev1.Namespace
 	err = r.Kube.Get(ctx, client.ObjectKey{Name: ns}, &current)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -101,25 +117,66 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 		// A fresh count on every pass until the namespace deletion started.
 		n, err := r.countAssignments(ctx)
 		if err != nil {
-			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUAssignments: "+string(apierrors.ReasonForError(err)))
+			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUReservations: "+string(apierrors.ReasonForError(err)))
 			return ctrl.Result{}, err
 		}
 		cr.Status.RemainingAssignments = n
 		if n > 0 {
-			msg := fmt.Sprintf("%d GPUAssignment(s) still exist: the application is not removed until they are deleted (oc get gpuassignments.gaas.dra-gpu-portal.io -A)", n)
+			msg := fmt.Sprintf("%d GPUReservation(s) still exist: the application is not removed until they are deleted (oc get gpureservations.opengpuaas.io -A)", n)
 			setCondition(cr, ConditionDeleting, false, ReasonAssignmentsExist, msg)
 			notReady(cr, ReasonAssignmentsExist, msg)
 			return ctrl.Result{RequeueAfter: waitAssignment}, nil
 		}
+		// The billing records live in the namespace and would go with it
+		// (N5): kept until exported and discarded on purpose.
+		// A count that fails refuses this pass, the discard annotation
+		// set or not: logged once here, retried on the next reconcile.
+		records, err := r.countRecords(ctx, ns)
+		if err != nil {
+			log.Error(err, "cannot count the billing records; the uninstall waits and counts again", "namespace", ns,
+				"retryIn", waitAssignment.String())
+			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUUsageRecords: "+string(apierrors.ReasonForError(err)))
+			return ctrl.Result{RequeueAfter: waitAssignment}, nil
+		}
+		switch {
+		case records == 0:
+		case cr.Annotations[DiscardBillingRecordsAnnotation] == "true":
+			log.Info("discarding the billing records on request: they are deleted with the application namespace",
+				"namespace", ns, "records", records, "annotation", DiscardBillingRecordsAnnotation)
+		default:
+			msg := BillingRecordsRefusal(records, ns)
+			setCondition(cr, ConditionDeleting, false, ReasonBillingRecordsExist, msg)
+			notReady(cr, ReasonBillingRecordsExist, msg)
+			return ctrl.Result{RequeueAfter: waitAssignment}, nil
+		}
 	}
-
-	// 1. Policy bindings and ClusterRoleBindings.
-	bindings, err := r.liveManaged(ctx, objectsOf(UninstallSteps[0]...))
+	// The objects of the OpenShift AI option, judged before anything goes, on
+	// every pass. Held, they hold the uninstall while there is something to
+	// keep; with the namespace gone or going there is not: they are named,
+	// not waited for, and stay.
+	option, err := r.judgeOption(ctx, rendered[PartOpenShiftAI], ns)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if len(option.hold) > 0 && !nsGone && current.DeletionTimestamp.IsZero() {
+		msg := strings.Join(option.hold, "; ") + objectsLeft
+		setCondition(cr, ConditionDeleting, false, ReasonObjectsLeft, msg)
+		notReady(cr, ReasonObjectsLeft, msg)
+		return ctrl.Result{RequeueAfter: waitAssignment}, nil
+	}
+	for _, why := range slices.Concat(option.hold, option.leave) {
+		log.Info("left in place by the uninstall: "+why, "namespace", ns)
+	}
+
+	// 1. The webhook configuration, then the policy bindings and the
+	// ClusterRoleBindings.
+	bindings, err := r.liveManaged(ctx, append(objectsOf(UninstallSteps[0]...), objectsOf(UninstallSteps[1]...)...))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	bindings = slices.Concat(option.of(UninstallSteps[0]...), bindings, option.of(UninstallSteps[1]...))
 	if len(bindings) > 0 {
-		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the policy bindings and ClusterRoleBindings")
+		setCondition(cr, ConditionDeleting, false, ReasonRemovingBindings, "removing the webhook configuration, the policy bindings and the ClusterRoleBindings")
 		if err := r.deleteLive(ctx, bindings); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -149,18 +206,18 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (
 
 	// 3. The remaining cluster-scoped objects.
 	setCondition(cr, ConditionDeleting, false, ReasonRemovingCluster, "removing the policies, the OAuthClient and the ClusterRoles")
-	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[2]...))
+	rest, err := r.liveManaged(ctx, objectsOf(UninstallSteps[3]...))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.deleteLive(ctx, rest); err != nil {
+	if err := r.deleteLive(ctx, append(rest, option.of(UninstallSteps[3]...)...)); err != nil {
 		return ctrl.Result{}, err
 	}
 	log.Info("application removed", "namespace", ns)
 	return r.removeFinalizer(ctx, cr)
 }
 
-func (r *Reconciler) removeFinalizer(ctx context.Context, cr *v1alpha1.DRAGPUPortal) (ctrl.Result, error) {
+func (r *Reconciler) removeFinalizer(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	if err := r.setFinalizer(ctx, cr, false); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -188,6 +245,31 @@ func (r *Reconciler) liveManaged(ctx context.Context, objs []*unstructured.Unstr
 	return out, nil
 }
 
+// obsoletePolicies are 0.1's fences on the portal's writes:
+// portal-namespace-protection (the portal writes no namespace since step 5b)
+// and portal-quota-protection (it writes no ResourceQuota since step 6c). The
+// render no longer holds them, so an upgrade deletes each, with its binding.
+var obsoletePolicies = []string{"portal-namespace-protection", "portal-quota-protection"}
+
+// pruneObsoletePolicies deletes each obsolete policy and its binding (binding
+// first) when they carry the operator's label.
+func (r *Reconciler) pruneObsoletePolicies(ctx context.Context) error {
+	var stubs []*unstructured.Unstructured
+	for _, name := range obsoletePolicies {
+		for _, kind := range []string{"ValidatingAdmissionPolicyBinding", "ValidatingAdmissionPolicy"} {
+			u := &unstructured.Unstructured{}
+			u.SetGroupVersionKind(schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: kind})
+			u.SetName(name)
+			stubs = append(stubs, u)
+		}
+	}
+	live, err := r.liveManaged(ctx, stubs)
+	if err != nil {
+		return err
+	}
+	return r.deleteLive(ctx, live)
+}
+
 // deleteLive deletes live objects, each only as it was read.
 func (r *Reconciler) deleteLive(ctx context.Context, objs []*unstructured.Unstructured) error {
 	for _, u := range objs {
@@ -199,22 +281,56 @@ func (r *Reconciler) deleteLive(ctx context.Context, objs []*unstructured.Unstru
 	return nil
 }
 
-// countAssignments counts the GPUAssignments of every namespace; none when
+// countAssignments counts the GPUReservations of every namespace; none when
 // the CRD is not installed.
 func (r *Reconciler) countAssignments(ctx context.Context) (int32, error) {
 	list := &metav1.PartialObjectMetadataList{}
-	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUAssignmentList"))
+	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUReservationList"))
 	if err := r.Kube.List(ctx, list); err != nil {
 		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
 			return 0, nil
 		}
 		return 0, err
 	}
-	return int32(len(list.Items)), nil //nolint:gosec // G115: the count of the GPUAssignments of one cluster, far below MaxInt32
+	return int32(len(list.Items)), nil //nolint:gosec // G115: the count of the GPUReservations of one cluster, far below MaxInt32
+}
+
+// DiscardBillingRecordsAnnotation, set to "true" on the OpenGPUaaS, lets an
+// uninstall delete the billing records with the application namespace.
+const DiscardBillingRecordsAnnotation = "opengpuaas.io/discard-billing-records"
+
+// BillingExportCommand exports the billing records of the application
+// namespace ns. scripts/uninstall.sh prints the same command (a test holds
+// it to it); its refusal is otherwise its own, ending with its flag
+// --discard-billing-records instead of the annotation.
+func BillingExportCommand(ns string) string {
+	return "oc get gpuusagerecords.opengpuaas.io -n " + ns + " -o yaml > billing-records.yaml"
+}
+
+// BillingRecordsRefusal is why the operator's uninstall stops while n
+// billing records exist in the application namespace ns.
+func BillingRecordsRefusal(n int, ns string) string {
+	return fmt.Sprintf("%d GPUUsageRecord(s), the billing history, exist in %s and would be deleted with it: export them "+
+		"(%s), then annotate the OpenGPUaaS with %s=true to proceed",
+		n, ns, BillingExportCommand(ns), DiscardBillingRecordsAnnotation)
+}
+
+// countRecords counts the GPUUsageRecords of the application namespace;
+// none when the CRD is not installed.
+func (r *Reconciler) countRecords(ctx context.Context, ns string) (int, error) {
+	list := &metav1.PartialObjectMetadataList{}
+	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUUsageRecordList"))
+	if err := r.Kube.List(ctx, list, client.InNamespace(ns)); err != nil {
+		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return len(list.Items), nil
 }
 
 // deleteAdminsBinding removes the portal administrators' binding that
-// scripts/grant-admin.sh manages, only when it binds gaas-admin: left
+// scripts/grant-admin.sh manages, only when it binds opengpuaas-admin: left
 // behind it would grant the role again on a reinstall. It is the one object
 // removed without the operator's label, since the script creates it.
 func (r *Reconciler) deleteAdminsBinding(ctx context.Context) error {

@@ -1,0 +1,515 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gputeams.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUTeam
+    listKind: GPUTeamList
+    plural: gputeams
+    shortNames:
+    - gput
+    singular: gputeam
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.team
+      name: Team
+      type: string
+    - jsonPath: .spec.enabled
+      name: Enabled
+      type: boolean
+    - jsonPath: .status.namespaceCount
+      name: Namespaces
+      type: integer
+    - jsonPath: .status.overQuota
+      name: Over quota
+      type: boolean
+    - jsonPath: .status.usage[?(@.open==true)].pool
+      name: Open pools
+      priority: 1
+      type: string
+    - jsonPath: .spec.pools[?(@.access=="Off")].pool
+      name: Switched off
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUTeam holds the settings of one team. The controller creates none: a team
+          without an object is enabled. It writes the status of the existing ones.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              GPUTeamSpec is the desired state of a GPUTeam: the administrator's
+              settings for one team, which is every namespace that carries the team label
+              with the value spec.team.
+            properties:
+              discounts:
+                description: |-
+                  Discounts are what the team has off every price, each from its date.
+                  An hour is billed with the discount in force at that hour; see
+                  status.appliedDiscounts. To end one, add 0 from a date.
+                items:
+                  description: TeamDiscount is what a team has off the prices from
+                    a date.
+                  properties:
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - from
+                  - percent
+                  type: object
+                maxItems: 12
+                type: array
+                x-kubernetes-list-map-keys:
+                - from
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: two entries start in the same second
+                  rule: self.all(a, self.exists_one(b, int(b.from) == int(a.from)))
+              enabled:
+                default: true
+                description: |-
+                  Enabled false means no new reservation and no renewal for the team;
+                  nothing running is stopped. There is no omitempty: false must survive
+                  the default.
+                type: boolean
+              pools:
+                description: |-
+                  Pools are the team's settings per pool; a pool not listed follows its
+                  GPUPool.
+                items:
+                  description: TeamPool is the settings of one team for one pool.
+                  properties:
+                    access:
+                      description: |-
+                        Access: On opens the pool to the team whatever its default; Off closes
+                        it whatever its default; absent follows the default of the pool.
+                      enum:
+                      - "On"
+                      - "Off"
+                      type: string
+                    lifetimeLimit:
+                      allOf:
+                      - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: LifetimeLimit overrides the lifetimeLimit of the
+                        pool for this team.
+                      maxLength: 32
+                      type: string
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: lifetimeLimit must be a non-negative quantity
+                        rule: type(self) != int || self >= 0
+                      - message: lifetimeLimit must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
+                    namespaceCaps:
+                      description: |-
+                        NamespaceCaps limit single namespaces of the team inside its quota; a
+                        cap never raises the team quota. A cap on a namespace outside the team
+                        is ignored.
+                      items:
+                        description: NamespaceCap limits the GPU memory one namespace
+                          may hold in a pool.
+                        properties:
+                          memory:
+                            allOf:
+                            - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            maxLength: 32
+                            type: string
+                            x-kubernetes-int-or-string: true
+                            x-kubernetes-validations:
+                            - message: memory must be a non-negative quantity
+                              rule: type(self) != int || self >= 0
+                            - message: memory must be a quantity, for example 80Gi
+                              rule: isQuantity(self)
+                          namespace:
+                            maxLength: 63
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                            type: string
+                        required:
+                        - memory
+                        - namespace
+                        type: object
+                      maxItems: 256
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - namespace
+                      x-kubernetes-list-type: map
+                    pool:
+                      description: Pool is the name of the GPUPool.
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      type: string
+                    quota:
+                      allOf:
+                      - pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      - pattern: ^\+?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: Quota overrides the teamQuota of the pool for this
+                        team.
+                      maxLength: 32
+                      type: string
+                      x-kubernetes-int-or-string: true
+                      x-kubernetes-validations:
+                      - message: quota must be a non-negative quantity
+                        rule: type(self) != int || self >= 0
+                      - message: quota must be a quantity, for example 80Gi
+                        rule: isQuantity(self)
+                  required:
+                  - pool
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - pool
+                x-kubernetes-list-type: map
+              team:
+                description: Team is the exact value of the team label. Immutable.
+                maxLength: 63
+                minLength: 1
+                pattern: ^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: team is immutable
+                  rule: self == oldSelf
+            required:
+            - enabled
+            - team
+            type: object
+          status:
+            description: GPUTeamStatus is the observed state of a GPUTeam, written
+              by the controller.
+            properties:
+              appliedDiscounts:
+                description: |-
+                  AppliedDiscounts are the discounts of spec.discounts as the controller
+                  applied them; an entry is frozen once effective, and a superseded one
+                  stays, since an hour of its time may still be billed late.
+                items:
+                  description: AppliedTeamDiscount is a discount as the controller
+                    applied it.
+                  properties:
+                    effectiveFrom:
+                      description: |-
+                        EffectiveFrom is the later of from and the time the controller first
+                        saw the entry, so that a change never rewrites the past.
+                      format: date-time
+                      type: string
+                    from:
+                      description: |-
+                        From is when the discount applies, RFC 3339; the portal offers only
+                        midnight UTC of a later day.
+                      format: date-time
+                      pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                      type: string
+                    percent:
+                      description: Percent is what is taken off, from 0 to 100, with
+                        at most 2 decimals.
+                      maxLength: 6
+                      minLength: 1
+                      pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                      type: string
+                  required:
+                  - effectiveFrom
+                  - from
+                  - percent
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: atomic
+              conditions:
+                description: 'Conditions: NamespacesFound, Unique, NamespacesTruncated,
+                  OrganisationsTruncated, DiscountsApplied.'
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              discountsByServerClock:
+                description: |-
+                  DiscountsByServerClock are the discounts as applied by the API server's
+                  clock, while they are not those of appliedDiscounts, which are by the
+                  clock of the controller's node: the two differed when the discounts were
+                  changed. The team has the larger of the two.
+                properties:
+                  applied:
+                    items:
+                      description: AppliedTeamDiscount is a discount as the controller
+                        applied it.
+                      properties:
+                        effectiveFrom:
+                          description: |-
+                            EffectiveFrom is the later of from and the time the controller first
+                            saw the entry, so that a change never rewrites the past.
+                          format: date-time
+                          type: string
+                        from:
+                          description: |-
+                            From is when the discount applies, RFC 3339; the portal offers only
+                            midnight UTC of a later day.
+                          format: date-time
+                          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$
+                          type: string
+                        percent:
+                          description: Percent is what is taken off, from 0 to 100,
+                            with at most 2 decimals.
+                          maxLength: 6
+                          minLength: 1
+                          pattern: ^(100(\.0{1,2})?|[1-9]?[0-9](\.[0-9]{1,2})?)$
+                          type: string
+                      required:
+                      - effectiveFrom
+                      - from
+                      - percent
+                      type: object
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: atomic
+                type: object
+              namespaceCount:
+                description: |-
+                  NamespaceCount is the true number of namespaces; the list is
+                  truncated past 1024 (condition NamespacesTruncated).
+                format: int32
+                type: integer
+              namespaces:
+                description: Namespaces are the namespaces of the team, sorted; at
+                  most 1024.
+                items:
+                  type: string
+                maxItems: 1024
+                type: array
+                x-kubernetes-list-type: set
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec last
+                  published for.
+                format: int64
+                type: integer
+              organisationCount:
+                description: |-
+                  OrganisationCount is the true number of organisations; the list is
+                  truncated past 64 (condition OrganisationsTruncated).
+                format: int32
+                type: integer
+              organisations:
+                description: |-
+                  Organisations are the organisation label values of the team's
+                  namespaces, sorted. Absent when no organisation label key is set.
+                items:
+                  type: string
+                maxItems: 64
+                type: array
+                x-kubernetes-list-type: set
+              overQuota:
+                description: OverQuota is true while the team holds more than its
+                  limit in any pool.
+                type: boolean
+              usage:
+                description: 'Usage is per listed pool: the team''s access as resolved
+                  and its usage.'
+                items:
+                  description: PoolUsage is a team's access to one listed pool and
+                    what it holds there.
+                  properties:
+                    access:
+                      enum:
+                      - Default
+                      - Granted
+                      - SwitchedOff
+                      - NotGranted
+                      - Level
+                      - BelowLevel
+                      type: string
+                    lifetimeLimit:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: |-
+                        LifetimeLimit is the team's lifetime limit in the pool (0 when none is
+                        set anywhere) and LifetimeUsed what its active Lifetime reservations
+                        hold there; both absent until the controller publishes them (7k3).
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    lifetimeUsed:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    limit:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      description: 'Limit is the team''s limit in the pool; absent:
+                        no limit.'
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    namespaces:
+                      description: Namespaces holds the namespaces that hold memory
+                        or are capped.
+                      items:
+                        description: NamespaceUsage is one namespace's holdings in
+                          a pool.
+                        properties:
+                          cap:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          namespace:
+                            type: string
+                          used:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - namespace
+                        - used
+                        type: object
+                      maxItems: 1024
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - namespace
+                      x-kubernetes-list-type: map
+                    open:
+                      description: |-
+                        Open: default or granted, and not switched off for the team. The team
+                        and pool switches (spec.enabled) are reported apart.
+                      type: boolean
+                    pool:
+                      type: string
+                    used:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                  required:
+                  - access
+                  - open
+                  - pool
+                  - used
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - pool
+                x-kubernetes-list-type: map
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must equal spec.team when the team value is a valid
+            name, and must contain a dot otherwise (so that a free name never takes
+            the name another team is forced to use)
+          rule: 'self.spec.team.matches(''^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'') ? self.metadata.name
+            == self.spec.team : self.metadata.name.contains(''.'')'
+    served: true
+    storage: true
+    subresources:
+      status: {}

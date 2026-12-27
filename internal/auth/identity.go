@@ -33,9 +33,16 @@ const (
 	// name. It is only compared with the token's user, never trusted.
 	DefaultUserHeader = "X-Forwarded-User"
 
+	// LabelerRole is the ClusterRole a portal token is scoped to besides the
+	// identity and access checks (decision 24): get and patch on namespaces,
+	// bound to nobody, so the token can do no more than that, and only where
+	// the user's own RBAC already allows it.
+	LabelerRole = "opengpuaas-namespace-labeler"
+
 	// DefaultRequiredScopes are the scopes the proxy asks for: the identity
-	// and access checks only.
-	DefaultRequiredScopes = "user:info,user:check-access"
+	// and access checks, and the labeler role scope with which an
+	// administrator sets a namespace's labels from the portal.
+	DefaultRequiredScopes = "user:info,user:check-access,role:" + LabelerRole + ":*"
 
 	// GroupAuthenticated is the group every authenticated user belongs to.
 	GroupAuthenticated = "system:authenticated"
@@ -63,6 +70,26 @@ var ErrUnauthenticated = errors.New("unauthenticated")
 // established because the token review failed or timed out: the request is
 // answered 503, not 401, since the token is not known to be bad.
 var ErrUnavailable = errors.New("identity unavailable")
+
+var (
+	errTokenScopes = fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
+	errTokenClient = fmt.Errorf("%w: token issued to another OAuth client", ErrUnauthenticated)
+)
+
+// RefusalCategory returns only local, fixed diagnostics for authentication logs.
+// A review outage may wrap external error text, so classify it first.
+func RefusalCategory(err error) string {
+	switch {
+	case errors.Is(err, ErrUnavailable):
+		return "identity unavailable"
+	case errors.Is(err, errTokenScopes):
+		return errTokenScopes.Error()
+	case errors.Is(err, errTokenClient):
+		return errTokenClient.Error()
+	default:
+		return "unauthenticated"
+	}
+}
 
 // Identity is the user on whose behalf a request runs, as the API server's
 // TokenReview returned it.
@@ -306,6 +333,29 @@ func (a *Authenticator) authenticate(r *http.Request, fresh bool) (Identity, err
 	return id, nil
 }
 
+// Token returns the request's access token as the authenticator reads and
+// checks it, without reviewing it: a token returned is not yet accepted.
+// The portal uses it to write a namespace's labels (decision 24) or switch
+// the MIG mode (decision 35) with the administrator's own token once
+// AuthenticateFresh accepted the request, to read the install object for the
+// Settings page's MIG card and the switch's confirmation after the fresh
+// access reviews of decision 35, and to key the rate limit of writes on a
+// token not reviewed yet (F7). The caller must not store or log it.
+func (a *Authenticator) Token(r *http.Request) (string, error) { return a.token(r) }
+
+// CachedByKey returns the identity an earlier review cached for the token
+// whose TokenKey is key, with no review and no API call; ok is false when
+// the token is signed out, refused recently, or not cached. It is not an
+// authentication: the portal uses it only to choose whose rate limit a write
+// counts against before the write's fresh review (F7).
+func (a *Authenticator) CachedByKey(key string) (id Identity, ok bool) {
+	if a.revoked.has(key) {
+		return Identity{}, false
+	}
+	id, ok, err := a.lookup(key)
+	return id, ok && err == nil
+}
+
 // token reads the access token from the token header or, when allowed and
 // the header is absent, from a bearer Authorization header.
 func (a *Authenticator) token(r *http.Request) (string, error) {
@@ -375,7 +425,7 @@ func (a *Authenticator) review(ctx context.Context, token string) (Identity, tim
 	}
 	u := res.Status.User
 	if scopes, scoped := u.Extra[scopesExtraKey]; scoped && !sameSet(scopes, a.opts.RequiredScopes) {
-		return Identity{}, time.Time{}, fmt.Errorf("%w: token scopes are not the required ones", ErrUnauthenticated)
+		return Identity{}, time.Time{}, errTokenScopes
 	}
 	exp, err := a.checkClient(ctx, token, u.Username)
 	if err != nil {
@@ -526,7 +576,7 @@ func (a *Authenticator) checkClient(ctx context.Context, token, user string) (ti
 	clientName, _, _ := unstructured.NestedString(obj.Object, "clientName")
 	userName, _, _ := unstructured.NestedString(obj.Object, "userName")
 	if clientName != a.opts.OAuthClient {
-		return time.Time{}, fmt.Errorf("%w: token issued to another OAuth client", ErrUnauthenticated)
+		return time.Time{}, errTokenClient
 	}
 	if userName != user {
 		return time.Time{}, fmt.Errorf("%w: token object names another user", ErrUnauthenticated)

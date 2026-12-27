@@ -47,8 +47,9 @@ func TestConfigValidate(t *testing.T) {
 		}, wantErr: "metrics listener must not share the user listener's port"},
 		{name: "probe on user port", change: func(c *Config) { c.ProbeAddr = ":8080" }, wantErr: "health probe listener"},
 		{name: "probe and metrics share", change: func(c *Config) { c.MetricsAddr = "127.0.0.1:8081" }, wantErr: "must not share a port"},
-		{name: "empty opt-in label", change: func(c *Config) { c.OptInLabel = "" }, wantErr: "opt-in label"},
-		{name: "invalid opt-in label", change: func(c *Config) { c.OptInLabel = "a b" }, wantErr: "opt-in label"},
+		{name: "credential header aUtHoRiZaTiOn", change: func(c *Config) { c.UserHeader = "aUtHoRiZaTiOn" }, wantErr: "user header"},
+		{name: "credential header Cookie", change: func(c *Config) { c.UserHeader = "Cookie" }, wantErr: "user header"},
+		{name: "credential header proxy-authorization", change: func(c *Config) { c.UserHeader = "proxy-authorization" }, wantErr: "user header"},
 		{name: "invalid user header", change: func(c *Config) { c.UserHeader = "X User" }, wantErr: "user header"},
 		{name: "user header may be empty", change: func(c *Config) { c.UserHeader = "" }},
 		{name: "empty token header", change: func(c *Config) { c.TokenHeader = "" }, wantErr: "token header"},
@@ -99,6 +100,37 @@ func TestConfigValidate(t *testing.T) {
 			}
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("err = %v, want it to mention %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestConfigMIGAttributes: the type and parent attributes (static MIG,
+// decision 26) are attribute names when set, and reach the inventory; empty
+// means the inventory's defaults.
+func TestConfigMIGAttributes(t *testing.T) {
+	t.Parallel()
+	c := testConfig()
+	c.TypeAttribute, c.ParentAttribute = "kind", "gpu.example.com/parent"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if o := NewInventory(nil, c, nil, nil).opts; o.TypeAttribute != "kind" || o.ParentAttribute != "gpu.example.com/parent" {
+		t.Errorf("inventory options %+v, want the type and parent attributes", o)
+	}
+	for _, tt := range []struct {
+		name string
+		bad  func(*Config)
+	}{
+		{name: "type attribute an expression", bad: func(c *Config) { c.TypeAttribute = "x == x" }},
+		{name: "parent attribute with two slashes", bad: func(c *Config) { c.ParentAttribute = "a/b/c" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c := testConfig()
+			tt.bad(&c)
+			if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "attribute") {
+				t.Errorf("type %q, parent %q: %v, want refused", c.TypeAttribute, c.ParentAttribute, err)
 			}
 		})
 	}

@@ -11,6 +11,15 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/yaml"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // baseYAML is deploy/base rendered by kustomize (make operator-manifests).
@@ -21,6 +30,14 @@ import (
 //
 //go:embed manifests/base.yaml
 var baseYAML []byte
+
+// openShiftAIYAML is deploy/components/openshift-ai rendered by kustomize
+// (make operator-manifests): the objects of the OpenShift AI option
+// (decision 101), the one list of them that the render, the rights, turning
+// the option off and the uninstall share.
+//
+//go:embed manifests/openshift-ai.yaml
+var openShiftAIYAML []byte
 
 // Part is a group of objects applied, and reported, together.
 type Part string
@@ -37,37 +54,72 @@ const (
 	PartRoute         Part = "Route"
 	PartOAuthClient   Part = "OAuthClient"
 	PartDeployments   Part = "Deployments"
+	// PartOpenShiftAI is every object of the OpenShift AI option, whatever
+	// its kind; empty while the option is off. It is applied after the
+	// application is ready, by its own stage (openShiftAI).
+	PartOpenShiftAI Part = "OpenShiftAI"
 )
 
 // InstallOrder lists the parts in the order they are applied on install:
 // the namespace and the ServiceAccounts, then the admission policies and
 // their bindings, and only then the Roles, ClusterRoles and their bindings,
 // so that no identity of the application holds a right before the policies
-// that fence it are in place; the Deployments come last.
+// that fence it are in place; the Deployments come last, and after them the
+// OpenShift AI option.
 var InstallOrder = []Part{
 	PartNamespace, PartPolicies, PartRBAC, PartConfiguration, PartNetwork,
-	PartMonitoring, PartRoute, PartOAuthClient, PartDeployments,
+	PartMonitoring, PartRoute, PartOAuthClient, PartDeployments, PartOpenShiftAI,
 }
 
 // Fixed names of deploy/base the operator works with.
 const (
-	baseNamespace          = "dra-gpu-portal"
-	ControllerDeployment   = "dra-gpu-portal-controller"
-	PortalDeployment       = "dra-gpu-portal-portal"
-	ProxyDeployment        = "dra-gpu-portal-proxy"
-	ControllerSA           = "dra-gpu-portal-controller"
-	PortalSA               = "dra-gpu-portal-portal"
-	PolicyParamsConfigMap  = "dra-gpu-portal-policy-params"
-	PublicURLConfigMap     = "dra-gpu-portal-portal-config"
-	OAuthClientName        = "dra-gpu-portal"
-	RouteName              = "dra-gpu-portal"
-	AdminsBinding          = "dra-gpu-portal-admins"
-	AdminRole              = "gaas-admin"
-	PublicURLAnnotation    = "gaas.dra-gpu-portal.io/public-url"
-	policyParamsProtection = "policy-params-protection"
-	paramsPolicyBinding    = ParamsPolicy
+	baseNamespace         = "opengpuaas"
+	ControllerDeployment  = "opengpuaas-controller"
+	PortalDeployment      = "opengpuaas-portal"
+	ProxyDeployment       = "opengpuaas-proxy"
+	ControllerSA          = "opengpuaas-controller"
+	PortalSA              = "opengpuaas-portal"
+	PolicyParamsConfigMap = "opengpuaas-policy-params"
+	PublicURLConfigMap    = "opengpuaas-portal-config"
+	OAuthClientName       = "opengpuaas"
+	RouteName             = "opengpuaas"
+	AdminsBinding         = "opengpuaas-admins"
+	AdminRole             = "opengpuaas-admin"
+	PublicURLAnnotation   = "opengpuaas.io/public-url"
+	// MaintenanceWebhookVolume mounts spec.maintenanceWebhook.secret into
+	// the controller at MaintenanceWebhookDir (decision 87); the same in
+	// deploy/components/maintenance-webhook.
+	MaintenanceWebhookVolume = "maintenance-webhook"
+	MaintenanceWebhookDir    = "/etc/opengpuaas/maintenance-webhook"
+	policyParamsProtection   = "policy-params-protection"
+	paramsPolicyBinding      = ParamsPolicy
+	// paramsUpdatesBinding binds ParamsPolicy for updates (decision 79).
+	paramsUpdatesBinding = ParamsPolicy + "-updates"
 	// ParamsPolicy is the policy that reads the parameter ConfigMap.
-	ParamsPolicy = "gpuassignment-policy"
+	ParamsPolicy = "gpureservation-policy"
+	// ReservationQuotaName is the ResourceQuota the controller keeps in
+	// every namespace with a team (controller.ReservationQuotaName,
+	// decision 70).
+	ReservationQuotaName = "opengpuaas-reservations"
+)
+
+// The user workload monitoring mode (decision 84): the names of
+// deploy/components/user-workload-monitoring, which the operator renders
+// with spec.monitoring.mode UserWorkload (TestRenderMonitoringUserWorkload
+// keeps the two equal).
+const (
+	MetricsScraperSA     = "opengpuaas-metrics-scraper"
+	MetricsScraperSecret = "opengpuaas-metrics-scraper-token" //nolint:gosec // G101: the Secret's name, not a credential
+	// MonitoringAnnotation marks a namespace scraped by user workload
+	// monitoring; install.sh and the preflight read it.
+	MonitoringAnnotation = "opengpuaas.io/monitoring"
+	// PlatformMonitoringLabel is reserved for platform namespaces.
+	PlatformMonitoringLabel = "openshift.io/cluster-monitoring"
+	// PlatformPrometheusRole is the Role and RoleBinding of the platform
+	// Prometheus, left out (and deleted) in UserWorkload mode.
+	PlatformPrometheusRole = "prometheus-k8s"
+	metricsReaderBinding   = "opengpuaas-metrics-reader"
+	uwmNamespace           = "openshift-user-workload-monitoring"
 )
 
 // partOf maps each kind of deploy/base to its part. A kind that is not
@@ -99,18 +151,21 @@ var clusterScoped = map[string]bool{
 	"Namespace": true, "ClusterRole": true, "ClusterRoleBinding": true,
 	"ValidatingAdmissionPolicy": true, "ValidatingAdmissionPolicyBinding": true,
 	"OAuthClient": true, "CustomResourceDefinition": true,
+	"MutatingWebhookConfiguration": true, // the OpenShift AI option's; deploy/base has none
 }
 
 // Rendered holds the objects of each part.
 type Rendered map[Part][]*unstructured.Unstructured
 
-// baseObjects decodes the embedded render.
-func baseObjects() ([]*unstructured.Unstructured, error) {
+// baseObjects decodes the embedded render of deploy/base.
+func baseObjects() ([]*unstructured.Unstructured, error) { return embeddedObjects("base", baseYAML) }
+
+func embeddedObjects(name string, data []byte) ([]*unstructured.Unstructured, error) {
 	var out []*unstructured.Unstructured
-	for i, doc := range bytes.Split(bytes.ReplaceAll(baseYAML, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
+	for i, doc := range bytes.Split(bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")), []byte("\n---\n")) {
 		var m map[string]any
 		if err := yaml.Unmarshal(doc, &m); err != nil {
-			return nil, fmt.Errorf("embedded base, document %d: %w", i, err)
+			return nil, fmt.Errorf("embedded %s, document %d: %w", name, i, err)
 		}
 		if len(m) == 0 {
 			continue
@@ -128,6 +183,7 @@ func Render(s Settings) (Rendered, error) {
 		return nil, err
 	}
 	r := Rendered{}
+	userWorkload := s.MonitoringMode == v1alpha1.MonitoringUserWorkload
 	for _, u := range objs {
 		kind := u.GetKind()
 		part, known := partOf[kind]
@@ -137,12 +193,52 @@ func Render(s Settings) (Rendered, error) {
 		if part == "" {
 			continue
 		}
+		if userWorkload && (kind == "Role" || kind == "RoleBinding") && u.GetName() == PlatformPrometheusRole {
+			continue
+		}
 		if err := transform(u, s); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", kind, u.GetName(), err)
 		}
 		r[part] = append(r[part], u)
 	}
+	if userWorkload {
+		// The ServiceAccount with the others; its token Secret before the
+		// ServiceMonitors that name it.
+		r[PartNamespace] = append(r[PartNamespace], scraperObject("ServiceAccount", s.Namespace))
+		r[PartMonitoring] = append([]*unstructured.Unstructured{scraperObject("Secret", s.Namespace)}, r[PartMonitoring]...)
+	}
+	if s.OpenShiftAI {
+		if r[PartOpenShiftAI], err = openShiftAIObjects(s); err != nil {
+			return nil, err
+		}
+	}
 	return r, nil
+}
+
+// scraperObject returns the scraper ServiceAccount or its token Secret, as
+// deploy/components/user-workload-monitoring/scraper.yaml has them. The
+// Secret carries no data: the token controller fills it, and the operator
+// never reads it.
+func scraperObject(kind, ns string) *unstructured.Unstructured {
+	labels := map[string]any{
+		"app.kubernetes.io/name":      "opengpuaas",
+		"app.kubernetes.io/part-of":   "opengpuaas",
+		"app.kubernetes.io/component": "monitoring",
+	}
+	u := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       kind,
+		"metadata":   map[string]any{"name": MetricsScraperSA, "namespace": ns, "labels": labels},
+	}}
+	if kind == "ServiceAccount" {
+		u.Object["automountServiceAccountToken"] = false
+	} else {
+		u.SetName(MetricsScraperSecret)
+		u.Object["type"] = string(corev1.SecretTypeServiceAccountToken)
+		u.SetAnnotations(map[string]string{corev1.ServiceAccountNameKey: MetricsScraperSA})
+	}
+	setManaged(u)
+	return u
 }
 
 // Find returns the object of a kind and name, or nil.
@@ -181,8 +277,8 @@ func PublicURLConfig(namespace, publicURL string) *unstructured.Unstructured {
 			"namespace": namespace,
 			"labels": map[string]any{
 				"app.kubernetes.io/component": "portal",
-				"app.kubernetes.io/name":      "dra-gpu-portal",
-				"app.kubernetes.io/part-of":   "dra-gpu-portal",
+				"app.kubernetes.io/name":      "opengpuaas",
+				"app.kubernetes.io/part-of":   "opengpuaas",
 			},
 		},
 		"data": map[string]any{"publicURL": publicURL},
@@ -224,14 +320,31 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 		u.SetNamespace(s.Namespace)
 	}
 	setManaged(u)
+	userWorkload := s.MonitoringMode == v1alpha1.MonitoringUserWorkload
 	switch kind {
 	case "Namespace":
 		u.SetName(s.Namespace)
 		labels := u.GetLabels()
 		labels[ApplicationNamespaceLabel] = "true"
+		if userWorkload {
+			if labels[PlatformMonitoringLabel] != "true" {
+				return fmt.Errorf("the base no longer sets %s=true", PlatformMonitoringLabel)
+			}
+			delete(labels, PlatformMonitoringLabel)
+			u.SetAnnotations(map[string]string{MonitoringAnnotation: "user-workload"})
+		}
 		u.SetLabels(labels)
 	case "RoleBinding", "ClusterRoleBinding":
+		if userWorkload && kind == "ClusterRoleBinding" && u.GetName() == metricsReaderBinding {
+			return unstructured.SetNestedSlice(u.Object, []any{map[string]any{
+				"kind": "ServiceAccount", "name": MetricsScraperSA, "namespace": s.Namespace,
+			}}, "subjects")
+		}
 		return setSubjects(u, s.Namespace)
+	case "NetworkPolicy":
+		if userWorkload && strings.HasSuffix(u.GetName(), "-metrics") {
+			return setUserWorkloadPeer(u)
+		}
 	case "ConfigMap":
 		if u.GetName() == PolicyParamsConfigMap {
 			return setParams(u, s)
@@ -239,11 +352,13 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 	case "ValidatingAdmissionPolicy":
 		return setPolicy(u, s)
 	case "ValidatingAdmissionPolicyBinding":
-		if u.GetName() == paramsPolicyBinding {
+		// Every binding that reads the parameter ConfigMap: both of
+		// gpureservation-policy (decision 79).
+		if _, has, _ := unstructured.NestedString(u.Object, "spec", "paramRef", "namespace"); has {
 			return unstructured.SetNestedField(u.Object, s.Namespace, "spec", "paramRef", "namespace")
 		}
 	case "ServiceMonitor":
-		return setServerName(u, s.Namespace)
+		return setServerName(u, s.Namespace, userWorkload)
 	case "Route":
 		if s.RouteHost != "" {
 			return unstructured.SetNestedField(u.Object, s.RouteHost, "spec", "host")
@@ -272,26 +387,73 @@ func setSubjects(u *unstructured.Unstructured, ns string) error {
 	return unstructured.SetNestedSlice(u.Object, subjects, "subjects")
 }
 
-// setParams writes the five keys the operator owns into the parameter
-// ConfigMap. Its other keys (sizes.*, fullCardOnly.*, the move keys) are
-// never in the applied object, so server-side apply leaves them to the
-// controller and the administrators.
-func setParams(u *unstructured.Unstructured, s Settings) error {
+// paramsData is the parameter ConfigMap's data the operator owns.
+func paramsData(s Settings) map[string]any {
 	data := map[string]any{
-		"pools":                    strings.Join(s.Pools, ","),
-		"optInLabel":               s.OptInLabel,
-		"maxDuration":              formatDuration(s.MaxDuration),
-		"controllerServiceAccount": serviceAccount(s.Namespace, ControllerSA),
-		"portalServiceAccount":     serviceAccount(s.Namespace, PortalSA),
+		"pools":                      strings.Join(s.Pools, ","),
+		"protectedDeviceClasses":     strings.Join(s.ProtectedDeviceClasses, ","),
+		"teamLabel":                  s.TeamLabel,
+		"organisationLabel":          s.OrganisationLabel,
+		"newPoolsDefault":            strconv.FormatBool(s.NewPoolsDefault),
+		"idleThreshold":              formatDuration(s.IdleThreshold),
+		usage.ParamIdleRelease:       usage.FormatRelease(s.IdleRelease),
+		usage.ParamIdleReleaseDelay:  formatDuration(s.IdleReleaseDelay),
+		"controllerServiceAccount":   serviceAccount(s.Namespace, ControllerSA),
+		"portalServiceAccount":       serviceAccount(s.Namespace, PortalSA),
+		teams.ParamLevelLabel:        s.LevelLabel,
+		teams.ParamLevels:            strings.Join(s.Levels, ","),
+		billing.ParamRetentionMonths: strconv.Itoa(int(s.BillingRetentionMonths)),
+		billing.ParamCurrency:        s.BillingCurrency,
+		// The churn limit (decision 32), read live by the controller.
+		reservation.ParamCreationsPerHour: strconv.Itoa(int(s.CreationsPerHour)),
+		// The minimum duration (decision 66), read by gpureservation-policy
+		// and the controller.
+		reservation.ParamMinimumDuration: formatDuration(s.MinimumDuration),
+		// The billing pause on a sick card and the start of the durations
+		// (decision 85), read live by the controller.
+		billing.ParamPauseWhileCardUnhealthy: strconv.FormatBool(s.PauseWhileCardUnhealthy),
+		reservation.ParamDurationFrom:        s.DurationFrom,
+		// The MIG mode (decision 26), read live by the controller.
+		inventory.ParamMIGMode:                          s.MIGMode,
+		inventory.ParamMIGTechnologyPreviewAcknowledged: strconv.FormatBool(s.MIGAcknowledged),
+		// The GPU stack switch of the nodes outside OpenGPUaaS (decision
+		// 90), read live by the controller.
+		pools.ParamSwitchGPUStack: strconv.FormatBool(s.SwitchGPUStack),
+		// The hardware profiles of the OpenShift AI option (decision 102),
+		// read live by the controller.
+		hwprofile.ParamProfiles: strconv.FormatBool(s.OpenShiftAIProfiles),
 	}
+	for _, l := range s.Levels {
+		t := s.Reservation.Timed[l]
+		data[reservation.DefaultKeyPrefix+l] = formatDuration(t.Default)
+		data[reservation.MaximumKeyPrefix+l] = formatDuration(t.Maximum)
+	}
+	return data
+}
+
+// isLevelKey tells whether a parameter key belongs to the families of the
+// levels' durations, which the operator owns whatever the level names.
+func isLevelKey(k string) bool {
+	return strings.HasPrefix(k, reservation.DefaultKeyPrefix) || strings.HasPrefix(k, reservation.MaximumKeyPrefix)
+}
+
+// setParams writes the keys the operator owns into the parameter
+// ConfigMap. Its other keys (whatever else is there, such as the
+// fullCardOnly.* an older release read, now ignored) are never in the applied
+// object, so server-side apply leaves them to whoever set them. The base
+// must carry exactly those keys, each level family counting as one, except
+// minimumDuration, which it leaves out so that a Kustomize install gets the
+// default that follows its levels (decision 66).
+func setParams(u *unstructured.Unstructured, s Settings) error {
+	data := paramsData(s)
 	old, _, _ := unstructured.NestedMap(u.Object, "data")
 	for k := range old {
-		if _, ok := data[k]; !ok {
+		if _, ok := data[k]; !ok && !isLevelKey(k) {
 			return fmt.Errorf("deploy/base sets the key %s, which the operator does not own", k)
 		}
 	}
 	for k := range data {
-		if _, ok := old[k]; !ok {
+		if _, ok := old[k]; !ok && !isLevelKey(k) && k != reservation.ParamMinimumDuration {
 			return fmt.Errorf("deploy/base no longer sets the key %s", k)
 		}
 	}
@@ -303,13 +465,18 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 	literals := map[string]string{
 		"controllerServiceAccount":    celString(serviceAccount(s.Namespace, ControllerSA)),
 		"portalServiceAccount":        celString(serviceAccount(s.Namespace, PortalSA)),
-		"optInLabel":                  celString(s.OptInLabel),
+		"teamLabel":                   celString(s.TeamLabel),
+		"organisationLabel":           celString(s.OrganisationLabel), // namespace-label-fence only (decision 24)
+		"levelLabel":                  celString(s.LevelLabel),        // namespace-label-fence only (decision 24)
 		"pools":                       celList(s.Pools),
+		"protectedDeviceClasses":      celList(s.ProtectedDeviceClasses), // the three user-side policies (decision 48)
 		"allocationPodImage":          celString(s.AllocationPodImage),
 		"extendedResourceNames":       celList(s.ExtendedResourceNames),
+		"devicePluginResourceNames":   celList(s.DevicePluginResourceNames), // gpu-extended-resource-protection (decision 55)
 		"allocationPodTolerationKeys": celList(s.AllocationPodTolerationKeys),
+		"applicationNamespace":        celString(s.Namespace), // gpuusagerecord-write-protection
 	}
-	vars, _, err := unstructured.NestedSlice(u.Object, "spec", "variables")
+	vars, hasVars, err := unstructured.NestedSlice(u.Object, "spec", "variables")
 	if err != nil {
 		return err
 	}
@@ -321,15 +488,17 @@ func setPolicy(u *unstructured.Unstructured, s Settings) error {
 		if !ok {
 			continue
 		}
-		// pools in gpuassignment-policy is computed from the parameters; only
+		// pools in gpureservation-policy is computed from the parameters; only
 		// a literal is replaced.
 		if !isLiteral(expr) {
 			continue
 		}
 		m["expression"] = lit
 	}
-	if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
-		return err
+	if hasVars {
+		if err := unstructured.SetNestedSlice(u.Object, vars, "spec", "variables"); err != nil {
+			return err
+		}
 	}
 	if u.GetName() == policyParamsProtection {
 		conds, _, err := unstructured.NestedSlice(u.Object, "spec", "matchConditions")
@@ -387,7 +556,11 @@ func celStrings(expr string) ([]string, bool) {
 	return out, true
 }
 
-func setServerName(u *unstructured.Unstructured, ns string) error {
+// setServerName sets the serverName of each endpoint for the namespace; in
+// UserWorkload mode the endpoint also sends the scraper's token Secret
+// instead of the scraper's own token file, which user workload monitoring
+// refuses.
+func setServerName(u *unstructured.Unstructured, ns string, userWorkload bool) error {
 	eps, _, err := unstructured.NestedSlice(u.Object, "spec", "endpoints")
 	if err != nil {
 		return err
@@ -402,8 +575,45 @@ func setServerName(u *unstructured.Unstructured, ns string) error {
 		if err := unstructured.SetNestedField(m, strings.TrimSuffix(name, suffix)+"."+ns+".svc", "tlsConfig", "serverName"); err != nil {
 			return err
 		}
+		if userWorkload {
+			delete(m, "bearerTokenFile")
+			m["authorization"] = map[string]any{
+				"type":        "Bearer",
+				"credentials": map[string]any{"name": MetricsScraperSecret, "key": "token"},
+			}
+		}
 	}
 	return unstructured.SetNestedSlice(u.Object, eps, "spec", "endpoints")
+}
+
+// setUserWorkloadPeer makes a metrics NetworkPolicy admit the user-workload
+// Prometheus pods instead of the platform ones.
+func setUserWorkloadPeer(u *unstructured.Unstructured) error {
+	ingress, _, err := unstructured.NestedSlice(u.Object, "spec", "ingress")
+	if err != nil {
+		return err
+	}
+	for _, rule := range ingress {
+		from, _, _ := unstructured.NestedSlice(rule.(map[string]any), "from")
+		for _, peer := range from {
+			p := peer.(map[string]any)
+			nsName, _, _ := unstructured.NestedString(p, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name")
+			instance, _, _ := unstructured.NestedString(p, "podSelector", "matchLabels", "app.kubernetes.io/instance")
+			if nsName != "openshift-monitoring" || instance != "k8s" {
+				return fmt.Errorf("a peer is not the platform Prometheus (namespace %q, instance %q)", nsName, instance)
+			}
+			if err := unstructured.SetNestedField(p, uwmNamespace, "namespaceSelector", "matchLabels", "kubernetes.io/metadata.name"); err != nil {
+				return err
+			}
+			if err := unstructured.SetNestedField(p, "user-workload", "podSelector", "matchLabels", "app.kubernetes.io/instance"); err != nil {
+				return err
+			}
+		}
+		if err := unstructured.SetNestedSlice(rule.(map[string]any), from, "from"); err != nil {
+			return err
+		}
+	}
+	return unstructured.SetNestedSlice(u.Object, ingress, "spec", "ingress")
 }
 
 func boolArg(b bool) string { return strconv.FormatBool(b) }
@@ -426,29 +636,30 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		args = map[string]string{
 			"--pools":                      strings.Join(s.Pools, ","),
 			"--allocation-pod-image":       s.AllocationPodImage,
-			"--opt-in-label":               s.OptInLabel,
-			"--max-duration":               formatDuration(s.MaxDuration),
 			"--product-attribute":          s.ProductAttribute,
 			"--card-attribute":             s.CardAttribute,
+			"--type-attribute":             s.TypeAttribute,
+			"--parent-attribute":           s.ParentAttribute,
+			"--driver-version-attribute":   s.DriverVersionAttribute,
+			"--cuda-version-attribute":     s.CUDAVersionAttribute,
 			"--policy-params":              s.Namespace + "/" + PolicyParamsConfigMap,
 			"--packing":                    s.Packing,
 			"--serialize-per-pool":         boolArg(s.SerializePerPool),
 			"--serialize-timeout":          formatDuration(s.SerializeTimeout),
 			"--position-attribute":         s.PositionAttribute,
 			"--position-preference":        boolArg(s.PositionPreference),
-			"--move-unused-reservations":   boolArg(s.MoveUnusedReservations),
-			"--move-interval":              formatDuration(s.MoveInterval),
 			"--allocation-pod-tolerations": strings.Join(s.AllocationPodTolerationKeys, ","),
 		}
 	case PortalDeployment:
 		image, resources = s.ApplicationImage, s.PortalResources
 		args = map[string]string{
-			"--opt-in-label":      s.OptInLabel,
-			"--pools":             strings.Join(s.Pools, ","),
-			"--product-attribute": s.ProductAttribute,
-			"--card-attribute":    s.CardAttribute,
-			"--default-duration":  formatDuration(s.DefaultDuration),
-			"--max-duration":      formatDuration(s.MaxDuration),
+			"--pools":                    strings.Join(s.Pools, ","),
+			"--product-attribute":        s.ProductAttribute,
+			"--card-attribute":           s.CardAttribute,
+			"--type-attribute":           s.TypeAttribute,
+			"--parent-attribute":         s.ParentAttribute,
+			"--driver-version-attribute": s.DriverVersionAttribute,
+			"--cuda-version-attribute":   s.CUDAVersionAttribute,
 		}
 		if s.PublicURL != "" {
 			// The portal reads its public URL at start: a change rolls it.
@@ -464,6 +675,8 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		if err := setProxySecrets(u, s); err != nil {
 			return err
 		}
+	case OpenShiftAIName:
+		image = s.ApplicationImage // its arguments are fixed
 	default:
 		return fmt.Errorf("unknown Deployment")
 	}
@@ -475,12 +688,48 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		}
 		argList[i] = flag + "=" + value
 	}
-	if u.GetName() == ControllerDeployment && s.ExpiryGrace != nil {
-		arg := "--expiry-grace=" + formatDuration(*s.ExpiryGrace)
-		if i := argIndex(argList, "--expiry-grace"); i >= 0 {
-			argList[i] = arg
+	// Arguments the base may not carry: replaced where it does, else added
+	// after its arguments.
+	setArg := func(flag, value string) {
+		if i := argIndex(argList, flag); i >= 0 {
+			argList[i] = flag + "=" + value
 		} else {
-			argList = append(argList, arg)
+			argList = append(argList, flag+"="+value)
+		}
+	}
+	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ExpiryGrace != nil {
+		setArg("--expiry-grace", formatDuration(*s.ExpiryGrace))
+	}
+	// The portal gives the release's stop date on its confirmation page
+	// (decision 65); it shows the expiry's from the published status.
+	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ReleaseStopDelay != nil {
+		setArg("--release-stop-delay", formatDuration(*s.ReleaseStopDelay))
+	}
+	if u.GetName() == ControllerDeployment && s.ExpiryStopDelay != nil {
+		setArg("--expiry-stop-delay", formatDuration(*s.ExpiryStopDelay))
+	}
+	// The base measures nothing. The prometheus source's read Role is not
+	// rendered (see OpenGPUaaSActivity).
+	if u.GetName() == ControllerDeployment && s.ActivitySource == v1alpha1.ActivitySourcePrometheus {
+		setArg("--activity-source", string(v1alpha1.ActivitySourcePrometheus))
+		setArg("--activity-url", s.ActivityURL)
+		setArg("--activity-namespace", s.ActivityNamespace)
+	}
+	// The maintenance webhook's Secret, mounted read-only and optional (a
+	// missing Secret sends nothing); the operator never reads it.
+	if u.GetName() == ControllerDeployment && s.MaintenanceWebhookSecret != "" {
+		setArg("--maintenance-webhook-dir", MaintenanceWebhookDir)
+		mounts, _, _ := unstructured.NestedSlice(c, "volumeMounts")
+		mounts = append(mounts, map[string]any{"name": MaintenanceWebhookVolume, "mountPath": MaintenanceWebhookDir, "readOnly": true})
+		if err := unstructured.SetNestedSlice(c, mounts, "volumeMounts"); err != nil {
+			return err
+		}
+		vols, _, _ := unstructured.NestedSlice(u.Object, "spec", "template", "spec", "volumes")
+		vols = append(vols, map[string]any{"name": MaintenanceWebhookVolume, "secret": map[string]any{
+			"secretName": s.MaintenanceWebhookSecret, "optional": true, "defaultMode": int64(0o440),
+		}})
+		if err := unstructured.SetNestedSlice(u.Object, vols, "spec", "template", "spec", "volumes"); err != nil {
+			return err
 		}
 	}
 	if err := unstructured.SetNestedStringSlice(c, argList, "args"); err != nil {

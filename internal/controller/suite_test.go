@@ -37,20 +37,36 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// Test configuration of the controller under test. The two pools stand for
-// two card models; each DeviceClass selects the driver of the same name, as
+// Test configuration of the controller under test. The three pools stand for
+// three card models; each DeviceClass selects the driver of the same name, as
 // the simulated driver's classes do.
 const (
-	testDeviceClass = "gpu-a.example.com"
-	testDriver      = "gpu-a.example.com"
-	testPoolB       = "gpu-b.example.com"
-	testDriverB     = "gpu-b.example.com"
-	testOptInLabel  = "gaas/enabled"
-	testMaxDuration = 168 * time.Hour
-	testImage       = "registry.example.com/ubi-micro:test"
+	// testProtectedClass is the protected class of the suite's policies
+	// (decision 48): a vendor-like class over pool A's driver.
+	testProtectedClass = "vendor.gpu-a.example.com"
+	testDeviceClass    = "gpu-a.example.com"
+	testDriver         = "gpu-a.example.com"
+	testPoolB          = "gpu-b.example.com"
+	testDriverB        = "gpu-b.example.com"
+	testPoolC          = "gpu-c.example.com"
+	testDriverC        = "gpu-c.example.com"
+	// testTeamLabel is the team label key of deploy/base (params.yaml
+	// teamLabel); the suite labels a namespace with its own name as the team.
+	testTeamLabel = teams.DefaultTeamKey
+	// testLevelLabel is the level label key of deploy/base (params.yaml
+	// levelLabel) and testLevel the first level, which the suite's
+	// namespaces carry: a namespace without a level gets no GPU. Its Timed
+	// maximum is testMaximum (timedMaximum.default).
+	testLevelLabel = teams.DefaultLevelKey
+	testLevel      = "default"
+	testMaximum    = 720 * time.Hour
+	testImage      = "registry.example.com/opengpuaas:test"
 	// testTaintKey is the taint key the suite's controller-restrictions-pods
 	// lets allocation pods tolerate, as an overlay sets it for tainted GPU
 	// nodes (--allocation-pod-tolerations); the suite's controller sets none.
@@ -69,10 +85,16 @@ const (
 	testCardA     = "GPU-A-0"
 	testModelB    = "SIM-B-80GB"
 	testCardB     = "GPU-B-0"
+	testModelC    = "SIM-C-80GB"
+	testCardC     = "GPU-C-0"
+	testCardC1    = "GPU-C-1"
 )
 
 // testPools is the controller's --pools.
-var testPools = []string{testDeviceClass, testPoolB}
+var testPools = []string{testDeviceClass, testPoolB, testPoolC}
+
+// testPoolList is testPools as the policies print it in a denial.
+var testPoolList = strings.Join(testPools, ", ")
 
 var (
 	// k8sClient acts as kube-system (see kubernetesIdentity).
@@ -83,7 +105,7 @@ var (
 	// testReconciler is the reconciler under test, for the tests that
 	// switch --serialize-per-pool (setSerializePerPool) or
 	// --position-preference (setPositionPreference).
-	testReconciler *GPUAssignmentReconciler
+	testReconciler *GPUReservationReconciler
 	// testCfg and testScheme build further clients for other identities.
 	testCfg    *rest.Config
 	testScheme *runtime.Scheme
@@ -91,8 +113,8 @@ var (
 
 // Identities of the suite.
 const (
-	controllerSA = "system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"
-	portalSA     = "system:serviceaccount:dra-gpu-portal:dra-gpu-portal-portal"
+	controllerSA = "system:serviceaccount:opengpuaas:opengpuaas-controller"
+	portalSA     = "system:serviceaccount:opengpuaas:opengpuaas-portal"
 )
 
 var (
@@ -100,7 +122,7 @@ var (
 	// the API server gives a ServiceAccount token.
 	controllerIdentity = rest.ImpersonationConfig{
 		UserName: controllerSA,
-		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:dra-gpu-portal"},
+		Groups:   []string{"system:serviceaccounts", "system:serviceaccounts:opengpuaas"},
 	}
 	// kubernetesIdentity stands for the control plane the envtest suite has
 	// not got: the scheduler, the kubelet and the kube-controller-manager. It
@@ -117,7 +139,7 @@ var (
 		UserName: "system:node:envtest-node",
 		Groups:   []string{"system:nodes", "system:masters"},
 	}
-	// paramsEditorIdentity may update ConfigMaps in dra-gpu-portal through
+	// paramsEditorIdentity may update ConfigMaps in opengpuaas through
 	// RBAC (see createTestRoles), but not the policies.
 	paramsEditorIdentity = rest.ImpersonationConfig{UserName: "params-editor", Groups: []string{"system:authenticated"}}
 )
@@ -139,11 +161,29 @@ func TestMain(m *testing.M) {
 }
 
 func run(m *testing.M) int {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, admissionregistrationv1.AddToScheme, v1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			fmt.Fprintf(os.Stderr, "build scheme: %v\n", err)
+			return 1
+		}
+	}
+	testScheme = scheme
+
+	// make fast-tests runs only the tests that need no cluster (metric names,
+	// policy manifests, cache options): no envtest, no manager. Any other test
+	// run this way fails on the nil clients.
+	if os.Getenv("OPENGPUAAS_NO_ENVTEST") == "1" {
+		return m.Run()
+	}
 	env := &envtest.Environment{
 		BinaryAssetsDirectory: os.Getenv("KUBEBUILDER_ASSETS"),
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "deploy", "base", "crd")},
 		ErrorIfCRDPathMissing: true,
 	}
+	// Device.Taints in a ResourceSlice (card health) is kept only with the
+	// gate on; nothing else of the suite depends on it.
+	env.ControlPlane.GetAPIServer().Configure().Append("feature-gates", "DRADeviceTaints=true")
 
 	cfg, err := env.Start()
 	if err != nil {
@@ -156,14 +196,7 @@ func run(m *testing.M) int {
 		}
 	}()
 
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, resourcev1.AddToScheme, admissionregistrationv1.AddToScheme, v1alpha1.AddToScheme} {
-		if err := add(scheme); err != nil {
-			fmt.Fprintf(os.Stderr, "build scheme: %v\n", err)
-			return 1
-		}
-	}
-	testCfg, testScheme = cfg, scheme
+	testCfg = cfg
 	adminClient, err = client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build client: %v\n", err)
@@ -191,28 +224,73 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	// The suite's fixtures are dynamic MIG (pools b and c publish counters;
+	// pool a, plain devices, fits either): the suite's cluster is set to
+	// Dynamic, as a cluster on dynamic MIG must be (decision 26). The static
+	// tests set Static for their duration (setMIGMode, through republishPoolA).
+	// The suite's reservations expire after seconds: its runs set the minimum
+	// duration to a second (decision 66; TestPolicyMinimumDuration sets 10m
+	// for its own duration).
+	if err := patchParams(context.Background(), adminClient, map[string]any{
+		inventory.ParamMIGMode: string(inventory.ModeDynamic), inventory.ParamMIGTechnologyPreviewAcknowledged: "true",
+		reservation.ParamMinimumDuration: "1s",
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "set the MIG mode of the suite: %v\n", err)
+		return 1
+	}
+
 	// The parameters as installed, before the controller publishes sizes.
 	if initialParams, err = readPolicyParams(); err != nil {
 		fmt.Fprintf(os.Stderr, "read policy parameters: %v\n", err)
 		return 1
 	}
 
-	// Moves are tested with a one second interval.
-	minMoveInterval = time.Second
+	// Short, so TestPreemptedNodeFlagged waits seconds for the recheck;
+	// written once, before any manager reads it.
+	nodeRecheck = 2 * time.Second
+	// Short, so TestGPUStackSwitch's waits take seconds.
+	gpuStackPoll = time.Second
 
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
-	stop, err := startManager(impersonating(cfg, controllerIdentity), scheme)
+	stopManager, err = startManager(impersonating(cfg, controllerIdentity), scheme)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "start manager: %v\n", err)
 		return 1
 	}
 	code := m.Run()
-	if err := stop(); err != nil {
+	if err := stopManager(); err != nil {
 		fmt.Fprintf(os.Stderr, "manager: %v\n", err)
 	}
 	return code
 }
+
+// stopManager stops the manager under test; restartManager replaces it.
+var stopManager func() error
+
+// restartManager stops the manager under test and starts a new one, as a
+// restart or a leader change of the controller does. between runs while there is none.
+func restartManager(t *testing.T, between ...func()) {
+	t.Helper()
+	if err := stopManager(); err != nil {
+		t.Fatalf("stop the manager: %v", err)
+	}
+	for _, do := range between {
+		do()
+	}
+	stop, err := startManager(impersonating(testCfg, controllerIdentity), testScheme)
+	if err != nil {
+		t.Fatalf("start a new manager: %v", err)
+	}
+	stopManager = stop
+}
+
+// testManagedPools are the pools of testPools that the next manager started
+// manages (useManagedPool); none by default.
+var testManagedPools []string
+
+// testClient wraps the client of the next controller started; nil: as it is.
+var testClient func(client.Client) client.Client
 
 // startManager runs the reconciler as main does, with a short unschedulable
 // delay so the test does not wait two minutes.
@@ -220,7 +298,8 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	log.SetLogger(testLogger())
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:                 scheme,
-		Cache:                  CacheOptions(),
+		Cache:                  CacheOptions(policyParamsKey, testPools),
+		Client:                 ClientOptions(),
 		Metrics:                metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress: "0",
 		Controller:             config.Controller{SkipNameValidation: ptr.To(true)},
@@ -228,36 +307,58 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 	if err != nil {
 		return nil, fmt.Errorf("new manager: %w", err)
 	}
-	r, err := NewGPUAssignmentReconciler(mgr, Config{
+	r, err := NewGPUReservationReconciler(mgr, Config{
 		Pools:              testPools,
+		ManagedPools:       testManagedPools,
 		ProductAttribute:   testProductAttribute,
 		CardAttribute:      testCardAttribute,
 		AllocationPodImage: testImage,
-		OptInLabel:         testOptInLabel,
-		MaxDuration:        testMaxDuration,
 		PolicyParams:       policyParamsKey,
 		UnschedulableAfter: time.Second,
 		SerializePerPool:   true,
-		// Short, so TestQueueTimeout waits seconds, not five minutes; the
-		// other queue tests hold a pool for well under a second.
+		// Short so TestQueueTimeout waits seconds. The publication test
+		// temporarily restores the production default for its own requests.
 		SerializeTimeout: 2 * time.Second,
 		// The position attribute is set, the preference off: the packing
 		// tests see the two alternatives of before, the position tests turn
 		// it on (setPositionPreference).
 		PositionAttribute:  testPositionAttribute,
 		PositionPreference: ptr.To(false),
-		// Long, so the correction of a MoveFailed verdict does not race
-		// the clock of a slow runner (TestReservationMoveFailed).
-		MoveCorrectionWindow: time.Minute,
 	})
 	if err != nil {
 		return nil, err
 	}
+	if testClient != nil {
+		r.client = testClient(r.client)
+		r.fresh = newFreshCopy(r.client, r.apiReader)
+	}
 	testReconciler = r
+	r.nodeNow = nodeNow // of the tests of a wrong clock; else time.Now
+	readDatesUnless(mgr.GetHTTPClient(), &noDates)
+	// The demand status follows each publication, not once a minute: the
+	// tests read it at once, and a refresh due later would write a GPUPool
+	// in the middle of a test that expects no write.
+	demandFigures.Load().SetStatusEvery(0)
+	// A pool's sizes go 5 s after its slices, not a minute (decision 82):
+	// the tests that empty a pool wait for that, still through the armed
+	// refresh (longer than the debounce). TestSizesEmptyConfirmDefault pins
+	// the production value.
+	sizesEmptyConfirm = 5 * time.Second
 	if err := r.SetupWithManager(mgr); err != nil {
 		return nil, err
 	}
+	// The maintenance webhook events go to a recorder (decision 87); set
+	// before the manager starts the publisher.
+	r.sizesPublisher.notify = testNotices.add
+	// envtest runs no quota controller, so a reservation quota would refuse
+	// every create in a namespace with a team; TestReservationQuotaKept
+	// runs a publisher of its own.
+	r.teamPublisher.noReservationQuota = true
 
+	others, err := stillRunning()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
@@ -269,8 +370,10 @@ func startManager(cfg *rest.Config, scheme *runtime.Scheme) (func() error, error
 		return nil, errors.Join(errors.New("cache did not sync"), <-done)
 	}
 	return func() error {
-		cancel()
-		return <-done
+		return forgiveStuckQueue(others, func() error {
+			cancel()
+			return <-done
+		})
 	}, nil
 }
 
@@ -293,18 +396,24 @@ func testLogger() logr.Logger {
 //     gpu-i-counters, which a separate slice of the same resource pool
 //     publishes. Pool b offers 40Gi and 80Gi, a card's full device and its
 //     partitions exclude each other, and with two cards packing is visible.
+//   - pool c, the same two cards; its class selects the full devices only,
+//     so it offers 80Gi and holds two whole cards.
 func createDeviceClasses() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	for _, p := range []struct{ class, driver, model string }{
-		{testDeviceClass, testDriver, testModelA},
-		{testPoolB, testDriverB, testModelB},
+	// Pool c's class selects the full 80Gi devices only, as the simulated
+	// driver's class does.
+	fullOnly := " && " + CELSelector(testDriverC, resource.MustParse("80Gi"))
+	for _, p := range []struct{ class, driver, model, extra string }{
+		{testDeviceClass, testDriver, testModelA, ""},
+		{testPoolB, testDriverB, testModelB, ""},
+		{testPoolC, testDriverC, testModelC, fullOnly},
 	} {
 		dc := &resourcev1.DeviceClass{
 			ObjectMeta: metav1.ObjectMeta{Name: p.class},
 			Spec: resourcev1.DeviceClassSpec{Selectors: []resourcev1.DeviceSelector{{
-				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q && device.attributes[%q].%s == %q",
-					p.driver, p.driver, testProductAttribute, p.model)},
+				CEL: &resourcev1.CELDeviceSelector{Expression: fmt.Sprintf("device.driver == %q && device.attributes[%q].%s == %q%s",
+					p.driver, p.driver, testProductAttribute, p.model, p.extra)},
 			}}},
 		}
 		if err := k8sClient.Create(ctx, dc); err != nil {
@@ -320,7 +429,7 @@ func createDeviceClasses() error {
 		return fmt.Errorf("create slice of %s: %w", testDriver, err)
 	}
 
-	for _, s := range poolBSlices() {
+	for _, s := range append(poolBSlices(), poolCSlices()...) {
 		if err := k8sClient.Create(ctx, s); err != nil {
 			return fmt.Errorf("create slice %s: %w", s.Name, err)
 		}
@@ -328,12 +437,13 @@ func createDeviceClasses() error {
 	return checkCountersKept(ctx)
 }
 
-// testCounterSetB and testCounterSetB1 are the counter sets of pool b's
-// cards 0 and 1; testCardB1 is card 1's card attribute.
+// testCounterSet0 and testCounterSet1 are the counter sets the simulated
+// driver publishes for cards 0 and 1 of every instance (gpu-<i>-counters);
+// testCardB1 is card 1 of pool b's card attribute.
 const (
-	testCounterSetB  = "gpu-0-counters"
-	testCounterSetB1 = "gpu-1-counters"
-	testCardB1       = "GPU-B-1"
+	testCounterSet0 = "gpu-0-counters"
+	testCounterSet1 = "gpu-1-counters"
+	testCardB1      = "GPU-B-1"
 )
 
 // gpuCounters are the memory and compute counters of a card or a device.
@@ -344,37 +454,59 @@ func gpuCounters(memory string, compute int64) map[string]resourcev1.Counter {
 	}
 }
 
+// testNode is the node of pool b's slices.
+const testNode = "envtest-node"
+
 // poolBSlices are the counter slice and the device slice of pool b's
 // driver: two cards, each with two 40Gi partitions and the full 80Gi device
-// consuming the card's counter set.
+// consuming the card's counter set. They are node-local, as the simulated
+// driver publishes them, so pool b's two cards are on one node (the
+// whole-card tests).
 func poolBSlices() []*resourcev1.ResourceSlice {
+	return twoCardSlices(testDriverB, testModelB, testCardB, testCardB1)
+}
+
+// poolCSlices are the slices of pool c's driver: two cards of the same shape
+// as pool b's; the pool's class selects their full devices only.
+func poolCSlices() []*resourcev1.ResourceSlice {
+	return twoCardSlices(testDriverC, testModelC, testCardC, testCardC1)
+}
+
+// twoCardSlices are the counter slice and the device slice of a driver whose
+// pool has two cards, card0 on counter set testCounterSet0 and card1 on
+// testCounterSet1, each with two 40Gi partitions and a full 80Gi device.
+func twoCardSlices(driver, model, card0, card1 string) []*resourcev1.ResourceSlice {
 	device := func(name, card, set, memory string, compute int64) resourcev1.Device {
-		d := testDevice(name, testModelB, card, memory)
+		d := testDevice(name, model, card, memory)
 		d.ConsumesCounters = []resourcev1.DeviceCounterConsumption{{CounterSet: set, Counters: gpuCounters(memory, compute)}}
 		return d
 	}
-	devices := testSlice(testDriverB, testSlicePool,
-		device("gpu-0-partition-0", testCardB, testCounterSetB, "40Gi", 1),
-		device("gpu-0-partition-1", testCardB, testCounterSetB, "40Gi", 1),
-		device("gpu-0-full", testCardB, testCounterSetB, "80Gi", 2),
-		device("gpu-1-partition-0", testCardB1, testCounterSetB1, "40Gi", 1),
-		device("gpu-1-partition-1", testCardB1, testCounterSetB1, "40Gi", 1),
-		device("gpu-1-full", testCardB1, testCounterSetB1, "80Gi", 2))
+	devices := testSlice(driver, testSlicePool,
+		device("gpu-0-partition-0", card0, testCounterSet0, "40Gi", 1),
+		device("gpu-0-partition-1", card0, testCounterSet0, "40Gi", 1),
+		device("gpu-0-full", card0, testCounterSet0, "80Gi", 2),
+		device("gpu-1-partition-0", card1, testCounterSet1, "40Gi", 1),
+		device("gpu-1-partition-1", card1, testCounterSet1, "40Gi", 1),
+		device("gpu-1-full", card1, testCounterSet1, "80Gi", 2))
 	devices.Spec.Pool.ResourceSliceCount = 2
-	counters := testSlice(testDriverB, testSlicePool)
+	counters := testSlice(driver, testSlicePool)
 	counters.Name += "-counters"
 	counters.Spec.Pool.ResourceSliceCount = 2
 	counters.Spec.SharedCounters = []resourcev1.CounterSet{
-		{Name: testCounterSetB, Counters: gpuCounters("80Gi", 2)},
-		{Name: testCounterSetB1, Counters: gpuCounters("80Gi", 2)},
+		{Name: testCounterSet0, Counters: gpuCounters("80Gi", 2)},
+		{Name: testCounterSet1, Counters: gpuCounters("80Gi", 2)},
+	}
+	for _, s := range []*resourcev1.ResourceSlice{counters, devices} {
+		s.Spec.AllNodes, s.Spec.NodeName = nil, ptr.To(testNode)
 	}
 	return []*resourcev1.ResourceSlice{counters, devices}
 }
 
 // checkCountersKept fails when the API server dropped the counters of pool
-// b's slices, which it does when the DRAPartitionableDevices feature is off.
+// b's and pool c's slices, which it does when the DRAPartitionableDevices
+// feature is off.
 func checkCountersKept(ctx context.Context) error {
-	for _, s := range poolBSlices() {
+	for _, s := range append(poolBSlices(), poolCSlices()...) {
 		var got resourcev1.ResourceSlice
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(s), &got); err != nil {
 			return err
@@ -442,13 +574,14 @@ func TestEnvtestStarts(t *testing.T) {
 
 // Admission policies and RBAC of deploy/base, installed by installPolicies.
 const (
-	policyParamsName = "dra-gpu-portal-policy-params"
-	// policyTestLabel marks the namespaces the gpuassignment-policy binding
-	// applies to in this suite. The controller tests create assignments that
-	// the policy would refuse (outside opted-in namespaces, with another
-	// device class, above the maximum duration) to test the controller's own
-	// checks, which back the policy up; there the binding does not apply.
-	policyTestLabel = "envtest.dra-gpu-portal.io/gpuassignment-policy"
+	policyParamsName = "opengpuaas-policy-params"
+	// policyTestLabel marks the namespaces the bindings of
+	// the three GPUReservation policies apply to in this
+	// suite. The controller tests create assignments that the policies would
+	// refuse (in namespaces without a team, with another device class, above
+	// the maximum duration, on a pool switched off) to test the controller's own
+	// checks, which back the policies up; there the bindings do not apply.
+	policyTestLabel = "envtest.opengpuaas.io/gpureservation-policy"
 	// denyMessage is the message of the write-protection policies.
 	denyMessage = "GPU claims and their reservations are managed by the GPU portal controller"
 )
@@ -458,20 +591,36 @@ var policyNames = []string{
 	"policy-params-protection",
 	"gpu-claim-write-protection",
 	"gpu-claim-template-write-protection",
+	"claim-label-protection",
 	"gpu-extended-resource-protection",
 	"allocation-pod-write-protection",
 	"pod-access-protection",
-	"gpuassignment-policy",
+	"gpureservation-policy",
+	"gpureservation-static-policy",
+	"gpureservation-pool-policy",
+	"gpureservation-team-policy",
+	"gpureservation-orphan-delete",
+	"gpureservation-ended-claim",
+	"gpupool-write-protection",
+	"gpunodelayout-write-protection",
+	"gputeam-write-protection",
+	"gpuusagerecord-write-protection",
+	"gpuusagehistory-write-protection",
 	"controller-restrictions-pods",
 	"controller-restrictions-claims",
 	"controller-restrictions-assignments",
-	"portal-quota-protection",
-	"portal-namespace-protection",
+	"controller-restrictions-quotas",
+	"namespace-label-fence",
+	"unmanaged-node-claims",
+	"chosen-node-claims",
+	"gpu-stack-node-writes",
+	"managed-label-protection",
+	"managed-node-delete-protection",
 }
 
 // policyParamsKey is the ConfigMap of policyParamsName, where the suite's
 // controller publishes the pools' sizes, as --policy-params says.
-var policyParamsKey = types.NamespacedName{Namespace: "dra-gpu-portal", Name: policyParamsName}
+var policyParamsKey = types.NamespacedName{Namespace: "opengpuaas", Name: policyParamsName}
 
 // initialParams is the data of the parameter ConfigMap as installed from
 // deploy/base, read before the manager starts.
@@ -492,21 +641,23 @@ func readPolicyParams() (map[string]string, error) {
 const paramsDenial = "the GPU portal policy parameters may be changed only by whoever may change the policies themselves"
 
 // installPolicies creates the controller's ClusterRole and binding, the
-// GPUAssignment roles and the admission policies from deploy/base, as they
+// GPUReservation roles and the admission policies from deploy/base, as they
 // are in the repository except for what an overlay would change: the
 // allocation pod image variable of controller-restrictions-pods is the
-// suite's test image, and the gpuassignment-policy binding is limited to
-// namespaces labelled policyTestLabel. The pools of the policies and of the
-// parameters are those of deploy/base, which the suite's controller uses too
-// (testPools; TestPolicyManifestsAgreeWithDeployment ties them to --pools).
+// suite's test image, and the bindings of gpureservation-policy and
+// gpureservation-pool-policy are limited to namespaces labelled
+// policyTestLabel, that of gpureservation-ended-claim to namespaces labelled
+// endedClaimTestLabel. The pools of the policies and of the parameters are those
+// of deploy/base, which the suite's controller uses too (testPools;
+// TestPolicyManifestsAgreeWithDeployment ties them to --pools).
 // It returns once every policy is enforced, and fails when one has
 // type-checking warnings.
 func installPolicies() error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	if err := adminClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "dra-gpu-portal"}}); err != nil {
-		return fmt.Errorf("create namespace dra-gpu-portal: %w", err)
+	if err := adminClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "opengpuaas"}}); err != nil {
+		return fmt.Errorf("create namespace opengpuaas: %w", err)
 	}
 
 	base := filepath.Join("..", "..", "deploy", "base")
@@ -514,6 +665,7 @@ func installPolicies() error {
 		filepath.Join(base, "controller", "clusterrole.yaml"),
 		filepath.Join(base, "controller", "clusterrolebinding.yaml"),
 		filepath.Join(base, "controller", "policy-params-role.yaml"),
+		filepath.Join(base, "controller", "billing-role.yaml"),
 	}
 	for _, dir := range []string{"rbac", "policies"} {
 		found, err := filepath.Glob(filepath.Join(base, dir, "*.yaml"))
@@ -536,9 +688,27 @@ func installPolicies() error {
 		for _, obj := range objs {
 			switch o := obj.(type) {
 			case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
-				if o.Name == "gpuassignment-policy" {
+				// Only the namespace selector: a binding's own resource
+				// rules (the operations of gpureservation-policy's two
+				// bindings) stay as they are.
+				var selector *metav1.LabelSelector
+				switch o.Name {
+				case "gpureservation-policy", "gpureservation-policy-updates", "gpureservation-pool-policy", "gpureservation-team-policy":
+					selector = &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}}
+				case "gpureservation-static-policy":
+					selector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+						Key: policyTestLabel, Operator: metav1.LabelSelectorOpIn, Values: []string{"true", staticPolicyLabel},
+					}}}
+				}
+				if selector != nil {
+					if o.Spec.MatchResources == nil {
+						o.Spec.MatchResources = &admissionregistrationv1.MatchResources{}
+					}
+					o.Spec.MatchResources.NamespaceSelector = selector
+				}
+				if o.Name == "gpureservation-ended-claim" {
 					o.Spec.MatchResources = &admissionregistrationv1.MatchResources{
-						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{policyTestLabel: "true"}},
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{endedClaimTestLabel: "true"}},
 					}
 				}
 			case *admissionregistrationv1.ValidatingAdmissionPolicy:
@@ -552,12 +722,19 @@ func installPolicies() error {
 						return err
 					}
 				}
+				// As an overlay does: a protected class (decision 48).
+				switch o.Name {
+				case "gpu-claim-write-protection", "gpu-claim-template-write-protection", "gpu-extended-resource-protection":
+					if err := setVariable(o, "protectedDeviceClasses", "["+strconv.Quote(testProtectedClass)+"]"); err != nil {
+						return err
+					}
+				}
 			}
 			// As the kustomization does for the controller's Role and binding.
 			switch obj.(type) {
 			case *rbacv1.Role, *rbacv1.RoleBinding:
 				if obj.GetNamespace() == "" {
-					obj.SetNamespace("dra-gpu-portal")
+					obj.SetNamespace("opengpuaas")
 				}
 			}
 			if err := adminClient.Create(ctx, obj); err != nil {
@@ -660,10 +837,13 @@ func checkTypeChecking(ctx context.Context) error {
 // The API server loads policies, bindings and parameters asynchronously, so
 // a stored policy is not necessarily in force yet. The probes are dry
 // runs and leave nothing behind.
-func waitForEnforcement(ctx context.Context) error {
-	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testOptInLabel: "true", policyTestLabel: "true"}}}
+func waitForEnforcement(ctx context.Context) (err error) {
+	on := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-on", Labels: map[string]string{testTeamLabel: "policy-probe-on", testLevelLabel: testLevel, policyTestLabel: "true"}}}
 	off := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-off", Labels: map[string]string{policyTestLabel: "true"}}}
-	for _, ns := range []*corev1.Namespace{on, off} {
+	// A namespace of its own for the team switched off, so that no other probe
+	// meets gpureservation-team-policy.
+	teamOff := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-team", Labels: map[string]string{testTeamLabel: "policy-probe-team", testLevelLabel: testLevel, policyTestLabel: "true"}}}
+	for _, ns := range []*corev1.Namespace{on, off, teamOff} {
 		if err := adminClient.Create(ctx, ns); err != nil {
 			return fmt.Errorf("create namespace %s: %w", ns.Name, err)
 		}
@@ -680,14 +860,27 @@ func waitForEnforcement(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// A pod with the allocation pod's name shape, to evict.
+	labeler, err := impersonatingClient(labelerIdentity)
+	if err != nil {
+		return err
+	}
+	kubelet, err := impersonatingClient(nodeIdentity)
+	if err != nil {
+		return err
+	}
+	// A pod with the allocation pod's name shape, to evict. The name is
+	// reserved (pod-access-protection): the control-plane stand-in creates it.
+	controlPlane, err := impersonatingClient(kubernetesIdentity)
+	if err != nil {
+		return err
+	}
 	allocNamed := plainPod(on.Name, AllocationPodName("probe"))
-	if err := adminClient.Create(ctx, allocNamed); err != nil {
+	if err := controlPlane.Create(ctx, allocNamed); err != nil {
 		return fmt.Errorf("create probe pod: %w", err)
 	}
 	// An assignment that has not expired, which the controller may not
 	// delete. Its namespace is neither opted in nor under the
-	// gpuassignment-policy binding: the controller only rejects it.
+	// gpureservation-policy binding: the controller only rejects it.
 	assignmentNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-assignments"}}
 	if err := adminClient.Create(ctx, assignmentNS); err != nil {
 		return fmt.Errorf("create namespace %s: %w", assignmentNS.Name, err)
@@ -696,12 +889,112 @@ func waitForEnforcement(ctx context.Context) error {
 	if err := adminClient.Create(ctx, probeAssignment); err != nil {
 		return fmt.Errorf("create probe assignment: %w", err)
 	}
+	// The portal may delete it (RBAC), so that its orphan delete meets
+	// gpureservation-orphan-delete.
+	portalDeletes := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "portal-gpureservations", Namespace: assignmentNS.Name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: gpuReservationsEditRole},
+		Subjects:   []rbacv1.Subject{portalSubject},
+	}
+	if err := adminClient.Create(ctx, portalDeletes); err != nil {
+		return fmt.Errorf("bind the portal in %s: %w", assignmentNS.Name, err)
+	}
 	// A pod asking for the GPU class as an extended resource.
 	extendedResourcePod := plainPod(off.Name, "probe-gpu")
 	gpuResource := corev1.ResourceList{corev1.ResourceName("deviceclass.resource.kubernetes.io/" + testDeviceClass): resource.MustParse("1")}
 	extendedResourcePod.Spec.Containers[0].Resources = corev1.ResourceRequirements{Requests: gpuResource, Limits: gpuResource}
 	labelledPod := plainPod(on.Name, "probe")
 	labelledPod.Labels = map[string]string{LabelRole: RoleAllocation}
+	// A claim of another class carrying the controller's label, which a
+	// namespace user may not create (claim-label-protection): alice gets the
+	// edit role's rights on claims in off, since a cluster administrator
+	// passes the policy's break-glass.
+	labelledClaim := otherClassClaim(off.Name, "probe")
+	labelledClaim.Labels = map[string]string{LabelPartOf: PartOfValue}
+	aliceWorkloads := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-workloads", Namespace: off.Name},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: testWorkloadsRole},
+		Subjects:   []rbacv1.Subject{userSubject("alice")},
+	}
+	if err := adminClient.Create(ctx, aliceWorkloads); err != nil {
+		return fmt.Errorf("bind alice in %s: %w", off.Name, err)
+	}
+	alice, err := impersonatingClient(aliceIdentity)
+	if err != nil {
+		return err
+	}
+	// Pool b switched off, for which gpureservation-pool-policy refuses a
+	// request. It is deleted on return, whatever the outcome: the controller,
+	// started later, creates the pool's GPUPool with the defaults.
+	offPool := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: testPoolB}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: testPoolB}}
+	if err := adminClient.Create(ctx, offPool); err != nil {
+		return fmt.Errorf("create the probe GPUPool: %w", err)
+	}
+	defer func() {
+		// The cleanup runs whatever the outcome, cancellation included.
+		if derr := adminClient.Delete(context.WithoutCancel(ctx), offPool); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete the probe GPUPool: %w", derr))
+		}
+	}()
+	offPoolRequest := plainAssignment(on.Name, "probe-pool", time.Hour)
+	offPoolRequest.Spec.Pool, offPoolRequest.Spec.Memory = testPoolB, sliceOf("40Gi")
+	// The team of teamOff switched off, for which
+	// gpureservation-team-policy refuses a request; deleted on return.
+	offTeam := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: teamOff.Name}, Spec: v1alpha1.GPUTeamSpec{Team: teamOff.Name}}
+	if err := adminClient.Create(ctx, offTeam); err != nil {
+		return fmt.Errorf("create the probe GPUTeam: %w", err)
+	}
+	defer func() {
+		if derr := adminClient.Delete(context.WithoutCancel(ctx), offTeam); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete the probe GPUTeam: %w", derr))
+		}
+	}()
+	// An expired reservation, its status written by hand before the
+	// controller starts, for which gpureservation-ended-claim refuses a pod
+	// on its claim; deleted on return (it has no finalizer).
+	endedNS := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-ended", Labels: map[string]string{endedClaimTestLabel: "true"}}}
+	if err := adminClient.Create(ctx, endedNS); err != nil {
+		return fmt.Errorf("create namespace %s: %w", endedNS.Name, err)
+	}
+	ended := plainAssignment(endedNS.Name, "probe", time.Hour)
+	if err := adminClient.Create(ctx, ended); err != nil {
+		return fmt.Errorf("create the probe reservation: %w", err)
+	}
+	defer func() {
+		if derr := adminClient.Delete(context.WithoutCancel(ctx), ended); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete the probe reservation: %w", derr))
+		}
+	}()
+	ended.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseExpired, ClaimName: "probe-claim"}
+	if err := adminClient.Status().Update(ctx, ended); err != nil {
+		return fmt.Errorf("expire the probe reservation: %w", err)
+	}
+	// A node outside OpenGPUaaS and a claim of another class carrying the
+	// controller's label (a cluster administrator passes
+	// claim-label-protection's break-glass), whose allocation on the node
+	// unmanaged-node-claims refuses; both deleted on return.
+	outsideNode := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "policy-probe-outside",
+		Labels: map[string]string{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}}}
+	outsideClaim := otherClassClaim(on.Name, "probe-outside")
+	outsideClaim.Labels = map[string]string{LabelPartOf: PartOfValue}
+	// And one made for chosen nodes, whose allocation elsewhere
+	// chosen-node-claims refuses.
+	chosenClaim := otherClassClaim(on.Name, "probe-chosen")
+	chosenClaim.Labels, chosenClaim.Annotations = map[string]string{LabelPartOf: PartOfValue}, map[string]string{AnnotationNodes: "policy-probe-listed"}
+	for _, obj := range []client.Object{outsideNode, outsideClaim, chosenClaim} {
+		if err := adminClient.Create(ctx, obj); err != nil {
+			return fmt.Errorf("create the probe %T: %w", obj, err)
+		}
+		defer func() {
+			if derr := adminClient.Delete(context.WithoutCancel(ctx), obj); derr != nil {
+				err = errors.Join(err, fmt.Errorf("delete the probe %T: %w", obj, derr))
+			}
+		}()
+	}
+	// A request on behalf of someone else, from a cluster administrator, not
+	// the portal: refused by gpureservation-static-policy (rule d) alone.
+	onBehalf := plainAssignment(on.Name, "probe-requester", time.Hour)
+	onBehalf.Spec.Requester = "someone-else"
 	create := func(c client.Client, obj client.Object) func(context.Context) error {
 		return func(ctx context.Context) error {
 			return c.Create(ctx, obj.DeepCopyObject().(client.Object), client.DryRunAll)
@@ -714,30 +1007,73 @@ func waitForEnforcement(ctx context.Context) error {
 	}{
 		{"gpu-claim-write-protection", create(adminClient, plainClaim(off.Name, "probe")), denyMessage},
 		{"gpu-claim-template-write-protection", create(adminClient, plainTemplate(off.Name, "probe")), denyMessage},
-		{"gpu-extended-resource-protection", create(adminClient, extendedResourcePod), "GPUs are requested through a GPUAssignment"},
+		{"claim-label-protection", create(alice, labelledClaim), claimLabelDenial},
+		{"gpu-extended-resource-protection", create(adminClient, extendedResourcePod), "GPUs are requested through a GPUReservation"},
 		{"allocation-pod-write-protection", create(adminClient, labelledPod), denyMessage},
 		{"pod-access-protection", func(ctx context.Context) error { return evict(ctx, adminClient, allocNamed) }, denyMessage},
 		{"policy-params-protection", func(ctx context.Context) error {
 			var cm corev1.ConfigMap
-			if err := adminClient.Get(ctx, client.ObjectKey{Namespace: "dra-gpu-portal", Name: policyParamsName}, &cm); err != nil {
+			if err := adminClient.Get(ctx, client.ObjectKey{Namespace: "opengpuaas", Name: policyParamsName}, &cm); err != nil {
 				return err
 			}
 			return editor.Update(ctx, &cm, client.DryRunAll)
 		}, paramsDenial},
-		{"gpuassignment-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "is not enabled for GPU assignments"},
+		{"gpureservation-policy", create(adminClient, plainAssignment(off.Name, "probe", time.Hour)), "has no team"},
+		{"gpureservation-static-policy", create(adminClient, onBehalf), "spec.requester must be your own user name"},
+		{"gpureservation-pool-policy", create(adminClient, offPoolRequest), "pool " + testPoolB + " is switched off by an administrator"},
+		{"gpureservation-team-policy", create(adminClient, plainAssignment(teamOff.Name, "probe", time.Hour)), "team " + teamOff.Name + " is switched off by an administrator"},
+		{"gpureservation-orphan-delete", func(ctx context.Context) error {
+			return portal.Delete(ctx, probeAssignment.DeepCopy(), client.PropagationPolicy(metav1.DeletePropagationOrphan), client.DryRunAll)
+		}, orphanDeleteDenial},
+		{"gpureservation-ended-claim", create(adminClient, consumerPod(endedNS.Name, "probe", "probe-claim")), endedClaimDenial("probe")},
+		{"gpupool-write-protection", create(controller, &v1alpha1.GPUPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "gpu-probe.example.com"},
+			Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: "gpu-probe.example.com", Enabled: true},
+		}), "may create a GPUPool only"},
+		{"gputeam-write-protection", create(portal, &v1alpha1.GPUTeam{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe-team", Finalizers: []string{"example.com/hold"}},
+			Spec:       v1alpha1.GPUTeamSpec{Team: "probe-team", Enabled: true},
+		}), gputeamMetaDenial},
+		{"gpunodelayout-write-protection", create(adminClient, &v1alpha1.GPUNodeLayout{
+			ObjectMeta: metav1.ObjectMeta{Name: "probe-layout", Finalizers: []string{"example.com/hold"}},
+		}), "GPUNodeLayout must not have owner references or finalizers"},
+		{"gpuusagerecord-write-protection", func(ctx context.Context) error {
+			held := newUsageRecord("probe")
+			held.Namespace, held.Finalizers = "opengpuaas", []string{"example.com/hold"}
+			return controller.Create(ctx, held, client.DryRunAll)
+		}, usageRecordMetadataDenial},
+		{"gpuusagehistory-write-protection", create(controller, cardHistory(off.Name, "probe")), historyCardDenial},
 		{"controller-restrictions-pods", create(controller, plainPod(off.Name, "probe")), "may create pods only"},
 		{"controller-restrictions-claims", create(controller, plainClaim(on.Name, "probe")), "only claims labelled"},
 		{"controller-restrictions-assignments", func(ctx context.Context) error {
 			return controller.Delete(ctx, probeAssignment.DeepCopy(), client.DryRunAll)
-		}, "may delete only an expired GPUAssignment"},
-		{"portal-quota-protection", create(portal, &corev1.ResourceQuota{
+		}, "may delete only an expired GPUReservation"},
+		{"controller-restrictions-quotas", create(controller, &corev1.ResourceQuota{
 			ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: on.Name},
-			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")}},
-		}), "the GPU portal may write only the quotas it manages"},
-		{"portal-namespace-protection", func(ctx context.Context) error {
-			return portal.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: on.Name}},
-				client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"probe":"x"}}}`)), client.DryRunAll)
-		}, namespaceDenialLabel},
+			Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{reservationQuotaResource: resource.MustParse("1")}},
+		}), quotaNameDenial},
+		{"namespace-label-fence", func(ctx context.Context) error {
+			return patchNamespace(ctx, labeler, off.Name, `{"metadata":{"labels":{"example.com/other":"x"}}}`, client.DryRunAll)
+		}, fenceLabelDenial},
+		{"unmanaged-node-claims", func(ctx context.Context) error {
+			c := outsideClaim.DeepCopy()
+			c.Status.Allocation = onNode(c, "other.example.com", outsideNode.Name, "d")
+			return controlPlane.Status().Update(ctx, c, client.DryRunAll)
+		}, unmanagedNodeDenial},
+		{"chosen-node-claims", func(ctx context.Context) error {
+			c := chosenClaim.DeepCopy()
+			c.Status.Allocation = onNode(c, "other.example.com", "policy-probe-other", "d")
+			return controlPlane.Status().Update(ctx, c, client.DryRunAll)
+		}, chosenNodeDenial},
+		{"gpu-stack-node-writes", func(ctx context.Context) error {
+			return patchNodeAs(ctx, controller, outsideNode.Name, map[string]any{"example.com/other": "x"}, nil, client.DryRunAll)
+		}, stackLabelDenial},
+		{"managed-label-protection", func(ctx context.Context) error {
+			return patchNodeAs(ctx, kubelet, outsideNode.Name, map[string]any{v1alpha1.LabelManaged: nil}, nil, client.DryRunAll)
+		}, managedNodeDenial},
+		{"managed-node-delete-protection", func(ctx context.Context) error {
+			return kubelet.Delete(ctx, outsideNode.DeepCopy(), client.DryRunAll)
+		}, managedDeleteDenial},
 	}
 	if len(probes) != len(policyNames) {
 		return fmt.Errorf("%d probes for %d policies", len(probes), len(policyNames))

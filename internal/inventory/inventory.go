@@ -8,10 +8,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	dracel "k8s.io/dynamic-resource-allocation/cel"
+	"k8s.io/utils/ptr"
 )
 
 // MemoryCapacity is the device capacity that gives a device's size.
@@ -27,19 +29,52 @@ type Options struct {
 	// ProductAttribute holds the product name (Pool.Model). Empty: no model.
 	ProductAttribute string
 	// CardAttribute identifies the parent card of a device that consumes no
-	// counters. Empty, or missing on a device: the device is its own card.
+	// counters, but for a MIG device of static MIG (ParentAttribute). Empty,
+	// or missing on a device: the device is its own card.
 	CardAttribute string
 	// FullCardOnly are the cards reserved for whole-card use, by the value
 	// of the card attribute (Card.Attribute). Such a card offers only its
 	// full size (Card.FullSize) for placement: its free devices of any other
 	// size are held back (Size.Held) and not counted as free. Values that
-	// match no card are ignored.
+	// match no card are ignored, and so are MIG cards of static MIG, which
+	// cannot be taken whole.
 	FullCardOnly map[string]bool
+	// Maintenance are the cards in maintenance (GPUPool spec.maintenance),
+	// by the value of the card attribute, each with the date it starts
+	// (Card.Maintenance). A card whose date is before MaintenanceEnd is
+	// withdrawn: none of its devices is free (Size.Maintenance). Values that
+	// match no card are ignored.
+	Maintenance map[string]time.Time
+	// MaintenanceEnd is the end of the reservation being placed, or now for
+	// a view of the pool. Zero: no card is withdrawn.
+	MaintenanceEnd time.Time
 	// PositionAttribute is the device attribute that gives a device's
 	// position on its card (Device.Position), such as the simulated
 	// driver's partition index. Empty, or missing on a device: the device
 	// has no position.
 	PositionAttribute string
+	// TypeAttribute holds a device's type: "gpu" for a whole card, "mig"
+	// for a pre-cut MIG slice (static MIG, decision 26). Empty:
+	// DefaultTypeAttribute.
+	TypeAttribute string
+	// ParentAttribute names the card of a device of type "mig". Empty:
+	// DefaultParentAttribute.
+	ParentAttribute string
+	// DriverVersionAttribute and CUDAVersionAttribute hold a device's
+	// driver and CUDA versions (Pool.DriverVersion, Pool.CUDAVersion).
+	// Empty: DefaultDriverVersionAttribute, DefaultCUDAVersionAttribute.
+	DriverVersionAttribute, CUDAVersionAttribute string
+	// UnmanagedNodes are the nodes outside OpenGPUaaS (label
+	// v1alpha1.LabelManaged=false, ReadUnmanagedNodes). Their devices leave
+	// the pool: they are in neither Pool.Cards nor Pool.Sizes, so neither
+	// capacity nor placement counts them; their cards are in Pool.Unmanaged.
+	UnmanagedNodes map[string]bool
+	// Nodes are the only nodes of the pool, for a pool of chosen nodes: the
+	// devices of every other node, and those the driver publishes for several
+	// nodes, are in neither Pool.Cards nor Pool.Sizes; their cards are in
+	// Pool.Unlisted. Nil: every node; empty: none. A node in UnmanagedNodes
+	// is outside OpenGPUaaS, listed or not.
+	Nodes map[string]bool
 }
 
 // Device is one device of the pool on its card, with what the choice of a
@@ -57,6 +92,9 @@ type Device struct {
 	// consumes fits in what remains of its counter set, as Size.Free counts
 	// it, before any device is held back for whole-card use.
 	Free bool
+	// Health is the health of the device's card (Card.Health): a device of
+	// an unhealthy card is never Free.
+	Health Health
 	// Position is the value of the position attribute
 	// (Options.PositionAttribute), HasPosition whether the device carries
 	// it, and PositionInt whether it is an integer attribute, which a CEL
@@ -88,15 +126,29 @@ type Size struct {
 	// whole-card use that hold back at least one device of the size. Zero
 	// in a card's own sizes.
 	HeldCards int
+	// Unhealthy is the number of devices that would be free but whose card
+	// is unhealthy (Card.Health). The size stays offered (Total), so a
+	// request waits for capacity instead of being refused.
+	Unhealthy int
+	// Maintenance is the number of devices that would be free but whose
+	// healthy card is withdrawn for maintenance (Card.Withdrawn).
+	Maintenance int
 }
 
-// Card is a physical card: a counter set of the driver or, for devices that
-// consume no counters, the value of the card attribute.
+// Card is a physical card: a counter set of the driver, the parent of a MIG
+// device of static MIG or, for other devices that consume no counters, the
+// value of the card attribute. A Card from Build is read-only: Whole and
+// Memory answer from what Build's layout computed. Only tests make one by
+// hand, which then answers by the dynamic rules.
 type Card struct {
 	// ID is "<resource pool>/<counter set>" for a counter set (counter set
 	// names are unique only within a resource pool), otherwise the card
 	// attribute's value, or the device name when the device has neither.
 	ID string
+	// Node is the node of the slice that lists the card's first device
+	// (spec.nodeName); "" for a slice published for several nodes (node
+	// selector, all nodes or per-device selection).
+	Node string
 	// Remaining is what the counter set has left once the consumption of the
 	// allocated devices is taken off. Nil for a card without counters.
 	Remaining map[string]resource.Quantity
@@ -114,12 +166,27 @@ type Card struct {
 	Sizes []Size
 	// FullSize is the card's whole-card size: the size of a device that
 	// consumes the whole counter set (all its counters, at what the set
-	// offers), else the card's largest size. Zero when the card has no
-	// device with a size.
+	// offers), else the card's largest size; on static MIG the whole
+	// device's size, else the sum of the card's slices. Zero when the card
+	// has no device with a size.
 	FullSize resource.Quantity
 	// FullCardOnly tells that the card is reserved for whole-card use
 	// (Options.FullCardOnly): it offers only FullSize for placement.
 	FullCardOnly bool
+	// Health is HealthOK, or why the card is unhealthy: the reason of the
+	// first of its devices (by name) the driver taints. An unhealthy card
+	// leaves the pool: none of its devices is free.
+	Health Health
+	// Maintenance is the date the card goes into maintenance
+	// (Options.Maintenance); nil when it has none. Withdrawn tells that the
+	// date is before Options.MaintenanceEnd: the card leaves the pool, none
+	// of its devices is free.
+	Maintenance *time.Time
+	Withdrawn   bool
+	// Unmanaged tells that the card's node is outside OpenGPUaaS
+	// (Options.UnmanagedNodes): the card is in Pool.Unmanaged, never in
+	// Pool.Cards.
+	Unmanaged bool
 	// Attribute is the value of the card attribute (Options.CardAttribute)
 	// that every device of the card carries; empty when one lacks it or
 	// they disagree. AttributeInt tells that it is an integer attribute,
@@ -128,13 +195,45 @@ type Card struct {
 	AttributeInt bool
 	// attributeSeen records that Attribute was read from a first device.
 	attributeSeen bool
+	// unhealthyBy is the device that gave Health.
+	unhealthyBy string
+	// WholeDevice tells that a device of the card consumes its whole counter
+	// set: FullSize is then that device's size (the largest such).
+	WholeDevice bool
 	// wholeSize is the largest size of a device that consumes the whole
-	// counter set, when hasWhole.
+	// counter set, when WholeDevice.
 	wholeSize resource.Quantity
-	hasWhole  bool
 	// remaining is what remains of each counter set the card's devices
 	// consume, by counter set name (within the card's resource pool).
 	remaining map[string]map[string]resource.Quantity
+	// finished records that Build's layout completed the card (layout.finish):
+	// whole, memory and hasMemory are then its answers.
+	finished  bool
+	whole     bool
+	memory    CardMemory
+	hasMemory bool
+}
+
+// Whole tells that the card can be taken whole by one device. Build's layout
+// decides it; a Card not made by Build answers by today's rule: a device that
+// consumes its whole counter set, or its single sized device.
+func (c *Card) Whole() bool {
+	if !c.finished {
+		return dynamicWhole(c)
+	}
+	return c.whole
+}
+
+// Memory returns the card's memory figures as the pages show them; ok is
+// false when the card has none. Build's layout computes them; a Card not made
+// by Build answers by today's rule.
+func (c *Card) Memory() (CardMemory, bool) {
+	if !c.finished {
+		return dynamicMemory(c)
+	}
+	m := c.memory
+	m.Total, m.Free = m.Total.DeepCopy(), m.Free.DeepCopy()
+	return m, c.hasMemory
 }
 
 // LargerAfter returns, for each size of the card larger than the named
@@ -305,11 +404,45 @@ type Pool struct {
 	// Model is the product name shared by every device of the pool; empty
 	// when the devices disagree or do not all carry the product attribute.
 	Model string
+	// DriverVersion and CUDAVersion are the versions the pool's devices
+	// publish (Options.DriverVersionAttribute, CUDAVersionAttribute): the
+	// one value they agree on, "mixed: a / b" when they differ, empty when
+	// none publishes it. At most MaxVersionsLength. Informational: they
+	// never decide fit (Rule 2).
+	DriverVersion, CUDAVersion string
 	// Sizes are the distinct memory capacities of the pool's devices,
 	// smallest first. A device without a memory capacity has no size.
 	Sizes []Size
 	// Cards are the cards that hold the pool's devices, sorted by ID.
 	Cards []Card
+	// Unmanaged are the cards the class selects on nodes outside OpenGPUaaS
+	// (Options.UnmanagedNodes), sorted by ID: in no size and no count, kept
+	// only so that a claim can rule them out (placement.Excluded).
+	Unmanaged []Card
+	// Unlisted are the cards the class selects that are on no node of
+	// Options.Nodes, sorted by ID: in no size and no count, and not outside
+	// OpenGPUaaS either. Always empty for a pool of every node.
+	Unlisted []Card
+	// ClassHasConfig tells that the DeviceClass carries a device
+	// configuration (time-slicing or MPS, for instance): the sharing policy
+	// (decision 15) allows none on a pool class.
+	ClassHasConfig bool
+	// SharedDevices is the number of devices of the driver, whether the
+	// class selects them or not, that the driver lets several requests
+	// allocate (Device.AllowMultipleAllocations). A cluster without the
+	// feature gate publishes none.
+	SharedDevices int
+	// Mode is how the pool's driver publishes capacity (Detect).
+	Mode Mode
+	// layout is the capacity layout Build used; nil for a Pool not made by
+	// Build, which behaves as today (dynamic).
+	layout layout
+}
+
+// Packs reports whether choosing a card changes what stays free for others,
+// so that packing and the position preference apply.
+func (p *Pool) Packs() bool {
+	return p.layout == nil || p.layout.packs()
 }
 
 // Size returns the pool's entry for a memory size.
@@ -338,6 +471,48 @@ func (p *Pool) NearestLarger(memory resource.Quantity) (resource.Quantity, bool)
 	return resource.Quantity{}, false
 }
 
+// CardMemory is the whole-card size (Card.FullSize) every card of the pool
+// shares; ok is false when the cards differ or the pool has none.
+func (p *Pool) CardMemory() (resource.Quantity, bool) {
+	if len(p.Cards) == 0 || slices.ContainsFunc(p.Cards, func(c Card) bool { return c.FullSize.Cmp(p.Cards[0].FullSize) != 0 }) {
+		return resource.Quantity{}, false
+	}
+	return p.Cards[0].FullSize.DeepCopy(), true
+}
+
+// WholeCardMemory is CardMemory for whole cards: ok is false also when a card
+// cannot be taken whole (Card.Whole), since a request of whole cards could
+// then get one of its partitions.
+func (p *Pool) WholeCardMemory() (resource.Quantity, bool) {
+	if slices.ContainsFunc(p.Cards, func(c Card) bool { return !c.Whole() }) {
+		return resource.Quantity{}, false
+	}
+	return p.CardMemory()
+}
+
+// WholeCards counts, per node, the cards that can be taken whole
+// (Card.Whole) and whose devices are all free, which for a card with a
+// counter set means its whole device fits. best is the largest such count on
+// one node, most the largest number of whole-able cards on one node. A card
+// without a node is never counted: nothing promises that it shares a node
+// with another.
+func (p *Pool) WholeCards() (best, most int) {
+	cards, free := map[string]int{}, map[string]int{}
+	for i := range p.Cards {
+		c := &p.Cards[i]
+		if c.Node == "" || !c.Whole() {
+			continue
+		}
+		cards[c.Node]++
+		most = max(most, cards[c.Node])
+		if !slices.ContainsFunc(c.Members, func(d Device) bool { return !d.Free }) {
+			free[c.Node]++
+			best = max(best, free[c.Node])
+		}
+	}
+	return best, most
+}
+
 // FreeFor returns how many devices of this size could be allocated now.
 func (p *Pool) FreeFor(memory resource.Quantity) int {
 	s, _ := p.Size(memory)
@@ -362,31 +537,74 @@ type counterKey struct{ pool, set string }
 // sliceDevice is a device with the resource pool of its slice.
 type sliceDevice struct {
 	pool string
+	// node is the slice's spec.nodeName, "" when it has none; for a pool of
+	// chosen nodes the device's own node name counts too (Options.home).
+	node string
 	dev  *resourcev1.Device
+}
+
+// home is the node a device of the slice is on, "" when it is on none or on
+// several. The node a driver names on the device itself is read for a pool of
+// chosen nodes only: the figures of the other pools stay as they are.
+func (o *Options) home(s *resourcev1.ResourceSlice, d *resourcev1.Device) string {
+	node := ptr.Deref(s.Spec.NodeName, "")
+	if node == "" && o.Nodes != nil {
+		node = ptr.Deref(d.NodeName, "")
+	}
+	return node
+}
+
+// unlisted reports whether a device whose home is node belongs to no chosen
+// node of the pool. A device without one node is on no chosen node.
+func (o *Options) unlisted(node string) bool {
+	return o.Nodes != nil && !o.UnmanagedNodes[node] && !o.Nodes[node]
+}
+
+// deciding returns the slices that decide the pool's mode: those of the nodes
+// in OpenGPUaaS and, for a pool of chosen nodes, only what is on them. Another
+// node may publish another layout while its GPU stack is switched (decision
+// 88). The slices given are not changed.
+func (o *Options) deciding(current []*resourcev1.ResourceSlice) []*resourcev1.ResourceSlice {
+	out := make([]*resourcev1.ResourceSlice, 0, len(current))
+	for _, s := range current {
+		node := ptr.Deref(s.Spec.NodeName, "")
+		switch {
+		case o.UnmanagedNodes[node]:
+		case o.Nodes == nil || o.Nodes[node]:
+			out = append(out, s)
+		case node == "":
+			c := *s
+			c.Spec.SharedCounters, c.Spec.Devices = nil, nil
+			for i := range s.Spec.Devices {
+				if d := &s.Spec.Devices[i]; o.Nodes[ptr.Deref(d.NodeName, "")] && !o.UnmanagedNodes[*d.NodeName] {
+					c.Spec.Devices = append(c.Spec.Devices, *d)
+				}
+			}
+			out = append(out, &c)
+		}
+	}
+	return out
 }
 
 // Build computes the pool of class. driver is the DRA driver the class
 // selects; only its slices count, and of each of its resource pools only the
-// newest generation. A device belongs to the pool when every CEL selector of
-// the class matches it, evaluated with the scheduler's CEL library; a device
-// on which a selector fails at run time (an attribute it lacks, for example)
-// does not belong. A selector that does not compile is an error.
+// newest generation, which must be published in full (otherwise the resource
+// pool is an error, like a selector that does not compile). A device belongs
+// to the pool when every CEL selector of the class matches it, evaluated with
+// the scheduler's CEL library; a device on which a selector fails at run time
+// (an attribute it lacks, for example) does not belong. A selector that does
+// not compile is an error.
 //
 // claims are the claims to account for. Each allocation result naming a
 // device of the driver marks the device allocated and takes what it consumes
 // off its counter set, whatever class it was allocated through. A device
-// named by several claims is counted once.
+// named by several claims is counted once. A result with admin access is
+// not: Kubernetes does not count such an allocation as in use (a monitoring
+// agent's claim on every device, decision 48), so neither does the pool.
 func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, allSlices []resourcev1.ResourceSlice, claims []resourcev1.ResourceClaim, opts Options) (*Pool, error) {
-	var compiled []dracel.CompilationResult
-	for i, sel := range class.Spec.Selectors {
-		if sel.CEL == nil {
-			continue
-		}
-		c := selectors.GetOrCompile(sel.CEL.Expression)
-		if c.Error != nil {
-			return nil, fmt.Errorf("device class %s, selector %d: %s", class.Name, i, c.Error.Error())
-		}
-		compiled = append(compiled, c)
+	compiled, err := compile(class)
+	if err != nil {
+		return nil, err
 	}
 
 	// Counter sets and devices of the driver, in a stable order. Names are
@@ -395,7 +613,11 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	totals := map[counterKey]map[string]resource.Quantity{}
 	var devices []sliceDevice
 	index := map[deviceKey]*resourcev1.Device{}
-	for _, s := range newestSlices(allSlices, driver) {
+	current, err := newestSlices(allSlices, driver)
+	if err != nil {
+		return nil, fmt.Errorf("device class %s: %w", class.Name, err)
+	}
+	for _, s := range current {
 		pool := s.Spec.Pool.Name
 		for _, cs := range s.Spec.SharedCounters {
 			k := counterKey{pool, cs.Name}
@@ -418,7 +640,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 				continue
 			}
 			index[k] = d
-			devices = append(devices, sliceDevice{pool: pool, dev: d})
+			devices = append(devices, sliceDevice{pool: pool, node: opts.home(s, d), dev: d})
 		}
 	}
 
@@ -429,7 +651,7 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			continue
 		}
 		for _, r := range a.Devices.Results {
-			if r.Driver == driver {
+			if r.Driver == driver && !ptr.Deref(r.AdminAccess, false) {
 				allocated[deviceKey{r.Pool, r.Device}] = true
 			}
 		}
@@ -453,29 +675,63 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		}
 	}
 
-	p := &Pool{Name: class.Name, Driver: driver}
+	// The nodes outside OpenGPUaaS, and those not chosen for the pool, decide
+	// neither the mode nor the sharing facts.
+	mode := detect(opts.deciding(current), driver, opts)
+	var lay layout = dynamicLayout{driver: driver, opts: opts, counters: counters, totals: totals}
+	if mode == ModeStatic {
+		lay = staticLayout{driver: driver, opts: opts}
+	}
+	p := &Pool{Name: class.Name, Driver: driver, ClassHasConfig: len(class.Spec.Config) > 0, Mode: mode, layout: lay}
+	for _, sd := range devices {
+		if ptr.Deref(sd.dev.AllowMultipleAllocations, false) && !opts.UnmanagedNodes[sd.node] && !opts.unlisted(sd.node) {
+			p.SharedDevices++
+		}
+	}
 	sizes := map[string]*Size{}
-	cards := map[string]*Card{}
+	// A card is listed or not as a whole: the devices of one identity on a
+	// chosen and on another node stay two cards.
+	type cardKey struct {
+		id       string
+		unlisted bool
+	}
+	cards := map[cardKey]*Card{}
 	models := map[string]bool{}
 	missingModel := false
+	driverVersions, cudaVersions := versionSet{}, versionSet{}
 	for _, sd := range devices {
 		if !matches(ctx, compiled, driver, sd.dev) {
 			continue
 		}
-		if m, ok := attribute(sd.dev.Attributes, driver, opts.ProductAttribute); ok && m != "" {
-			models[m] = true
+		// A device of a node outside OpenGPUaaS goes to its card only, and
+		// the card to Pool.Unmanaged: the pool's sizes, model and versions
+		// never see it. One of a node not chosen goes to Pool.Unlisted alike.
+		poolSizes, unmanaged, unlisted := sizes, opts.UnmanagedNodes[sd.node], opts.unlisted(sd.node)
+		if unmanaged || unlisted {
+			poolSizes = map[string]*Size{}
 		} else {
-			missingModel = true
+			if m, ok := attribute(sd.dev.Attributes, driver, opts.ProductAttribute); ok && m != "" {
+				models[m] = true
+			} else {
+				missingModel = true
+			}
+			driverVersions.add(sd.dev.Attributes, driver, opts.driverVersionAttribute())
+			cudaVersions.add(sd.dev.Attributes, driver, opts.cudaVersionAttribute())
 		}
 
-		card := cardOf(sd, driver, opts, counters, totals)
-		c, ok := cards[card.ID]
+		card := lay.card(sd)
+		key := cardKey{card.ID, unlisted}
+		c, ok := cards[key]
 		if !ok {
 			c = &card
-			cards[card.ID] = c
+			c.Unmanaged = unmanaged
+			cards[key] = c
 		}
 		c.Devices = append(c.Devices, sd.dev.Name)
 		c.noteAttribute(sd.dev.Attributes, driver, opts.CardAttribute)
+		if h, _ := deviceHealth(sd.dev); h != HealthOK && (c.Health == HealthOK || sd.dev.Name < c.unhealthyBy) {
+			c.Health, c.unhealthyBy = h, sd.dev.Name
+		}
 
 		mem, ok := capacity(sd.dev.Capacity, driver, MemoryCapacity)
 		if !ok {
@@ -486,14 +742,14 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 		// name is the canonical quantity (Quantity.String()) of the first
 		// device that has it, which keeps that device's format: 40960Mi
 		// shows as 40Gi, 42949672960 stays in bytes.
-		key := sizeKey(mem)
-		s, ok := sizes[key]
+		sizeName := sizeKey(mem)
+		s, ok := poolSizes[sizeName]
 		if !ok {
 			s = &Size{Memory: mem.DeepCopy()}
-			sizes[key] = s
+			poolSizes[sizeName] = s
 		}
-		if consumesWholeSet(sd, totals) && (!c.hasWhole || mem.Cmp(c.wholeSize) > 0) {
-			c.wholeSize, c.hasWhole = mem.DeepCopy(), true
+		if lay.wholeDevice(sd) && (!c.WholeDevice || mem.Cmp(c.wholeSize) > 0) {
+			c.wholeSize, c.WholeDevice = mem.DeepCopy(), true
 		}
 		free := !allocated[deviceKey{sd.pool, sd.dev.Name}] && fits(sd, counters)
 		cs := c.size(mem)
@@ -514,13 +770,33 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 			p.Model = m
 		}
 	}
-	for _, c := range cards {
+	p.DriverVersion, p.CUDAVersion = driverVersions.String(), cudaVersions.String()
+	for key, c := range cards {
 		slices.Sort(c.Devices)
 		c.Devices = slices.Compact(c.Devices)
 		slices.SortFunc(c.Members, func(a, b Device) int { return cmp.Compare(a.Name, b.Name) })
 		slices.SortFunc(c.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
-		c.setFullSize()
-		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] {
+		lay.finish(c)
+		if c.Unmanaged {
+			p.Unmanaged = append(p.Unmanaged, *c)
+			continue
+		}
+		if key.unlisted {
+			p.Unlisted = append(p.Unlisted, *c)
+			continue
+		}
+		if c.Health != HealthOK {
+			// After finish: the memory figures describe the card as it is.
+			c.markUnhealthy(sizes)
+		}
+		if from, ok := opts.Maintenance[c.Attribute]; ok && c.Attribute != "" {
+			c.Maintenance = &from
+			if from.Before(opts.MaintenanceEnd) {
+				c.Withdrawn = true
+				c.withdraw(sizes, func(s *Size) *int { return &s.Maintenance })
+			}
+		}
+		if c.Attribute != "" && opts.FullCardOnly[c.Attribute] && lay.marks(c) {
 			c.holdBack(sizes)
 		}
 		p.Cards = append(p.Cards, *c)
@@ -530,18 +806,9 @@ func Build(ctx context.Context, class *resourcev1.DeviceClass, driver string, al
 	}
 	slices.SortFunc(p.Sizes, func(a, b Size) int { return a.Memory.Cmp(b.Memory) })
 	slices.SortFunc(p.Cards, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.Unmanaged, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
+	slices.SortFunc(p.Unlisted, func(a, b Card) int { return cmp.Compare(a.ID, b.ID) })
 	return p, nil
-}
-
-// setFullSize sets FullSize: the size of the device that consumes the whole
-// counter set, else the largest size. c.Sizes is sorted.
-func (c *Card) setFullSize() {
-	switch {
-	case c.hasWhole:
-		c.FullSize = c.wholeSize.DeepCopy()
-	case len(c.Sizes) > 0:
-		c.FullSize = c.Sizes[len(c.Sizes)-1].Memory.DeepCopy()
-	}
 }
 
 // holdBack reserves the card for whole-card use: its free devices of every
@@ -561,57 +828,60 @@ func (c *Card) holdBack(sizes map[string]*Size) {
 	}
 }
 
-// consumesWholeSet reports whether the device consumes, from the counter
-// set of its card (its first counter set), every counter the set offers, at
-// exactly what the set offers: it is the whole card.
-func consumesWholeSet(sd sliceDevice, totals map[counterKey]map[string]resource.Quantity) bool {
-	if len(sd.dev.ConsumesCounters) == 0 {
-		return false
-	}
-	cc := sd.dev.ConsumesCounters[0]
-	total, ok := totals[counterKey{sd.pool, cc.CounterSet}]
-	if !ok || len(total) == 0 {
-		return false
-	}
-	for name, t := range total {
-		c, ok := cc.Counters[name]
-		if !ok || c.Value.Cmp(t) != 0 {
-			return false
-		}
-	}
-	return true
-}
-
 // sizeKey is the exact decimal value of a quantity, whatever its format.
 func sizeKey(q resource.Quantity) string {
 	c := q.DeepCopy()
 	return c.AsDec().String()
 }
 
+// NewestSlices returns the complete newest generations of a driver's resource
+// pools. Callers must not use a partial or older generation as evidence.
+func NewestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.ResourceSlice, error) {
+	return newestSlices(all, driver)
+}
+
 // newestSlices returns the slices of the driver that belong to the newest
-// generation of their resource pool, sorted by pool and name.
-func newestSlices(all []resourcev1.ResourceSlice, driver string) []*resourcev1.ResourceSlice {
-	newest := map[string]int64{}
+// generation of their resource pool, sorted by pool and name. It mirrors the
+// scheduler: only the newest generation counts, and a pool whose newest
+// generation has a number of slices other than the ResourceSliceCount they
+// state ("!=", not "<") is still being updated and is refused. An older
+// generation is no fallback (the scheduler drops it, and a driver that
+// updates slices in place leaves it incomplete as well). Such a resource pool
+// is an error, so the pool is unreadable until the driver has published it in
+// full: the sizes already published stay as they are, which is intended.
+func newestSlices(all []resourcev1.ResourceSlice, driver string) ([]*resourcev1.ResourceSlice, error) {
+	type newest struct {
+		gen    int64
+		slices []*resourcev1.ResourceSlice
+	}
+	pools := map[string]*newest{}
 	for i := range all {
 		s := &all[i]
 		if s.Spec.Driver != driver {
 			continue
 		}
-		if g, ok := newest[s.Spec.Pool.Name]; !ok || s.Spec.Pool.Generation > g {
-			newest[s.Spec.Pool.Name] = s.Spec.Pool.Generation
+		n := pools[s.Spec.Pool.Name]
+		switch {
+		case n == nil || s.Spec.Pool.Generation > n.gen:
+			pools[s.Spec.Pool.Name] = &newest{gen: s.Spec.Pool.Generation, slices: []*resourcev1.ResourceSlice{s}}
+		case s.Spec.Pool.Generation == n.gen:
+			n.slices = append(n.slices, s)
 		}
 	}
 	var out []*resourcev1.ResourceSlice
-	for i := range all {
-		s := &all[i]
-		if s.Spec.Driver == driver && s.Spec.Pool.Generation == newest[s.Spec.Pool.Name] {
-			out = append(out, s)
+	for _, name := range slices.Sorted(maps.Keys(pools)) {
+		for _, s := range pools[name].slices {
+			if s.Spec.Pool.ResourceSliceCount != int64(len(pools[name].slices)) {
+				return nil, fmt.Errorf("resource pool %s of driver %s: generation %d has %d slices, ResourceSliceCount says %d (still being published)",
+					name, driver, pools[name].gen, len(pools[name].slices), s.Spec.Pool.ResourceSliceCount)
+			}
 		}
+		out = append(out, pools[name].slices...)
 	}
 	slices.SortFunc(out, func(a, b *resourcev1.ResourceSlice) int {
 		return cmp.Or(cmp.Compare(a.Spec.Pool.Name, b.Spec.Pool.Name), cmp.Compare(a.Name, b.Name))
 	})
-	return out
+	return out, nil
 }
 
 // matches reports whether every compiled selector matches the device. A run
@@ -649,24 +919,6 @@ func fits(sd sliceDevice, counters map[counterKey]map[string]resource.Quantity) 
 		}
 	}
 	return true
-}
-
-// cardOf returns the card of a device, with no devices listed yet. A device
-// that consumes counters is on the card of its first counter set.
-func cardOf(sd sliceDevice, driver string, opts Options, counters, totals map[counterKey]map[string]resource.Quantity) Card {
-	if len(sd.dev.ConsumesCounters) > 0 {
-		set := sd.dev.ConsumesCounters[0].CounterSet
-		card := Card{ID: sd.pool + "/" + set}
-		if rem, ok := counters[counterKey{sd.pool, set}]; ok {
-			card.Remaining = maps.Clone(rem)
-			card.Capacity = maps.Clone(totals[counterKey{sd.pool, set}])
-		}
-		return card
-	}
-	if id, ok := attribute(sd.dev.Attributes, driver, opts.CardAttribute); ok && id != "" {
-		return Card{ID: id}
-	}
-	return Card{ID: sd.dev.Name}
 }
 
 // lookup finds a qualified name in a map: the name as given or, when it has

@@ -2,6 +2,8 @@ package operator
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 func policyWithStatus(name string, generation int64, status map[string]any) *unstructured.Unstructured {
@@ -58,17 +60,34 @@ func TestTypeCheckResult(t *testing.T) {
 
 // policyKube serves the policies it applied with the status the test
 // chooses, as the API server's type checker would write it, and the
-// bindings named in bound, as they exist after an install.
+// bindings named in bound, as they exist after an install. The policies
+// named in fresh do not exist until applied (a fresh install): like the API
+// server, it refuses a binding with parameters to a policy that does not
+// exist yet, which the operator, without get on every resource, cannot
+// create.
 type policyKube struct {
 	Kube
 	applied []string
 	status  map[string]map[string]any
 	bound   map[string]bool
+	fresh   map[string]bool
 }
 
 func (k *policyKube) Apply(_ context.Context, u *unstructured.Unstructured) error {
+	if u.GetKind() == "ValidatingAdmissionPolicyBinding" {
+		policy, _, _ := unstructured.NestedString(u.Object, "spec", "policyName")
+		_, hasParams, _ := unstructured.NestedMap(u.Object, "spec", "paramRef")
+		if hasParams && k.missing(policy) {
+			return fmt.Errorf("spec.paramRef: Forbidden: unable to get policy %s", policy)
+		}
+	}
 	k.applied = append(k.applied, u.GetKind()+"/"+u.GetName())
 	return nil
+}
+
+// missing tells whether the policy does not exist (yet).
+func (k *policyKube) missing(policy string) bool {
+	return k.fresh[policy] && !slices.Contains(k.applied, "ValidatingAdmissionPolicy/"+policy)
 }
 
 func (k *policyKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
@@ -77,7 +96,7 @@ func (k *policyKube) Get(_ context.Context, key client.ObjectKey, obj client.Obj
 		u.SetName(key.Name)
 		return nil
 	}
-	if !ok || u.GetKind() != "ValidatingAdmissionPolicy" {
+	if !ok || u.GetKind() != "ValidatingAdmissionPolicy" || k.missing(key.Name) {
 		return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 	}
 	u.SetName(key.Name)
@@ -115,7 +134,7 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 	} {
 		k := &policyKube{status: tc.status}
 		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
-		cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 1}}
+		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 1}}
 		ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
@@ -130,11 +149,19 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 		if c == nil || c.Reason != tc.reason {
 			t.Fatalf("%s: condition %+v", tc.name, c)
 		}
-		boundCount := 0
+		// Every binding comes after every policy but gpureservation-policy,
+		// which is applied after the others' bindings (decision 79), and its
+		// own creates binding after it.
+		boundCount, lastPolicy := 0, -1
+		for i, a := range k.applied {
+			if strings.HasPrefix(a, "ValidatingAdmissionPolicy/") && a != "ValidatingAdmissionPolicy/"+ParamsPolicy {
+				lastPolicy = i
+			}
+		}
 		for i, a := range k.applied {
 			if strings.HasPrefix(a, "ValidatingAdmissionPolicyBinding/") {
 				boundCount++
-				if i < len(policies) {
+				if i < lastPolicy {
 					t.Errorf("%s: binding %s applied before every policy", tc.name, a)
 				}
 			}
@@ -145,8 +172,9 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 			}
 			continue
 		}
-		if boundCount != 0 || len(k.applied) != len(policies) {
-			t.Errorf("%s: applied %v, want the policies only", tc.name, k.applied)
+		// gpureservation-policy waits for the other policies.
+		if boundCount != 0 || len(k.applied) != len(policies)-1 {
+			t.Errorf("%s: applied %v, want the policies but %s only", tc.name, k.applied, ParamsPolicy)
 		}
 		if ready := meta.FindStatusCondition(cr.Status.Conditions, ConditionReady); ready == nil || ready.Status != metav1.ConditionFalse {
 			t.Errorf("%s: Ready %+v", tc.name, ready)
@@ -210,7 +238,7 @@ func TestApplyPoliciesTightenBound(t *testing.T) {
 	} {
 		k := &policyKube{bound: tc.bound, status: tc.status}
 		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
-		cr := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, Generation: 2}}
+		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 2}}
 		ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
@@ -218,8 +246,9 @@ func TestApplyPoliciesTightenBound(t *testing.T) {
 		if ok || res.RequeueAfter == 0 {
 			t.Fatalf("%s: ok %v, requeue %v: want stop and requeue", tc.name, ok, res.RequeueAfter)
 		}
-		if len(k.applied) != len(policies) {
-			t.Errorf("%s: applied %v, want the policies only", tc.name, k.applied)
+		// gpureservation-policy waits for the other policies (decision 79).
+		if len(k.applied) != len(policies)-1 {
+			t.Errorf("%s: applied %v, want the policies but %s only", tc.name, k.applied, ParamsPolicy)
 		}
 		for _, typ := range []string{ConditionPoliciesTypeChecked, ConditionFor(PartPolicies), ConditionReady} {
 			c := meta.FindStatusCondition(cr.Status.Conditions, typ)
@@ -239,6 +268,111 @@ func TestApplyPoliciesTightenBound(t *testing.T) {
 				t.Errorf("%s: %s message %q", tc.name, typ, c.Message)
 			}
 		}
+	}
+}
+
+// TestApplyPoliciesParamsPolicyLast (decision 79, review R1): the trimmed
+// gpureservation-policy is never in force while gpureservation-static-policy,
+// which took over its rules that read no parameter, is unbound. On an
+// upgrade the old full policy stays in force until the static binding and
+// gpureservation-policy-updates are applied; only then is the trimmed policy
+// applied, type-checked, and its binding narrowed to creates. A policy of
+// the first stage that does not type-check stops before gpureservation-policy
+// is touched; the trimmed policy that does not type-check leaves its creates
+// binding as it was.
+func TestApplyPoliciesParamsPolicyLast(t *testing.T) {
+	r, err := Render(FromSpec(baseSpec(), Images{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	objs := r[PartPolicies]
+	const (
+		staticPolicy  = "ValidatingAdmissionPolicy/gpureservation-static-policy"
+		staticBinding = "ValidatingAdmissionPolicyBinding/gpureservation-static-policy"
+		updates       = "ValidatingAdmissionPolicyBinding/" + ParamsPolicy + "-updates"
+		trimmed       = "ValidatingAdmissionPolicy/" + ParamsPolicy
+		creates       = "ValidatingAdmissionPolicyBinding/" + paramsPolicyBinding
+	)
+	warn := map[string]any{"observedGeneration": int64(3), "typeChecking": map[string]any{"expressionWarnings": []any{
+		map[string]any{"fieldRef": "spec.validations[0].expression", "warning": "undefined field 'nope'"},
+	}}}
+	run := func(k *policyKube) (bool, *v1alpha1.OpenGPUaaS) {
+		t.Helper()
+		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
+		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 2}}
+		ok, _, err := rec.applyPolicies(context.Background(), cr, objs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok, cr
+	}
+	index := func(applied []string, name string) int {
+		for i, a := range applied {
+			if a == name {
+				return i
+			}
+		}
+		return -1
+	}
+
+	k := &policyKube{}
+	if ok, _ := run(k); !ok {
+		t.Fatalf("clean: not applied: %v", k.applied)
+	}
+	at := func(name string) int {
+		i := index(k.applied, name)
+		if i < 0 {
+			t.Fatalf("%s not applied: %v", name, k.applied)
+		}
+		return i
+	}
+	if !(at(staticPolicy) < at(staticBinding) && at(staticBinding) < at(trimmed) && at(updates) < at(trimmed) && at(trimmed) < at(creates)) {
+		t.Errorf("order %v: want the static policy and its binding, then %s, before the trimmed %s and then its creates binding", k.applied, updates, ParamsPolicy)
+	}
+	if at(creates) != len(k.applied)-1 {
+		t.Errorf("%s is not the last object applied: %v", creates, k.applied)
+	}
+	if n := len(k.applied); n != len(objs) {
+		t.Errorf("applied %d objects, want %d (each once): %v", n, len(objs), k.applied)
+	}
+
+	// A fresh install: gpureservation-policy does not exist yet, and the API
+	// server refuses a binding with parameters to it, so both of its
+	// bindings follow it (there is no old policy to keep in force).
+	k = &policyKube{fresh: map[string]bool{ParamsPolicy: true}}
+	if ok, cr := run(k); !ok {
+		t.Fatalf("fresh install: not applied: %v, conditions %+v", k.applied, cr.Status.Conditions)
+	}
+	if !(at(staticBinding) < at(trimmed) && at(trimmed) < at(updates) && at(trimmed) < at(creates)) || len(k.applied) != len(objs) {
+		t.Errorf("fresh install: order %v: want the static binding, then %s, then its two bindings, each once", k.applied, ParamsPolicy)
+	}
+
+	// The static policy does not type-check: gpureservation-policy is not
+	// touched, so the old full policy stays in force.
+	k = &policyKube{status: map[string]map[string]any{"gpureservation-static-policy": warn}}
+	if ok, _ := run(k); ok {
+		t.Fatal("static policy with a warning: applied")
+	}
+	for _, name := range []string{staticBinding, updates, trimmed, creates} {
+		if index(k.applied, name) >= 0 {
+			t.Errorf("static policy with a warning: %s applied: %v", name, k.applied)
+		}
+	}
+
+	// The trimmed policy does not type-check, its binding being in place
+	// (an upgrade): the static and updates bindings are in force, the
+	// creates binding is not re-applied, and the message says it is bound.
+	k = &policyKube{status: map[string]map[string]any{ParamsPolicy: warn}, bound: map[string]bool{paramsPolicyBinding: true}}
+	ok, cr := run(k)
+	if ok {
+		t.Fatal("trimmed policy with a warning: applied")
+	}
+	if index(k.applied, staticBinding) < 0 || index(k.applied, updates) < 0 || index(k.applied, creates) >= 0 {
+		t.Errorf("trimmed policy with a warning: applied %v", k.applied)
+	}
+	if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionPoliciesTypeChecked); c == nil || c.Reason != ReasonExpressionError ||
+		!strings.Contains(c.Message, "the policy "+ParamsPolicy+" failed") || !strings.Contains(c.Message, "already bound") {
+		t.Errorf("trimmed policy with a warning: condition %+v", c)
 	}
 }
 

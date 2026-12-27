@@ -2,6 +2,9 @@ package operator
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // fakeKube records deletes and serves the reads uninstall makes. objects
@@ -24,7 +27,13 @@ import (
 // operator's label.
 type fakeKube struct {
 	assignments int
-	objects     map[string]bool
+	// records is the number of GPUUsageRecords, recordsListedIn the
+	// namespace they were listed in.
+	records         int
+	recordsListedIn string
+	// recordsErr fails the count of the records.
+	recordsErr error
+	objects    map[string]bool
 	// keepNamespace makes the namespace outlive its delete (terminating).
 	keepNamespace bool
 	// terminating holds the namespaces deleted but kept.
@@ -34,9 +43,14 @@ type fakeKube struct {
 	// applyErr fails Apply of the kinds it names.
 	applyErr map[string]error
 	applied  []string
+	// order holds every apply (+) and delete (-) in the order made.
+	order []string
 	// marker is the install marker the namespaces carry; "" stands for
 	// testCRUID, the UID of deletingCR.
 	marker string
+	// webhookCalls are the namespaces of the services that the webhook
+	// configuration calls, one for each of its webhooks.
+	webhookCalls []string
 }
 
 const testCRUID = "cr-uid"
@@ -68,8 +82,8 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return nil
 		}
 	case *unstructured.Unstructured:
-		if o.GetKind() == "DRAGPUPortal" {
-			// What setFinalizer reads: the DRAGPUPortal of deletingCR.
+		if o.GetKind() == "OpenGPUaaS" {
+			// What setFinalizer reads: the OpenGPUaaS of deletingCR.
 			o.SetName(key.Name)
 			o.SetUID(testCRUID)
 			o.SetFinalizers([]string{Finalizer})
@@ -82,15 +96,32 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			if labelled {
 				o.SetLabels(managed)
 			}
+			if o.GetKind() == "MutatingWebhookConfiguration" {
+				var hooks []any
+				for _, ns := range f.webhookCalls {
+					hooks = append(hooks, map[string]any{"clientConfig": map[string]any{"service": map[string]any{"name": "s", "namespace": ns}}})
+				}
+				o.Object["webhooks"] = hooks
+			}
 			return nil
 		}
 	}
 	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
 
-func (f *fakeKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+func (f *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if l, ok := list.(*metav1.PartialObjectMetadataList); ok {
-		l.Items = make([]metav1.PartialObjectMetadata, f.assignments)
+		n := f.assignments
+		if l.GetObjectKind().GroupVersionKind().Kind == "GPUUsageRecordList" {
+			var lo client.ListOptions
+			lo.ApplyOptions(opts)
+			f.recordsListedIn = lo.Namespace
+			if f.recordsErr != nil {
+				return f.recordsErr
+			}
+			n = f.records
+		}
+		l.Items = make([]metav1.PartialObjectMetadata, n)
 	}
 	return nil
 }
@@ -100,10 +131,15 @@ func (f *fakeKube) Apply(_ context.Context, u *unstructured.Unstructured) error 
 		return err
 	}
 	f.applied = append(f.applied, u.GetKind()+"/"+u.GetName())
+	f.order = append(f.order, "+"+u.GetKind()+"/"+u.GetName())
 	return nil
 }
 
 func (f *fakeKube) Create(context.Context, client.Object) error { return nil }
+
+func (f *fakeKube) TryCreate(context.Context, client.Object) error { return nil }
+
+func (f *fakeKube) Patch(context.Context, client.Object, client.Patch) error { return nil }
 
 func (f *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
 	kind := obj.GetObjectKind().GroupVersionKind().Kind
@@ -130,6 +166,7 @@ func (f *fakeKube) Delete(_ context.Context, obj client.Object, opts ...client.D
 		delete(f.objects, kind+"/"+obj.GetName())
 	}
 	f.deleted = append(f.deleted, kind+"/"+obj.GetName())
+	f.order = append(f.order, "-"+kind+"/"+obj.GetName())
 	return nil
 }
 
@@ -149,7 +186,7 @@ func installed(ns string) map[string]bool {
 }
 
 // crClient stands in for the manager's client: uninstall only updates the
-// DRAGPUPortal to remove its finalizer.
+// OpenGPUaaS to remove its finalizer.
 type crClient struct {
 	client.Client
 	updates int
@@ -160,12 +197,12 @@ func (c *crClient) Update(context.Context, client.Object, ...client.UpdateOption
 	return nil
 }
 
-func deletingCR() *v1alpha1.DRAGPUPortal {
+func deletingCR() *v1alpha1.OpenGPUaaS {
 	now := metav1.Now()
-	return &v1alpha1.DRAGPUPortal{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName, UID: testCRUID, DeletionTimestamp: &now, Finalizers: []string{Finalizer}},
-		Spec:       v1alpha1.DRAGPUPortalSpec{Pools: []string{"gpu-a.example.com"}},
-		Status:     v1alpha1.DRAGPUPortalStatus{Namespace: "gpu-apps"},
+	return &v1alpha1.OpenGPUaaS{
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, UID: testCRUID, DeletionTimestamp: &now, Finalizers: []string{Finalizer}},
+		Spec:       v1alpha1.OpenGPUaaSSpec{Pools: []string{"gpu-a.example.com"}},
+		Status:     v1alpha1.OpenGPUaaSStatus{Namespace: "gpu-apps"},
 	}
 }
 
@@ -182,8 +219,84 @@ func TestUninstallRefusedWhileAssignmentsExist(t *testing.T) {
 		t.Fatalf("deleted %v and updated %d times while assignments exist", kube.deleted, c.updates)
 	}
 	cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
-	if cond == nil || cond.Reason != ReasonAssignmentsExist || !strings.Contains(cond.Message, "3 GPUAssignment") || cr.Status.RemainingAssignments != 3 {
+	if cond == nil || cond.Reason != ReasonAssignmentsExist || !strings.Contains(cond.Message, "3 GPUReservation") || cr.Status.RemainingAssignments != 3 {
 		t.Fatalf("condition %+v, remaining %d", cond, cr.Status.RemainingAssignments)
+	}
+}
+
+// TestUninstallRefusedWhileRecordsExist: the billing records of the
+// application namespace would go with it (N5): uninstall refuses while any
+// exists, says how to export them, and proceeds once the OpenGPUaaS carries
+// the discard annotation.
+func TestUninstallRefusedWhileRecordsExist(t *testing.T) {
+	kube := &fakeKube{records: 2, objects: installed("gpu-apps")}
+	c := &crClient{}
+	r := &Reconciler{Client: c, Kube: kube}
+	cr := deletingCR()
+	res, err := r.uninstall(context.Background(), cr)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("uninstall = %v, %v; want a requeue", res, err)
+	}
+	if len(kube.deleted) > 0 || c.updates > 0 {
+		t.Fatalf("deleted %v and updated %d times while billing records exist", kube.deleted, c.updates)
+	}
+	if kube.recordsListedIn != "gpu-apps" {
+		t.Errorf("records listed in %q, want the application namespace", kube.recordsListedIn)
+	}
+	cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
+	if cond == nil || cond.Reason != ReasonBillingRecordsExist || !strings.Contains(cond.Message, "2 GPUUsageRecord") ||
+		!strings.Contains(cond.Message, "oc get gpuusagerecords.opengpuaas.io -n gpu-apps -o yaml") ||
+		!strings.Contains(cond.Message, DiscardBillingRecordsAnnotation) {
+		t.Fatalf("condition %+v", cond)
+	}
+
+	cr = deletingCR()
+	cr.Annotations = map[string]string{DiscardBillingRecordsAnnotation: "true"}
+	if _, err := r.uninstall(context.Background(), cr); err != nil {
+		t.Fatal(err)
+	}
+	if len(kube.deleted) == 0 {
+		t.Error("nothing removed although the records are to be discarded")
+	}
+}
+
+// TestUninstallRecordCountFails: a count of the billing records that fails
+// refuses the pass even with the discard annotation set, without an error
+// (logged once), and the next reconcile counts again.
+func TestUninstallRecordCountFails(t *testing.T) {
+	kube := &fakeKube{records: 2, recordsErr: apierrors.NewServiceUnavailable("etcd"), objects: installed("gpu-apps")}
+	r := &Reconciler{Client: &crClient{}, Kube: kube}
+	cr := deletingCR()
+	cr.Annotations = map[string]string{DiscardBillingRecordsAnnotation: "true"}
+	res, err := r.uninstall(context.Background(), cr)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Fatalf("uninstall = %v, %v; want a requeue without an error", res, err)
+	}
+	if len(kube.deleted) > 0 {
+		t.Fatalf("deleted %v although the records could not be counted", kube.deleted)
+	}
+	if cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting); cond == nil || cond.Reason != "CountFailed" {
+		t.Fatalf("condition %+v, want CountFailed", cond)
+	}
+
+	kube.recordsErr = nil
+	if _, err := r.uninstall(context.Background(), cr); err != nil {
+		t.Fatal(err)
+	}
+	if len(kube.deleted) == 0 {
+		t.Error("nothing removed once the records were counted and the discard is set")
+	}
+}
+
+// TestUninstallScriptExportCommand: scripts/uninstall.sh prints the
+// operator's export command, so both uninstall paths give the same one.
+func TestUninstallScriptExportCommand(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "scripts", "uninstall.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := BillingExportCommand("$ns"); !strings.Contains(string(data), want) {
+		t.Errorf("scripts/uninstall.sh does not print the export command %q", want)
 	}
 }
 
@@ -224,7 +337,7 @@ func TestUninstallOrder(t *testing.T) {
 		}
 	}
 
-	// A GPUAssignment created meanwhile does not stop a removal under way:
+	// A GPUReservation created meanwhile does not stop a removal under way:
 	// the namespace deletion has started.
 	kube.assignments = 1
 	deletedSoFar := len(kube.deleted)
@@ -239,7 +352,7 @@ func TestUninstallOrder(t *testing.T) {
 	}
 	kube.keepNamespace = false
 	delete(kube.objects, "Namespace/gpu-apps")
-	if _, err := r.uninstall(ctx, cr); err != errFinalizerRemoved {
+	if _, err := r.uninstall(ctx, cr); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatalf("second pass = %v, want the finalizer removed", err)
 	}
 	if c.updates != 1 || slices.Contains(cr.Finalizers, Finalizer) {
@@ -284,7 +397,7 @@ func TestUninstallOrder(t *testing.T) {
 	}
 }
 
-// TestUninstallCountsWithoutBindings: the GPUAssignments are counted on
+// TestUninstallCountsWithoutBindings: the GPUReservations are counted on
 // every pass until the namespace deletion has started, even when the
 // bindings are already gone (an earlier pass, or someone else, removed
 // them).
@@ -318,20 +431,20 @@ func TestUninstallCountsWithoutBindings(t *testing.T) {
 // the namespace included, are left in place.
 func TestUninstallDeletesOnlyManaged(t *testing.T) {
 	objs := installed("gpu-apps")
-	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/dra-gpu-portal-controller", "ClusterRole/gaas-admin", "ValidatingAdmissionPolicy/gpuassignment-policy"} {
+	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/opengpuaas-controller", "ClusterRole/opengpuaas-admin", "ValidatingAdmissionPolicy/gpureservation-policy"} {
 		objs[k] = false
 	}
 	kube := &fakeKube{objects: objs}
 	r := &Reconciler{Client: &crClient{}, Kube: kube}
-	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/dra-gpu-portal-controller", "ClusterRole/gaas-admin", "ValidatingAdmissionPolicy/gpuassignment-policy"} {
+	for _, k := range []string{"Namespace/gpu-apps", "ClusterRoleBinding/opengpuaas-controller", "ClusterRole/opengpuaas-admin", "ValidatingAdmissionPolicy/gpureservation-policy"} {
 		if slices.Contains(kube.deleted, k) {
 			t.Errorf("%s deleted without the operator's label", k)
 		}
 	}
-	if !slices.Contains(kube.deleted, "ClusterRoleBinding/dra-gpu-portal-portal") {
+	if !slices.Contains(kube.deleted, "ClusterRoleBinding/opengpuaas-portal") {
 		t.Errorf("labelled ClusterRoleBinding not deleted: %v", kube.deleted)
 	}
 }
@@ -345,7 +458,7 @@ func TestUninstallWithoutStatusNamespace(t *testing.T) {
 	r := &Reconciler{Client: c, Kube: kube}
 	cr := deletingCR()
 	cr.Status.Namespace = ""
-	if _, err := r.uninstall(context.Background(), cr); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), cr); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
 	if len(kube.deleted) > 0 || c.updates != 1 {
@@ -356,27 +469,121 @@ func TestUninstallWithoutStatusNamespace(t *testing.T) {
 func TestUninstallKeepsForeignAdminsBinding(t *testing.T) {
 	kube := &fakeKube{adminsRoleRef: "cluster-admin", objects: map[string]bool{}}
 	r := &Reconciler{Client: &crClient{}, Kube: kube}
-	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
 	if slices.Contains(kube.deleted, "ClusterRoleBinding/"+AdminsBinding) {
-		t.Error("deleted a dra-gpu-portal-admins binding that does not bind gaas-admin")
+		t.Error("deleted a opengpuaas-admins binding that does not bind opengpuaas-admin")
 	}
 }
 
 // TestUninstallKeepsNamespaceOfAnotherMarker: a namespace with the
-// operator's label but the install marker of another DRAGPUPortal is left in
+// operator's label but the install marker of another OpenGPUaaS is left in
 // place; the cluster-scoped objects are removed.
 func TestUninstallKeepsNamespaceOfAnotherMarker(t *testing.T) {
 	kube := &fakeKube{objects: installed("gpu-apps"), marker: "another-uid"}
 	r := &Reconciler{Client: &crClient{}, Kube: kube}
-	if _, err := r.uninstall(context.Background(), deletingCR()); err != errFinalizerRemoved {
+	if _, err := r.uninstall(context.Background(), deletingCR()); !errors.Is(err, errFinalizerRemoved) {
 		t.Fatal(err)
 	}
 	if slices.Contains(kube.deleted, "Namespace/gpu-apps") {
-		t.Errorf("the namespace of another DRAGPUPortal was deleted: %v", kube.deleted)
+		t.Errorf("the namespace of another OpenGPUaaS was deleted: %v", kube.deleted)
 	}
-	if !slices.Contains(kube.deleted, "ClusterRole/gaas-admin") {
+	if !slices.Contains(kube.deleted, "ClusterRole/opengpuaas-admin") {
 		t.Errorf("cluster-scoped objects not removed: %v", kube.deleted)
+	}
+}
+
+// TestPruneObsoletePolicy: 0.1's portal-namespace-protection and
+// portal-quota-protection, each with its binding, are deleted (binding first)
+// when they carry the operator's label, and never when they do not.
+func TestPruneObsoletePolicy(t *testing.T) {
+	for name, labelled := range map[string]bool{"managed": true, "foreign": false} {
+		t.Run(name, func(t *testing.T) {
+			kube := &fakeKube{objects: map[string]bool{"ValidatingAdmissionPolicy/gpureservation-policy": true}}
+			for _, p := range obsoletePolicies {
+				kube.objects["ValidatingAdmissionPolicy/"+p] = labelled
+				kube.objects["ValidatingAdmissionPolicyBinding/"+p] = labelled
+			}
+			r := &Reconciler{Kube: kube}
+			for range 2 { // idempotent: the second run finds nothing
+				if err := r.pruneObsoletePolicies(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string(nil)
+			if labelled {
+				want = obsoleteDeletions("")
+			}
+			if !slices.Equal(kube.deleted, want) {
+				t.Errorf("deleted %v, want %v", kube.deleted, want)
+			}
+		})
+	}
+}
+
+func obsoleteLive() map[string]bool {
+	live := map[string]bool{}
+	for _, p := range obsoletePolicies {
+		live["ValidatingAdmissionPolicy/"+p] = true
+		live["ValidatingAdmissionPolicyBinding/"+p] = true
+	}
+	return live
+}
+
+// obsoleteDeletions are the deletions of the obsolete policies, each binding
+// before its policy, as the objects' keys in prefix's style ("" none, "-" the
+// order log's).
+func obsoleteDeletions(prefix string) []string {
+	var out []string
+	for _, p := range obsoletePolicies {
+		out = append(out, prefix+"ValidatingAdmissionPolicyBinding/"+p, prefix+"ValidatingAdmissionPolicy/"+p)
+	}
+	return out
+}
+
+func roleObj() *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"})
+	u.SetName("opengpuaas-portal")
+	return u
+}
+
+// TestObsoletePolicyGoesAfterTheRoles: the portal's ClusterRole, without
+// the right the fence guarded, is applied before the fence goes; when the
+// roles fail to apply, the fence stays.
+func TestObsoletePolicyGoesAfterTheRoles(t *testing.T) {
+	kube := &fakeKube{objects: obsoleteLive()}
+	r := &Reconciler{Kube: kube}
+	if err := r.applyRBAC(context.Background(), &v1alpha1.OpenGPUaaS{}, []*unstructured.Unstructured{roleObj()}); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"+ClusterRole/opengpuaas-portal"}, obsoleteDeletions("-")...)
+	if !slices.Equal(kube.order, want) {
+		t.Errorf("order %v, want %v", kube.order, want)
+	}
+
+	kube = &fakeKube{objects: obsoleteLive(), applyErr: map[string]error{"ClusterRole": errors.New("refused")}}
+	r = &Reconciler{Kube: kube}
+	if err := r.applyRBAC(context.Background(), &v1alpha1.OpenGPUaaS{}, []*unstructured.Unstructured{roleObj()}); err == nil {
+		t.Fatal("want the apply error")
+	}
+	if len(kube.deleted) != 0 {
+		t.Errorf("deleted %v after the roles failed", kube.deleted)
+	}
+}
+
+// TestObsoletePolicyPrunedOncePerProcess: the second pass does nothing.
+func TestObsoletePolicyPrunedOncePerProcess(t *testing.T) {
+	kube := &fakeKube{objects: obsoleteLive()}
+	r := &Reconciler{Kube: kube}
+	for range 2 {
+		if err := r.applyRBAC(context.Background(), &v1alpha1.OpenGPUaaS{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		kube.objects = obsoleteLive() // created again: a second pass must leave it
+	}
+	if len(kube.deleted) != 2*len(obsoletePolicies) {
+		t.Errorf("deleted %v, want one pass only", kube.deleted)
 	}
 }

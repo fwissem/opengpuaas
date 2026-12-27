@@ -20,9 +20,9 @@ const (
 	// token, origin).
 	portalSignOut = "/sign-out"
 	// csrfCookie is the portal's CSRF cookie.
-	csrfCookie = "__Host-gaas-csrf"
+	csrfCookie = "__Host-opengpuaas-csrf"
 	// portalDeployment is the portal's Deployment.
-	portalDeployment = "dra-gpu-portal-portal"
+	portalDeployment = "opengpuaas-portal"
 )
 
 // authorizeOutcome follows the OAuth server's answers to an authorization
@@ -94,7 +94,7 @@ func rootLogin(t *testing.T, c *http.Client, oauth oauthServer, host string) *ur
 // sign-out no longer reaches the portal.
 func TestPortalSignOut(t *testing.T) {
 	password := userPassword(t)
-	skipUnlessOnePortalReplica(t)
+	requireOnePortalReplica(t)
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
@@ -105,8 +105,17 @@ func TestPortalSignOut(t *testing.T) {
 	if err != nil || code != http.StatusOK {
 		t.Fatalf("GET /inventory: %d (%v)", code, err)
 	}
-	// The header's Sign out form, with its CSRF token.
-	token := pageForm(t, string(body), portalSignOut).fields.Get(csrfField)
+	// The header's Sign out is a link to the confirmation page (F5), never
+	// the form: signing out ends something.
+	if !strings.Contains(string(body), `<a href="`+portalSignOut+`" class="pf-v6-c-button pf-m-secondary pf-m-small">`) || strings.Contains(string(body), `action="`+portalSignOut+`"`) {
+		t.Errorf("the header's Sign out is not a link to %s alone", portalSignOut)
+	}
+	// The confirmation page holds the form, with its CSRF token.
+	code, _, confirm, err := portalDo(session, http.MethodGet, host, portalSignOut, browserPage)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("GET %s: %d (%v)", portalSignOut, code, err)
+	}
+	token := pageForm(t, string(confirm), portalSignOut).fields.Get(csrfField)
 
 	form := url.Values{csrfField: {token}}.Encode()
 	var answer string // the body of the last POST
@@ -154,6 +163,12 @@ func TestPortalSignOut(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Location") != "" ||
 		!strings.Contains(answer, `<meta http-equiv="refresh" content="1;url=/oauth/sign_out">`) || !strings.Contains(answer, `<a href="/oauth/sign_out">`) {
 		t.Fatalf("POST %s: %d to %q, want 200 with the Signed out page moving on to %s", portalSignOut, resp.StatusCode, resp.Header.Get("Location"), proxySignOut)
+	}
+	// The Signed out page shows the brand alone: no menu, no user name.
+	for _, bad := range []string{"pf-v6-c-nav", `href="/namespaces"`, "user-name"} {
+		if strings.Contains(answer, bad) {
+			t.Errorf("POST %s: the Signed out page holds %q", portalSignOut, bad)
+		}
 	}
 	for _, c := range session.Jar.Cookies(portal) {
 		if c.Name == csrfCookie {
@@ -222,9 +237,9 @@ func TestPortalProxySignOutAsksForLogin(t *testing.T) {
 	}
 }
 
-// skipUnlessOnePortalReplica skips a test that needs every request to reach
+// requireOnePortalReplica fails a test that needs every request to reach
 // the replica that signed the user out: each holds its own deny set.
-func skipUnlessOnePortalReplica(t *testing.T) {
+func requireOnePortalReplica(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -233,6 +248,6 @@ func skipUnlessOnePortalReplica(t *testing.T) {
 		t.Fatalf("read Deployment %s/%s: %v", portalNamespace, portalDeployment, err)
 	}
 	if dep.Spec.Replicas != nil && *dep.Spec.Replicas > 1 {
-		t.Skipf("the portal Deployment has %d replicas: each holds its own list of signed-out tokens, so a refused token cannot be checked through the Route; scale it to 1 to run this test", *dep.Spec.Replicas)
+		t.Fatalf("the portal Deployment has %d replicas: each holds its own list of signed-out tokens, so a refused token cannot be checked through the Route; scale it to 1 before the run (oc -n %s scale deployment/%s --replicas=1)", *dep.Spec.Replicas, portalNamespace, portalDeployment)
 	}
 }

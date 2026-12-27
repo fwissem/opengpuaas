@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -47,26 +48,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/operator"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
 const (
 	appNS         = operator.DefaultNamespace
-	operatorNS    = "dra-gpu-portal-operator"
-	operatorUser  = "system:serviceaccount:" + operatorNS + ":dra-gpu-portal-operator"
+	operatorNS    = "opengpuaas-operator"
+	operatorUser  = "system:serviceaccount:" + operatorNS + ":opengpuaas-operator"
 	clientSecret  = "envtest-client-secret-value"
 	ingressDomain = "apps.example.com"
 	routeHost     = "gpu-portal." + ingressDomain
 	// editorUser holds what OLM's aggregated admin role for the
-	// DRAGPUPortal CRD grants a cluster-wide admin: every verb.
+	// OpenGPUaaS CRD grants a cluster-wide admin: every verb.
 	editorUser  = "cluster-wide-editor"
 	poolA       = "gpu-a.example.com"
 	poolB       = "gpu-b.example.com"
 	poolC       = "gpu-c.example.com"
-	digestApp   = "registry.example.com/dra-gpu-portal@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	digestApp   = "registry.example.com/opengpuaas@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	digestProxy = "registry.example.com/ose-oauth-proxy-rhel9@sha256:2222222222222222222222222222222222222222222222222222222222222222"
-	digestAlloc = "registry.example.com/ubi9/ubi-micro@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	digestOther = "registry.example.com/other@sha256:3333333333333333333333333333333333333333333333333333333333333333"
 )
 
 var (
@@ -75,9 +76,13 @@ var (
 	sameName  client.Client
 	editor    client.Client
 	clientset *kubernetes.Clientset
+	// restCfg is envtest's administrator configuration, for impersonation.
+	restCfg *rest.Config
+	// opRestCfg is the operator's: its ServiceAccount, with its UID.
+	opRestCfg *rest.Config
 	rec       *operator.Reconciler
 	ctx       = context.Background()
-	crKey     = types.NamespacedName{Name: v1alpha1.DRAGPUPortalName}
+	crKey     = types.NamespacedName{Name: v1alpha1.OpenGPUaaSName}
 )
 
 func TestMain(m *testing.M) { os.Exit(run(m)) }
@@ -88,6 +93,7 @@ func run(m *testing.M) int {
 		CRDDirectoryPaths: []string{
 			filepath.Join("..", "..", "..", "deploy", "base", "crd"),
 			"testdata",
+			filepath.Join("..", "..", "openshiftai", "testdata", "crd"),
 		},
 		ErrorIfCRDPathMissing: true,
 	}
@@ -96,11 +102,15 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "start envtest (is KUBEBUILDER_ASSETS set?): %v\n", err)
 		return 1
 	}
+	restCfg = cfg
 	defer func() {
 		if err := env.Stop(); err != nil {
 			fmt.Fprintf(os.Stderr, "stop envtest: %v\n", err)
 		}
 	}()
+	// Every client of the suite is built from cfg (or a copy): a stuck API
+	// server fails a call after this long instead of hanging the run.
+	cfg.Timeout = 30 * time.Second
 	if err := setup(cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "setup: %v\n", err)
 		return 1
@@ -215,12 +225,12 @@ func setup(cfg *rest.Config) error {
 		// What OLM generates for an owned CRD and aggregates into the
 		// cluster's admin role, bound cluster-wide.
 		&rbacv1.ClusterRole{
-			ObjectMeta: metav1.ObjectMeta{Name: "dragpuportals.gaas.dra-gpu-portal.io-v1alpha1-admin"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"dragpuportals", "dragpuportals/status"}, Verbs: []string{"*"}}},
+			ObjectMeta: metav1.ObjectMeta{Name: "opengpuaas.opengpuaas.io-v1alpha1-admin"},
+			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status"}, Verbs: []string{"*"}}},
 		},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-cluster-wide-editor"},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "dragpuportals.gaas.dra-gpu-portal.io-v1alpha1-admin"},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "opengpuaas.opengpuaas.io-v1alpha1-admin"},
 			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: editorUser}},
 		},
 	} {
@@ -266,6 +276,7 @@ func setup(cfg *rest.Config) error {
 	if opClient, err = client.New(opCfg, client.Options{Scheme: scheme}); err != nil {
 		return err
 	}
+	opRestCfg = opCfg
 	// The same name without the UID: a ServiceAccount created again under
 	// that name after the operator namespace was deleted.
 	impCfg := rest.CopyConfig(opCfg)
@@ -279,10 +290,15 @@ func setup(cfg *rest.Config) error {
 		return fmt.Errorf("the operator reads its own ServiceAccount: %w", err)
 	}
 	ctrl.SetLogger(logr.Discard())
+	kinds, err := discovery.NewDiscoveryClientForConfig(opCfg)
+	if err != nil {
+		return err
+	}
 	rec = &operator.Reconciler{
 		Client:            opClient,
+		Discovery:         kinds,
 		Kube:              operator.NewKube(opClient, opClient),
-		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy, AllocationPod: digestAlloc},
+		Images:            operator.Images{Application: digestApp, OAuthProxy: digestProxy},
 		OperatorNamespace: operatorNS,
 		OperatorUID:       string(own.UID),
 		// The API server of envtest enforces a policy within the
@@ -290,17 +306,32 @@ func setup(cfg *rest.Config) error {
 		FenceSettle: time.Millisecond,
 	}
 	// What cmd/operator does before it starts the manager: no
-	// DRAGPUPortal exists yet, so nothing is untrusted once settled.
+	// OpenGPUaaS exists yet, so nothing is untrusted once settled.
 	if _, err := rec.Protect(ctx); err != nil {
 		return fmt.Errorf("write protection: %w", err)
 	}
 	if err := rec.SettleFence(ctx); err != nil {
 		return err
 	}
-	// A DRAGPUPortal created later is trusted only if its creationTimestamp,
-	// to the second, is after the settle margin: wait past it.
-	time.Sleep(time.Second + 100*time.Millisecond)
-	return nil
+	// A OpenGPUaaS created later is trusted only if its creationTimestamp,
+	// to the second, is after the settle margin (checkTrust): wait until an
+	// object the API server creates now is past it.
+	record, err := rec.Protect(ctx)
+	if err != nil || record == nil {
+		return err
+	}
+	trustedAfter := record.RepairedAt.Add(2 * rec.FenceSettle)
+	return poll(10*time.Second, func() error {
+		probe := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{GenerateName: "settle-probe-", Namespace: operatorNS}}
+		if err := admin.Create(ctx, probe); err != nil {
+			return err
+		}
+		_ = admin.Delete(ctx, probe)
+		if !probe.CreationTimestamp.Time.After(trustedAfter) {
+			return errors.New("the API server's clock is not past the settle margin yet")
+		}
+		return nil
+	})
 }
 
 // poolClass is the DeviceClass of a pool whose driver has the pool's name.
@@ -352,7 +383,7 @@ type typeErrorKube struct {
 const (
 	typeErrorPolicy = "gpu-extended-resource-protection"
 	// typeErrorVariable is the index of its variable containers.
-	typeErrorVariable = 3
+	typeErrorVariable = 6
 )
 
 func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {
@@ -380,22 +411,33 @@ func (k typeErrorKube) Apply(ctx context.Context, u *unstructured.Unstructured) 
 	return k.Kube.Apply(ctx, u)
 }
 
+// poll retries fn until it returns nil, and returns its last error when
+// timeout has passed.
+func poll(timeout time.Duration, fn func() error) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		err := fn()
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// eventuallyWithin fails the test when fn still returns an error after timeout.
+func eventuallyWithin(t *testing.T, timeout time.Duration, what string, fn func() error) {
+	t.Helper()
+	if err := poll(timeout, fn); err != nil {
+		t.Fatalf("%s: %v", what, err)
+	}
+}
+
 // eventually retries fn until it returns nil or ten seconds have passed,
 // for admission policies, which the API server loads a moment after they
 // are written.
 func eventually(t *testing.T, what string, fn func() error) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		err := fn()
-		if err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: %v", what, err)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+	eventuallyWithin(t, 10*time.Second, what, fn)
 }
 
 // deniedBy returns nil when err is the write protection's denial.
@@ -415,9 +457,9 @@ func reconcile(t *testing.T) ctrl.Result {
 	return res
 }
 
-func getCR(t *testing.T) *v1alpha1.DRAGPUPortal {
+func getCR(t *testing.T) *v1alpha1.OpenGPUaaS {
 	t.Helper()
-	var cr v1alpha1.DRAGPUPortal
+	var cr v1alpha1.OpenGPUaaS
 	if err := admin.Get(ctx, crKey, &cr); err != nil {
 		t.Fatal(err)
 	}
@@ -454,7 +496,7 @@ func admittedEntry(router, host, status, reason, message string) any {
 // review is a cluster administrator's change of the spec after reviewing
 // it: spec.reviewed has no effect on the application but increases
 // metadata.generation.
-func review(t *testing.T, change func(*v1alpha1.DRAGPUPortal)) {
+func review(t *testing.T, change func(*v1alpha1.OpenGPUaaS)) {
 	t.Helper()
 	cr := getCR(t)
 	cr.Spec.Reviewed = "reviewed " + strconv.FormatInt(cr.Generation, 10)
@@ -553,8 +595,127 @@ func rv(t *testing.T, obj client.Object) int {
 	return n
 }
 
+// TestSpecMarkersMirrorValidate: the API server refuses, with the rules of
+// the CRD, exactly what the operator's own Validate would report as SpecValid
+// false, for every spec here (both are asked, and must agree). The requests
+// are dry runs, so nothing is stored; when the lifecycle test has already
+// created the OpenGPUaaS the spec goes in a dry-run update of it, so that the
+// test does not depend on the order the tests run in.
+func levelsNamed(names ...string) []v1alpha1.ServiceLevel {
+	out := make([]v1alpha1.ServiceLevel, 0, len(names))
+	for _, n := range names {
+		out = append(out, v1alpha1.ServiceLevel{Name: n})
+	}
+	return out
+}
+
+func TestSpecMarkersMirrorValidate(t *testing.T) {
+	dur := func(d time.Duration) *metav1.Duration { return &metav1.Duration{Duration: d} }
+	str := func(s string) *string { return &s }
+	months := func(m int32) *int32 { return &m }
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	cases := []struct {
+		name    string
+		mutate  func(*v1alpha1.OpenGPUaaSSpec)
+		refused bool
+	}{
+		{"attribute with a space", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "model name" }, true},
+		{"attribute starting with digit", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Card = "1uuid" }, true},
+		{"attribute of 33 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 33)) }, true},
+		{"image without a registry path", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "x" + digest }, true},
+		{"image with an upper-case repository path", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "registry.example.com/Org/x" + digest }, true},
+		{"expiryGrace negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(-time.Hour) }, true},
+		{"expiryGrace over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(721 * time.Hour) }, true},
+		{"releaseStopDelay negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay = dur(-time.Minute) }, true},
+		{"minimumDuration 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(0) }, true},
+		{"minimumDuration over 24h", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(25 * time.Hour) }, true},
+		{"minimumDuration 1s", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(time.Second) }, false},
+		{"minimumDuration 24h", func(s *v1alpha1.OpenGPUaaSSpec) { s.Reservations.MinimumDuration = dur(24 * time.Hour) }, false},
+		{"releaseStopDelay over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay = dur(721 * time.Hour) }, true},
+		{"expiryStopDelay negative", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryStopDelay = dur(-time.Minute) }, true},
+		{"expiryStopDelay over 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryStopDelay = dur(721 * time.Hour) }, true},
+		{"stop delays 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ReleaseStopDelay, s.ExpiryStopDelay = dur(0), dur(0) }, false},
+		{"stop delays 720h", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.ReleaseStopDelay, s.ExpiryStopDelay = dur(720*time.Hour), dur(720*time.Hour)
+		}, false},
+		{"attribute of 32 characters", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str(strings.Repeat("a", 32)) }, false},
+		{"image with an upper-case registry host", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.OAuthProxy = "Registry.Example.COM:5000/org/x" + digest }, false},
+		{"qualified attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Product = "gpu.example.com/model_name" }, false},
+		{"no position attribute", func(s *v1alpha1.OpenGPUaaSSpec) { s.Attributes.Position = str("") }, false},
+		{"image by digest", func(s *v1alpha1.OpenGPUaaSSpec) { s.Images.Application = "registry.example.com/ns/x" + digest }, false},
+		{"level label is the team label", func(s *v1alpha1.OpenGPUaaSSpec) { s.LevelLabel = "opengpuaas.io/team" }, true},
+		{"level label is the organisation label", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.OrganisationLabel, s.LevelLabel = "example.com/division", "example.com/division"
+		}, true},
+		{"default level label is the organisation label", func(s *v1alpha1.OpenGPUaaSSpec) { s.OrganisationLabel = "opengpuaas.io/level" }, true},
+		{"nine levels", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("a", "b", "c", "d", "e", "f", "g", "h", "i") }, true},
+		{"a level twice", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("gold", "gold") }, true},
+		{"a level name with a space", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("gold level") }, true},
+		{"a level default above its maximum", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: dur(48 * time.Hour), TimedMaximum: dur(24 * time.Hour)}}
+		}, true},
+		{"a level default above the default maximum", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: dur(1000 * time.Hour)}}
+		}, true},
+		{"a level maximum over 8760h", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedMaximum: dur(8761 * time.Hour)}}
+		}, true},
+		{"a level default of 30s", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "gold", TimedDefault: dur(30 * time.Second)}}
+		}, true},
+		{"eight renamed levels", func(s *v1alpha1.OpenGPUaaSSpec) { s.Levels = levelsNamed("a", "b", "c", "d", "e", "f", "g", "h") }, false},
+		{"one level with its durations", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.LevelLabel = "gpu"
+			s.Levels = []v1alpha1.ServiceLevel{{Name: "course", TimedDefault: dur(time.Hour), TimedMaximum: dur(8760 * time.Hour)}}
+		}, false},
+		{"expiryGrace 0", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(0) }, false},
+		{"expiryGrace 720h", func(s *v1alpha1.OpenGPUaaSSpec) { s.ExpiryGrace = dur(720 * time.Hour) }, false},
+		{"Dynamic MIG without the acknowledgment", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Dynamic" }, true},
+		{"Dynamic MIG acknowledged", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.MIG = v1alpha1.OpenGPUaaSMIG{Mode: "Dynamic", TechnologyPreviewAcknowledged: true}
+		}, false},
+		{"Static MIG", func(s *v1alpha1.OpenGPUaaSSpec) { s.MIG.Mode = "Static" }, false},
+		{"billing retention of 1 month", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(1) }, true},
+		{"billing retention of 121 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(121) }, true},
+		{"billing retention of 2 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(2) }, false},
+		{"billing retention of 120 months", func(s *v1alpha1.OpenGPUaaSSpec) { s.Billing.RetentionMonths = months(120) }, false},
+		// Decision 48: protected classes, never a pool.
+		{"protected classes", func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.ProtectedDeviceClasses = []string{"gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"}
+		}, false},
+		{"a protected class that is a pool", func(s *v1alpha1.OpenGPUaaSSpec) { s.ProtectedDeviceClasses = []string{"gpu.nvidia.com", poolA} }, true},
+		{"a protected class that is not a name", func(s *v1alpha1.OpenGPUaaSSpec) { s.ProtectedDeviceClasses = []string{"Not_A_Class"} }, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			spec := v1alpha1.OpenGPUaaSSpec{Pools: []string{poolA}}
+			c.mutate(&spec)
+			cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}, Spec: spec}
+			var err error
+			var existing v1alpha1.OpenGPUaaS
+			if getErr := admin.Get(ctx, crKey, &existing); getErr == nil {
+				// The namespace cannot change; the rest of the spec is the case's.
+				cr.ResourceVersion, cr.Spec.Namespace = existing.ResourceVersion, existing.Spec.Namespace
+				err = admin.Update(ctx, cr, client.DryRunAll)
+			} else {
+				err = admin.Create(ctx, cr, client.DryRunAll)
+			}
+			if got := apierrors.IsInvalid(err); got != c.refused {
+				t.Fatalf("the API server refused = %v (%v), want %v", got, err, c.refused)
+			}
+			if !c.refused && err != nil {
+				t.Fatalf("the API server refused a spec the operator accepts: %v", err)
+			}
+			settings := operator.FromSpec(cr.Spec, operator.Images{Application: digestApp, OAuthProxy: digestProxy})
+			if verr := settings.Validate(operatorNS, ingressDomain); (verr != nil) != c.refused {
+				t.Fatalf("Validate = %v, but the API server's verdict is refused = %v", verr, c.refused)
+			}
+		})
+	}
+}
+
 // TestOperatorLifecycle installs, reconfigures and removes the application
-// through the DRAGPUPortal, in that order.
+// through the OpenGPUaaS, in that order.
 func TestOperatorLifecycle(t *testing.T) {
 	steps := []struct {
 		name string
@@ -564,16 +725,23 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"a failed policy apply leaves no role binding", testPolicyFailureLeavesNoBinding},
 		{"a policy that does not type-check is not bound", testTypeErrorLeavesNoBinding},
 		{"install", testInstall},
+		{"the GPUPool rights are rendered and the operator may read every GPUPool", testGPUPoolRights},
 		{"the operator's own ReplicaSets and Pods do not stop it once the namespace is marked", testOwnWorkloads},
+		{"the parameter ConfigMap cannot be deleted and is re-created when missing", testParamsGuard},
+		{"a failure of the GPUPoolClass policy does not hold back the application", testPoolClassProtectionFailure},
 		{"write protection admits only cluster administrators and the operator", testWriteProtection},
+		{"a portal token may change only spec.mig and the trail", testWriteProtectionPortalToken},
 		{"no reconcile while the write protection differs", testWriteProtectionDiffers},
 		{"a spec written while the write protection was missing is not trusted", testUntrustedSpec},
 		{"an invalid spec keeps the last valid one in force", testInvalidSpecRepairs},
 		{"preflight reports rights the operator lacks", testPreflight},
 		{"a DeviceClass of a pool driver outside the pools stops the apply", testUnprotectedDeviceClasses},
 		{"toleration keys reach the controller and the policy together", testTolerationKeysChange},
+		{"user workload monitoring removes the platform label and back", testUserWorkloadMonitoring},
+		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
+		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
-		{"deletion refused while a GPUAssignment exists", testDeleteRefused},
+		{"deletion refused while a GPUReservation exists", testDeleteRefused},
 		{"deletion in order", testDeleteInOrder},
 	}
 	for _, s := range steps {
@@ -585,6 +753,68 @@ func TestOperatorLifecycle(t *testing.T) {
 	}
 }
 
+// testGPUPoolRights: the roles the install created hold the GPUPool rights
+// (the API server let the operator create them, so it holds each one), the
+// operator may get any GPUPool (the API server asks it of whoever writes a
+// policy that reads them) but not change one, and it cannot grant what it
+// does not hold.
+func testGPUPoolRights(t *testing.T) {
+	hasRule := func(role, resource, verb string) bool {
+		var cr rbacv1.ClusterRole
+		if err := admin.Get(ctx, client.ObjectKey{Name: role}, &cr); err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(cr.Rules, func(r rbacv1.PolicyRule) bool {
+			return slices.Contains(r.APIGroups, "opengpuaas.io") && slices.Contains(r.Resources, resource) && slices.Contains(r.Verbs, verb)
+		})
+	}
+	for _, c := range []struct {
+		role, resource, verb string
+		want                 bool
+	}{
+		{"opengpuaas-controller", "gpupools", "create", true},
+		{"opengpuaas-controller", "gpupools/status", "patch", true},
+		{"opengpuaas-controller", "gpupools", "update", false},
+		{"opengpuaas-portal", "gpupools", "list", true},
+		{"opengpuaas-portal", "gpupools", "create", false},
+		{"opengpuaas-portal", "gpupools", "update", true},
+		{"opengpuaas-portal", "gpupools", "patch", false},
+		{"opengpuaas-portal", "gputeams", "create", true},
+		{"opengpuaas-portal", "gputeams", "delete", false},
+		{"opengpuaas-admin", "gpupools", "watch", true},
+		{"opengpuaas-admin", "gpupools", "update", false},
+	} {
+		if got := hasRule(c.role, c.resource, c.verb); got != c.want {
+			t.Errorf("ClusterRole %s: %s %s = %v, want %v", c.role, c.verb, c.resource, got, c.want)
+		}
+	}
+	pool := &v1alpha1.GPUPool{
+		ObjectMeta: metav1.ObjectMeta{Name: poolA},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: poolA, Enabled: true},
+	}
+	if err := admin.Create(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(ctx, pool) })
+	var got v1alpha1.GPUPool
+	if err := opClient.Get(ctx, client.ObjectKey{Name: poolA}, &got); err != nil {
+		t.Errorf("the operator cannot get a GPUPool: %v", err)
+	}
+	// The operator holds the union of the roles it renders, so it holds
+	// update (the portal's right) but never delete.
+	if err := opClient.Delete(ctx, &got, client.DryRunAll); !apierrors.IsForbidden(err) {
+		t.Errorf("the operator's delete of a GPUPool: %v, want forbidden", err)
+	}
+	// Not vacuous: a role granting a right the operator does not hold is refused.
+	escalate := &rbacv1.ClusterRole{
+		ObjectMeta: metav1.ObjectMeta{Name: "envtest-gpupool-escalation"},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"opengpuaas.io"}, Resources: []string{"gpupools"}, Verbs: []string{"delete"}}},
+	}
+	if err := opClient.Create(ctx, escalate); !apierrors.IsForbidden(err) {
+		t.Errorf("a role granting delete on gpupools: %v, want forbidden", err)
+	}
+}
+
 func testNamespaceAcceptance(t *testing.T) {
 	// What the administrator creates first: the namespace and the two
 	// Secrets; the namespace label is forgotten at first.
@@ -592,9 +822,9 @@ func testNamespaceAcceptance(t *testing.T) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.DefaultSessionSecret}, StringData: map[string]string{"session_secret": "envtest-session"}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.DefaultOAuthClientSecret}, StringData: map[string]string{"client_secret": clientSecret}},
-		&v1alpha1.DRAGPUPortal{
-			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DRAGPUPortalName},
-			Spec:       v1alpha1.DRAGPUPortalSpec{Pools: []string{poolA, poolB}, Route: v1alpha1.DRAGPUPortalRoute{Host: routeHost}},
+		&v1alpha1.OpenGPUaaS{
+			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
+			Spec:       v1alpha1.OpenGPUaaSSpec{Pools: []string{poolA, poolB}, Route: v1alpha1.OpenGPUaaSRoute{Host: routeHost}},
 		},
 	} {
 		if err := admin.Create(ctx, obj); err != nil {
@@ -602,12 +832,12 @@ func testNamespaceAcceptance(t *testing.T) {
 		}
 	}
 	// The CRD refuses a second instance.
-	other := &v1alpha1.DRAGPUPortal{ObjectMeta: metav1.ObjectMeta{Name: "second"}, Spec: v1alpha1.DRAGPUPortalSpec{Pools: []string{poolA}}}
+	other := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: "second"}, Spec: v1alpha1.OpenGPUaaSSpec{Pools: []string{poolA}}}
 	if err := admin.Create(ctx, other); err == nil || !strings.Contains(err.Error(), "named cluster") {
-		t.Fatalf("a DRAGPUPortal named second was accepted: %v", err)
+		t.Fatalf("a OpenGPUaaS named second was accepted: %v", err)
 	}
 	cr := getCR(t)
-	if cr.Spec.OptInLabel != operator.DefaultOptInLabel || cr.Spec.Namespace != appNS || cr.Spec.MaxDuration == nil {
+	if cr.Spec.TeamLabel != operator.DefaultTeamLabel || cr.Spec.Namespace != appNS || len(cr.Spec.Levels) == 0 {
 		t.Fatalf("CRD defaults not applied: %+v", cr.Spec)
 	}
 
@@ -668,7 +898,7 @@ func testNamespaceAcceptance(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "token-holder"},
 		Spec: corev1.PodSpec{
 			ServiceAccountName: operator.ControllerSA,
-			Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
+			Containers:         []corev1.Container{{Name: "c", Image: digestOther}},
 		},
 	}
 	leftoverLabels := map[string]string{"app": "leftover"}
@@ -685,8 +915,8 @@ func testNamespaceAcceptance(t *testing.T) {
 				ObjectMeta: metav1.ObjectMeta{Labels: leftoverLabels},
 				Spec: corev1.PodSpec{
 					ServiceAccountName: operator.PortalSA,
-					InitContainers:     []corev1.Container{{Name: "planted", Image: digestAlloc}},
-					Containers:         []corev1.Container{{Name: "c", Image: digestAlloc}},
+					InitContainers:     []corev1.Container{{Name: "planted", Image: digestOther}},
+					Containers:         []corev1.Container{{Name: "c", Image: digestOther}},
 				},
 			},
 		},
@@ -753,7 +983,7 @@ func testPolicyFailureLeavesNoBinding(t *testing.T) {
 	if !exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
 		t.Error("the ServiceAccounts are applied before the policies")
 	}
-	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-metrics-reader"} {
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
 			t.Errorf("ClusterRoleBinding %s exists although the policies were not applied", name)
 		}
@@ -806,12 +1036,15 @@ func testTypeErrorLeavesNoBinding(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
+	// But for the operator's own: the write protection of its resource, and
+	// the fence of its right on webhook configurations, which judges no one
+	// but the operator and does not wait for the application's policies.
 	for _, b := range bindings.Items {
-		if b.Name != operator.WriteProtectionPolicy {
+		if b.Name != operator.WriteProtectionPolicy && b.Name != operator.PoolClassProtectionPolicy && b.Name != operator.WebhookRestrictionPolicy {
 			t.Errorf("ValidatingAdmissionPolicyBinding %s exists although %s does not type-check", b.Name, typeErrorPolicy)
 		}
 	}
-	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-metrics-reader"} {
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
 			t.Errorf("ClusterRoleBinding %s exists although a policy does not type-check", name)
 		}
@@ -874,7 +1107,7 @@ func testInstall(t *testing.T) {
 		t.Errorf("the controller Deployment (resourceVersion %s) was written before its policy binding (%s)", dep.ResourceVersion, binding.ResourceVersion)
 	}
 	var controllerCRB rbacv1.ClusterRoleBinding
-	if !exists(t, &controllerCRB, client.ObjectKey{Name: "dra-gpu-portal-controller"}) || rv(t, &binding) > rv(t, &controllerCRB) {
+	if !exists(t, &controllerCRB, client.ObjectKey{Name: "opengpuaas-controller"}) || rv(t, &binding) > rv(t, &controllerCRB) {
 		t.Errorf("the controller ClusterRoleBinding (resourceVersion %s) was written before its policy binding (%s)", controllerCRB.ResourceVersion, binding.ResourceVersion)
 	}
 
@@ -887,6 +1120,9 @@ func testInstall(t *testing.T) {
 		t.Fatalf("not Ready: %+v", cr.Status.Conditions)
 	}
 	for _, p := range operator.InstallOrder {
+		if p == operator.PartOpenShiftAI { // off (testOpenShiftAI)
+			continue
+		}
 		if c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(p)); c == nil || c.Status != metav1.ConditionTrue {
 			t.Errorf("%s: %+v", p, c)
 		}
@@ -901,20 +1137,20 @@ func testInstall(t *testing.T) {
 		t.Errorf("finalizers %v", cr.Finalizers)
 	}
 	if data, _ := yaml.Marshal(cr); strings.Contains(string(data), clientSecret) {
-		t.Error("the client secret appears in the DRAGPUPortal")
+		t.Error("the client secret appears in the OpenGPUaaS")
 	}
 
 	var ns corev1.Namespace
 	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || ns.Labels["pod-security.kubernetes.io/enforce"] != "restricted" || ns.Labels["openshift.io/cluster-monitoring"] != "true" {
 		t.Errorf("namespace labels %v", ns.Labels)
 	}
-	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "gaas-admin", "dra-gpu-portal-gpuassignments-edit", "dra-gpu-portal-gpuassignments-view", "dra-gpu-portal-metrics-reader"} {
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-admin", "opengpuaas-gpureservations-edit", "opengpuaas-gpureservations-view", "opengpuaas-metrics-reader"} {
 		if !exists(t, &rbacv1.ClusterRole{}, client.ObjectKey{Name: name}) {
 			t.Errorf("ClusterRole %s missing", name)
 		}
 	}
 	var crb rbacv1.ClusterRoleBinding
-	if !exists(t, &crb, client.ObjectKey{Name: "dra-gpu-portal-controller"}) || crb.Subjects[0].Namespace != appNS {
+	if !exists(t, &crb, client.ObjectKey{Name: "opengpuaas-controller"}) || crb.Subjects[0].Namespace != appNS {
 		t.Errorf("controller ClusterRoleBinding %+v", crb.Subjects)
 	}
 	var vaps admissionregistrationv1.ValidatingAdmissionPolicyList
@@ -925,8 +1161,24 @@ func testInstall(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(vaps.Items) != 13 || len(bindings.Items) != 13 {
-		t.Errorf("%d policies and %d bindings, want 13 of each (12 and the write protection)", len(vaps.Items), len(bindings.Items))
+	// 16 shipped policies (dev's 11, portal-namespace-protection gone with
+	// step 5b and portal-quota-protection with step 6c, step 4b's
+	// gpureservation-pool-policy and gpupool-write-protection, step 5c's
+	// gpureservation-team-policy, step 6d's gputeam-write-protection, step
+	// 7k7's namespace-label-fence and step 8d-2's
+	// gpuusagerecord-write-protection, decision 38's gpuusagehistory-write-protection,
+	// decision 54's gpureservation-orphan-delete, decision 68's
+	// gpureservation-ended-claim, decision 69's claim-label-protection and
+	// decision 70's controller-restrictions-quotas, decision 79's
+	// gpureservation-static-policy, decision 88's unmanaged-node-claims,
+	// decision 90's gpu-stack-node-writes, managed-label-protection and
+	// managed-node-delete-protection, and chosen-node-claims of the managed
+	// pools), the write protection, decision 84's operator-restrictions-secrets, decision 110's
+	// gpupoolclass-write-protection and decision 101's
+	// operator-restrictions-webhook, there with the OpenShift AI option off
+	// too; one binding more, decision 79's gpureservation-policy-updates.
+	if len(vaps.Items) != 32 || len(bindings.Items) != 33 {
+		t.Errorf("%d policies and %d bindings, want 32 policies (28, the write protection, %s, %s and %s) and 33 bindings (one more for gpureservation-policy)", len(vaps.Items), len(bindings.Items), operator.SecretRestrictionPolicy, operator.PoolClassProtectionPolicy, operator.WebhookRestrictionPolicy)
 	}
 	for _, b := range bindings.Items {
 		if !operator.IsManaged(b.Labels) {
@@ -934,7 +1186,7 @@ func testInstall(t *testing.T) {
 		}
 	}
 	c := deploymentArgs(t, operator.ControllerDeployment)
-	if c["--pools"] != poolA+","+poolB || c["image"] != digestApp || c["--allocation-pod-image"] != digestAlloc {
+	if c["--pools"] != poolA+","+poolB || c["image"] != digestApp || c["--allocation-pod-image"] != digestApp {
 		t.Errorf("controller args %v", c)
 	}
 	if p := deploymentArgs(t, operator.ProxyDeployment); p["image"] != digestProxy {
@@ -965,7 +1217,7 @@ func testInstall(t *testing.T) {
 		t.Errorf("public URL %v", pub.Data)
 	}
 	sm := unstr("monitoring.coreos.com/v1", "ServiceMonitor")
-	if !exists(t, sm, client.ObjectKey{Namespace: appNS, Name: "dra-gpu-portal-controller"}) {
+	if !exists(t, sm, client.ObjectKey{Namespace: appNS, Name: "opengpuaas-controller"}) {
 		t.Error("ServiceMonitor missing")
 	}
 
@@ -1038,7 +1290,7 @@ func testInstall(t *testing.T) {
 }
 
 // testOwnWorkloads: the namespace carries the install marker of the
-// DRAGPUPortal, so the ReplicaSet and the Pod of the operator's Deployment,
+// OpenGPUaaS, so the ReplicaSet and the Pod of the operator's Deployment,
 // which envtest has no controller-manager to create and the test creates as
 // it would, do not stop the next reconcile.
 func testOwnWorkloads(t *testing.T) {
@@ -1091,9 +1343,10 @@ func testOwnWorkloads(t *testing.T) {
 }
 
 func testPoolChange(t *testing.T) {
-	// Keys other managers own: the controller's sizes, the administrators'
-	// whole-card marking and move interval.
-	patch := []byte(`{"data":{"sizes.gpu-a.example.com":"10Gi","fullCardOnly.gpu-b.example.com":"GPU-B-1","moveInterval":"10m"}}`)
+	// Keys other managers own: the controller's sizes, and an old whole-card
+	// key an administrator left (no longer read, but not the operator's to
+	// remove).
+	patch := []byte(`{"data":{"sizes.gpu-a.example.com":"10Gi","fullCardOnly.gpu-b.example.com":"GPU-B-1"}}`)
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PolicyParamsConfigMap}}
 	if err := admin.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch), client.FieldOwner("administrator")); err != nil {
 		t.Fatal(err)
@@ -1159,7 +1412,7 @@ func testPoolChange(t *testing.T) {
 	if data["pools"] != poolA+","+poolC {
 		t.Errorf("parameter pools = %s", data["pools"])
 	}
-	for k, v := range map[string]string{"sizes.gpu-a.example.com": "10Gi", "fullCardOnly.gpu-b.example.com": "GPU-B-1", "moveInterval": "10m"} {
+	for k, v := range map[string]string{"sizes.gpu-a.example.com": "10Gi", "fullCardOnly.gpu-b.example.com": "GPU-B-1"} {
 		if data[k] != v {
 			t.Errorf("the operator changed %s: %q, want %q", k, data[k], v)
 		}
@@ -1174,13 +1427,17 @@ func testPoolChange(t *testing.T) {
 }
 
 func testDeleteRefused(t *testing.T) {
-	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a", Labels: map[string]string{operator.DefaultOptInLabel: "true"}}}
+	// A team and the first level: without a level gpureservation-policy
+	// refuses the reservation (rule a3).
+	tenant := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "tenant-a",
+		Labels: map[string]string{operator.DefaultTeamLabel: "tenant-a", operator.DefaultLevelLabel: "default"}}}
 	if err := admin.Create(ctx, tenant); err != nil {
 		t.Fatal(err)
 	}
-	a := &v1alpha1.GPUAssignment{
+	size := resource.MustParse("10Gi")
+	a := &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: "a1"},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: poolA, Memory: resource.MustParse("10Gi"), Duration: metav1.Duration{Duration: time.Hour}},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: poolA, Memory: &size, Duration: &metav1.Duration{Duration: time.Hour}},
 	}
 	if err := admin.Create(ctx, a); err != nil {
 		t.Fatal(err)
@@ -1193,7 +1450,7 @@ func testDeleteRefused(t *testing.T) {
 	}
 	cr := getCR(t)
 	c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionDeleting)
-	if c == nil || c.Reason != operator.ReasonAssignmentsExist || cr.Status.RemainingAssignments != 1 || !strings.Contains(c.Message, "1 GPUAssignment") {
+	if c == nil || c.Reason != operator.ReasonAssignmentsExist || cr.Status.RemainingAssignments != 1 || !strings.Contains(c.Message, "1 GPUReservation") {
 		t.Fatalf("Deleting condition %+v, remaining %d", c, cr.Status.RemainingAssignments)
 	}
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
@@ -1216,16 +1473,26 @@ func testDeleteInOrder(t *testing.T) {
 	if err := admin.List(ctx, &bindings); err != nil {
 		t.Fatal(err)
 	}
-	if len(bindings.Items) != 1 || bindings.Items[0].Name != operator.WriteProtectionPolicy {
-		t.Errorf("%d policy bindings left, want only %s", len(bindings.Items), operator.WriteProtectionPolicy)
+	// The operator's own fences stay with the operator.
+	var left []string
+	for _, b := range bindings.Items {
+		left = append(left, b.Name)
 	}
-	for _, name := range []string{"dra-gpu-portal-controller", "dra-gpu-portal-portal", "dra-gpu-portal-metrics-reader"} {
+	slices.Sort(left)
+	if want := []string{operator.PoolClassProtectionPolicy, operator.WriteProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy}; !slices.Equal(left, want) {
+		t.Errorf("policy bindings left %v, want only %v", left, want)
+	}
+	// testOpenShiftAI left the option on.
+	if exists(t, &admissionregistrationv1.MutatingWebhookConfiguration{}, client.ObjectKey{Name: operator.OpenShiftAIName}) {
+		t.Error("the webhook configuration is left while the namespace goes")
+	}
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-portal", "opengpuaas-metrics-reader"} {
 		if exists(t, &rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: name}) {
 			t.Errorf("ClusterRoleBinding %s left", name)
 		}
 	}
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) ||
-		!exists(t, &rbacv1.ClusterRole{}, client.ObjectKey{Name: "dra-gpu-portal-controller"}) {
+		!exists(t, &rbacv1.ClusterRole{}, client.ObjectKey{Name: "opengpuaas-controller"}) {
 		t.Error("policies or ClusterRoles removed before the namespace")
 	}
 	var ns corev1.Namespace
@@ -1238,23 +1505,28 @@ func testDeleteInOrder(t *testing.T) {
 	if _, err := clientset.CoreV1().Namespaces().Finalize(ctx, &ns, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
-	for exists(t, &corev1.Namespace{}, client.ObjectKey{Name: appNS}) {
-		if time.Now().After(deadline) {
-			t.Fatal("namespace still there")
+	eventuallyWithin(t, 30*time.Second, "namespace gone", func() error {
+		if !exists(t, &corev1.Namespace{}, client.ObjectKey{Name: appNS}) {
+			return nil
 		}
 		_ = admin.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}})
-		time.Sleep(200 * time.Millisecond)
-	}
+		return errors.New("namespace still there")
+	})
 
 	reconcile(t)
-	if exists(t, &v1alpha1.DRAGPUPortal{}, crKey) {
-		t.Fatal("the DRAGPUPortal is still there")
+	if exists(t, &v1alpha1.OpenGPUaaS{}, crKey) {
+		t.Fatal("the OpenGPUaaS is still there")
 	}
 	if exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: "gpu-claim-write-protection"}) {
 		t.Error("policy left")
 	}
-	for _, name := range []string{"dra-gpu-portal-controller", "gaas-admin"} {
+	for _, o := range optionObjects(t) {
+		// envtest has no namespace controller to delete the namespaced ones.
+		if !strings.HasPrefix(o, "Service") && !strings.HasPrefix(o, "Deployment/") && !strings.HasPrefix(o, "NetworkPolicy/") {
+			t.Errorf("%s of the OpenShift AI option left", o)
+		}
+	}
+	for _, name := range []string{"opengpuaas-controller", "opengpuaas-admin"} {
 		if exists(t, &rbacv1.ClusterRole{}, client.ObjectKey{Name: name}) {
 			t.Errorf("ClusterRole %s left", name)
 		}
@@ -1262,19 +1534,19 @@ func testDeleteInOrder(t *testing.T) {
 	if exists(t, unstr("oauth.openshift.io/v1", "OAuthClient"), client.ObjectKey{Name: operator.OAuthClientName}) {
 		t.Error("OAuthClient left")
 	}
-	// The write protection stays, so does the GPUAssignment CRD: OLM owns it.
+	// The write protection stays, so does the GPUReservation CRD: OLM owns it.
 	if !exists(t, &admissionregistrationv1.ValidatingAdmissionPolicy{}, client.ObjectKey{Name: operator.WriteProtectionPolicy}) {
-		t.Error("the write protection of the DRAGPUPortal was removed")
+		t.Error("the write protection of the OpenGPUaaS was removed")
 	}
 	crd := unstr("apiextensions.k8s.io/v1", "CustomResourceDefinition")
-	if !exists(t, crd, client.ObjectKey{Name: "gpuassignments.gaas.dra-gpu-portal.io"}) {
-		t.Error("the GPUAssignment CRD was removed")
+	if !exists(t, crd, client.ObjectKey{Name: "gpureservations.opengpuaas.io"}) {
+		t.Error("the GPUReservation CRD was removed")
 	}
 }
 
 // testWriteProtection: a cluster-wide holder of OLM's aggregated admin role
 // for the CRD may neither change, delete nor rewrite the status of the
-// DRAGPUPortal; a cluster administrator may; the operator may write the
+// OpenGPUaaS; a cluster administrator may; the operator may write the
 // status and its finalizer but not the spec.
 func testWriteProtection(t *testing.T) {
 	cr := getCR(t)
@@ -1298,7 +1570,7 @@ func testWriteProtection(t *testing.T) {
 	// Its finalizer: an update of the main resource with the spec unchanged,
 	// as the API server holds it (a typed round trip rewrites "168h" as
 	// "168h0m0s", which counts as a change).
-	fin := unstr(v1alpha1.GroupVersion.String(), "DRAGPUPortal")
+	fin := unstr(v1alpha1.GroupVersion.String(), "OpenGPUaaS")
 	if err := admin.Get(ctx, crKey, fin); err != nil {
 		t.Fatal(err)
 	}
@@ -1316,6 +1588,126 @@ func testWriteProtection(t *testing.T) {
 	// A cluster administrator may.
 	if err := admin.Update(ctx, cr.DeepCopy(), client.DryRunAll); err != nil {
 		t.Errorf("update by a cluster administrator: %v", err)
+	}
+}
+
+// testWriteProtectionPortalToken (decision 35): with the portal's role scope,
+// a user whose RBAC allows every write of the OpenGPUaaS may change spec.mig
+// and the trail annotation of a trusted spec, and nothing else; without the
+// scope, decision 19's rule decides. Envtest has no OpenShift scope
+// authorizer: the scope is the impersonated extra, and only the policy
+// stands between it and the change. Every write is a dry run, but the
+// untrusted generation, which is restored.
+func testWriteProtectionPortalToken(t *testing.T) {
+	const user = "envtest-mig-switcher"
+	for _, obj := range []client.Object{
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: user}, Rules: []rbacv1.PolicyRule{{
+			APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"opengpuaas", "opengpuaas/status"},
+			Verbs: []string{"get", "patch", "update", "delete"},
+		}}},
+		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: user},
+			RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: user},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user}}},
+	} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
+		}
+		t.Cleanup(func() {
+			if err := admin.Delete(ctx, obj); err != nil {
+				t.Errorf("delete %T %s: %v", obj, obj.GetName(), err)
+			}
+		})
+	}
+	as := func(id rest.ImpersonationConfig) client.Client {
+		c := rest.CopyConfig(restCfg)
+		c.Impersonate = id
+		cl, err := client.New(c, client.Options{Scheme: admin.Scheme()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cl
+	}
+	scoped := as(rest.ImpersonationConfig{UserName: user, Groups: []string{"system:authenticated"}, Extra: map[string][]string{
+		"scopes.authorization.openshift.io": {"user:info", "user:check-access", "role:opengpuaas-namespace-labeler:*"},
+	}})
+	unscoped := as(rest.ImpersonationConfig{UserName: "envtest-unscoped-admin", Groups: []string{"system:masters", "system:authenticated"}})
+	patch := func(c client.Client, body string) error {
+		obj := unstr(v1alpha1.GroupVersion.String(), "OpenGPUaaS")
+		obj.SetName(v1alpha1.OpenGPUaaSName)
+		return c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(body)), client.DryRunAll)
+	}
+	const trail = `"metadata":{"annotations":{"opengpuaas.io/trail":"[]"}}`
+	toDynamic := `{` + trail + `,"spec":{"mig":{"mode":"Dynamic","technologyPreviewAcknowledged":true}}}`
+	toStatic := `{` + trail + `,"spec":{"mig":{"mode":"Static","technologyPreviewAcknowledged":null}}}`
+	eventually(t, "the switch to Dynamic with the portal's scope", func() error { return patch(scoped, toDynamic) })
+	if err := patch(scoped, toStatic); err != nil {
+		t.Errorf("the switch to Static with the portal's scope: %v", err)
+	}
+	if err := patch(scoped, `{`+trail+`}`); err != nil {
+		t.Errorf("the trail alone with the portal's scope: %v", err)
+	}
+	// An annotation that is there (a real write), so that its removal can be
+	// tried; removed again when the step ends.
+	annotate := func(value string) error {
+		obj := unstr(v1alpha1.GroupVersion.String(), "OpenGPUaaS")
+		obj.SetName(v1alpha1.OpenGPUaaSName)
+		return admin.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"example.com/kept":`+value+`}}}`)))
+	}
+	if err := annotate(`"x"`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := annotate("null"); err != nil {
+			t.Errorf("remove the test's annotation: %v", err)
+		}
+	})
+	for what, body := range map[string]string{
+		"spec.teamLabel":            `{"spec":{"teamLabel":"example.com/squad"}}`,
+		"spec.mig with spec.images": `{"spec":{"mig":{"mode":"Dynamic","technologyPreviewAcknowledged":true},"images":{"application":"` + digestOther + `"}}}`,
+		"a label":                   `{"metadata":{"labels":{"example.com/probe":"x"}}}`,
+		"a finalizer":               `{"metadata":{"finalizers":["example.com/probe"]}}`,
+		"another annotation":        `{"metadata":{"annotations":{"example.com/probe":"x"}}}`,
+		"an annotation removed":     `{"metadata":{"annotations":{"example.com/kept":null}}}`,
+		"an owner reference": `{"metadata":{"ownerReferences":[{"apiVersion":"v1","kind":"Namespace","name":"default",` +
+			`"uid":"00000000-0000-0000-0000-000000000001"}]}}`,
+	} {
+		if err := deniedBy(patch(scoped, body)); err != nil {
+			t.Errorf("%s with the portal's scope: %v", what, err)
+		}
+		if err := patch(unscoped, body); err != nil {
+			t.Errorf("%s as a cluster administrator without the scope: %v", what, err)
+		}
+	}
+	st := getCR(t)
+	st.Status.Namespace = "elsewhere"
+	if err := deniedBy(scoped.Status().Update(ctx, st, client.DryRunAll)); err != nil {
+		t.Errorf("a status update with the portal's scope: %v", err)
+	}
+	if err := deniedBy(scoped.Delete(ctx, getCR(t), client.DryRunAll)); err != nil {
+		t.Errorf("a delete with the portal's scope: %v", err)
+	}
+	// An untrusted spec: a switch would raise the generation and re-trust it.
+	cr := getCR(t)
+	saved := cr.Status.UntrustedGeneration
+	cr.Status.UntrustedGeneration = cr.Generation
+	if err := admin.Status().Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cr := getCR(t)
+		cr.Status.UntrustedGeneration = saved
+		if err := admin.Status().Update(ctx, cr); err != nil {
+			t.Errorf("restore status.untrustedGeneration: %v", err)
+		}
+	})
+	if err := deniedBy(patch(scoped, toDynamic)); err != nil {
+		t.Errorf("the switch of an untrusted spec with the portal's scope: %v", err)
+	}
+	if err := deniedBy(patch(scoped, `{`+trail+`}`)); err != nil {
+		t.Errorf("the trail alone on an untrusted spec with the portal's scope: %v", err)
+	}
+	if err := patch(unscoped, toDynamic); err != nil {
+		t.Errorf("the same as a cluster administrator without the scope: %v", err)
 	}
 }
 
@@ -1466,7 +1858,7 @@ func testUntrustedSpec(t *testing.T) {
 	reconcile(t)
 	untrusted("after an annotation change")
 	// A cluster administrator reviews: the image goes back to the default.
-	review(t, func(cr *v1alpha1.DRAGPUPortal) { cr.Spec.Images.Application = "" })
+	review(t, func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Images.Application = "" })
 	reconcile(t)
 	if c := condition(t, operator.ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionFalse {
 		t.Fatalf("SpecUntrusted %+v after the review", c)
@@ -1614,9 +2006,8 @@ func testUnprotectedDeviceClasses(t *testing.T) {
 	if err := admin.Delete(ctx, binding); err != nil {
 		t.Fatal(err)
 	}
-	if err := admin.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.PolicyParamsConfigMap}}); err != nil {
-		t.Fatal(err)
-	}
+	// The parameter ConfigMap only after the break-glass of decision 67.
+	breakParamsGuard(t)
 	proxy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ProxyDeployment}}
 	if err := admin.Delete(ctx, proxy); err != nil {
 		t.Fatal(err)
@@ -1771,5 +2162,138 @@ func testTolerationKeysChange(t *testing.T) {
 	}
 	if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("Ready %+v", c)
+	}
+}
+
+// testUserWorkloadMonitoring (decision 84, TestOperatorUserWorkloadRemovesLabel
+// of the design): switched to spec.monitoring.mode UserWorkload, the
+// operator removes the platform label from the namespace even where another
+// manager set it (server-side apply alone would leave it), marks the
+// namespace, creates the scraper ServiceAccount and its token Secret,
+// binds the metrics reader to it alone and deletes the platform
+// Prometheus' Role and binding; MonitoringReady is False until user
+// workload monitoring is enabled. Back to Platform, the label, the Role and
+// the binding return and the scraper's ServiceAccount and Secret go.
+func testUserWorkloadMonitoring(t *testing.T) {
+	const label = "openshift.io/cluster-monitoring"
+	setMode := func(mode v1alpha1.MonitoringMode) {
+		t.Helper()
+		cr := getCR(t)
+		cr.Spec.Monitoring.Mode = mode
+		if err := admin.Update(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+		reconcile(t)
+		markRolledOut(t)
+		reconcile(t)
+	}
+	// Another manager owns the label, as on a namespace an administrator
+	// labelled: it removes the label and sets it again (setting the same
+	// value alone changes nothing and takes no ownership).
+	for _, value := range []string{"null", `"true"`} {
+		if err := admin.Patch(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}},
+			client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+label+`":`+value+`}}}`)), client.FieldOwner("an-administrator")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "openshift-monitoring"}}); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+
+	setMode(v1alpha1.MonitoringUserWorkload)
+	var ns corev1.Namespace
+	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || ns.Labels[label] != "" || ns.Annotations[operator.MonitoringAnnotation] != "user-workload" {
+		t.Errorf("namespace labels %v annotations %v, want no %s and the user-workload marker", ns.Labels, ns.Annotations, label)
+	}
+	var sec corev1.Secret
+	if !exists(t, &sec, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSecret}) ||
+		sec.Type != corev1.SecretTypeServiceAccountToken || sec.Annotations[corev1.ServiceAccountNameKey] != operator.MetricsScraperSA {
+		t.Errorf("token Secret %s: type %q annotations %v", operator.MetricsScraperSecret, sec.Type, sec.Annotations)
+	}
+	if !exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSA}) {
+		t.Errorf("no ServiceAccount %s", operator.MetricsScraperSA)
+	}
+	var crb rbacv1.ClusterRoleBinding
+	if !exists(t, &crb, client.ObjectKey{Name: "opengpuaas-metrics-reader"}) ||
+		!slices.Equal(crb.Subjects, []rbacv1.Subject{{Kind: "ServiceAccount", Name: operator.MetricsScraperSA, Namespace: appNS}}) {
+		t.Errorf("metrics reader subjects %+v", crb.Subjects)
+	}
+	if exists(t, &rbacv1.Role{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) ||
+		exists(t, &rbacv1.RoleBinding{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) {
+		t.Error("the platform Prometheus' Role or RoleBinding is left in UserWorkload mode")
+	}
+	if c := condition(t, operator.ConditionFor(operator.PartMonitoring)); c == nil || c.Status != metav1.ConditionFalse || c.Reason != operator.ReasonUserWorkloadMonitoringDisabled {
+		t.Errorf("Monitoring condition %+v, want False %s", c, operator.ReasonUserWorkloadMonitoringDisabled)
+	}
+
+	cfg := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "openshift-monitoring", Name: "cluster-monitoring-config"},
+		Data:       map[string]string{"config.yaml": "enableUserWorkload: true\n"},
+	}
+	if err := admin.Create(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t)
+	if c := condition(t, operator.ConditionFor(operator.PartMonitoring)); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("Monitoring condition %+v with user workload monitoring enabled, want True", c)
+	}
+
+	setMode(v1alpha1.MonitoringPlatform)
+	if !exists(t, &ns, client.ObjectKey{Name: appNS}) || ns.Labels[label] != "true" || ns.Annotations[operator.MonitoringAnnotation] != "" {
+		t.Errorf("namespace labels %v annotations %v, want %s=true and no marker", ns.Labels, ns.Annotations, label)
+	}
+	if exists(t, &corev1.Secret{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSecret}) ||
+		exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.MetricsScraperSA}) {
+		t.Error("the scraper's ServiceAccount or token Secret is left in Platform mode")
+	}
+	if !exists(t, &rbacv1.Role{}, client.ObjectKey{Namespace: appNS, Name: operator.PlatformPrometheusRole}) ||
+		!exists(t, &crb, client.ObjectKey{Name: "opengpuaas-metrics-reader"}) || crb.Subjects[0].Name != operator.PlatformPrometheusRole {
+		t.Errorf("Platform mode: Role %s missing or metrics reader subjects %+v", operator.PlatformPrometheusRole, crb.Subjects)
+	}
+	if err := admin.Delete(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// testOperatorSecretRestriction (decision 84, review of #231): the
+// operator holds create on Secrets cluster-wide, which RBAC cannot narrow by
+// name, so operator-restrictions-secrets admits, from the operator's
+// identity only, the scraper's token Secret of its ServiceAccount in the
+// application namespace and nothing else. Another user's Secret is never
+// judged.
+func testOperatorSecretRestriction(t *testing.T) {
+	const denial = "the GPU portal operator may create only the Secret opengpuaas-metrics-scraper-token"
+	reconcile(t)
+	secret := func(ns, name string, typ corev1.SecretType, sa string) *corev1.Secret {
+		s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Type: typ}
+		if sa != "" {
+			s.Annotations = map[string]string{corev1.ServiceAccountNameKey: sa}
+		}
+		return s
+	}
+	denied := func(err error) error {
+		if err != nil && apierrors.IsForbidden(err) && strings.Contains(err.Error(), denial) {
+			return nil
+		}
+		return fmt.Errorf("not denied by operator-restrictions-secrets: %v", err)
+	}
+	token, scraper := corev1.SecretTypeServiceAccountToken, operator.MetricsScraperSA
+	eventually(t, "the operator creates another Secret", func() error {
+		return denied(opClient.Create(ctx, secret(appNS, "other", corev1.SecretTypeOpaque, ""), client.DryRunAll))
+	})
+	for name, s := range map[string]*corev1.Secret{
+		"another type":                    secret(appNS, operator.MetricsScraperSecret, corev1.SecretTypeOpaque, scraper),
+		"another ServiceAccount":          secret(appNS, operator.MetricsScraperSecret, token, operator.ControllerSA),
+		"a namespace not the application": secret(operatorNS, operator.MetricsScraperSecret, token, scraper),
+	} {
+		if err := denied(opClient.Create(ctx, s, client.DryRunAll)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := opClient.Create(ctx, secret(appNS, operator.MetricsScraperSecret, token, scraper), client.DryRunAll); err != nil {
+		t.Errorf("the scraper's token Secret refused: %v", err)
+	}
+	if err := admin.Create(ctx, secret(appNS, "an-administrators-secret", corev1.SecretTypeOpaque, ""), client.DryRunAll); err != nil {
+		t.Errorf("a cluster administrator's Secret refused: %v", err)
 	}
 }

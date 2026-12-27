@@ -4,15 +4,17 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // twoNodes is a pool of two nodes whose devices have the same names, as a
@@ -28,7 +30,7 @@ func twoNodes(node string) *invReader {
 	return &invReader{
 		slices:      sl,
 		classes:     map[string]*resourcev1.DeviceClass{"pool-a": class("pool-a", driverA)},
-		assignments: []v1alpha1.GPUAssignment{assignment("one", "pool-a", node, "card-0-part-0", v1alpha1.PhaseReserved)},
+		assignments: []v1alpha1.GPUReservation{assignment("one", "pool-a", node, "card-0-part-0", v1alpha1.PhaseReserved)},
 	}
 }
 
@@ -187,4 +189,172 @@ func TestInventoryLateWaiterDoesNotBuildAgain(t *testing.T) {
 			t.Fatalf("err %v, lists %d; want the remembered error and no list", err, r.listCount())
 		}
 	})
+}
+
+// TestInventoryLeavesUnmanagedNodesOut: a node labelled
+// opengpuaas.io/managed=false leaves the pool in the portal too: its card is
+// not shown and its devices count in no size. A failed list of the nodes
+// leaves every node in (the controller's claims and the admission policy
+// still keep reservations off it) and is logged once per build.
+func TestInventoryLeavesUnmanagedNodesOut(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Pools = []string{"pool-a"}
+	r := twoNodes("node-1")
+	r.unmanaged = []string{"node-2"}
+	v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := poolNamed(t, v, "pool-a")
+	for _, c := range p.Cards {
+		if c.Attribute == "GPU-N2" {
+			t.Errorf("card GPU-N2 of node-2 is shown: %+v", c)
+		}
+	}
+	if got := sizeOf(t, p.Sizes, "20Gi"); got.Free != 3 || got.Total != 4 {
+		t.Errorf("20Gi = %+v, want free 3 of 4 (node-1 only)", got)
+	}
+
+	r = twoNodes("node-1")
+	r.unmanaged, r.nodesErr = []string{"node-2"}, errors.New("nodes is forbidden")
+	logs := &strings.Builder{}
+	if v, err = NewInventory(r, cfg, slog.New(slog.NewTextHandler(logs, nil)), newFakeClock().Now).View(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if got := sizeOf(t, poolNamed(t, v, "pool-a").Sizes, "20Gi"); got.Total != 8 {
+		t.Errorf("with the nodes never read: 20Gi = %+v, want both nodes (8)", got)
+	}
+	if !strings.Contains(logs.String(), "nodes outside OpenGPUaaS") {
+		t.Errorf("no log line for the unreadable nodes: %q", logs.String())
+	}
+}
+
+// TestInventoryKeepsTheLastNodesOutside (E13): once read, the nodes outside
+// OpenGPUaaS stay out of the pools while a later list fails, which is logged
+// once until the nodes are read again.
+func TestInventoryKeepsTheLastNodesOutside(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig()
+	cfg.Pools = []string{"pool-a"}
+	r := twoNodes("node-1")
+	r.unmanaged = []string{"node-2"}
+	logs := &strings.Builder{}
+	inv := NewInventory(r, cfg, slog.New(slog.NewTextHandler(logs, nil)), newFakeClock().Now)
+	if _, err := inv.View(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	r.mu.Lock()
+	r.nodesErr = errors.New("connection refused")
+	r.mu.Unlock()
+	for range 2 {
+		inv.Expire()
+		v, err := inv.View(context.Background(), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sizeOf(t, poolNamed(t, v, "pool-a").Sizes, "20Gi"); got.Total != 4 {
+			t.Errorf("with the nodes unreadable: 20Gi = %+v, want node-1 only (4): node-2 was read outside", got)
+		}
+	}
+	if n := strings.Count(logs.String(), "cannot be read"); n != 1 {
+		t.Errorf("%d log lines for two failed lists, want one: %q", n, logs.String())
+	}
+}
+
+// TestInventoryOfChosenNodes: a managed pool shows the cards of the nodes the
+// operator accepted for it, not those its GPUPoolClass asks for, and none
+// before anything is accepted. A class that cannot be read is a problem of
+// that pool alone, never every node. A pool that is not managed never has its
+// class read.
+func TestInventoryOfChosenNodes(t *testing.T) {
+	t.Parallel()
+	accepted := func(a *v1alpha1.PoolClassNodes, spec ...string) *v1alpha1.GPUPoolClass {
+		return &v1alpha1.GPUPoolClass{ObjectMeta: metav1.ObjectMeta{Name: "pool-a"}, Spec: v1alpha1.GPUPoolClassSpec{Nodes: spec},
+			Status: v1alpha1.GPUPoolClassStatus{Accepted: a}}
+	}
+	for _, tt := range []struct {
+		name       string
+		notManaged bool
+		class      *v1alpha1.GPUPoolClass
+		err        error
+		want       []string
+		problem    string
+	}{
+		{name: "one node, two asked for", class: accepted(&v1alpha1.PoolClassNodes{Nodes: []string{"node-1"}}, "node-1", "node-2"), want: []string{"node-1"}},
+		{name: "every node", class: accepted(&v1alpha1.PoolClassNodes{AllNodes: true}), want: []string{"node-1", "node-2"}},
+		{name: "nothing accepted yet", class: accepted(nil, "node-1")},
+		{name: "accepted empty", class: accepted(&v1alpha1.PoolClassNodes{}, "node-1")},
+		{name: "no class"},
+		{name: "class unreadable", err: errors.New("forbidden"), problem: problemPoolClassUnreadable},
+		{name: "not managed", notManaged: true, err: errors.New("forbidden"), want: []string{"node-1", "node-2"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testConfig()
+			cfg.Pools = []string{"pool-a"}
+			if !tt.notManaged {
+				cfg.ManagedPools = cfg.Pools
+			}
+			r := twoNodes("node-1")
+			r.poolClassErr = tt.err
+			if tt.class != nil {
+				r.poolClasses = map[string]*v1alpha1.GPUPoolClass{"pool-a": tt.class}
+			}
+			v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := poolNamed(t, v, "pool-a")
+			var got []string
+			for _, c := range p.Cards {
+				got = append(got, c.NodeName())
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, tt.want) || p.Problem != tt.problem {
+				t.Errorf("cards of %v with problem %q, want %v with %q", got, p.Problem, tt.want, tt.problem)
+			}
+		})
+	}
+}
+
+// TestInventoryManagedPoolWithoutSettings: like the controller, the portal
+// takes a managed pool whose settings are missing or cannot be read as
+// switched off and not default. A pool made by hand is on without them.
+func TestInventoryManagedPoolWithoutSettings(t *testing.T) {
+	t.Parallel()
+	settings := gpuPool("pool-a", true, "20Gi")
+	settings.Spec.Default = true
+	for _, tt := range []struct {
+		name     string
+		managed  bool
+		settings []v1alpha1.GPUPool
+		err      error
+		open     bool
+	}{
+		{name: "managed, no settings", managed: true},
+		{name: "managed, settings unreadable", managed: true, settings: []v1alpha1.GPUPool{settings}, err: errors.New("forbidden")},
+		{name: "managed, settings open", managed: true, settings: []v1alpha1.GPUPool{settings}, open: true},
+		{name: "made by hand, no settings", open: true},
+		{name: "made by hand, settings unreadable", err: errors.New("forbidden"), open: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := testConfig()
+			cfg.Pools = []string{"pool-a"}
+			if tt.managed {
+				cfg.ManagedPools = cfg.Pools
+			}
+			r := twoNodes("node-1")
+			r.gpuPools, r.poolsErr = tt.settings, tt.err
+			v, err := NewInventory(r, cfg, quietLog(), newFakeClock().Now).View(context.Background(), false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, ok := v.catalog.Pool("pool-a")
+			if !ok || p.Enabled != tt.open || p.Default != tt.open {
+				t.Errorf("listed %v, enabled %v, default %v; want listed, and both %v", ok, p.Enabled, p.Default, tt.open)
+			}
+		})
+	}
 }

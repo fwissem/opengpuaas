@@ -1,8 +1,27 @@
-# Admission policies of the DRA GPU Portal (docs/architecture.md, section 9).
+# Admission policies of the OpenGPUaaS (docs/architecture.md, section 9).
 #
-# Only gpuassignment-policy reads parameters, from the ConfigMap in
-# params.yaml: it matches only the GPUAssignment resource, so a missing or
-# broken ConfigMap blocks GPUAssignment writes and nothing else. The policies
+# Three policies read parameters and match only the GPUReservation
+# resource: gpureservation-policy reads the ConfigMap in params.yaml, so a
+# missing or broken ConfigMap blocks GPUReservation creates and nothing else
+# (updates pass it then; gpureservation-static-policy, with no parameters,
+# keeps the rules that need none, decision 79);
+# gpureservation-pool-policy reads the GPUPool objects and
+# gpureservation-team-policy the GPUTeam objects, and both let everything
+# through when there is none. A fourth, gpureservation-ended-claim, reads the
+# GPUReservation objects of a pod's namespace and matches pod creations: it
+# fails open (failurePolicy Ignore), so it can refuse only a pod that names
+# the claim of an ended reservation. A fifth, unmanaged-node-claims, reads
+# the Nodes labelled opengpuaas.io/managed=false and judges only the
+# allocation of a claim the controller labelled: with no such node it lets
+# everything through, and it never sees another object. Two take no
+# parameters and match Node updates only: gpu-stack-node-writes fences the
+# controller's node writes (the GPU stack switch, decision 90), and
+# managed-label-protection judges only an update that changes the label
+# opengpuaas.io/managed; a third, managed-node-delete-protection, takes no
+# parameters and judges only the deletion of a Node carrying that label.
+# chosen-node-claims takes no parameters either: it judges the allocation of a
+# claim the controller labelled against the node names in the claim's own
+# annotation, which only a pool limited to chosen nodes has. The other policies
 # that match pods, claims and ConfigMaps cluster-wide take no parameters: a
 # missing ConfigMap or a mistyped key, with failurePolicy Fail, would block
 # every pod or claim write in the cluster. Their settings are literal CEL
@@ -19,12 +38,28 @@ resources:
   - policy-params-protection.yaml
   - gpu-claim-write-protection.yaml
   - gpu-claim-template-write-protection.yaml
+  - claim-label-protection.yaml
   - gpu-extended-resource-protection.yaml
   - allocation-pod-write-protection.yaml
   - pod-access-protection.yaml
-  - gpuassignment-policy.yaml
+  - gpureservation-policy.yaml
+  - gpureservation-static-policy.yaml
+  - gpureservation-pool-policy.yaml
+  - gpureservation-team-policy.yaml
+  - gpureservation-orphan-delete.yaml
+  - gpureservation-ended-claim.yaml
+  - gpupool-write-protection.yaml
+  - gpunodelayout-write-protection.yaml
+  - gputeam-write-protection.yaml
+  - gpuusagerecord-write-protection.yaml
+  - gpuusagehistory-write-protection.yaml
   - controller-restrictions-pods.yaml
   - controller-restrictions-claims.yaml
   - controller-restrictions-assignments.yaml
-  - portal-quota-protection.yaml
-  - portal-namespace-protection.yaml
+  - controller-restrictions-quotas.yaml
+  - namespace-label-fence.yaml
+  - unmanaged-node-claims.yaml
+  - chosen-node-claims.yaml
+  - gpu-stack-node-writes.yaml
+  - managed-label-protection.yaml
+  - managed-node-delete-protection.yaml

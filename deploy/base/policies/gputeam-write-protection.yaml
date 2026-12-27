@@ -1,0 +1,80 @@
+# Who may write the status of a GPUTeam, and who may change its metadata
+# (docs/architecture.md, section 9).
+#
+# The status holds the discounts in force (status.appliedDiscounts), which
+# the billing records are priced with: it is written by the controller, and
+# by cluster administrators (recognised, as by gpupool-write-protection, as
+# whoever may escalate ClusterRoles). A role that grants gputeams/status to
+# anyone else does not make them a writer.
+#
+# The portal's ServiceAccount creates a team's object on an administrator's
+# first save for it and edits its spec (the Teams page), but may not set
+# metadata.ownerReferences or metadata.finalizers: an owner reference would
+# let the garbage collector delete the object, which resets the team to the
+# pool defaults, and a finalizer would hang an administrator's delete. A
+# stolen portal token could otherwise do both. The portal's ClusterRole is
+# already exact (create and update, never delete or status); this policy
+# bounds the metadata those two writes may carry. It does not judge a write
+# of the status, which changes no owner reference and no finalizer.
+#
+# The policy matches GPUTeam writes only and takes no parameters, so it
+# never blocks anything else. Its settings are the first variables, which
+# overlays patch.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gputeam-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["gputeams"]
+      - apiGroups: ["opengpuaas.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["gputeams/status"]
+  variables:
+    # Settings: overlays patch these variables (keep them first, the example
+    # overlay addresses them by index).
+    - name: portalServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: isStatus
+      expression: has(request.subResource) && request.subResource == "status"
+    - name: isPortal
+      expression: request.userInfo.username == variables.portalServiceAccount
+    # A create without owner references and finalizers, or an update that
+    # leaves them as they were.
+    - name: metadataKept
+      expression: >-
+        request.operation == "CREATE" ?
+        (!has(object.metadata.ownerReferences) && !has(object.metadata.finalizers)) :
+        (has(object.metadata.ownerReferences) == has(oldObject.metadata.ownerReferences) &&
+        (!has(object.metadata.ownerReferences) || object.metadata.ownerReferences == oldObject.metadata.ownerReferences) &&
+        has(object.metadata.finalizers) == has(oldObject.metadata.finalizers) &&
+        (!has(object.metadata.finalizers) || object.metadata.finalizers == oldObject.metadata.finalizers))
+  validations:
+    - expression: >-
+        !variables.isStatus || request.userInfo.username == variables.controllerServiceAccount ||
+        authorizer.group("rbac.authorization.k8s.io").resource("clusterroles").check("escalate").allowed()
+      message: "the status of a GPUTeam is written only by the GPU portal controller and cluster administrators"
+      reason: Forbidden
+    - expression: '!variables.isPortal || variables.isStatus || variables.metadataKept'
+      message: "the GPU portal may not set or change the owner references or finalizers of a GPUTeam: only cluster administrators may"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gputeam-write-protection
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gputeam-write-protection
+  validationActions: ["Deny"]

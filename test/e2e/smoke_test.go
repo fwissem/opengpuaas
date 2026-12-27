@@ -13,6 +13,7 @@ import (
 )
 
 func TestDRAAPIServed(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -29,6 +30,7 @@ func TestDRAAPIServed(t *testing.T) {
 
 // TestNamespaceHelper checks the namespace fixture the other scenarios build on.
 func TestNamespaceHelper(t *testing.T) {
+	t.Parallel()
 	name := newTestNamespace(t, "smoke")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -38,7 +40,7 @@ func TestNamespaceHelper(t *testing.T) {
 	if err := k8sClient.Get(ctx, client.ObjectKey{Name: name}, &ns); err != nil {
 		t.Fatalf("get namespace %s: %v", name, err)
 	}
-	if ns.Labels["dra-gpu-portal/test"] != "true" {
+	if ns.Labels["opengpuaas/test"] != "true" {
 		t.Fatalf("namespace %s is missing the test label: %v", name, ns.Labels)
 	}
 }

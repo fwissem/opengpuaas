@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -12,28 +13,58 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
-// listReader is a cache that holds fixed lists of namespaces, assignments
-// and quotas.
+// listReader is a cache that holds fixed lists of namespaces, assignments,
+// claims, GPUPools and GPUTeams.
 type listReader struct {
 	namespaces  []corev1.Namespace
-	assignments []v1alpha1.GPUAssignment
-	quotas      []corev1.ResourceQuota
+	assignments []v1alpha1.GPUReservation
+	claims      []resourcev1.ResourceClaim
+	gpuPools    []v1alpha1.GPUPool
+	gpuTeams    []v1alpha1.GPUTeam
+	// gpuPoolsErr fails the list of the GPUPools.
+	gpuPoolsErr error
+	// nsLists and nsGets count the namespace reads.
+	nsLists, nsGets int
 }
 
-func (r *listReader) Get(context.Context, client.ObjectKey, client.Object, ...client.GetOption) error {
-	return fmt.Errorf("Get is not supported")
+func (r *listReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	switch o := obj.(type) {
+	case *corev1.Namespace:
+		r.nsGets++
+		for i := range r.namespaces {
+			if r.namespaces[i].Name == key.Name {
+				r.namespaces[i].DeepCopyInto(o)
+				return nil
+			}
+		}
+	case *resourcev1.ResourceClaim:
+		for i := range r.claims {
+			if r.claims[i].Namespace == key.Namespace && r.claims[i].Name == key.Name {
+				r.claims[i].DeepCopyInto(o)
+				return nil
+			}
+		}
+	default:
+		return fmt.Errorf("get %T is not supported", obj)
+	}
+	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
 
 func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -45,15 +76,21 @@ func (r *listReader) List(_ context.Context, list client.ObjectList, opts ...cli
 	}
 	switch l := list.(type) {
 	case *corev1.NamespaceList:
+		r.nsLists++
 		for _, ns := range r.namespaces {
 			if sel.Matches(labels.Set(ns.Labels)) {
 				l.Items = append(l.Items, ns)
 			}
 		}
-	case *v1alpha1.GPUAssignmentList:
+	case *v1alpha1.GPUReservationList:
 		l.Items = append(l.Items, r.assignments...)
-	case *corev1.ResourceQuotaList:
-		l.Items = append(l.Items, r.quotas...)
+	case *v1alpha1.GPUPoolList:
+		if r.gpuPoolsErr != nil {
+			return r.gpuPoolsErr
+		}
+		l.Items = append(l.Items, r.gpuPools...)
+	case *v1alpha1.GPUTeamList:
+		l.Items = append(l.Items, r.gpuTeams...)
 	default:
 		return fmt.Errorf("list %T is not supported", list)
 	}
@@ -95,24 +132,28 @@ func labelString(m *dto.Metric) string {
 const (
 	stateTestPool  = "state-a.example.com"
 	stateTestPoolB = "state-b.example.com"
-	stateTestLabel = "gpu.example.com/enabled"
+	stateTestLabel = "gpu.example.com/team"
 )
 
-func stateNamespace(name string, optIn bool) corev1.Namespace {
+// stateNamespace is a namespace with a team (its own name) when teamed.
+func stateNamespace(name string, teamed bool) corev1.Namespace {
 	ns := corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	if optIn {
-		ns.Labels = map[string]string{stateTestLabel: "true"}
+	if teamed {
+		ns.Labels = map[string]string{stateTestLabel: name}
 	}
 	return ns
 }
 
+// stateKeys are the team keys of the state tests.
+func stateKeys() (teams.Keys, bool) { return teams.Keys{Team: stateTestLabel}, true }
+
 // stateAssignment is an admitted assignment of the pool and memory, in the
 // phase, ending at expires (none when zero).
-func stateAssignment(ns, name, pool, memory string, phase v1alpha1.GPUAssignmentPhase, expires time.Time) v1alpha1.GPUAssignment {
-	ga := v1alpha1.GPUAssignment{
+func stateAssignment(ns, name, pool, memory string, phase v1alpha1.GPUReservationPhase, expires time.Time) v1alpha1.GPUReservation {
+	ga := v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, Finalizers: []string{Finalizer}},
-		Spec:       v1alpha1.GPUAssignmentSpec{Pool: pool, Memory: resource.MustParse(memory)},
-		Status:     v1alpha1.GPUAssignmentStatus{Phase: phase},
+		Spec:       v1alpha1.GPUReservationSpec{Pool: pool, Memory: sliceOf(memory)},
+		Status:     v1alpha1.GPUReservationStatus{Phase: phase},
 	}
 	if !expires.IsZero() {
 		ga.Status.ExpiresAt = &metav1.Time{Time: expires}
@@ -120,24 +161,9 @@ func stateAssignment(ns, name, pool, memory string, phase v1alpha1.GPUAssignment
 	return ga
 }
 
-func deviceQuota(ns, name string, hard, used map[string]int64, scoped bool) corev1.ResourceQuota {
-	q := corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
-	q.Status.Hard, q.Status.Used = corev1.ResourceList{}, corev1.ResourceList{}
-	for pool, n := range hard {
-		q.Status.Hard[quotaResource(pool)] = *resource.NewQuantity(n, resource.DecimalSI)
-	}
-	for pool, n := range used {
-		q.Status.Used[quotaResource(pool)] = *resource.NewQuantity(n, resource.DecimalSI)
-	}
-	if scoped {
-		q.Spec.Scopes = []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeBestEffort}
-	}
-	return q
-}
-
 // TestStateCollector checks the gauges computed from the cache: the
 // assignments by phase, pool, size and namespace, the expiring and expired
-// counts, and the device quotas.
+// counts.
 func TestStateCollector(t *testing.T) {
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	setPublishedSizes(stateTestPool, []resource.Quantity{resource.MustParse("10Gi"), resource.MustParse("20Gi")})
@@ -157,11 +183,12 @@ func TestStateCollector(t *testing.T) {
 	reader := &listReader{
 		namespaces: []corev1.Namespace{
 			stateNamespace("team-x", true), stateNamespace("team-y", true),
-			// Opted out, with an admitted assignment still reserved.
-			stateNamespace("opted-out", false),
-			stateNamespace("outside", false),
+			// No team any more, with an admitted assignment still reserved.
+			stateNamespace("left-team", false),
+			// An empty team label is no team.
+			{ObjectMeta: metav1.ObjectMeta{Name: "outside", Labels: map[string]string{stateTestLabel: ""}}},
 		},
-		assignments: []v1alpha1.GPUAssignment{
+		assignments: []v1alpha1.GPUReservation{
 			// Ends in exactly three days: expiring.
 			stateAssignment("team-x", "a", stateTestPool, "20Gi", v1alpha1.PhaseReserved, now.Add(ExpiringWindow)),
 			// A second later than that: not expiring yet.
@@ -174,22 +201,12 @@ func TestStateCollector(t *testing.T) {
 			stateAssignment("team-y", "e", stateTestPool, "15Gi", v1alpha1.PhasePending, now.Add(time.Hour)),
 			// A pool the controller does not offer.
 			stateAssignment("team-y", "f", "other.example.com", "20Gi", v1alpha1.PhaseFailed, time.Time{}),
-			stateAssignment("opted-out", "g", stateTestPoolB, "40Gi", v1alpha1.PhaseReserved, now.Add(-time.Minute)),
+			stateAssignment("left-team", "g", stateTestPoolB, "40Gi", v1alpha1.PhaseReserved, now.Add(-time.Minute)),
 			deleted, failed, refused, unreconciled,
-		},
-		quotas: []corev1.ResourceQuota{
-			deviceQuota("team-x", "gpu", map[string]int64{stateTestPool: 4, stateTestPoolB: 1}, map[string]int64{stateTestPool: 3, stateTestPoolB: 0}, false),
-			// A smaller limit binds.
-			deviceQuota("team-x", "gpu-tight", map[string]int64{stateTestPool: 2}, map[string]int64{stateTestPool: 2}, false),
-			// Scoped quotas never charge claims.
-			deviceQuota("team-y", "scoped", map[string]int64{stateTestPool: 1}, nil, true),
-			// Usage not computed yet: only the limit.
-			deviceQuota("team-y", "gpu", map[string]int64{stateTestPoolB: 2}, nil, false),
-			deviceQuota("outside", "gpu", map[string]int64{stateTestPool: 9}, map[string]int64{stateTestPool: 0}, false),
 		},
 	}
 	c := &stateCollector{now: func() time.Time { return now }}
-	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool, stateTestPoolB}, optInLabel: stateTestLabel})
+	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool, stateTestPoolB}, keys: stateKeys})
 	reg := prometheus.NewPedanticRegistry()
 	reg.MustRegister(c)
 
@@ -202,7 +219,7 @@ func TestStateCollector(t *testing.T) {
 		}
 	}
 	check(metricAssignments, []string{
-		"namespace=opted-out,phase=Reserved,pool=" + b + ",size=40Gi=1",
+		"namespace=left-team,phase=Reserved,pool=" + b + ",size=40Gi=1",
 		"namespace=team-x,phase=Expired,pool=" + a + ",size=10Gi=1",
 		"namespace=team-x,phase=Failed,pool=" + a + ",size=20Gi=1",
 		"namespace=team-x,phase=None,pool=" + a + ",size=20Gi=1",
@@ -213,37 +230,293 @@ func TestStateCollector(t *testing.T) {
 		"namespace=team-y,phase=Pending,pool=" + a + ",size=unknown=1",
 	})
 	check(metricAssignmentsExpiring, []string{
-		"namespace=opted-out,pool=" + b + "=0",
+		"namespace=left-team,pool=" + b + "=0",
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=1",
 	})
 	check(metricAssignmentsExpired, []string{
-		"namespace=opted-out,pool=" + b + "=1",
+		"namespace=left-team,pool=" + b + "=1",
 		"namespace=team-x,pool=" + a + "=1",
 		"namespace=team-y,pool=" + a + "=0",
-	})
-	check(metricQuotaHard, []string{
-		"namespace=team-x,pool=" + a + "=2",
-		"namespace=team-x,pool=" + b + "=1",
-		"namespace=team-y,pool=" + b + "=2",
-	})
-	check(metricQuotaUsed, []string{
-		"namespace=team-x,pool=" + a + "=2",
-		"namespace=team-x,pool=" + b + "=0",
 	})
 
 	// A day later the expiring assignments have ended and b is expiring.
 	now = now.Add(24 * time.Hour)
 	check(metricAssignmentsExpiring, []string{
-		"namespace=opted-out,pool=" + b + "=0",
+		"namespace=left-team,pool=" + b + "=0",
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=0",
 	})
 	check(metricAssignmentsExpired, []string{
-		"namespace=opted-out,pool=" + b + "=1",
+		"namespace=left-team,pool=" + b + "=1",
 		"namespace=team-x,pool=" + a + "=2",
 		"namespace=team-y,pool=" + a + "=1",
 	})
+}
+
+// TestStateCollectorWholeCards: a whole-card reservation's size label is the
+// card memory its GPUPool publishes; without GPUPools (the kind not served,
+// or the list failing) the assignment gauges are still served, the
+// whole-card size unknown.
+func TestStateCollectorWholeCards(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	setPublishedSizes(stateTestPoolB, []resource.Quantity{resource.MustParse("40Gi"), resource.MustParse("80Gi")})
+	t.Cleanup(func() { setPublishedSizes(stateTestPoolB, nil) })
+	whole := stateAssignment("team-x", "whole", stateTestPoolB, "80Gi", v1alpha1.PhaseReserved, now.Add(time.Hour))
+	two := int32(2)
+	whole.Spec.Memory, whole.Spec.Cards = nil, &two
+	gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: stateTestPoolB}}
+	gp.Status.CardMemory = sliceOf("80Gi")
+	for _, tt := range []struct {
+		name string
+		err  error
+		size string
+	}{
+		{"card memory published", nil, "80Gi"},
+		{"kind not served", &meta.NoKindMatchError{GroupKind: v1alpha1.GroupVersion.WithKind("GPUPool").GroupKind()}, labelUnknown},
+		{"list failing", errors.New("cache not synced"), labelUnknown},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reader := &listReader{
+				namespaces:  []corev1.Namespace{stateNamespace("team-x", true)},
+				assignments: []v1alpha1.GPUReservation{whole},
+				gpuPools:    []v1alpha1.GPUPool{gp},
+				gpuPoolsErr: tt.err,
+			}
+			c := &stateCollector{now: func() time.Time { return now }}
+			c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool, stateTestPoolB}, keys: stateKeys})
+			reg := prometheus.NewPedanticRegistry()
+			reg.MustRegister(c)
+			want := []string{"namespace=team-x,phase=Reserved,pool=" + stateTestPoolB + ",size=" + tt.size + "=1"}
+			if got := series(t, reg, metricAssignments); !slices.Equal(got, want) {
+				t.Errorf("%s: %v, want %v", metricAssignments, got, want)
+			}
+		})
+	}
+}
+
+// TestStateCollectorTeamQuota checks the quota gauges: the limit, usage and
+// access of every team (from a namespace or a GPUTeam) in every listed pool,
+// usage counted by claim existence, and the usage and caps of namespaces.
+func TestStateCollectorTeamQuota(t *testing.T) {
+	a, b := stateTestPool, stateTestPoolB
+	teamNS := func(name, team string) corev1.Namespace {
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
+			Labels: map[string]string{stateTestLabel: team}}}
+	}
+	held := func(ns, name, pool, memory string) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
+		ga := stateAssignment(ns, name, pool, memory, v1alpha1.PhaseReserved, time.Time{})
+		ga.UID = types.UID("uid-" + ns + "-" + name)
+		return ga, *queueClaim(&ga, true)
+	}
+	a1, c1 := held("qa-1", "a1", a, "20Gi")
+	a2, c2 := held("qa-2", "a2", a, "20Gi")
+	b1, cb1 := held("qb-1", "b1", b, "40Gi")
+	// No claim: holds nothing.
+	pending := stateAssignment("qa-2", "a3", a, "20Gi", v1alpha1.PhasePending, time.Time{})
+	pool := func(name string, def bool, quota string) v1alpha1.GPUPool {
+		gp := v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: def}}
+		if quota != "" {
+			q := resource.MustParse(quota)
+			gp.Spec.TeamQuota = &q
+		}
+		return gp
+	}
+	gpuTeam := func(team string, pools ...v1alpha1.TeamPool) v1alpha1.GPUTeam {
+		return v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team},
+			Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}}
+	}
+	reader := &listReader{
+		namespaces: []corev1.Namespace{teamNS("qa-1", "alpha"), teamNS("qa-2", "alpha"), teamNS("qb-1",
+			"beta"), stateNamespace("outside", false)},
+		assignments: []v1alpha1.GPUReservation{a1, a2, b1, pending},
+		claims:      []resourcev1.ResourceClaim{c1, c2, cb1},
+		gpuPools:    []v1alpha1.GPUPool{pool(a, true, "40Gi"), pool(b, false, "")},
+		gpuTeams: []v1alpha1.GPUTeam{
+			gpuTeam("alpha", teamPool(a, "", "qa-1", "20Gi"), v1alpha1.TeamPool{Pool: b,
+				Access: v1alpha1.PoolAccessOn}),
+			// A team without a namespace has its series too.
+			// gamma also caps qa-1, a namespace of alpha: not gamma's to report,
+			// and a second series of the same labels would fail the scrape.
+			gpuTeam("gamma", teamPool(a, "10Gi", "qa-1", "5Gi")),
+		},
+	}
+	c := &stateCollector{now: time.Now}
+	c.setSource(&stateSource{reader: reader, pools: []string{a, b}, keys: stateKeys})
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(c)
+
+	gi := func(n int64) string { return fmt.Sprintf("%g", float64(n<<30)) }
+	check := func(name string, want []string) {
+		t.Helper()
+		slices.Sort(want)
+		if got := series(t, reg, name); !slices.Equal(got, want) {
+			t.Errorf("%s:\n got  %v\n want %v", name, got, want)
+		}
+	}
+	check(metricTeamQuotaLimit, []string{
+		"pool=" + a + ",team=alpha=" + gi(40), "pool=" + a + ",team=beta=" + gi(40), "pool=" + a + ",team=gamma=" + gi(10),
+	})
+	check(metricTeamQuotaUsed, []string{
+		"pool=" + a + ",team=alpha=" + gi(40), "pool=" + b + ",team=alpha=0",
+		"pool=" + a + ",team=beta=0", "pool=" + b + ",team=beta=" + gi(40),
+		"pool=" + a + ",team=gamma=0", "pool=" + b + ",team=gamma=0",
+	})
+	check(metricTeamPoolOpen, []string{
+		"pool=" + a + ",team=alpha=1", "pool=" + b + ",team=alpha=1",
+		"pool=" + a + ",team=beta=1", "pool=" + b + ",team=beta=0",
+		"pool=" + a + ",team=gamma=1", "pool=" + b + ",team=gamma=0",
+	})
+	check(metricNamespaceQuotaUsed, []string{
+		"namespace=qa-1,pool=" + a + "=" + gi(20), "namespace=qa-2,pool=" + a + "=" + gi(20), "namespace=qb-1,pool=" + b + "=" + gi(40),
+	})
+	check(metricNamespaceCap, []string{"namespace=qa-1,pool=" + a + "=" + gi(20)})
+
+	// One scrape reads the namespaces once, for every gauge.
+	reader.nsLists, reader.nsGets = 0, 0
+	if _, err := reg.Gather(); err != nil {
+		t.Fatal(err)
+	}
+	if reader.nsLists != 1 || reader.nsGets != 0 {
+		t.Errorf("one scrape listed the namespaces %d times and got %d, want 1 list and no get", reader.nsLists,
+			reader.nsGets)
+	}
+
+	// A pool of level gold is open to a team with a gold namespace and to
+	// no other, as the GPUTeam status says (the team's highest level).
+	const levelKey = "gpu.example.com/level"
+	leveled := func(name, team, level string) corev1.Namespace {
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name,
+			Labels: map[string]string{stateTestLabel: team, levelKey: level}}}
+	}
+	goldPool := pool(b, false, "")
+	goldPool.Spec.Level = "gold"
+	lc := &stateCollector{now: time.Now}
+	lc.setSource(&stateSource{
+		reader: &listReader{
+			namespaces: []corev1.Namespace{leveled("g-1", "golden", "default"), leveled("g-2", "golden", "gold"),
+				leveled("p-1", "plain", "default")},
+			gpuPools: []v1alpha1.GPUPool{pool(a, true, ""), goldPool},
+		},
+		pools:  []string{a, b},
+		keys:   func() (teams.Keys, bool) { return teams.Keys{Team: stateTestLabel, Level: levelKey}, true },
+		levels: func() teams.Levels { return teams.Levels{"default", "gold", "premium"} },
+	})
+	lreg := prometheus.NewPedanticRegistry()
+	lreg.MustRegister(lc)
+	want := []string{
+		"pool=" + a + ",team=golden=1", "pool=" + b + ",team=golden=1",
+		"pool=" + a + ",team=plain=1", "pool=" + b + ",team=plain=0",
+	}
+	slices.Sort(want)
+	if got := series(t, lreg, metricTeamPoolOpen); !slices.Equal(got, want) {
+		t.Errorf("%s with a level pool:\n got  %v\n want %v", metricTeamPoolOpen, got, want)
+	}
+}
+
+// TestStateCollectorNamespacesByLevel: the namespaces with a team, counted by
+// service level: one series per configured level, zero included, and <none>
+// for no level, an empty one or one that is not configured, so the label
+// never takes a value an administrator did not configure. <none> is not a
+// label value, so a level named none keeps its own series; with no levels
+// readable every namespace is under <none>.
+func TestStateCollectorNamespacesByLevel(t *testing.T) {
+	const levelKey = "gpu.example.com/level"
+	at := func(name string, labels map[string]string) corev1.Namespace {
+		return corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	}
+	reader := &listReader{namespaces: []corev1.Namespace{
+		at("n-default", map[string]string{stateTestLabel: "a", levelKey: "default"}),
+		at("n-gold", map[string]string{stateTestLabel: "a", levelKey: "gold"}),
+		at("n-silver", map[string]string{stateTestLabel: "b", levelKey: "silver"}),
+		at("n-empty", map[string]string{stateTestLabel: "b", levelKey: ""}),
+		at("n-none", map[string]string{stateTestLabel: "b"}),
+		at("n-named-none", map[string]string{stateTestLabel: "b", levelKey: "none"}),
+		at("no-team", map[string]string{levelKey: "gold"}),
+	}}
+	for _, tc := range []struct {
+		name   string
+		levels teams.Levels
+		want   []string
+	}{
+		{"configured levels", teams.Levels{"default", "gold", "none"},
+			[]string{"level=<none>=3", "level=default=1", "level=gold=1", "level=none=1"}},
+		{"no levels readable", nil, []string{"level=<none>=6"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &stateCollector{now: time.Now}
+			c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool},
+				keys:   func() (teams.Keys, bool) { return teams.Keys{Team: stateTestLabel, Level: levelKey}, true },
+				levels: func() teams.Levels { return tc.levels },
+			})
+			reg := prometheus.NewPedanticRegistry()
+			reg.MustRegister(c)
+			if got := series(t, reg, metricNamespacesByLevel); !slices.Equal(got, tc.want) {
+				t.Errorf("%s:\n got  %v\n want %v", metricNamespacesByLevel, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestStateCollectorLifetime checks the gauges of the reservation kinds: the
+// reservations by kind (Timed, Lifetime-requested, Lifetime), the requests
+// awaiting a decision per pool, the team's lifetime limit and what its active
+// Lifetimes hold; an active Lifetime is never expiring nor expired.
+func TestStateCollectorLifetime(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	a, b := stateTestPool, stateTestPoolB
+	lifetime := func(name string, approval *v1alpha1.Approval, active bool, expires time.Time) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
+		ga := stateAssignment("team-l", name, a, "20Gi", v1alpha1.PhaseReserved, expires)
+		ga.UID = types.UID("uid-" + name)
+		ga.Spec.Kind, ga.Spec.Approval = v1alpha1.KindLifetime, approval
+		if active {
+			ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionLifetime, Status: metav1.ConditionTrue,
+				Reason: v1alpha1.ReasonLifetimeActive}}
+		}
+		return ga, *queueClaim(&ga, true)
+	}
+	approved := &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "admin"}
+	refused := &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "no"}
+	active, c1 := lifetime("active", approved, true, time.Time{})
+	waiting, c2 := lifetime("waiting", nil, false, now.Add(time.Hour))
+	said, c3 := lifetime("refused", refused, false, now.Add(-time.Hour))
+	timed := stateAssignment("team-l", "timed", a, "20Gi", v1alpha1.PhasePending, now.Add(time.Hour))
+	limit := resource.MustParse("40Gi")
+	reader := &listReader{
+		namespaces:  []corev1.Namespace{stateNamespace("team-l", true)},
+		assignments: []v1alpha1.GPUReservation{active, waiting, said, timed},
+		claims:      []resourcev1.ResourceClaim{c1, c2, c3},
+		gpuPools: []v1alpha1.GPUPool{{ObjectMeta: metav1.ObjectMeta{Name: a},
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: a, Enabled: true, Default: true, LifetimeLimit: &limit}}},
+	}
+	c := &stateCollector{now: func() time.Time { return now }}
+	c.setSource(&stateSource{reader: reader, pools: []string{a, b}, keys: stateKeys})
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(c)
+	gi := func(n int64) string { return fmt.Sprintf("%g", float64(n<<30)) }
+	check := func(name string, want []string) {
+		t.Helper()
+		slices.Sort(want)
+		if got := series(t, reg, name); !slices.Equal(got, want) {
+			t.Errorf("%s:\n got  %v\n want %v", name, got, want)
+		}
+	}
+	check(metricAssignmentsByKind, []string{
+		"kind=Lifetime,phase=Reserved,pool=" + a + "=1",
+		"kind=Lifetime-requested,phase=Reserved,pool=" + a + "=2",
+		"kind=Timed,phase=Pending,pool=" + a + "=1",
+	})
+	check(metricLifetimeAwaitingApproval, []string{"pool=" + a + "=1", "pool=" + b + "=0"})
+	check(metricTeamLifetimeLimit, []string{"pool=" + a + ",team=team-l=" + gi(40), "pool=" + b + ",team=team-l=0"})
+	check(metricTeamLifetimeUsed, []string{"pool=" + a + ",team=team-l=" + gi(20), "pool=" + b + ",team=team-l=0"})
+	// The active Lifetime has no expiry: neither expiring nor expired.
+	check(metricAssignmentsExpiring, []string{"namespace=team-l,pool=" + a + "=2"})
+	check(metricAssignmentsExpired, []string{"namespace=team-l,pool=" + a + "=1"})
+	// A wait for room in the lifetime limit is counted from zero.
+	if !slices.Contains(rejectionReasons, v1alpha1.ReasonOverLifetimeLimit) {
+		t.Errorf("%s does not count %s", metricRequestsRejected, v1alpha1.ReasonOverLifetimeLimit)
+	}
 }
 
 // TestStateCollectorWaitsForLeadership checks that a replica that does not
@@ -251,7 +524,7 @@ func TestStateCollector(t *testing.T) {
 func TestStateCollectorWaitsForLeadership(t *testing.T) {
 	reader := &listReader{
 		namespaces:  []corev1.Namespace{stateNamespace("team-x", true)},
-		assignments: []v1alpha1.GPUAssignment{stateAssignment("team-x", "a", stateTestPool, "20Gi", v1alpha1.PhasePending, time.Time{})},
+		assignments: []v1alpha1.GPUReservation{stateAssignment("team-x", "a", stateTestPool, "20Gi", v1alpha1.PhasePending, time.Time{})},
 	}
 	elected := make(chan struct{})
 	c := &stateCollector{now: time.Now}
@@ -260,7 +533,7 @@ func TestStateCollectorWaitsForLeadership(t *testing.T) {
 	if got := series(t, reg, metricAssignments); len(got) != 0 {
 		t.Errorf("without a source: %v, want none", got)
 	}
-	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool}, optInLabel: stateTestLabel, elected: elected})
+	c.setSource(&stateSource{reader: reader, pools: []string{stateTestPool}, keys: stateKeys, elected: elected})
 	if got := series(t, reg, metricAssignments); len(got) != 0 {
 		t.Errorf("before the election: %v, want none", got)
 	}
@@ -293,7 +566,7 @@ func TestRecordPoolPublishesSizes(t *testing.T) {
 // and only once the status is written.
 func TestReservedAfter(t *testing.T) {
 	created := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
-	ga := &v1alpha1.GPUAssignment{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.Time{Time: created}}}
+	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.Time{Time: created}}}
 	meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{
 		Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonWaitingForAllocation,
 		LastTransitionTime: metav1.Time{Time: created.Add(time.Second)},
@@ -334,7 +607,7 @@ func TestReservedAfter(t *testing.T) {
 		want    uint64
 	}{{true, 0}, {false, 1}} {
 		buf := &eventBuffer{target: nil}
-		r := &GPUAssignmentReconciler{events: buf}
+		r := &GPUReservationReconciler{events: buf}
 		r.count(func() { observeTimeToReserved(pool, 90*time.Second) })
 		buf.committed, buf.dropped = !write.dropped, write.dropped
 		buf.flush(nil)
@@ -360,36 +633,38 @@ func reservedCount(t *testing.T, pool string) uint64 {
 // TestTimeToReservedObservedOnce checks against the API server that the time
 // to reserved is observed once per assignment: on its reservation, not on a
 // later reconcile, and not by a restarted controller that finds it reserved.
-// The assignment gauge of the manager's registry shows it as reserved.
+// The assignment gauge of the manager's registry shows it as reserved. The
+// count is the pool's, so the test reserves on pool c, which no other test
+// reserves on.
 func TestTimeToReservedObservedOnce(t *testing.T) {
 	ns := newNamespace(t, true)
-	before := reservedCount(t, testDeviceClass)
-	ga := createAssignment(t, ns, "time-to-reserved", time.Hour)
-	reserved := reserve(t, ga)
+	before := reservedCount(t, testPoolC)
+	ga := createAssignment(t, ns, "time-to-reserved", time.Hour, onPool(testPoolC, "80Gi"))
+	reserved := reserveDevice(t, ga, testDriverC, "gpu-0-full")
 	eventually(t, 10*time.Second, "one observation", func(context.Context) (bool, string) {
-		n := reservedCount(t, testDeviceClass)
+		n := reservedCount(t, testPoolC)
 		return n == before+1, fmt.Sprintf("count %d, want %d", n, before+1)
 	})
-	want := "namespace=" + ns + ",phase=Reserved,pool=" + testDeviceClass + ",size=20Gi"
+	want := "namespace=" + ns + ",phase=Reserved,pool=" + testPoolC + ",size=80Gi"
 	eventually(t, 10*time.Second, "the assignment gauge", func(context.Context) (bool, string) {
 		got := labelSets(gather(t)[metricAssignments])
 		return slices.Contains(got, want), fmt.Sprintf("series %v, want %s", got, want)
 	})
 
 	// A later reconcile: the renewal is written, the count stays.
-	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUAssignment) {
-		g.Spec.Duration = metav1.Duration{Duration: 2 * time.Hour}
+	if err := updateAssignment(testCtx(t), ga, func(g *v1alpha1.GPUReservation) {
+		g.Spec.Duration = &metav1.Duration{Duration: 2 * time.Hour}
 	}); err != nil {
 		t.Fatalf("renew: %v", err)
 	}
-	waitForAssignment(t, ga, "renewed", func(g *v1alpha1.GPUAssignment) bool {
+	waitForAssignment(t, ga, "renewed", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ObservedGeneration == g.Generation && g.Status.ExpiresAt != nil &&
 			g.Status.ExpiresAt.Time.Equal(reserved.CreationTimestamp.Add(2*time.Hour))
 	})
 
 	// A restarted controller: a reconciler with nothing in memory.
 	cfg := testReconciler.cfg
-	fresh := &GPUAssignmentReconciler{
+	fresh := &GPUReservationReconciler{
 		client:    testReconciler.client,
 		apiReader: testReconciler.apiReader,
 		recorder:  record.NewFakeRecorder(16),
@@ -397,14 +672,19 @@ func TestTimeToReservedObservedOnce(t *testing.T) {
 		warned:    &sync.Map{},
 		queues:    newPoolQueues(cfg.SerializePerPool, cfg.SerializeTimeout),
 		position:  &atomic.Bool{},
-		moves:     newMoveState(false, cfg.MoveInterval, cfg.MoveQuotaGrace),
+		// The team keys are the publisher's, which a restart reads again.
+		teamPublisher: testReconciler.teamPublisher,
 	}
 	if _, err := fresh.Reconcile(testCtx(t), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(ga)}); err != nil {
 		t.Fatalf("reconcile after a restart: %v", err)
 	}
-	// The manager's own reconciles of the renewal are flushed by now.
-	time.Sleep(time.Second)
-	if n := reservedCount(t, testDeviceClass); n != before+1 {
-		t.Errorf("count after a renewal and a restart = %d, want %d", n, before+1)
-	}
+	// Nothing counts a second observation, from the restart or from the
+	// manager's own reconciles of the renewal still to come. That nothing
+	// happens has no observable but the time: a bounded window of polls.
+	consistentlyEvery(t, time.Second, 100*time.Millisecond, "count after a renewal and a restart", func(context.Context) string {
+		if n := reservedCount(t, testPoolC); n != before+1 {
+			return fmt.Sprintf("count = %d, want %d", n, before+1)
+		}
+		return ""
+	})
 }

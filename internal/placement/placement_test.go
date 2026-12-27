@@ -4,13 +4,14 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 func q(s string) resource.Quantity { return resource.MustParse(s) }
@@ -341,5 +342,74 @@ func TestChooseFullCardOnly(t *testing.T) {
 	}
 	if ex := Excluded(p, q("20Gi")); len(ex) != 0 {
 		t.Errorf("unmarked excluded = %v, want none", ex)
+	}
+}
+
+// TestExcludedUnhealthy: an unhealthy card is ruled out for every size it
+// offers, so the claim's "any" alternative cannot reach its untainted
+// devices; a card without the card attribute cannot be named and is left to
+// the scheduler; a card that does not offer the size is not listed.
+func TestExcludedUnhealthy(t *testing.T) {
+	t.Parallel()
+	sick := plainCard("p/gpu-0", 0, 0)
+	sick.Attribute, sick.Health = "GPU-0", inventory.HealthMemoryErrors
+	unnamed := plainCard("p/gpu-1", 0, 0)
+	unnamed.Health = inventory.HealthOffBus
+	healthy := plainCard("p/gpu-2", 4, 1)
+	healthy.Attribute = "GPU-2"
+	small := inventory.Card{ID: "p/gpu-3", Attribute: "GPU-3", Health: inventory.HealthOther,
+		Sizes: []inventory.Size{{Memory: q("10Gi"), Total: 1}}}
+	p := &inventory.Pool{Cards: []inventory.Card{healthy, small, unnamed, sick}}
+	for _, size := range []string{"20Gi", "80Gi"} {
+		ex := Excluded(p, q(size))
+		if len(ex) != 1 || ex[0].Attribute != "GPU-0" {
+			t.Errorf("%s excluded = %v, want GPU-0 only", size, ex)
+		}
+	}
+}
+
+// TestExcludedMaintenance: a card withdrawn for maintenance is ruled out for
+// every size it offers, whole-card size included (whole-card claims carry the
+// exclusion too); a card in maintenance only after the request ends stays.
+func TestExcludedMaintenance(t *testing.T) {
+	t.Parallel()
+	from := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	away := plainCard("p/gpu-0", 0, 0)
+	away.Attribute, away.Maintenance, away.Withdrawn = "GPU-0", &from, true
+	later := plainCard("p/gpu-1", 4, 1)
+	later.Attribute, later.Maintenance = "GPU-1", &from
+	p := &inventory.Pool{Cards: []inventory.Card{later, away}}
+	for _, size := range []string{"20Gi", "80Gi"} {
+		ex := Excluded(p, q(size))
+		if len(ex) != 1 || ex[0].Attribute != "GPU-0" {
+			t.Errorf("%s excluded = %v, want GPU-0 only", size, ex)
+		}
+	}
+}
+
+// TestExcludedUnmanaged: the cards of a node outside OpenGPUaaS
+// (Pool.Unmanaged) are ruled out for every size they offer, so a claim's
+// "any" alternative never lands there; a card without the card attribute
+// cannot be named and is left to the admission policy.
+func TestExcludedUnmanaged(t *testing.T) {
+	t.Parallel()
+	in := plainCard("p/gpu-0", 4, 1)
+	in.Attribute = "GPU-0"
+	out := plainCard("q/gpu-0", 4, 1)
+	out.Attribute, out.Unmanaged = "GPU-9", true
+	unnamed := plainCard("q/gpu-1", 4, 1)
+	unnamed.Unmanaged = true
+	p := &inventory.Pool{Cards: []inventory.Card{in}, Unmanaged: []inventory.Card{out, unnamed}}
+	for _, size := range []string{"20Gi", "80Gi"} {
+		ex := Excluded(p, q(size))
+		if len(ex) != 1 || ex[0].Attribute != "GPU-9" {
+			t.Errorf("%s excluded = %v, want GPU-9 only", size, ex)
+		}
+	}
+	if ex := Excluded(p, q("40Gi")); len(ex) != 0 {
+		t.Errorf("40Gi excluded = %v, want none (no card offers it)", ex)
+	}
+	if got, ok := Choose(p, q("20Gi")); !ok || got.Card.ID != "p/gpu-0" || got.Candidates != 1 {
+		t.Errorf("Choose = %s (%d candidates), %v; want p/gpu-0 alone", got.Card.ID, got.Candidates, ok)
 	}
 }

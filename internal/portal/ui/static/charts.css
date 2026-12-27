@@ -1,0 +1,68 @@
+/* OpenGPUaaS charts (decision 38), linked by the pages that draw one, after
+   portal.css: its section 19 holds the chart's own marks (grid, axis, line,
+   limit, mark, legend keys, figures, table); this file adds the user
+   charts of My reservations and the administrator's (Usage and billing, Over
+   time, the cards of Pools). Every colour and size is a token of portal.css
+   section 1, so the theme switch re-themes the charts; no colour, font,
+   file or import of its own (pages_test.go). */
+
+/* The usage block of a reservation: its title, the window switch, the
+   charts with their figures, the table. */
+.usage-charts { margin-block: var(--gp-s3); padding-block-start: var(--gp-s3); border-block-start: 1px solid var(--gp-line); }
+.usage-charts-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--gp-s2) var(--gp-s4); }
+.usage-charts-head h5 { margin: 0; font-size: var(--gp-fs-body); font-weight: var(--pf-t--global--font--weight--body--bold); color: var(--gp-ink); }
+.range { display: flex; gap: var(--gp-s3); font-size: var(--gp-fs-label); }
+.range a[aria-current="page"] { color: var(--gp-ink); font-weight: var(--pf-t--global--font--weight--body--bold); text-decoration: none; cursor: default; }
+.usage-charts > .muted { margin: var(--gp-s2) 0 0; }
+
+/* A mark that is not the release: the flagged idle time. */
+.chart-legend .key-mark { width: 2px; height: var(--gp-s3); background: var(--gp-chart-mark); }
+
+/* The sparkline in a reservation's title row: the use of the last 24 hours,
+   one accent line, no axis (the row says its figures in words). */
+.sparkline { display: inline-block; vertical-align: middle; flex: none; }
+.sparkline .spark { fill: none; stroke: var(--gp-chart-held); stroke-width: 1.5; stroke-linejoin: round; }
+
+/* The administrator's charts. One meaning, one look: the capacity bands
+   reuse the slice blocks' held (accent), idle (amber) and free colours, the
+   card states their trays (red unhealthy, amber maintenance). */
+.chart .area-unavailable { fill: var(--gp-gray-edge); }
+.chart-legend .key-unavailable { background: var(--gp-gray-edge); }
+/* Held without data (nobody measured it): the held colour, pale, in a dashed edge; a gap has neither. */
+.chart .area-unmeasured { fill: color-mix(in srgb, var(--gp-chart-held) 35%, var(--gp-card)); stroke: var(--gp-chart-held); stroke-dasharray: 3 2; }
+.chart-legend .key-unmeasured { background: color-mix(in srgb, var(--gp-chart-held) 35%, var(--gp-card)); border: 1px dashed var(--gp-chart-held); }
+/* A second and third series of one unit: dashed, then dotted. */
+.chart .line-2, .chart .line-3 { fill: none; stroke: var(--gp-chart-held); stroke-width: 2; stroke-linejoin: round; }
+.chart .line-2 { stroke-dasharray: 6 4; }
+.chart .line-3 { stroke-dasharray: 2 3; }
+.chart-legend .key-line-2, .chart-legend .key-line-3 { height: 0; border-radius: 0; border-block-start: 2px dashed var(--gp-chart-held); }
+.chart-legend .key-line-3 { border-block-start-style: dotted; }
+/* Refusal reasons: the two most frequent, then the others in grey; a cut of
+   the card's colour between stacked segments. */
+.chart [class^="series-"] { stroke: var(--gp-card); stroke-width: 1; }
+.chart .series-1 { fill: var(--gp-chart-held); }
+.chart .series-2 { fill: var(--gp-orange-edge); }
+.chart .series-3 { fill: var(--gp-gray-edge); }
+.chart-legend .key-series-1 { background: var(--gp-chart-held); }
+.chart-legend .key-series-2 { background: var(--gp-orange-edge); }
+.chart-legend .key-series-3 { background: var(--gp-gray-edge); }
+/* GB-hours per team: one accent bar each, the quota a dark tick across it. */
+.chart .hbar { fill: var(--gp-chart-held); }
+.chart .ref { stroke: var(--gp-ink); stroke-width: 2; }
+.chart-legend .key-hbar { background: var(--gp-chart-held); }
+.chart-legend .key-ref { width: 2px; height: var(--gp-s3); border-radius: 0; background: var(--gp-ink); }
+/* A card's states on the time axis, under the grid and the lines. */
+.chart .span-unhealthy { fill: var(--gp-red-bg); }
+.chart .span-maintenance { fill: var(--gp-amber-bg); }
+.chart-legend .key-unhealthy { background: var(--gp-red-bg); border: 1px solid var(--gp-red-edge); }
+.chart-legend .key-maintenance { background: var(--gp-amber-bg); border: 1px solid var(--gp-amber-edge); }
+
+/* Usage and billing and Over time: a section's line, the sentence of a chart
+   without data. Its charts and a card's go two abreast from 1,280px (the
+   pair of My reservations waits for 1,600px: its figures sit beside it). */
+.overview > p.muted { margin: 0 0 var(--gp-s4); }
+.overview-figure { margin: 0 0 var(--gp-s3); }
+.chart-empty { margin: var(--gp-s2) 0; }
+@media (min-width: 1280px) { .overview-charts, .card-usage .chart-pair { grid-template-columns: repeat(2, minmax(0, 440px)); } }
+/* The usage of a card on the Pools page, under its slice bar. */
+.card-usage { margin-block-start: var(--gp-s3); }

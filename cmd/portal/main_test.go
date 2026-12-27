@@ -6,13 +6,14 @@ import (
 	"flag"
 	"io"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/fwissem/dra-gpu-portal/internal/portal"
+	"github.com/fwissem/opengpuaas/internal/portal"
 )
 
 // parse reads the flags, with a pool unless args name some.
@@ -38,21 +39,20 @@ func TestFlagDefaults(t *testing.T) {
 		Listen:               "127.0.0.1:8080",
 		ProbeAddr:            ":8081",
 		MetricsAddr:          "127.0.0.1:8082",
-		OptInLabel:           "gaas/enabled",
 		UserHeader:           "X-Forwarded-User",
 		TokenHeader:          "X-Forwarded-Access-Token",
-		RequiredScopes:       []string{"user:info", "user:check-access"},
+		RequiredScopes:       []string{"user:info", "user:check-access", "role:opengpuaas-namespace-labeler:*"},
 		IdentityCacheTTL:     60 * time.Second,
-		AdminClusterRole:     "gaas-admin",
-		OAuthClient:          "dra-gpu-portal",
+		AdminClusterRole:     "opengpuaas-admin",
+		OAuthClient:          "opengpuaas",
 		SARCacheTTL:          30 * time.Second,
 		NamespaceConcurrency: 8,
 		RequestTimeout:       15 * time.Second,
+		ExpiryGrace:          72 * time.Hour,
+		ReleaseStopDelay:     15 * time.Minute,
 		ProductAttribute:     "productName",
 		CardAttribute:        "parentUUID",
-		PolicyParams:         types.NamespacedName{Namespace: "dra-gpu-portal", Name: "dra-gpu-portal-policy-params"},
-		DefaultDuration:      24 * time.Hour,
-		MaxDuration:          168 * time.Hour,
+		PolicyParams:         types.NamespacedName{Namespace: "opengpuaas", Name: "opengpuaas-policy-params"},
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("defaults = %+v, want %+v", cfg, want)
@@ -80,9 +80,16 @@ func TestInventoryFlags(t *testing.T) {
 		t.Fatalf("empty --policy-params: %+v", cfg.PolicyParams)
 	}
 	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
+	var shown strings.Builder
+	fs.SetOutput(&shown)
 	if _, err := parseFlags(fs, []string{"--policy-params", "no-slash"}); err == nil {
 		t.Fatal("a policy parameter name without a namespace accepted")
+	} else if !strings.Contains(shown.String(), err.Error()) {
+		// main exits 2 right after; the operator reads this line in the pod log.
+		t.Fatalf("the error is returned but not shown: output %q, error %q", shown.String(), err)
+	} else if out := shown.String(); !strings.Contains(out, `invalid value "no-slash" for flag -policy-params`) || !strings.Contains(out, "Usage of portal") {
+		// The text of the flag package's own errors: the flag, then the usage.
+		t.Fatalf("not shown as a flag error: %q", out)
 	}
 	for _, args := range [][]string{{"--pools", "Bad_Name"}, {"--pools", "a,a"}, {"--pools", "a", "--card-attribute", "x y"}} {
 		if cfg := parse(t, args...); cfg.Validate() == nil {
@@ -159,25 +166,27 @@ func TestOAuthClientFlag(t *testing.T) {
 	}
 }
 
-func TestDurationFlags(t *testing.T) {
-	cfg := parse(t, "--default-duration", "2h", "--max-duration", "72h")
-	if cfg.DefaultDuration != 2*time.Hour || cfg.MaxDuration != 72*time.Hour || cfg.Validate() != nil {
-		t.Fatalf("durations %s %s: %v", cfg.DefaultDuration, cfg.MaxDuration, cfg.Validate())
-	}
-	for _, args := range [][]string{{"--default-duration", "0s"}, {"--max-duration", "0s"}, {"--default-duration", "200h"}} {
-		if cfg := parse(t, args...); cfg.Validate() == nil {
-			t.Errorf("%v accepted", args)
+// TestDurationFlagsAreGone (replaces TestDurationFlags): the Timed default
+// and maximum are per service level, in the policy parameters (7k2); a
+// Deployment that still passes --default-duration or --max-duration fails
+// at start.
+func TestDurationFlagsAreGone(t *testing.T) {
+	for _, f := range []string{"--default-duration", "--max-duration"} {
+		fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		if _, err := parseFlags(fs, []string{"--pools", "gpu-pool", f, "24h"}); err == nil {
+			t.Errorf("%s accepted", f)
 		}
 	}
 }
 
-func TestNamespaceFlag(t *testing.T) {
-	if got := parse(t, "--namespace", "gpu-portal").Namespace; got != "gpu-portal" {
-		t.Fatalf("--namespace: %q", got)
-	}
-	cfg := parse(t, "--namespace", "Bad_NS")
-	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "namespace") {
-		t.Fatalf("a bad --namespace accepted: %v", err)
+// TestNamespaceFlagIsGone: only the quota fence used --namespace, and the fence
+// is gone (step 6c); a Deployment that still passes it fails at start.
+func TestNamespaceFlagIsGone(t *testing.T) {
+	fs := flag.NewFlagSet("portal", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if _, err := parseFlags(fs, []string{"--pools", "gpu-pool", "--namespace", "gpu-portal"}); err == nil {
+		t.Fatal("--namespace accepted")
 	}
 }
 
@@ -232,6 +241,21 @@ func TestDocsURLFlag(t *testing.T) {
 	}
 }
 
+// The version attributes default to empty, the inventory's defaults
+// (driverVersion, cudaDriverVersion), as the controller's flags do.
+func TestVersionAttributeFlags(t *testing.T) {
+	if cfg := parse(t); cfg.DriverVersionAttribute != "" || cfg.CUDAVersionAttribute != "" {
+		t.Errorf("defaults = %q, %q", cfg.DriverVersionAttribute, cfg.CUDAVersionAttribute)
+	}
+	cfg := parse(t, "--driver-version-attribute", "drv", "--cuda-version-attribute", "cuda")
+	if err := cfg.Validate(); err != nil || cfg.DriverVersionAttribute != "drv" || cfg.CUDAVersionAttribute != "cuda" {
+		t.Errorf("set = %q, %q, %v", cfg.DriverVersionAttribute, cfg.CUDAVersionAttribute, err)
+	}
+	if cfg := parse(t, "--cuda-version-attribute", "x y"); cfg.Validate() == nil {
+		t.Error("an invalid CUDA version attribute name is accepted")
+	}
+}
+
 func TestWatchCertificate(t *testing.T) {
 	failed := errors.New("inotify: too many watches")
 	live := context.Background()
@@ -263,5 +287,46 @@ func TestWatchCertificate(t *testing.T) {
 				t.Errorf("%s: failure not reported", tc.name)
 			}
 		}
+	}
+}
+
+func TestExpiryGraceFlag(t *testing.T) {
+	cfg := parse(t, "--pools", "a", "--expiry-grace", "24h")
+	if cfg.ExpiryGrace != 24*time.Hour {
+		t.Fatalf("--expiry-grace = %s", cfg.ExpiryGrace)
+	}
+	cfg = parse(t, "--pools", "a", "--expiry-grace", "721h")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "expiry grace") {
+		t.Fatalf("an expiry grace over the controller's bound was accepted: %v", err)
+	}
+}
+
+// TestReleaseStopDelayFlag (decision 65): the portal takes the controller's
+// --release-stop-delay, within the controller's bounds.
+func TestReleaseStopDelayFlag(t *testing.T) {
+	cfg := parse(t, "--pools", "a", "--release-stop-delay", "20m")
+	if cfg.ReleaseStopDelay != 20*time.Minute {
+		t.Fatalf("--release-stop-delay = %s", cfg.ReleaseStopDelay)
+	}
+	for _, bad := range []string{"721h", "-1m"} {
+		cfg = parse(t, "--pools", "a", "--release-stop-delay", bad)
+		if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "release stop delay") {
+			t.Errorf("--release-stop-delay %s was accepted: %v", bad, err)
+		}
+	}
+}
+
+// TestFlagManagedPools: the managed pools are a list of their own; without the
+// flag there are none.
+func TestFlagManagedPools(t *testing.T) {
+	if got := parse(t).ManagedPools; len(got) != 0 {
+		t.Errorf("managed pools %v without the flag, want none", got)
+	}
+	if got := parse(t, "--managed-pools", "gpu-pool").ManagedPools; !slices.Equal(got, []string{"gpu-pool"}) {
+		t.Errorf("managed pools %v, want gpu-pool", got)
+	}
+	cfg := parse(t, "--managed-pools", "other")
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "--managed-pools") {
+		t.Errorf("a managed pool that is not among --pools: %v, want an error that names the flag", err)
 	}
 }

@@ -1,8 +1,8 @@
 # Pool A driver instance: driver gpu-a.example.com, model SIM-A-80GB.
-# Pool B (daemonset-b.yaml) is identical apart from the names marked "pool". Both
-# use the same image; the kubelet plugin directory, registration socket, CDI
-# spec kind and checkpoint file are all derived from DRIVER_NAME, so the two
-# instances coexist on a node. Health and metrics ports are pod ports (no
+# Pools B and C (daemonset-b.yaml, daemonset-c.yaml) are identical apart from the
+# names marked "pool". All three use the same image; the kubelet plugin directory,
+# registration socket, CDI spec kind and checkpoint file are all derived from
+# DRIVER_NAME, so the instances coexist on a node. Health and metrics ports are pod ports (no
 # hostNetwork), so they do not collide either.
 apiVersion: apps/v1
 kind: DaemonSet
@@ -10,12 +10,12 @@ metadata:
   name: dra-sim-driver-a
   labels:
     app.kubernetes.io/component: kubeletplugin
-    dra-gpu-portal/pool: a
+    opengpuaas/pool: a
 spec:
   selector:
     matchLabels:
       app.kubernetes.io/component: kubeletplugin
-      dra-gpu-portal/pool: a
+      opengpuaas/pool: a
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
@@ -25,7 +25,7 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/component: kubeletplugin
-        dra-gpu-portal/pool: a
+        opengpuaas/pool: a
     spec:
       serviceAccountName: dra-sim-driver-a # pool
       terminationGracePeriodSeconds: 15
@@ -96,11 +96,40 @@ spec:
                 configMapKeyRef:
                   name: sim-driver-a-config # pool
                   key: GPU_MODEL
+            # Driver and CUDA versions of every device (patch 0005); absent:
+            # the image's defaults 580.65.06 and 13.0.
+            - name: DRIVER_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-a-config # pool
+                  key: DRIVER_VERSION
+                  optional: true
+            - name: CUDA_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-a-config # pool
+                  key: CUDA_VERSION
+                  optional: true
             - name: GPU_MEMORY
               valueFrom:
                 configMapKeyRef:
                   name: sim-driver-a-config # pool
                   key: GPU_MEMORY
+            # Static MIG layout (patch 0003), set in the base; empty or absent
+            # (overlays/dynamic): dynamic MIG.
+            - name: MIG_LAYOUT
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-a-config # pool
+                  key: MIG_LAYOUT
+                  optional: true
+            # Cards reported unhealthy (patch 0004, card health); empty: none.
+            - name: UNHEALTHY_CARDS
+              valueFrom:
+                configMapKeyRef:
+                  name: sim-driver-a-config # pool
+                  key: UNHEALTHY_CARDS
+                  optional: true
             - name: GPU_DEVICE_STATUS
               value: "true"
             - name: HEALTHCHECK_PORT

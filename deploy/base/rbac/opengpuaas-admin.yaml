@@ -1,0 +1,48 @@
+# GPU portal administrators (docs/architecture.md, section 5, Administration):
+# renew or delete any assignment in any namespace. A cluster admin binds this
+# role to people or groups with a ClusterRoleBinding; none is shipped.
+#
+# Status and finalizers stay read-only here as well, for the same reason as in
+# the edit role: the expiry and the release are the controller's to record.
+# An admin shortens or renews an assignment through spec.duration and
+# releases it by deleting it.
+#
+# The last rule is the portal's admin marker: the custom verb administer on
+# the virtual subresource gpureservations/admin, which the portal asks about
+# to decide who sees the Admin view. No other shipped role grants it, and
+# read-only wildcard roles never contain the custom verb.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: opengpuaas-admin
+  labels:
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations"]
+    verbs: ["*"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations/status"]
+    verbs: ["get", "list", "watch"]
+  # Read the pools. Editing a GPUPool is for cluster administrators until the
+  # portal writes it.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupools"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gputeams"]
+    verbs: ["get", "list", "watch"]
+  # Read the billing records; they live in the application namespace, and
+  # gpuusagerecord-write-protection keeps everyone but the controller and
+  # cluster administrators from writing one.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpuusagerecords"]
+    verbs: ["get", "list", "watch"]
+  # Read the usage histories of reservations, cards and pools (decision 38);
+  # gpuusagehistory-write-protection keeps them the controller's.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpuusagehistories", "gpupoolhistories"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpureservations/admin"]
+    verbs: ["administer"]

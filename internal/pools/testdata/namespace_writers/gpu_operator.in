@@ -1,0 +1,6 @@
+# ack=group:ops
+@@who update - group ops
+@@who update - user system:serviceaccount:nvidia-gpu-operator:gpu-operator
+@@who patch - user system:serviceaccount:nvidia-gpu-operator:gpu-operator
+@@who patch team-a user alice
+@@who patch - group system:authenticated
