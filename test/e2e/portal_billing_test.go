@@ -26,6 +26,7 @@ func TestBillingReportAndExport(t *testing.T) {
 	ns, ga, _ := reservedFor(t, "billing-report")
 	grantEdit(t, ns)
 	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
+	holdGPU(t)
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
