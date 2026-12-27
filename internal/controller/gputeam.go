@@ -83,13 +83,14 @@ type TeamPublisher struct {
 	// badDefault, badLevelKey, badLevels, badIdle, badRelease,
 	// badReleaseDelay, badRetention, badMIG, badCreations, badStock,
 	// badRefusedTTL, badStopGrace, badWaiting, badPause, badDurationFrom,
-	// badSwitch and badProfiles (the last invalid values logged, so each is
+	// badNoticeEvents, badNoticeHours, badSwitch and badProfiles (the last invalid values logged, so each is
 	// logged once) and the keys-changed notification.
 	readMu                                               sync.Mutex
 	badKeys, badDefault, badLevelKey, badLevels, badIdle string
 	badRelease, badReleaseDelay, badRetention, badMIG    string
 	badCreations, badStock, badRefusedTTL, badStopGrace  string
 	badWaiting, badPause, badDurationFrom, badSwitch     string
+	badNoticeEvents, badNoticeHours                      string
 	badProfiles                                          string
 	// currency is billingCurrency as last read, valid or not: prices can wait
 	// for its next value (liveCurrency).
@@ -165,8 +166,14 @@ type Settings struct {
 	// PauseWhileCardUnhealthy pauses the billing of a hold while its card is
 	// unhealthy (the key billingPauseWhileCardUnhealthy), and
 	// DurationFromReserved counts the duration from the first hold
-	// (reservationDurationFrom Reserved): decision 85, both off by default.
+	// (reservationDurationFrom Reserved): decision 85, both off until the first settings read.
 	PauseWhileCardUnhealthy, DurationFromReserved bool
+	// NotificationEvents is the immutable set of opted-in reservation
+	// notices. ExpiryNoticeHours is the lead before the reservation expires.
+	NotificationEvents []string
+	// notificationPolicyUID pins test notices to this settings snapshot.
+	notificationPolicyUID string
+	ExpiryNoticeHours     int
 	// SwitchGPUStack lets the sizes publisher switch the GPU stack of the
 	// nodes outside OpenGPUaaS (the key switchGPUStack, decision 90); off by
 	// default.
@@ -212,6 +219,7 @@ func NewTeamPublisher(c cache.Cache, writer client.Client, params types.Namespac
 			ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace,
 			RefusedTTL:               reservation.DefaultRefusedReservationTTL,
 			StopGracePeriod:          DefaultStopGracePeriod,
+			ExpiryNoticeHours:        defaultExpiryNoticeHours,
 		})
 	}
 	return p
@@ -244,7 +252,7 @@ func (p *TeamPublisher) Settings() Settings {
 	s := Settings{NewPoolsDefault: true, Idle: idleBeforeRead(), RetentionMonths: billing.DefaultRetentionMonths,
 		MIGMode: inventory.ModeStatic, CreationsPerHour: reservation.DefaultCreationsPerHour,
 		ReservationsPerNamespace: reservation.DefaultReservationsPerNamespace, RefusedTTL: reservation.DefaultRefusedReservationTTL,
-		StopGracePeriod: DefaultStopGracePeriod}
+		StopGracePeriod: DefaultStopGracePeriod, ExpiryNoticeHours: defaultExpiryNoticeHours}
 	if p == nil {
 		return s
 	}
@@ -430,6 +438,10 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 		p.Settings().PauseWhileCardUnhealthy, &p.badPause, "billing pause while a card is unhealthy")
 	fromReserved := parseKept(ctx, cm.Data[reservation.ParamDurationFrom], reservation.ParseDurationFrom,
 		p.Settings().DurationFromReserved, &p.badDurationFrom, "start of the durations (true: from Reserved)")
+	events := parseKept(ctx, cm.Data["notificationEvents"], parseNotificationEvents,
+		p.Settings().NotificationEvents, &p.badNoticeEvents, "reservation notification events")
+	hours := parseKept(ctx, cm.Data["expiryNoticeHours"], parseExpiryNoticeHours,
+		p.Settings().ExpiryNoticeHours, &p.badNoticeHours, "expiry notice lead time")
 	switchStack := parseKept(ctx, cm.Data[pools.ParamSwitchGPUStack], pools.ParseSwitchGPUStack,
 		p.Settings().SwitchGPUStack, &p.badSwitch, "GPU stack switch of the nodes outside OpenGPUaaS")
 	profiles := parseKept(ctx, cm.Data[hwprofile.ParamProfiles], hwprofile.ParseProfiles,
@@ -464,6 +476,7 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	p.settings.Store(&Settings{Keys: k, NewPoolsDefault: newDefault, Levels: levels, Reservation: timed, Idle: idle,
 		RetentionMonths: retention, CreationsPerHour: creations, MIGMode: mig,
 		ReservationsPerNamespace: stock, RefusedTTL: refusedTTL, StopGracePeriod: stopGrace, WaitingPerTeam: waiting,
+		NotificationEvents: events, notificationPolicyUID: string(cm.UID), ExpiryNoticeHours: hours,
 		PauseWhileCardUnhealthy: pause, DurationFromReserved: fromReserved, SwitchGPUStack: switchStack,
 		OpenShiftAIProfiles: profiles})
 	if (old == nil || old.MIGMode != mig || old.SwitchGPUStack != switchStack || currencyChanged) && p.settingChanged != nil {
@@ -479,10 +492,12 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	idleChanged := old != nil && old.Idle != idle
 	// A changed MIG setting holds or releases new placements (migGate).
 	migChanged := old != nil && old.MIGMode != mig
+	// Enabling notices inside a lead window must revisit existing reservations.
+	noticesChanged := old != nil && (old.ExpiryNoticeHours != hours || !slices.Equal(old.NotificationEvents, events))
 	// The OpenShift AI option enables or disables every marked reservation's
 	// hardware profile.
 	profilesChanged := old != nil && old.OpenShiftAIProfiles != profiles
-	if keysChanged || idleChanged || migChanged || profilesChanged {
+	if keysChanged || idleChanged || migChanged || profilesChanged || noticesChanged {
 		// Every GPUReservation is judged again under the new keys and levels:
 		// the level opens the pools and its maximum bounds every extension.
 		select {

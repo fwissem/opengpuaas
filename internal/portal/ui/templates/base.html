@@ -113,7 +113,7 @@
   <dl class="facts">
     <dt>Status</dt><dd>{{if .Current}}<span class="label label-blue">Running month, as of {{template "localtime" .AsOf}}</span>{{else}}<span class="label label-green">Month closed</span>{{end}}</dd>
     {{/* F9 wording B7-B9, Q6: one short line per term; the fine print (GB of 2^30 bytes, 6 decimals rounded half to even, RFC 3339) is in the Help guide. */}}
-    <dt>Reserved</dt><dd>What is billed. One GB-hour means holding 1 GB of GPU memory for one hour. Reservations in a whole-card pool also count in card-hours; a slice the size of a card counts in GB-hours only. Reserved GPU memory is billed, even when the GPU is idle.</dd>
+    <dt>Reserved</dt><dd>What is billed. One GB-hour means holding 1 GB of GPU memory for one hour. Reservations in a whole-card pool also count in card-hours; a slice the size of a card counts in GB-hours only. Reserved GPU memory is billed, even when the GPU is idle. A card is normally not billed while it is unhealthy.</dd>
     <dt>Used</dt><dd>Hours the GPU was active. Never billed. "Not measured" when readings are missing.</dd>
     <dt>Cost units</dt><dd>Reserved hours times the pool's price weight. Not money.</dd>
   </dl>

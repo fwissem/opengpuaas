@@ -1,6 +1,7 @@
 // Administrator journeys (docs/test-workflows.md section 2.3), read only:
 // A1 (Home), A2-A3 (Reservations), A10 (Teams and namespaces), A11 (Pools and
 // cards). The persona "admin" holds the binding opengpuaas-admin.
+import { localSettings } from '../lib/notice-checks.mjs';
 import { row } from '../lib/portal.mjs';
 
 const current = (w) => w.page.locator('nav[aria-label="Main"] [aria-current="page"]');
@@ -24,6 +25,7 @@ export const journeys = [
       }
       await w.click(group.getByRole('link', { name: 'Reservations', exact: true }), 'open Reservations from the menu');
       await w.see(current(w), 'Reservations', 'the current menu entry on Reservations');
+      if (w.fx.localNoticeCase) await localSettings(w);
     },
   },
 
@@ -53,7 +55,7 @@ export const journeys = [
       }
       await w.click(mine.getByLabel('Actions'), 'open the row menu Actions');
       w.check(await mine.getByRole('link', { name: /^Delete/ }).isVisible(), 'the row menu has no Delete…');
-      w.check(await mine.getByLabel(/New duration from creation/).isVisible(), 'the row menu has no field "New duration from creation"');
+      w.check(await mine.getByLabel(/New total duration/).isVisible(), 'the row menu has no field "New total duration"');
       w.check(await mine.getByRole('button', { name: 'Renew' }).isVisible(), 'the row menu has no Renew button');
       await w.scan('Reservations with the row menu open', true);
     },

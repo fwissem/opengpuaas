@@ -15,7 +15,7 @@ Usage and billing, Reservations, Pools and cards and Approvals, like Free GPUs a
 
 1. Open **Reservations** in the Administration menu. Filter by namespace or phase if needed.
 2. Open a row's detail panel for its device, pods, usage and dates.
-3. Open the row's **Actions** menu. To renew, enter the **Duration from creation** and press **Renew**. To give the GPU back, choose **Delete...**: a page names the reservation, its namespace, pool and size, lists the pods that use it and says what happens (the GPU is freed, the pods using the claim lose it, this cannot be undone); press **Delete** there, or **Cancel**.
+3. Open the row's **Actions** menu. To renew, enter the **New total duration** and press **Renew**. To give the GPU back, choose **Delete...**: a page names the reservation, its namespace, pool and size, lists the pods that use it and says what happens (the GPU is freed, the pods using the claim lose it, this cannot be undone); press **Delete** there, or **Cancel**.
 4. A deleted reservation whose pods still run waits until the date shown as "pods stopped on"; then its pods are stopped and the GPU goes back to the pool.
 
 <!-- part 140 tight -->
@@ -54,13 +54,13 @@ While the currency cannot be read, or is not valid, a price that you add or edit
 
 ### Billing while a card is unhealthy
 
-With `spec.billing.pauseWhileCardUnhealthy` (off by default) a card that turns unhealthy during a reservation is not billed until it is healthy again.
+With `spec.billing.pauseWhileCardUnhealthy` on (the 0.3 default) a card that turns unhealthy during a reservation is not billed until it is healthy again.
 
 - **Only that card pauses.** When one card of a reservation of 8 whole cards fails, the other 7 are billed. The reservation keeps its 8 cards and its end date, and all 8 still count against the team's quota.
 - **A card that was already unhealthy when the reservation got it is billed** until it has recovered once; a later fault then pauses it.
 - **`NoExecute`.** Kubernetes evicts the pods, which use all the cards, but the healthy cards are still billed. Tell the team to release the reservation and reserve again.
 - **A card that fails again and again.** Each fault and each recovery adds a line to the billing record, which holds 128. After about 63 faults in one reservation the record is full, and nothing of that reservation is billed any more, the healthy cards included. The event `BillingSplitsExhausted` says so. Have the card repaired, and ask the team to reserve again.
-- **The setting changed during a fault.** Switched on, it pauses the card from its fault, or from the last change of price, team, organisation or level if that is later. Switched off, a reservation that paused once still pauses at each later fault.
+- **The setting changed during a fault.** Switched on, it pauses the card from its fault, or from the last change of price, team, organisation or level if that is later. Switched off, a card that is not billed stays so until it is healthy again, and a reservation that paused once still pauses at each later fault.
 
 ### A bill with more hours than possible
 
@@ -161,7 +161,7 @@ This is what the Reservations page of the Administration menu refers to under it
 
 - **Deleting a reservation** gives its GPU back to the pool. While no pod uses it, it goes at once. While pods still use it, the reservation waits until a stop date, shown in its detail panel as "pods stopped on": the moment of the delete plus the release stop delay (15 minutes unless it was set to another length at install time, from none to 30 days), or an earlier stop date the reservation already had. Its slice stays counted in the team's quota until then. On that date the platform stops those pods, each within its own termination grace period, and then gives the GPU back.
 - **An expired reservation** is deleted on the date shown in its detail panel under "Deleted on". The pods that still use it are stopped earlier, on the "pods stopped on" date shown there too (a day after its end date unless set otherwise, at the latest the deletion date); until its deletion date it stays renewable and counted in the team's quota. Both dates are set when it expires and are never moved earlier. On the deletion date the platform gives the GPU back.
-- **Renewing** sets the duration counted from the creation of the reservation, within its namespace's maximum.
+- **Renewing** sets a new total duration within the namespace's maximum. Count from the first GPU hold if the reservation recorded one as its duration start, otherwise from creation. Renewal does not restart the clock.
 - **A reservation that lost its team access** (its namespace has no team label any more, moved to another team, or its team is switched off) cannot be renewed and runs until its end date. Nothing is stopped. Its detail panel says what gives access back.
 - **The usage figures** are what the platform publishes on each reservation, at most every 5 minutes; the portal queries no monitoring system. The Usage header sorts the table by the peak over the reserved size (again to reverse); reservations without the figure come last. The table can also be sorted by GPU use, last activity, usage state (Active, Idle with the longest first, Release at with the soonest first, Unknown) or suggested size with the `sort` parameter of the page's address (`use`, `activity`, `state`, `suggested`; a leading `-` reverses).
 

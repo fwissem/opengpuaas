@@ -94,7 +94,8 @@ type workflowFixtures struct {
 	Problem   string `json:"problem,omitempty"`   // the text of a problem a card has on Observe
 	Card      string `json:"card,omitempty"`      // the address of that card's page
 
-	id workflowIdentity // who runs the journey; unexported, so never in the fixtures file
+	durationAnchor time.Time        // captured before the journey; unexported
+	id             workflowIdentity // who runs the journey; unexported, so never in the fixtures file
 }
 
 type workflowJourney struct {
@@ -232,6 +233,7 @@ func workflowUser(t *testing.T, id workflowIdentity) workflowFixtures {
 func workflowReserved(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	fx, _ := workflowReservedGA(t, id)
+	fx.durationAnchor = heldDurationAnchor(t, getReservation(t, fx))
 	return fx
 }
 
@@ -292,25 +294,26 @@ func reservationGone(t *testing.T, fx workflowFixtures) {
 	})
 }
 
-// extendedOnce waits until the reservation's end is its creation plus the
+// extendedOnce waits until the reservation's end is its captured duration start plus the
 // hour it asked for plus one day, and stays there: Back and Reload must not
 // have added a second day.
 func extendedOnce(t *testing.T, fx workflowFixtures) {
 	t.Helper()
 	key := client.ObjectKey{Namespace: fx.Namespace, Name: fx.Reservation}
 	var ga v1alpha1.GPUReservation
+	want := fx.durationAnchor.Add(25 * time.Hour)
 	poll(t, time.Minute, "the end moved by one day", func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, key, &ga); err != nil {
 			return false, err.Error()
 		}
-		return ga.Status.ExpiresAt != nil && ga.Status.ExpiresAt.Time.Equal(ga.CreationTimestamp.Add(25*time.Hour)), fmt.Sprintf("expiresAt %v", ga.Status.ExpiresAt)
+		return ga.Status.ExpiresAt != nil && ga.Status.ExpiresAt.Time.Equal(want), fmt.Sprintf("expiresAt %v", ga.Status.ExpiresAt)
 	})
 	time.Sleep(5 * time.Second)
 	if err := k8sClient.Get(context.Background(), key, &ga); err != nil {
 		t.Fatalf("read %s: %v", fx.Reservation, err)
 	}
-	if ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Equal(ga.CreationTimestamp.Add(25*time.Hour)) {
-		t.Errorf("the end is %v, not creation + 25h: the reservation was extended again", ga.Status.ExpiresAt)
+	if ga.Status.ExpiresAt == nil || !ga.Status.ExpiresAt.Time.Equal(want) {
+		t.Errorf("the end is %v, want %v: the reservation was extended again", ga.Status.ExpiresAt, want)
 	}
 }
 

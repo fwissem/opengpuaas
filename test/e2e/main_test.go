@@ -68,7 +68,9 @@ const maxParallel = 4
 
 func run(m *testing.M) int {
 	// The whole suite needs these; failing here beats scenarios that skip and
-	// leave the run green. Only TestOLMInstall may skip (without E2E_OLM).
+	// leave the run green. Only TestOLMInstall (without E2E_OLM) and
+	// TestReservationNoticesReachTheReceiver (without E2E_NOTIFICATIONS), which
+	// need another install, may skip.
 	if os.Getenv(passwordEnv) == "" {
 		fmt.Fprintf(os.Stderr, "e2e: %s is not set: export it as the password of %s and %s\n", passwordEnv, testUser, adminTestUser)
 		return 1

@@ -77,7 +77,7 @@ spec:
         !variables.isCreate &&
         has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$')
     # A renewal: an UPDATE whose spec.duration moves the expiry later (the
-    # expiry is the creation time plus spec.duration), as
+    # expiry is the start, params reservationDurationFrom, plus it), as
     # gpureservation-pool-policy reads it. A shortening is no renewal.
     - name: renewal
       expression: >-

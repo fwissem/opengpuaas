@@ -200,9 +200,9 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
 		// The churn limit (decision 32): reservation.DefaultCreationsPerHour.
 		reservation.ParamCreationsPerHour: "30",
-		// Decision 85: both off, today's behaviour.
-		billing.ParamPauseWhileCardUnhealthy: "false",
-		reservation.ParamDurationFrom:        reservation.DurationFromCreation,
+		// Decision 85: both defaults switch on in 0.3.
+		billing.ParamPauseWhileCardUnhealthy: "true",
+		reservation.ParamDurationFrom:        reservation.DurationFromReserved,
 		// The MIG mode (decision 26): Static, the default, unacknowledged.
 		inventory.ParamMIGMode:                          string(inventory.ModeStatic),
 		inventory.ParamMIGTechnologyPreviewAcknowledged: "false",

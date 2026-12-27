@@ -325,8 +325,10 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// The Namespaces page: a namespace's labels, written with the
 		// administrator's own token (decision 24).
 		http.MethodPost + " " + routeAdminNamespace: s.mutatingAdmin(s.handleAdminNamespaceSave),
-		// The Settings page's MIG switch: the OpenGPUaaS's spec.mig, written
-		// with the administrator's own token (decision 35).
+		// Settings changes use the administrator's own token. The notification
+		// preview only renders the confirmation form.
+		http.MethodPost + " " + routeNoticePreview:    s.mutatingAdmin(s.handleNotificationSettings),
+		http.MethodPost + " " + routeNoticeApply:      s.mutatingAdmin(s.handleNotificationSettings),
 		http.MethodPost + " " + routeAdminSettingsMIG: s.mutatingAdmin(s.handleAdminSettingsMIG),
 		// The node switch of Pools and cards: the node label
 		// opengpuaas.io/managed, written with the administrator's own token

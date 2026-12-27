@@ -172,7 +172,7 @@ func TestLevelLoweredKeepsRunning(t *testing.T) {
 	keeps("renewal without a level", got)
 
 	setLevel(t, ns, "gold")
-	renewed := before.CreationTimestamp.Add(2 * time.Hour)
+	renewed := heldDurationAnchor(t, before).Add(2 * time.Hour)
 	waitForAssignment(t, ga, "PoolAccess=True and the renewal applied", func(g *v1alpha1.GPUReservation) bool {
 		return poolAccessIs(metav1.ConditionTrue, v1alpha1.ReasonPoolOpen)(g) &&
 			g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(renewed) && g.Status.Phase == v1alpha1.PhaseReserved

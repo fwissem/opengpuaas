@@ -4,6 +4,7 @@
 // U17 and U18 (Lifetime), U19, U22, U23 and U24 (past reservations and
 // billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
 // and check 8 (no reload while typing), U20 (idle warning) and U21 (usage window).
+import { localNotices } from '../lib/notice-checks.mjs';
 import { chooseNamespace, datesOf, openAssign, openHistory, openReserveForm, pickRow, reservedAlert, row, rowsOf, setName, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
@@ -80,6 +81,7 @@ export const journeys = [
       await w.goto('/help#examples-that-use-your-reservation', { label: 'open the examples of the guide' });
       const text = await page.locator('main').innerText();
       for (const word of [/notebook/i, /vLLM/, /Triton/, /8888/]) w.check(word.test(text), `the examples lack ${word}`);
+      if (w.fx.localNoticeCase) await localNotices(w);
     },
   },
 

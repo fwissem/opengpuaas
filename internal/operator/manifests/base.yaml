@@ -1512,8 +1512,11 @@ spec:
                   rule: self == oldSelf
               duration:
                 description: |-
-                  Duration is how long the assignment is valid, counted from its
-                  creation, for example 72h. The limits of the namespace apply. A longer
+                  Duration is how long the assignment is valid, for example 72h, counted
+                  from the first time it holds a GPU, or from its creation when the
+                  administrator set reservationDurationFrom to Creation. A request still
+                  waiting expires at its creation plus the duration in both cases. The
+                  limits of the namespace apply. A longer
                   value renews the assignment, a shorter one shortens it. Required for
                   both kinds (a rule on the spec); ignored once a Lifetime is active.
                 maxLength: 32
@@ -1818,6 +1821,16 @@ spec:
                   data. Absent when the driver names no single node.
                 maxLength: 253
                 type: string
+              notified:
+                description: |-
+                  Notified holds up to eight local notice markers, oldest
+                  first. The served marker, latest idle stretch and current stop markers
+                  survive eviction. A marker records its cause, not a webhook delivery result.
+                items:
+                  type: string
+                maxItems: 8
+                type: array
+                x-kubernetes-list-type: atomic
               observedGeneration:
                 description: ObservedGeneration is the generation the status was computed
                   from.
@@ -4121,7 +4134,7 @@ subjects:
 apiVersion: v1
 data:
   billingCurrency: ""
-  billingPauseWhileCardUnhealthy: "false"
+  billingPauseWhileCardUnhealthy: "true"
   billingRetentionMonths: "13"
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
   idleRelease: "On"
@@ -4138,7 +4151,7 @@ data:
   portalServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-portal
   protectedDeviceClasses: ""
   reservationCreationsPerHour: "30"
-  reservationDurationFrom: Creation
+  reservationDurationFrom: Reserved
   switchGPUStack: "false"
   teamLabel: opengpuaas.io/team
   timedDefault.default: 72h
