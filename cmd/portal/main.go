@@ -31,6 +31,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/metricsauth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal"
 	"github.com/fwissem/opengpuaas/internal/version"
 )
@@ -65,6 +66,7 @@ func main() {
 	if cfg.AcceptBearer {
 		logger.Warn("--accept-bearer is set: bearer tokens in the Authorization header are accepted as identities")
 	}
+	pools.WarnWithoutPools(logger, cfg.Pools)
 	if err := run(cfg, logger); err != nil {
 		logger.Error("portal failed", "error", err)
 		os.Exit(1)
@@ -95,7 +97,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.DurationVar(&cfg.RequestTimeout, "request-timeout", cfg.RequestTimeout, "Time limit of the API calls made for one request.")
 	fs.DurationVar(&cfg.ExpiryGrace, "expiry-grace", cfg.ExpiryGrace, "The controller's --expiry-grace. Set it to the controller's value.")
 	fs.DurationVar(&cfg.ReleaseStopDelay, "release-stop-delay", cfg.ReleaseStopDelay, "The controller's --release-stop-delay, so that the Release page says when the controller stops the pods that still use a released reservation. Set it to the controller's value.")
-	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Required.")
+	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Empty: there is no pool.")
 	managedPools := fs.String("managed-pools", "", "Comma-separated names, among --pools, of the pools that have a GPUPoolClass, the same as the controller's --managed-pools: their cards are those of the nodes accepted for the pool (needs get on gpupoolclasses). Empty: none.")
 	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")

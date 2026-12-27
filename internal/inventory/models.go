@@ -17,13 +17,16 @@ type NodeModel struct {
 	Model string
 	// Node is empty for cards published for several nodes.
 	Node string
+	// Driver is the DRA driver that publishes these cards; another driver
+	// with cards of the model there has an entry of its own.
+	Driver string
 	// Classes are the DeviceClasses, of those asked about, that select at
 	// least one of these cards; sorted.
 	Classes []string
 }
 
-// NodeModels lists the card models that the nodes publish, sorted by model and
-// node, and which of the classes select cards of them. Every driver counts of
+// NodeModels lists the card models that the nodes publish, sorted by model,
+// node and driver, and which of the classes select cards of them. Every driver counts of
 // which a device carries the product attribute; the slices of any other are
 // not looked at. As in Build, only the newest generation of a resource pool
 // counts, one still being published is an error, and so is a class with a
@@ -46,7 +49,7 @@ func NodeModels(ctx context.Context, classes []resourcev1.DeviceClass, all []res
 			drivers[s.Driver] = true
 		}
 	}
-	type key struct{ model, node string }
+	type key struct{ model, node, driver string }
 	found := map[key]map[string]bool{}
 	for driver := range drivers {
 		current, err := newestSlices(all, driver)
@@ -60,7 +63,7 @@ func NodeModels(ctx context.Context, classes []resourcev1.DeviceClass, all []res
 				if !ok {
 					continue
 				}
-				k := key{model, cmp.Or(ptr.Deref(s.Spec.NodeName, ""), ptr.Deref(d.NodeName, ""))}
+				k := key{model, cmp.Or(ptr.Deref(s.Spec.NodeName, ""), ptr.Deref(d.NodeName, "")), driver}
 				if found[k] == nil {
 					found[k] = map[string]bool{}
 				}
@@ -78,10 +81,10 @@ func NodeModels(ctx context.Context, classes []resourcev1.DeviceClass, all []res
 	}
 	var out []NodeModel
 	for k, by := range found {
-		out = append(out, NodeModel{Model: k.model, Node: k.node, Classes: slices.Sorted(maps.Keys(by))})
+		out = append(out, NodeModel{Model: k.model, Node: k.node, Driver: k.driver, Classes: slices.Sorted(maps.Keys(by))})
 	}
 	slices.SortFunc(out, func(a, b NodeModel) int {
-		return cmp.Or(cmp.Compare(a.Model, b.Model), cmp.Compare(a.Node, b.Node))
+		return cmp.Or(cmp.Compare(a.Model, b.Model), cmp.Compare(a.Node, b.Node), cmp.Compare(a.Driver, b.Driver))
 	})
 	return out, nil
 }

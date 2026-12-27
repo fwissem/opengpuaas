@@ -14,8 +14,9 @@
 # Allowed writers. The fixed Kubernetes identities are excluded by the match
 # condition (kube-controller-manager runs with use-service-account-credentials,
 # so each controller has its own ServiceAccount):
-#  - the resourceclaim controller (claims from templates, finalizer removal);
-#  - the garbage collector and the namespace controller (deletion);
+#  - the resourceclaim controller (finalizer removal), the garbage collector
+#    and the namespace controller (deletion), for UPDATE and DELETE only: a
+#    template that one of them makes is judged like a user's.
 #  (system:kube-scheduler never writes templates and is not exempt here.)
 # The controller's ServiceAccount, which an overlay may rename, is a variable
 # and is checked in the validation, since match conditions cannot read
@@ -46,7 +47,7 @@ spec:
   matchConditions:
     - name: not-a-kubernetes-writer
       expression: >-
-        !(request.userInfo.username in [
+        !(request.operation != "CREATE" && request.userInfo.username in [
           "system:serviceaccount:kube-system:resource-claim-controller",
           "system:serviceaccount:kube-system:generic-garbage-collector",
           "system:serviceaccount:kube-system:namespace-controller"
@@ -61,6 +62,13 @@ spec:
     # gpu-claim-write-protection. [] leaves the policy as it was before them.
     - name: protectedDeviceClasses
       expression: '[]'
+    # The names every managed pool has or had, refused like the pools and for
+    # ever: a template or a claim may name a pool that is gone. The operator
+    # writes them and takes none out.
+    - name: managedNames
+      expression: '[]'
+    - name: gpuClasses
+      expression: variables.pools + variables.managedNames
     # The objects to look at: the new one, the deleted one, or both on UPDATE.
     - name: targets
       expression: >-
@@ -78,8 +86,8 @@ spec:
           has(t.spec.spec.devices) && has(t.spec.spec.devices.requests) &&
           type(t.spec.spec.devices.requests) == list &&
           (t.spec.spec.devices.requests.exists(r,
-            (has(r.exactly) && r.exactly.deviceClassName in variables.pools) ||
-            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.pools))) ||
+            (has(r.exactly) && r.exactly.deviceClassName in variables.gpuClasses) ||
+            (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.gpuClasses))) ||
            (t.spec.spec.devices.requests.exists(r,
              (has(r.exactly) && r.exactly.deviceClassName in variables.protectedDeviceClasses) ||
              (has(r.firstAvailable) && r.firstAvailable.exists(s, s.deviceClassName in variables.protectedDeviceClasses))) &&

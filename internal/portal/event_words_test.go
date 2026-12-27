@@ -25,6 +25,8 @@ func TestEventWords(t *testing.T) {
 		{"AdminReclaimed", "Reclaimed by an administrator"},
 		// True for every wait, whole cards and strict order included (review of #245).
 		{"NoCapacity", "Waiting for a free GPU"},
+		// Not made again in a pool being removed.
+		{"ClaimDeleted", "The claim is being deleted"},
 		{"SomethingNew", "SomethingNew"},
 		{"", ""},
 	} {
@@ -47,7 +49,7 @@ func TestEventWordsCoverTheWritersReasons(t *testing.T) {
 		"StaleConsumerPruned", "Reclaimed", "Queued", "IdleReleaseScheduled", "IdleReleaseCancelled", "IdleReleased",
 		"BillingSplitsExhausted", "BillingRecordOrphaned", "BillingHoldNotRecorded", "OldWholeCardKey", "DevicePluginGPUs",
 		"NoDevicesPublished", "NoDevicePublished", "ClaimOrphaned", "CardUnhealthy", "CardRecovered", "WithinMaximum",
-		"MaximumLowered", "PoolOpen", "TeamMember", "WithinQuota", "TeamDisabled", "NoTeamLabel", "TeamChanged",
+		"MaximumLowered", "NodeLeftPool", "StoredTimeGranted", "PoolOpen", "TeamMember", "WithinQuota", "TeamDisabled", "NoTeamLabel", "TeamChanged",
 		"SwitchedOff", "NotGranted", "NoLevel", "BelowLevel", "OverQuota", "OverNamespaceCap", "OverCreationLimit",
 		"OverStock", "OverWaitingLimit", "PoolNotOpen", "NamespaceResourceQuota", "QuotaHeldByUnpublished", "MIGModeMismatch",
 		reasonAdminDeleted, reasonAdminRenewed, reasonPortalRenewed, reasonPortalReleased, reasonAdminPoolSaved,

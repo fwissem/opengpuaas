@@ -242,7 +242,7 @@ func TestPolicyEndedReservationPendingAndFailed(t *testing.T) {
 	owner.Name = "taken"
 	foreign := buildClaim(owner, testDeviceClass, testDriver, nil)
 	foreign.Labels = nil
-	if err := k8sClient.Create(ctx, foreign); err != nil {
+	if err := claimWriter.Create(ctx, foreign); err != nil {
 		t.Fatalf("create claim: %v", err)
 	}
 	const hold = "example.com/hold"

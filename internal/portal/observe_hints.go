@@ -283,14 +283,16 @@ var problemHints = map[string]problemHint{
 	"PlacementFallback":                 notProblem,
 	"PositionFallback":                  notProblem,
 	"ClaimRecreated":                    notProblem,
-	"ClaimDeleted":                      notProblem, // made again by the controller
-	"AllocationLost":                    notProblem, // the same
+	"ClaimDeleted":                      notProblem, // made again by the controller, but in a pool being removed
+	"AllocationLost":                    notProblem, // allocated again by the controller
 	"StaleConsumerPruned":               notProblem,
 	// Told by the card, with its cause.
 	v1alpha1.EventCardUnhealthy: notProblem,
 	// Runs to its end date; Reservations shows it.
 	v1alpha1.ReasonTeamChanged:    notProblem,
 	v1alpha1.ReasonMaximumLowered: notProblem,
+	v1alpha1.ReasonNodeLeftPool:   notProblem,
+	"StoredTimeGranted":           notProblem,
 
 	// Maintenance is planned; Pools and cards shows it.
 	v1alpha1.ReasonMaintenanceScheduled:  notProblem,
