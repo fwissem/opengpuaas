@@ -71,7 +71,10 @@ func TestBillingAPIServerDatesTurns(t *testing.T) {
 			}
 
 			before := time.Now()
-			ga := reserve(t, createAssignment(t, ns, "dated", time.Hour))
+			// A waiting request expires from creation even when the duration starts
+			// at Reserved. Allow more than the injected three-hour clock skew, so
+			// the test reaches both held stretches and can prove their billing.
+			ga := reserve(t, createAssignment(t, ns, "dated", 6*time.Hour))
 			start := transition(t, ga, v1alpha1.ConditionReserved)
 			started("the start", start, before)
 			waitForRecord(t, store, ga, "one open interval", intervals(1, true))

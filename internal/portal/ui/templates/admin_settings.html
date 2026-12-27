@@ -84,7 +84,7 @@
   {{with .FromProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   <h3>{{.FromLine}}</h3>
   <p class="muted"><strong>From creation{{if and (not .FromProblem) (not .FromReserved)}} <span class="label">Active</span>{{end}}</strong> Waiting counts toward duration. <strong>From first reservation{{if and (not .FromProblem) .FromReserved}} <span class="label">Active</span>{{end}}</strong> Duration and level maximum start when the reservation first holds a GPU. While waiting, the deadline remains creation time plus duration. Reservations that already held a GPU keep their end dates.</p>
-  <p class="muted">Default: From creation.</p>
+  <p class="muted">0.3 default: From first reservation. With Creation or a missing duration key, waiting counts toward duration.</p>
   <pre class="snippet" tabindex="0">{{.FromPatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the limit on new reservations is not shown.</p>{{end}}
 </section>
@@ -132,8 +132,9 @@
   <pre class="snippet" tabindex="0">{{.Overlay}}</pre>
   {{with .PauseProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}
   <h3>{{.PauseLine}}</h3>
-  <p class="muted"><strong>On</strong> Billing pauses when a card becomes unhealthy and resumes on recovery. <strong>Closure reason</strong> <code>CardUnhealthy</code>. The reservation keeps its card and end date. This applies when a card next becomes unhealthy.</p>
-  <p class="muted">Default: Off.</p>
+  <p class="muted"><strong>On</strong> A held card that becomes unhealthy is normally not billed until it recovers. Of several whole cards only the unhealthy ones are not billed. A fault already present and dated at or before the start of the hold does not pause billing. A newly detected fault during the hold can pause billing even in its first recorded second. <strong>Closure reason</strong> <code>CardUnhealthy</code>. The reservation keeps its card and end date. Turning On during a fault can pause billing from the fault or a later billing split.</p>
+  <p class="muted"><strong>Off</strong> Billing continues during unhealthy periods for holds that have not already paused. A hold that has paused resumes on recovery and can pause again on a later fault even while Off.</p>
+  <p class="muted">0.3 default: On. A missing pause key uses Off.</p>
   <pre class="snippet" tabindex="0">{{.PausePatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the billing retention is not shown.</p>{{end}}
 </section>

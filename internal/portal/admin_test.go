@@ -1581,7 +1581,7 @@ func TestAdminRenewInDays(t *testing.T) {
 	ga := reservedAssignment("team-b", "used", now.Add(-time.Hour), now.Add(5*time.Hour))
 	s.kube.put(ga)
 	row := adminMainRow(t, s.do("GET", "/admin", "root").Body.String(), "team-b/used")
-	if !regexp.MustCompile(`New duration from creation: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
+	if !regexp.MustCompile(`New total duration: <input type="text" name="duration" value="\d+ days?"`).MatchString(row) {
 		t.Errorf("the Renew form is not in days:\n%s", row)
 	}
 	rec := s.adminPost(t, "/admin/assignments/team-b/used/renew", "root", renewForm(s.kube.get("team-b", "used"), "5 days"), true)

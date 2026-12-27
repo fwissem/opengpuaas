@@ -97,7 +97,7 @@ func TestPortalAdminPages(t *testing.T) {
 	fresh := mine
 	there := newAssignment(fresh, "second")
 	createAs(t, alice, there)
-	waitForAssignment(t, there, 3*time.Minute, "alice's second assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
+	held := waitForAssignment(t, there, 3*time.Minute, "alice's second assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
@@ -117,8 +117,9 @@ func TestPortalAdminPages(t *testing.T) {
 	if code, loc, resp, err := portalPost(admin, host, renewPath, renew.fields); err != nil || code != http.StatusSeeOther || loc != "/admin#"+fresh+"/"+there.Name {
 		t.Fatalf("POST %s: %d Location %q (%v); body %.500s", renewPath, code, loc, err, resp)
 	}
-	waitForAssignment(t, there, time.Minute, "expiresAt of "+there.Name+" moved to creation + 2h", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(g.CreationTimestamp.Add(2*time.Hour)) && g.Status.Phase == v1alpha1.PhaseReserved
+	want := heldDurationAnchor(t, held).Add(2 * time.Hour)
+	waitForAssignment(t, there, time.Minute, "expiresAt of "+there.Name+" moved to duration start + 2h", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.ExpiresAt != nil && g.Status.ExpiresAt.Time.Equal(want) && g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
 	// Delete alice's first assignment through the page (decision 45: no

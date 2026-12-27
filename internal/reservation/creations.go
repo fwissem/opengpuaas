@@ -82,7 +82,7 @@ const (
 )
 
 // ParamDurationFrom is the policy parameter of OpenGPUaaS
-// spec.reservations.durationFrom (decision 85): Creation (the default) or
+// spec.reservations.durationFrom (decision 85): Creation or
 // Reserved, where a reservation's duration and its level maximum count from.
 // The controller reads it live.
 const (

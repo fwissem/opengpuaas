@@ -255,7 +255,7 @@ func creationLimit(params map[string]string) creationLimitView {
 	v.Patch = fmt.Sprintf(`oc patch opengpuaas cluster --type merge -p '{"spec":{"reservations":{"creationsPerHour":%d}}}'`, n)
 	fromReserved, err := reservation.ParseDurationFrom(params[reservation.ParamDurationFrom])
 	if err != nil {
-		v.FromProblem = err.Error() + ": the controller keeps its last valid value; the line below shows the default."
+		v.FromProblem = err.Error() + ": the controller keeps its last valid value. The current setting is unknown here. The line and command below show the legacy fallback. The 0.3 installation default is listed separately."
 	}
 	v.FromReserved = fromReserved
 	from := reservation.DurationFromCreation
@@ -395,11 +395,11 @@ func retentionSetting(params map[string]string, page *adminSettingsPage) {
 	v.Overlay = billing.ParamRetentionMonths + ": " + strconv.Quote(strconv.Itoa(v.Months))
 	pause, err := billing.ParsePauseWhileCardUnhealthy(params[billing.ParamPauseWhileCardUnhealthy])
 	if err != nil {
-		v.PauseProblem = err.Error() + ": the controller keeps its last valid value; the line below shows the default."
+		v.PauseProblem = err.Error() + ": the controller keeps its last valid value. The current setting is unknown here. The line and command below show the legacy fallback. The 0.3 installation default is listed separately."
 	}
-	v.PauseLine = "The time on an unhealthy card is billed"
+	v.PauseLine = "Billing pause: Off"
 	if pause {
-		v.PauseLine = "The billing pauses while a card is unhealthy"
+		v.PauseLine = "Billing pause: On"
 	}
 	v.PausePatch = ocPatch(map[string]any{"spec": map[string]any{"billing": map[string]bool{"pauseWhileCardUnhealthy": pause}}})
 }

@@ -520,9 +520,8 @@ func TestBillingCurrencySetting(t *testing.T) {
 	}
 }
 
-// TestRenderBillingAndDurationSettings (decision 85): absent, the billing of
-// a sick card goes on and durations count from the creation (today's
-// behaviour, rendered false and Creation); set, they are rendered as given.
+// TestRenderBillingAndDurationSettings pins the 0.3 defaults and checks
+// that each explicit override survives independently.
 func TestRenderBillingAndDurationSettings(t *testing.T) {
 	spec := customSpec()
 	spec.Billing.PauseWhileCardUnhealthy, spec.Reservations.DurationFrom = nil, ""
@@ -532,7 +531,9 @@ func TestRenderBillingAndDurationSettings(t *testing.T) {
 		wantPause string
 		wantFrom  string
 	}{
-		{nil, "", "false", "Creation"},
+		{nil, "", "true", "Reserved"},
+		{ptr(false), "", "false", "Reserved"},
+		{nil, "Creation", "true", "Creation"},
 		{ptr(false), "Creation", "false", "Creation"},
 		{ptr(true), "Reserved", "true", "Reserved"},
 	} {

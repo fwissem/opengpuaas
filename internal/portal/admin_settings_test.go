@@ -680,35 +680,47 @@ func TestSettingsShowsMIGModeAndTPWording(t *testing.T) {
 
 // TestSettingsShowsDecision85: the billing pause on a sick card (Billing
 // block) and where durations count from (New reservations block) are
-// read-only lines with the command that changes them; absent they are off;
-// an invalid value is the problem and the line shows the default.
+// read-only lines with the command that changes them. Legacy missing keys
+// and invalid values fall back to Off and Creation, independent of the
+// installation defaults shown alongside the active values.
 func TestSettingsShowsDecision85(t *testing.T) {
 	t.Parallel()
+	defaultText := map[string]string{
+		"billing":      "0.3 default: On.",
+		"reservations": "0.3 default: From first reservation.",
+	}
 	for _, tc := range []struct {
 		name, pause, from     string
 		wantBilling, wantRsvn []string
 	}{
-		{name: "absent is off", wantBilling: []string{"The time on an unhealthy card is billed",
+		{name: "explicit overrides", pause: "false", from: "Creation",
+			wantBilling: []string{"<h3>Billing pause: Off</h3>",
+				`{"spec":{"billing":{"pauseWhileCardUnhealthy":false}}}`},
+			wantRsvn: []string{"Durations count from the creation", `{"spec":{"reservations":{"durationFrom":"Creation"}}}`}},
+		{name: "missing legacy keys", wantBilling: []string{"<h3>Billing pause: Off</h3>",
 			`{"spec":{"billing":{"pauseWhileCardUnhealthy":false}}}`},
 			wantRsvn: []string{"Durations count from the creation", `{"spec":{"reservations":{"durationFrom":"Creation"}}}`}},
-		{name: "on", pause: "true", from: "Reserved", wantBilling: []string{"The billing pauses while a card is unhealthy",
+		{name: "on", pause: "true", from: "Reserved", wantBilling: []string{"<h3>Billing pause: On</h3>",
 			`{"spec":{"billing":{"pauseWhileCardUnhealthy":true}}}`},
 			wantRsvn: []string{"Durations count from the first reservation", `{"spec":{"reservations":{"durationFrom":"Reserved"}}}`}},
 		{name: "invalid", pause: "yes", from: "reserved", wantBilling: []string{`billingPauseWhileCardUnhealthy is "yes"`,
-			"The time on an unhealthy card is billed"},
-			wantRsvn: []string{`reservationDurationFrom is "reserved"`, "Durations count from the creation"}},
+			"<h3>Billing pause: Off</h3>", `{"spec":{"billing":{"pauseWhileCardUnhealthy":false}}}`},
+			wantRsvn: []string{`reservationDurationFrom is "reserved"`, "Durations count from the creation", `{"spec":{"reservations":{"durationFrom":"Creation"}}}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := newAdminServer(t)
 			if tc.pause != "" {
 				s.kube.params.Data["billingPauseWhileCardUnhealthy"], s.kube.params.Data["reservationDurationFrom"] = tc.pause, tc.from
+			} else {
+				delete(s.kube.params.Data, "billingPauseWhileCardUnhealthy")
+				delete(s.kube.params.Data, "reservationDurationFrom")
 			}
 			body := s.do("GET", "/admin/settings", "root").Body.String()
 			rsvn := section(t, body, "reservations")
 			active := ""
 			switch tc.from {
-			case "":
+			case "", "Creation":
 				active = "From creation"
 			case "Reserved":
 				active = "From first reservation"
@@ -718,15 +730,48 @@ func TestSettingsShowsDecision85(t *testing.T) {
 					t.Errorf("incorrect active duration marker for %q", label)
 				}
 			}
-			if !strings.Contains(rsvn, "While waiting, the deadline remains creation time plus duration.") ||
-				!strings.Contains(rsvn, "Reservations that already held a GPU keep their end dates.") ||
-				!strings.Contains(rsvn, "Default: From creation.") ||
-				!strings.Contains(section(t, body, "billing"), "Default: Off.") ||
-				strings.Contains(body, "at the next minor release") {
-				t.Error("duration or billing help misstates deadlines or defaults")
+			bill := section(t, body, "billing")
+			for id, wants := range map[string][]string{
+				"reservations": {
+					"While waiting, the deadline remains creation time plus duration.",
+					"Reservations that already held a GPU keep their end dates.",
+					"With Creation or a missing duration key, waiting counts toward duration.",
+				},
+				"billing": {
+					"A missing pause key uses Off.",
+					"A fault already present and dated at or before the start of the hold does not pause billing.",
+					"The reservation keeps its card and end date.",
+					"Of several whole cards only the unhealthy ones are not billed.",
+					"A newly detected fault during the hold can pause billing even in its first recorded second.",
+					"Turning On during a fault can pause billing from the fault or a later billing split.",
+					"Billing continues during unhealthy periods for holds that have not already paused.",
+					"A hold that has paused resumes on recovery and can pause again on a later fault even while Off.",
+					"CardUnhealthy",
+				},
+			} {
+				for _, want := range wants {
+					if !strings.Contains(section(t, body, id), want) {
+						t.Errorf("%s help lacks %q", id, want)
+					}
+				}
+			}
+			if strings.Contains(body, "at the next minor release") ||
+				strings.Contains(rsvn, "Default: From creation.") ||
+				strings.Contains(bill, "Default: Off.") ||
+				strings.Contains(bill, "The time on an unhealthy card is billed") {
+				t.Error("duration or billing help contains stale or overbroad wording")
 			}
 			for id, want := range map[string][]string{"billing": tc.wantBilling, "reservations": tc.wantRsvn} {
 				block := section(t, body, id)
+				if tc.name == "invalid" {
+					const warning = "the controller keeps its last valid value. The current setting is unknown here. The line and command below show the legacy fallback. The 0.3 installation default is listed separately."
+					if !strings.Contains(block, warning) || strings.Contains(block, "the line below shows the default") {
+						t.Errorf("%s must distinguish the legacy example from the unknown active value and the installation default", id)
+					}
+				}
+				if !strings.Contains(block, defaultText[id]) || strings.Contains(block, "next minor release") {
+					t.Errorf("%s must distinguish the active setting from the 0.3 default", id)
+				}
 				for _, w := range want {
 					if !strings.Contains(block, w) {
 						t.Errorf("%s lacks %q:\n%s", id, w, block)

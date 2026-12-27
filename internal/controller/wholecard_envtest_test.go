@@ -35,6 +35,9 @@ func wholeCardPoolB(t *testing.T) {
 // ends, whatever it holds.
 func switchPoolBToWholeCards(t *testing.T) {
 	t.Helper()
+	// The controller may not have made it yet: at the start of the suite, or
+	// after a test that deletes it.
+	waitGPUPool(t, testPoolB, "GPUPool created", func(*v1alpha1.GPUPool) bool { return true })
 	t.Cleanup(func() { patchPoolSpec(t, testPoolB, map[string]any{"mode": string(v1alpha1.PoolModeSliced)}) })
 	patchPoolSpec(t, testPoolB, map[string]any{"mode": string(v1alpha1.PoolModeWholeCard)})
 	waitGPUPool(t, testPoolB, "pool b in whole cards, two per node", func(gp *v1alpha1.GPUPool) bool {

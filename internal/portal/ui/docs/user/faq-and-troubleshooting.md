@@ -3,7 +3,7 @@
 <!-- part 216 -->
 ## Card chips on your reservations
 
-- **Card unhealthy**: the driver reports the card of your reservation faulty, or no longer publishes it. The reservation keeps running and cannot be extended or renewed. It is billed as before, unless its message says that the card is not billed. Reserve again for a healthy card and release the old reservation.
+- **Card unhealthy**: the driver reports the card of your reservation faulty, or no longer publishes it. The reservation keeps its GPU and end date; it cannot be extended or renewed while the card is unhealthy. An unhealthy card is normally not billed until it is healthy again (the 0.3 default); the message on your reservation then says so. Reserve again for a healthy card and release the old reservation.
 - **Maintenance <date>**: an administrator put the card of your reservation in maintenance from that date. The reservation keeps running, but its end date cannot go past the date. Release it before then or reserve again on another card. **In maintenance** means the date has passed and the reservation still runs.
 
 <!-- part 245 -->

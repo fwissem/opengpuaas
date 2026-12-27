@@ -53,7 +53,7 @@ export const journeys = [
       }
       await w.click(mine.getByLabel('Actions'), 'open the row menu Actions');
       w.check(await mine.getByRole('link', { name: /^Delete/ }).isVisible(), 'the row menu has no Delete…');
-      w.check(await mine.getByLabel(/New duration from creation/).isVisible(), 'the row menu has no field "New duration from creation"');
+      w.check(await mine.getByLabel(/New total duration/).isVisible(), 'the row menu has no field "New total duration"');
       w.check(await mine.getByRole('button', { name: 'Renew' }).isVisible(), 'the row menu has no Renew button');
       await w.scan('Reservations with the row menu open', true);
     },

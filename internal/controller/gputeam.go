@@ -165,7 +165,7 @@ type Settings struct {
 	// PauseWhileCardUnhealthy pauses the billing of a hold while its card is
 	// unhealthy (the key billingPauseWhileCardUnhealthy), and
 	// DurationFromReserved counts the duration from the first hold
-	// (reservationDurationFrom Reserved): decision 85, both off by default.
+	// (reservationDurationFrom Reserved): decision 85, both off until the first settings read.
 	PauseWhileCardUnhealthy, DurationFromReserved bool
 	// SwitchGPUStack lets the sizes publisher switch the GPU stack of the
 	// nodes outside OpenGPUaaS (the key switchGPUStack, decision 90); off by
