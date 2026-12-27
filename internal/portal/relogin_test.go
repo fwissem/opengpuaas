@@ -185,12 +185,12 @@ func TestRefusedPageRedirectsToSignOut(t *testing.T) {
 	logs := s.logs.String()
 	for _, tok := range []string{tokenAlice, tokenWideScopes, tokenOtherClient, tokenNoObject, "unknown-0123456789", "legacy-0123456789", "not a token"} {
 		if strings.Contains(logs, tok) {
-			t.Fatalf("log holds a token:\n%s", logs)
+			t.Fatal("log holds a token")
 		}
 	}
 	for _, want := range []string{"sending the browser to sign out", "showing the sign-in page", "token issued to another OAuth client", "token scopes are not the required ones"} {
 		if !strings.Contains(logs, want) {
-			t.Fatalf("log lacks %q:\n%s", want, logs)
+			t.Fatalf("log lacks %q", want)
 		}
 	}
 }
@@ -283,7 +283,7 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
 	s.tokens.mu.Lock()
-	s.tokens.err = errors.New("timeout")
+	s.tokens.err = errors.New("synthetic-upstream-detail")
 	s.tokens.mu.Unlock()
 	for _, cookie := range []bool{false, true} {
 		r := httptest.NewRequest(http.MethodGet, "/inventory", nil)
@@ -298,6 +298,9 @@ func TestUnavailableIdentityPageIs503(t *testing.T) {
 		if reloginSetCookie(rec) != nil {
 			t.Fatalf("cookie %v: relogin cookie touched", cookie)
 		}
+	}
+	if strings.Contains(s.logs.String(), "synthetic-upstream-detail") {
+		t.Fatal("page refusal logged external error details")
 	}
 }
 

@@ -239,6 +239,10 @@ func (c *Config) Validate() error {
 		if !validHeaderName(c.UserHeader) {
 			errs = append(errs, fmt.Errorf("user header %q is not a header name", c.UserHeader))
 		}
+		switch textproto.CanonicalMIMEHeaderKey(c.UserHeader) {
+		case "Authorization", "Proxy-Authorization", "Cookie":
+			errs = append(errs, errors.New("the user header must not carry credentials"))
+		}
 		if textproto.CanonicalMIMEHeaderKey(c.UserHeader) == textproto.CanonicalMIMEHeaderKey(c.TokenHeader) {
 			errs = append(errs, errors.New("user and token headers must differ"))
 		}
