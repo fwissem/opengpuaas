@@ -1,6 +1,7 @@
 // Administrator journeys (docs/test-workflows.md section 2.3), read only:
 // A1 (Home), A2-A3 (Reservations), A10 (Teams and namespaces), A11 (Pools and
 // cards). The persona "admin" holds the binding opengpuaas-admin.
+import { localSettings } from '../lib/notice-checks.mjs';
 import { row } from '../lib/portal.mjs';
 
 const current = (w) => w.page.locator('nav[aria-label="Main"] [aria-current="page"]');
@@ -24,6 +25,7 @@ export const journeys = [
       }
       await w.click(group.getByRole('link', { name: 'Reservations', exact: true }), 'open Reservations from the menu');
       await w.see(current(w), 'Reservations', 'the current menu entry on Reservations');
+      if (w.fx.localNoticeCase) await localSettings(w);
     },
   },
 

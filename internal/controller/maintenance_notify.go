@@ -105,14 +105,26 @@ func (p *SizesPublisher) notifyMaintenance(obj *v1alpha1.GPUPool, written []v1al
 	}
 }
 
-// maintenanceWebhookFailed records the Warning event of a warning the
-// webhook did not take on its GPUPool, read from the cache.
-func maintenanceWebhookFailed(reader client.Reader, recorder record.EventRecorder) notify.FailFunc {
+// EventReservationWebhookFailed identifies a failed reservation notice.
+const EventReservationWebhookFailed = "ReservationWebhookFailed"
+
+// webhookFailed receives only the local pool reference in e.Pool for
+// reservation failures. Display labels are never lookup keys.
+func webhookFailed(reader client.Reader, recorder record.EventRecorder) notify.FailFunc {
 	return func(ctx context.Context, e notify.Event, reason string) {
+		var warning string
+		switch e.Kind {
+		case notify.EventScheduled, notify.EventStarted, notify.EventCleared:
+			warning = EventMaintenanceWebhookFailed
+		case "expiry_soon", "stop_time", "request_served", "idle_warning":
+			warning = EventReservationWebhookFailed
+		default:
+			return
+		}
 		var gp v1alpha1.GPUPool
 		if err := reader.Get(ctx, client.ObjectKey{Name: e.Pool}, &gp); err != nil {
 			return // deleted meanwhile: the log line and the counter remain
 		}
-		recorder.Event(&gp, corev1.EventTypeWarning, EventMaintenanceWebhookFailed, reason)
+		recorder.Event(&gp, corev1.EventTypeWarning, warning, reason)
 	}
 }
