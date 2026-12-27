@@ -224,7 +224,9 @@ const (
 	// ConditionDurationAllowed tells whether the reservation's end date is
 	// within its creation plus the maximum of the namespace's level. True
 	// (WithinMaximum); False (MaximumLowered: the maximum was lowered below
-	// it, so the reservation keeps its end date and cannot be extended);
+	// it, so the reservation keeps its end date and cannot be extended;
+	// NodeLeftPool: more time is stored and not granted while the GPU's node
+	// is out of the pool);
 	// Unknown (SettingsUnreadable: no level, or its maximum not known). Set
 	// on admitted reservations that are not active Lifetimes. Renewal is held
 	// while it is not True.
@@ -591,6 +593,11 @@ const (
 	// beyond the level's current maximum, lowered since: the reservation
 	// keeps its end date (decision 20) and cannot be extended.
 	ReasonMaximumLowered = "MaximumLowered"
+	// ReasonNodeLeftPool (DurationAllowed False) means that a longer duration
+	// is stored and not granted: the reservation's GPU is on a node that is
+	// no longer in its pool. The end date stays; the time is granted when the
+	// node is in the pool again.
+	ReasonNodeLeftPool = "NodeLeftPool"
 	// ReasonNoExpiry (Expired False) means the reservation is an active
 	// Lifetime: it has no end date.
 	ReasonNoExpiry = "NoExpiry"

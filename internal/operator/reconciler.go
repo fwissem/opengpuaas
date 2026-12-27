@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -53,6 +54,11 @@ const (
 	ReasonInvalidSpec      = "InvalidSpec"
 	ReasonNamespaceChanged = "NamespaceChanged"
 )
+
+// ReasonPoolNamesUnknown: not all names of the managed pools can be read. A
+// missing policy that must hold them was made with those that can, and a new
+// pool of the spec is not accepted.
+const ReasonPoolNamesUnknown = "PoolNamesUnknown"
 
 // Reasons of the PoolsAvailable condition (and of Ready, for those that
 // stop the install).
@@ -144,6 +150,13 @@ type Reconciler struct {
 	// openShiftAIRemoved is set once the objects of the OpenShift AI option,
 	// off, were looked for and removed in this process.
 	openShiftAIRemoved bool
+	// removals and removalSaid are what is remembered of the pools being
+	// removed, and what was last logged of each, by name.
+	removals    map[string]RemovalMemory
+	removalSaid map[string]string
+	// namesSeen are the pool names this process knows to be in each policy
+	// that holds a list of them.
+	namesSeen map[string][]string
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool
@@ -480,15 +493,26 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 }
 
 func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
+	incomplete := "" // the first policy whose pool names are not all known
 	for _, u := range objs {
 		var err error
-		if u.GetKind() == "Secret" {
+		switch {
+		case u.GetKind() == "Secret":
 			// The scraper's token Secret (decision 84): created when missing,
 			// never applied, whose answer would carry the token.
 			if err = r.Kube.Create(ctx, u.DeepCopy()); apierrors.IsAlreadyExists(err) {
 				err = nil
 			}
-		} else {
+		case u.GetKind() == vapGVK.Kind && namePolicies[u.GetName()] != "":
+			err = r.applyNamed(ctx, u)
+			switch {
+			case errors.Is(err, errPoolNames):
+				incomplete = cmp.Or(incomplete, fmt.Sprintf("the policy %s: %v", u.GetName(), err))
+				err = nil // the other policies protect the pools too
+			case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
+				return err // somebody writes it at the same time: the next pass
+			}
+		default:
 			err = r.Kube.Apply(ctx, u)
 		}
 		if err != nil {
@@ -502,12 +526,18 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 			return errors.New(msg)
 		}
 	}
+	if incomplete != "" {
+		setCondition(cr, ConditionFor(p), false, ReasonPoolNamesUnknown, incomplete)
+		notReady(cr, ReasonPoolNamesUnknown, string(p)+": "+incomplete)
+		return errors.New(incomplete)
+	}
 	setCondition(cr, ConditionFor(p), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
 	return nil
 }
 
 // install validates the spec and applies it. An invalid spec, or one that
-// names another namespace than the one installed into, is not applied:
+// names another namespace than the one installed into, or gives a new pool the
+// name of a managed one, is not applied:
 // the operator keeps repairing drift with the last valid spec
 // (status.appliedSpec) on every resync and reports why the current one is
 // refused.
@@ -529,6 +559,10 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	}
 	s := FromSpec(cr.Spec, r.Images)
 	refused, refusal := check(s)
+	var namesErr error
+	if refused == "" {
+		refused, refusal, namesErr = r.refuseManagedNames(ctx, cr)
+	}
 	if refused == "" {
 		setCondition(cr, ConditionSpecValid, true, "Valid", "the spec is valid")
 		st.AppliedSpec = cr.Spec.DeepCopy()
@@ -537,19 +571,19 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	setCondition(cr, ConditionSpecValid, false, refused, refusal)
 	if st.AppliedSpec == nil {
 		notReady(cr, refused, "the spec is refused and no earlier spec was applied; nothing was applied")
-		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	last := FromSpec(*st.AppliedSpec, r.Images)
 	if again, why := check(last); again != "" {
 		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied")
-		return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	res, err := r.apply(ctx, cr, last)
 	notReady(cr, refused, "the spec is refused; the application is kept in step with the last valid spec")
 	if err == nil && (res.RequeueAfter == 0 || res.RequeueAfter > resyncPeriod) {
 		res = ctrl.Result{RequeueAfter: resyncPeriod}
 	}
-	return res, err
+	return res, errors.Join(err, namesErr)
 }
 
 // apply applies valid settings: the application, then the OpenShift AI

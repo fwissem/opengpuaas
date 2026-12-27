@@ -61,9 +61,14 @@ spec:
     # data.teamLabel of the parameter ConfigMap here, the operator sets it.
     - name: teamLabel
       expression: '"opengpuaas.io/team"'
+    # The names every managed pool has or had, refused like the pools and for
+    # ever: a template or a claim may name a pool that is gone. The operator
+    # writes them and takes none out.
+    - name: managedNames
+      expression: '[]'
     - name: gpuResourceNames
       expression: >-
-        (variables.pools + variables.protectedDeviceClasses).map(p, "deviceclass.resource.kubernetes.io/" + p) +
+        (variables.pools + variables.managedNames + variables.protectedDeviceClasses).map(p, "deviceclass.resource.kubernetes.io/" + p) +
         variables.extendedResourceNames
     # Containers and init containers share a type; ephemeral containers are
     # looked at separately.

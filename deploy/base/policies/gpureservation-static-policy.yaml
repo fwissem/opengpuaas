@@ -45,6 +45,10 @@ spec:
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
     - name: portalServiceAccount
       expression: '"system:serviceaccount:opengpuaas:opengpuaas-portal"'
+    # The managed pools that are being removed or were removed. The operator
+    # writes them and takes none out.
+    - name: closedNames
+      expression: '[]'
     - name: isCreate
       expression: request.operation == "CREATE"
     - name: isPortal
@@ -65,6 +69,15 @@ spec:
       expression: >-
         has(object.spec.duration) && object.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
         duration(object.spec.duration) > duration('0s')
+    # A changed duration that is not proven to be no longer than the old one
+    # counts as longer.
+    - name: notLonger
+      expression: >-
+        !variables.isCreate && variables.durationValid &&
+        has(oldObject.spec.duration) && oldObject.spec.duration.matches(r'^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$') &&
+        duration(object.spec.duration) <= duration(oldObject.spec.duration)
+    - name: closed
+      expression: object.spec.pool in variables.closedNames
     # spec.memory is an int-or-string: string() gives the string as written,
     # or the integer's digits. Compared as strings, so that a value that is
     # not a quantity cannot raise an evaluation error.
@@ -254,6 +267,21 @@ spec:
     # deletion (reclaim.go).
     - expression: "!variables.reclaimRemoved || variables.isPortal || variables.isClusterAdmin"
       message: "the annotation opengpuaas.io/reclaim is removed by an administrator through the portal"
+      reason: Forbidden
+    # (h) A closed pool takes nothing new, from anybody: no reservation, no
+    # longer one, no Lifetime. Release, a shorter duration, a withdrawal, an
+    # approval, finalizers and status pass, so nothing hangs on a pool that is
+    # being removed or is gone.
+    - expression: "!variables.isCreate || !variables.closed"
+      message: "the pool is being removed or was removed: choose another pool"
+      reason: Forbidden
+    - expression: "variables.isCreate || !variables.durationChanged || variables.notLonger || !variables.closed"
+      message: "the pool is being removed: the reservation runs to its end and cannot be made longer"
+      reason: Forbidden
+    - expression: >-
+        variables.isCreate || !has(object.spec.kind) || object.spec.kind != "Lifetime" ||
+        (has(oldObject.spec.kind) && oldObject.spec.kind == "Lifetime") || !variables.closed
+      message: "the pool is being removed: the reservation cannot become a Lifetime"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

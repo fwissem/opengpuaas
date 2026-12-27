@@ -108,7 +108,7 @@ type Config struct {
 	// use a released reservation (decision 65). Zero stops them at once.
 	ReleaseStopDelay time.Duration
 	// Pools are the DeviceClasses the portal shows, as the controller's
-	// --pools: the allowlist of pools. Required and non-empty.
+	// --pools: the allowlist of pools. Empty: there is no pool.
 	Pools []string
 	// ManagedPools are those of Pools that have a GPUPoolClass, as the
 	// controller's --managed-pools: their cards are those of the nodes the
@@ -284,9 +284,6 @@ func (c *Config) Validate() error {
 	}
 	if err := controller.ValidateStopDelay("release stop delay", c.ReleaseStopDelay); err != nil {
 		errs = append(errs, err)
-	}
-	if len(c.Pools) == 0 {
-		errs = append(errs, errors.New("at least one pool must be set (--pools)"))
 	}
 	for _, p := range c.ManagedPools {
 		if !slices.Contains(c.Pools, p) {

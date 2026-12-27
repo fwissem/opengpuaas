@@ -794,10 +794,10 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 		v.CanExtend = writable && v.AdminCanExtend
 	}
 	// Request Lifetime: a Timed reservation at a configured level, whose
-	// slice the driver still publishes (O8).
+	// slice the driver still publishes (O8) and whose pool stays.
 	v.CanLifetime = writable && !v.Deleting && !v.Expired && st.Phase != v1alpha1.PhaseFailed && renewableByTeam(a) &&
 		v.AccessWithdrawn == "" && a.Spec.Kind != v1alpha1.KindLifetime && a.Spec.Approval == nil && timed.Maximum > 0 &&
-		deviceGoneText(a) == ""
+		deviceGoneText(a) == "" && poolRemovedHold(a) == ""
 	v.Usage = usageOf(a, &v, now)
 	if a.Spec.Memory != nil {
 		v.WholeCard = wholeCardOf(cat, a.Spec.Pool, *a.Spec.Memory)
@@ -1202,6 +1202,13 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, timed reservation.Timed
 	if reservation.LifetimeActive(ga) {
 		return ""
 	}
+	if timeStored(ga) {
+		text := "More time is stored, not granted: the GPU is on a node that is no longer in the pool. The end date stays"
+		if poolRemovedHold(ga) != "" {
+			return text + "."
+		}
+		return text + "; the time is granted if the node comes back."
+	}
 	if ga.Spec.Duration != nil && timed.Maximum > 0 && ga.Spec.Duration.Duration > timed.Maximum {
 		return "Your level's maximum was lowered. It keeps its end date; you cannot add days."
 	}
@@ -1210,6 +1217,13 @@ func durationNotAllowedText(ga *v1alpha1.GPUReservation, timed reservation.Timed
 		return "You cannot add days: " + strings.TrimSuffix(truncateMessage(c.Message), ".") + "."
 	}
 	return ""
+}
+
+// timeStored tells that the controller holds more time than the end date
+// shows, because the GPU's node left the pool.
+func timeStored(ga *v1alpha1.GPUReservation) bool {
+	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionDurationAllowed)
+	return c != nil && c.Status == metav1.ConditionFalse && c.Reason == v1alpha1.ReasonNodeLeftPool && ga.Status.ExpiresAt != nil
 }
 
 // requestAgainLink is the request form filled from a Failed reservation of a
@@ -1341,6 +1355,12 @@ func (v *AssignmentView) lifetimeChip(a *v1alpha1.GPUReservation) {
 			v.Chip = "Lifetime approved: not active yet"
 			v.ChipNote = "Ends " + until + " for now: " + truncateMessage(c.Message)
 		}
+	}
+	if why := poolRemovedHold(a); why != "" && !v.Lifetime && v.Kind == string(v1alpha1.KindLifetime) {
+		if ap != nil {
+			v.Chip = "Lifetime approved: not possible"
+		}
+		v.ChipNote = "Ends " + until + ": it cannot become a Lifetime, " + why + "."
 	}
 }
 
