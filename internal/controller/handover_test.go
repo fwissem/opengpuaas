@@ -3,10 +3,12 @@ package controller
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,17 +16,21 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // handoverCluster is a memCluster that takes the deletes of pods, on the
@@ -147,12 +153,31 @@ func (h *handover) ending(ago time.Duration) {
 	h.live.put(h.pod)
 }
 
+// wholeCards makes the reservation one of n whole cards.
+func (h *handover) wholeCards(n int32) {
+	h.ga.Spec.Memory, h.ga.Spec.Cards = nil, &n
+	h.claim.Annotations = map[string]string{AnnotationCardMemory: "80Gi"}
+	results := &h.claim.Status.Allocation.Devices.Results
+	for i := int32(len(*results)); i < n; i++ {
+		next := (*results)[0]
+		next.Device = fmt.Sprintf("gpu-%d", i)
+		*results = append(*results, next)
+	}
+	h.live.put(h.claim)
+}
+
 // heldUnbound makes the allocation pod one that never had a node and that a
-// finalizer keeps once it is deleted; the device is on node-1.
+// finalizer keeps once it is deleted; the claim's devices are on node-1.
 func (h *handover) heldUnbound() {
 	h.pod.Spec.NodeName, h.pod.Finalizers = "", []string{"example.com/keep"}
+	memory := cmp.Or(h.claim.Annotations[AnnotationCardMemory], "20Gi")
+	var devices []resourcev1.Device
+	for _, res := range h.claim.Status.Allocation.Devices.Results {
+		devices = append(devices, resourcev1.Device{Name: res.Device, Capacity: map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{
+			"memory": {Value: resource.MustParse(memory)}}})
+	}
 	h.live.put(h.pod, &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "slice"}, Spec: resourcev1.ResourceSliceSpec{Driver: "gpu.example.com",
-		NodeName: ptr.To("node-1"), Pool: resourcev1.ResourcePool{Name: "node-1", ResourceSliceCount: 1}, Devices: []resourcev1.Device{{Name: "gpu-0"}}}})
+		NodeName: ptr.To("node-1"), Pool: resourcev1.ResourcePool{Name: "node-1", ResourceSliceCount: 1}, Devices: devices}})
 }
 
 // deletedPod tells that the allocation pod was deleted.
@@ -422,80 +447,107 @@ func TestHandoverLimit(t *testing.T) {
 // TestFirstReservedOnce: whatever the number of passes before and after, also
 // of other controllers, there is one start: of the bill, of the duration, of
 // the event. By both dates a duration can count from, alone and beside a
-// user's pod that leaves before it ran.
+// user's pod that leaves before it ran; of a slice (no cards), of one whole
+// card and of two, which have one bill together. The bill is the record that
+// the controller's own billing writes, in a store in memory.
 func TestFirstReservedOnce(t *testing.T) {
-	for _, fromReserved := range []bool{true, false} {
-		for _, way := range []string{"alone", "beside a user's pod", "no node, kept"} {
-			beside := way == "beside a user's pod"
-			t.Run(fmt.Sprintf("from Reserved %v, %s", fromReserved, way), func(t *testing.T) {
-				h := newHandover()
-				h.ga.Spec.Duration = &metav1.Duration{Duration: 30 * time.Second}
-				h.ga.CreationTimestamp = metav1.NewTime(time.Now().Add(-20 * time.Second))
-				fromCreation := metav1.NewTime(time.Now().Add(10 * time.Second))
-				h.ga.Status.ExpiresAt = fromCreation.DeepCopy()
-				var told []string
-				pass := func() {
-					t.Helper()
-					h.restart()
-					h.teamPublisher.settings.Store(&Settings{DurationFromReserved: fromReserved})
-					orig := h.ga.DeepCopy()
-					if _, err := h.reserve(t.Context(), h.ga, h.claim); err != nil {
-						t.Fatal(err)
-					}
-					h.startDuration(orig, h.ga, time.Hour, nil)
-					told = append(told, events(h.recorder.(*record.FakeRecorder))...)
-				}
-				if beside {
-					h.user(corev1.PodPending)
-				} else {
-					if way == "no node, kept" {
-						h.heldUnbound()
-					}
-					pass()
-					h.ending(0)
-					pass()
-					pass()
-					if held, _, _ := billedHold(h.ga); held || h.ga.Status.ReservedAt != nil || len(told) != 0 {
-						t.Fatalf("before the pod is gone: reservedAt %v, events %q", h.ga.Status.ReservedAt, told)
-					}
-					h.live.drop(h.pod)
-				}
-				pass()
-				start := h.ga.Status.Conditions[0].LastTransitionTime
-				if beside {
-					pass()
-					if h.deletedPod() {
-						t.Error("the allocation pod went before the user's pod ran or left")
-					}
-					h.live.drop(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "user", Namespace: h.ga.Namespace}})
-					pass()
-					if !h.deletedPod() {
-						t.Error("the allocation pod stays alone")
-					}
-					h.ending(0)
-					pass()
-					h.live.drop(h.pod)
-				}
-				pass()
-				want, starts := fromCreation.Time, 0
-				if fromReserved {
-					want, starts = toSecond(start.Add(30*time.Second)), 1
-					if at := h.ga.Status.ReservedAt; at == nil || !at.Equal(&start) {
-						t.Errorf("reservedAt %v, want %v", at, start)
-					}
-				}
-				if !h.ga.Status.ExpiresAt.Time.Equal(want) {
-					t.Errorf("expires %v, want %v", h.ga.Status.ExpiresAt, want)
-				}
-				if held, since, _ := billedHold(h.ga); !held || !since.Equal(&start) || time.Since(start.Time) > time.Minute || len(h.ga.Status.PendingCloses) != 0 {
-					t.Errorf("billed %v since %v, closes %v; want one bill since %v", held, since, h.ga.Status.PendingCloses, start)
-				}
-				for reason, want := range map[string]int{eventReserved: 1, eventDurationStarted: starts} {
-					if n := len(slices.DeleteFunc(slices.Clone(told), func(e string) bool { return !strings.HasPrefix(e, "Normal "+reason+" ") })); n != want {
-						t.Errorf("%d events %s in %q, want %d", n, reason, told, want)
-					}
-				}
-			})
+	for _, cards := range []int32{0, 1, 2} {
+		for _, fromReserved := range []bool{true, false} {
+			for _, way := range []string{"alone", "beside a user's pod", "no node, kept"} {
+				t.Run(fmt.Sprintf("cards %d, from Reserved %v, %s", cards, fromReserved, way), func(t *testing.T) {
+					firstReservedOnce(t, cards, fromReserved, way)
+				})
+			}
+		}
+	}
+}
+
+func firstReservedOnce(t *testing.T, cards int32, fromReserved bool, way string) {
+	beside := way == "beside a user's pod"
+	h := newHandover()
+	if cards > 0 {
+		h.wholeCards(cards)
+	}
+	store := &billing.Memory{}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: h.ga.Namespace, Labels: map[string]string{teams.DefaultTeamKey: "red"}}}
+	h.ga.Spec.Duration = &metav1.Duration{Duration: 30 * time.Second}
+	h.ga.CreationTimestamp = metav1.NewTime(time.Now().Add(-20 * time.Second))
+	fromCreation := metav1.NewTime(time.Now().Add(10 * time.Second))
+	h.ga.Status.ExpiresAt = fromCreation.DeepCopy()
+	var told []string
+	pass := func() {
+		t.Helper()
+		h.restart()
+		h.teamPublisher.settings.Store(&Settings{DurationFromReserved: fromReserved, Keys: teams.Keys{Team: teams.DefaultTeamKey}})
+		h.sizesPublisher, h.billing = &SizesPublisher{}, &atomic.Pointer[billingBackend]{}
+		h.billing.Store(&billingBackend{store: store, ledger: &billing.Ledger{}})
+		orig := h.ga.DeepCopy()
+		if _, err := h.reserve(t.Context(), h.ga, h.claim); err != nil {
+			t.Fatal(err)
+		}
+		h.startDuration(orig, h.ga, time.Hour, nil)
+		if _, err := h.bill(t.Context(), h.ga, ns); err != nil {
+			t.Fatal(err)
+		}
+		told = append(told, events(h.recorder.(*record.FakeRecorder))...)
+	}
+	if beside {
+		h.user(corev1.PodPending)
+	} else {
+		if way == "no node, kept" {
+			h.heldUnbound()
+		}
+		pass()
+		h.ending(0)
+		pass()
+		pass()
+		held, _, _ := billedHold(h.ga)
+		_, recorded, _ := store.Get(t.Context(), h.ga.UID)
+		if held || recorded || heldDevice(h.ga) || len(h.ga.Status.CardStates) != 0 || h.ga.Status.ReservedAt != nil || len(told) != 0 {
+			t.Fatalf("before the pod is gone: billed %v, recorded %v, status %+v, events %q", held, recorded, h.ga.Status, told)
+		}
+		h.live.drop(h.pod)
+	}
+	pass()
+	start := h.ga.Status.Conditions[0].LastTransitionTime
+	if beside {
+		pass()
+		if h.deletedPod() {
+			t.Error("the allocation pod went before the user's pod ran or left")
+		}
+		h.live.drop(&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "user", Namespace: h.ga.Namespace}})
+		pass()
+		if !h.deletedPod() {
+			t.Error("the allocation pod stays alone")
+		}
+		h.ending(0)
+		pass()
+		h.live.drop(h.pod)
+	}
+	pass()
+	want, starts := fromCreation.Time, 0
+	if fromReserved {
+		want, starts = toSecond(start.Add(30*time.Second)), 1
+		if at := h.ga.Status.ReservedAt; at == nil || !at.Equal(&start) {
+			t.Errorf("reservedAt %v, want %v", at, start)
+		}
+	}
+	if !h.ga.Status.ExpiresAt.Time.Equal(want) {
+		t.Errorf("expires %v, want %v", h.ga.Status.ExpiresAt, want)
+	}
+	if held, since, _ := billedHold(h.ga); !held || !since.Equal(&start) || time.Since(start.Time) > time.Minute || len(h.ga.Status.PendingCloses) != 0 {
+		t.Errorf("billed %v since %v, closes %v; want one bill since %v", held, since, h.ga.Status.PendingCloses, start)
+	}
+	rec, _, err := store.Get(t.Context(), h.ga.UID)
+	if err != nil || rec.Cards != cards || len(rec.Intervals) != 1 || !rec.HoldOpen(start.Time) {
+		t.Errorf("billing record %+v, %v; want one open interval of %d cards since %v", rec, err, cards, start)
+	}
+	if h.ga.Status.Device != "gpu-0" || len(h.ga.Status.Devices) != int(cards) {
+		t.Errorf("device %q, devices %q, want %d cards", h.ga.Status.Device, h.ga.Status.Devices, cards)
+	}
+	for reason, want := range map[string]int{eventReserved: 1, eventDurationStarted: starts} {
+		if n := len(slices.DeleteFunc(slices.Clone(told), func(e string) bool { return !strings.HasPrefix(e, "Normal "+reason+" ") })); n != want {
+			t.Errorf("%d events %s in %q, want %d", n, reason, told, want)
 		}
 	}
 }
@@ -597,6 +649,16 @@ func (c handoverCopy) Get(ctx context.Context, key client.ObjectKey, obj client.
 	return c.old.Get(ctx, key, obj, opts...)
 }
 
+// bindAllocationPod plays the scheduler: the pod gets a node, so its delete
+// waits for the kubelet (letPodGo).
+func bindAllocationPod(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+	if err := k8sClient.SubResource("binding").Create(testCtx(t), pod,
+		&corev1.Binding{Target: corev1.ObjectReference{Kind: "Node", Name: "envtest-node"}}); err != nil {
+		t.Fatalf("bind the allocation pod: %v", err)
+	}
+}
+
 // placeAllocationPod plays the scheduler: the claim allocated, and its
 // allocation pod on a node. first, when set, is a user's pod that has the claim
 // too.
@@ -604,10 +666,7 @@ func placeAllocationPod(t *testing.T, name string, first *corev1.Pod) (*v1alpha1
 	t.Helper()
 	ga := createAssignment(t, newNamespace(t, true), name, time.Hour)
 	pod := waitForPod(t, ga)
-	if err := k8sClient.SubResource("binding").Create(testCtx(t), pod,
-		&corev1.Binding{Target: corev1.ObjectReference{Kind: "Node", Name: "envtest-node"}}); err != nil {
-		t.Fatalf("bind the allocation pod: %v", err)
-	}
+	bindAllocationPod(t, pod)
 	if first != nil {
 		first.Namespace, first.Spec.ResourceClaims[0].ResourceClaimName = ga.Namespace, ptr.To(ClaimName(ga.Name))
 		createPod(t, first)
@@ -685,13 +744,7 @@ func TestNotReservedWhileAFinalizerKeepsTheAllocationPod(t *testing.T) {
 	const keep = "example.com/keep"
 	ga := createAssignment(t, newNamespace(t, true), "handover-kept", time.Hour)
 	pod := waitForPod(t, ga)
-	setFinalizers := func(finalizers string) {
-		t.Helper()
-		if err := k8sClient.Patch(testCtx(t), pod, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":`+finalizers+`}}`))); err != nil {
-			t.Fatal(err)
-		}
-	}
-	setFinalizers(`["` + keep + `"]`)
+	setFinalizers(t, pod, keep)
 	allocate(t, ga, pod)
 	waitForPodAsked(t, ga, pod.UID)
 	got := waitForAssignment(t, ga, "waiting for the pod", func(g *v1alpha1.GPUReservation) bool {
@@ -701,8 +754,94 @@ func TestNotReservedWhileAFinalizerKeepsTheAllocationPod(t *testing.T) {
 	if got.Status.Phase != v1alpha1.PhasePending || got.Status.Device != "" || got.Status.ReservedAt != nil {
 		t.Errorf("Reserved before the allocation pod is gone: %s", describe(got))
 	}
-	setFinalizers("null")
+	setFinalizers(t, pod)
 	waitForAssignment(t, ga, "Reserved", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
+}
+
+// setFinalizers writes the finalizers of an allocation pod.
+func setFinalizers(t *testing.T, pod *corev1.Pod, finalizers ...string) {
+	t.Helper()
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"finalizers": finalizers}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Patch(testCtx(t), pod, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestFirstPodFitsTheQuotaOnceReserved: in a namespace that may have one pod,
+// the reservation is not billed while its own allocation pod is that one, and
+// once it is Reserved the user's pod fits.
+//
+// Real: the quota, its admission of every pod and what that adds to
+// status.used, the policies, the controller. Stood in for: the quota
+// controller, which envtest has not got (countPods writes status.used from the
+// pods that the API server has at that moment), the scheduler and the kubelet.
+func TestFirstPodFitsTheQuotaOnceReserved(t *testing.T) {
+	const pods = corev1.ResourceName("count/pods")
+	for _, kept := range []bool{false, true} {
+		t.Run(fmt.Sprintf("kept by a finalizer %v", kept), func(t *testing.T) {
+			ctx, ns := testCtx(t), newNamespace(t, true)
+			one := corev1.ResourceList{pods: resource.MustParse("1")}
+			q := createQuota(t, ns, "one-pod", corev1.ResourceQuotaSpec{Hard: one},
+				&corev1.ResourceQuotaStatus{Hard: one, Used: corev1.ResourceList{pods: resource.MustParse("0")}})
+			user := func() *corev1.Pod { return consumerPod(ns, "first", ClaimName("quota")) }
+			// The API server refuses every pod until it has seen that status.
+			eventually(t, waitTimeout, "the quota in force", func(ctx context.Context) (bool, string) {
+				err := k8sClient.Create(ctx, user(), client.DryRunAll)
+				return err == nil, fmt.Sprint(err)
+			})
+			countPods := func() {
+				t.Helper()
+				if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+					var list corev1.PodList
+					if err := k8sClient.List(ctx, &list, client.InNamespace(ns)); err != nil {
+						return err
+					}
+					if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(q), q); err != nil {
+						return err
+					}
+					q.Status.Used = corev1.ResourceList{pods: *resource.NewQuantity(int64(len(list.Items)), resource.DecimalSI)}
+					return k8sClient.Status().Update(ctx, q)
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			ga := createAssignment(t, ns, "quota", time.Hour)
+			pod := waitForPod(t, ga)
+			if kept {
+				setFinalizers(t, pod, "example.com/keep")
+			} else {
+				bindAllocationPod(t, pod)
+			}
+			allocate(t, ga, pod)
+			ending := waitForPodAsked(t, ga, pod.UID)
+			got := waitForAssignment(t, ga, "waiting for the pod", func(g *v1alpha1.GPUReservation) bool {
+				return strings.Contains(reservedMessage(g), "the preparation ends")
+			})
+			countPods()
+			if err := k8sClient.Create(ctx, user()); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "exceeded quota") {
+				t.Fatalf("a pod beside the allocation pod: %v, want it over the quota", err)
+			}
+			if held, _, _ := billedHold(got); held || got.Status.Phase != v1alpha1.PhasePending || got.Status.ReservedAt != nil || heldDevice(got) {
+				t.Errorf("billed while no user's pod fits: %s", describe(got))
+			}
+
+			if kept {
+				setFinalizers(t, pod)
+			} else {
+				letPodGo(t, ending)
+			}
+			waitForAssignment(t, ga, "Reserved", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
+			countPods() // once: an allocation pod still there would keep the quota used
+			eventually(t, waitTimeout, "the user's pod admitted", func(ctx context.Context) (bool, string) {
+				err := k8sClient.Create(ctx, user()) // the API server's copy of the quota may be older
+				return err == nil, fmt.Sprint(err)
+			})
+		})
+	}
 }
 
 func TestReservedAtOnceBesideAUsersPod(t *testing.T) {
