@@ -84,10 +84,6 @@ func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GP
 	if isAllocationPod(pod, ga) {
 		uid = pod.UID // else its entry stays with the consumers (removeAllocationPod)
 	}
-	if pod.Spec.NodeName == "" {
-		// Being deleted, it gets no node any more. Else it changed: look again.
-		return uid, shortRequeue, reserved || !pod.DeletionTimestamp.IsZero(), nil
-	}
 	if reserved {
 		// The copy can miss a pod that has just come.
 		claim, err = r.claimNow(ctx, ga, claim)
@@ -111,10 +107,13 @@ func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GP
 	if err := r.deleteAllocationPod(ctx, ga, pod); err != nil || reserved || live {
 		return uid, 0, true, err
 	}
-	msg := "the GPU is held for this reservation; its node ends the preparation in a few seconds"
+	msg := "the GPU is held for this reservation; the preparation ends in a few seconds"
 	if d := pod.DeletionTimestamp; d != nil && now.Sub(d.Time) >= preparingLate {
-		msg = fmt.Sprintf("the GPU is held for this reservation, but node %s has not ended the preparation in a minute: "+
-			"an administrator should look at the node", pod.Spec.NodeName)
+		where := "node " + pod.Spec.NodeName
+		if pod.Spec.NodeName == "" {
+			where = "pod " + pod.Name // no node has it: a finalizer keeps it
+		}
+		msg = fmt.Sprintf("the GPU is held for this reservation, but its preparation has not ended in a minute: an administrator should look at %s", where)
 		if c == nil || c.Message != msg {
 			r.recorder.Event(ga, corev1.EventTypeWarning, eventPreparationLate, msg)
 		}
@@ -138,9 +137,9 @@ func (r *GPUReservationReconciler) allocationPodNow(ctx context.Context, ga *v1a
 }
 
 // claimUsers tells, from the API server, whether a user's pod has the claim or
-// is about to start with it, and whether one runs beside the allocation pod,
-// which is on a node. A pod that is ending, on another node or does not name
-// the claim is none. An error: not known. It reads at most maxPodReads pods;
+// is about to start with it, and whether one runs. A pod that is ending, does
+// not name the claim or is on another node than the allocation pod (without
+// one: than the claim's device) is none. An error: not known. It reads at most maxPodReads pods;
 // of more entries, one metadata list first drops those whose pod has gone, has
 // ended or is ending.
 func (r *GPUReservationReconciler) claimUsers(ctx context.Context, claim *resourcev1.ResourceClaim, alloc *corev1.Pod) (live, runs bool, err error) {
@@ -155,6 +154,14 @@ func (r *GPUReservationReconciler) claimUsers(ctx context.Context, claim *resour
 			return p.UID != ref.UID || !p.DeletionTimestamp.IsZero()
 		})
 	}
+	node := alloc.Spec.NodeName
+	if results := claim.Status.Allocation.Devices.Results; node == "" && len(results) > 0 {
+		var all resourcev1.ResourceSliceList
+		if err := r.client.List(ctx, &all); err != nil {
+			return false, false, fmt.Errorf("list resource slices: %w", err)
+		}
+		node = nodeOf(all.Items, results[0], claim.Status.Allocation)
+	}
 	var unread error
 	for i, ref := range refs {
 		if i == maxPodReads {
@@ -167,9 +174,13 @@ func (r *GPUReservationReconciler) claimUsers(ctx context.Context, claim *resour
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			unread = fmt.Errorf("get pod %s: %w", ref.Name, err)
-		case pod.UID != ref.UID || podDone(&pod) || !pod.DeletionTimestamp.IsZero() || !podUsesClaim(&pod, claim.Name) ||
-			pod.Spec.NodeName != "" && pod.Spec.NodeName != alloc.Spec.NodeName:
-		case pod.Status.Phase == corev1.PodRunning && pod.Spec.NodeName != "":
+		case pod.UID != ref.UID || podDone(&pod) || !pod.DeletionTimestamp.IsZero() || !podUsesClaim(&pod, claim.Name):
+		case pod.Spec.NodeName == "":
+			live = true
+		case node == "":
+			unread = fmt.Errorf("the node of claim %s is not known", claim.Name)
+		case pod.Spec.NodeName != node:
+		case pod.Status.Phase == corev1.PodRunning:
 			return true, true, nil
 		default:
 			live = true

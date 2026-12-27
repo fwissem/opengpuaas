@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -80,8 +81,13 @@ func (c handoverCluster) Delete(ctx context.Context, obj client.Object, opts ...
 		return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("changed"))
 	}
 	*c.deleted = append(*c.deleted, obj.GetName())
-	if now.Spec.NodeName == "" {
-		c.drop(obj) // no kubelet to wait for
+	switch {
+	case now.Spec.NodeName != "": // the kubelet ends it
+	case len(now.Finalizers) == 0:
+		c.drop(obj)
+	case now.DeletionTimestamp.IsZero():
+		now.DeletionTimestamp = ptr.To(metav1.Now())
+		c.put(&now)
 	}
 	return nil
 }
@@ -139,6 +145,14 @@ func (h *handover) held(age time.Duration) {
 func (h *handover) ending(ago time.Duration) {
 	h.pod.DeletionTimestamp = ptr.To(metav1.NewTime(time.Now().Add(-ago)))
 	h.live.put(h.pod)
+}
+
+// heldUnbound makes the allocation pod one that never had a node and that a
+// finalizer keeps once it is deleted; the device is on node-1.
+func (h *handover) heldUnbound() {
+	h.pod.Spec.NodeName, h.pod.Finalizers = "", []string{"example.com/keep"}
+	h.live.put(h.pod, &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "slice"}, Spec: resourcev1.ResourceSliceSpec{Driver: "gpu.example.com",
+		NodeName: ptr.To("node-1"), Pool: resourcev1.ResourcePool{Name: "node-1", ResourceSliceCount: 1}, Devices: []resourcev1.Device{{Name: "gpu-0"}}}})
 }
 
 // deletedPod tells that the allocation pod was deleted.
@@ -218,20 +232,36 @@ func TestFirstReserved(t *testing.T) {
 			h.user(corev1.PodPending, withoutClaim)
 			*h.live.unread = "user"
 		}, fails, false},
-		"many have gone, one waits":       {func(h *handover) { h.users(2*maxPodReads, corev1.PodRunning, anotherUID); h.user(corev1.PodPending) }, reserved, false},
-		"many are ending, one waits":      {func(h *handover) { h.users(2*maxPodReads, corev1.PodRunning, terminating); h.user(corev1.PodPending) }, reserved, false},
-		"many have gone":                  {func(h *handover) { h.users(2*maxPodReads, corev1.PodRunning, anotherUID) }, waits, true},
-		"many cannot be listed":           {func(h *handover) { h.users(2*maxPodReads, corev1.PodPending); *h.live.unread = "PodList" }, fails, false},
-		"more than one look reads":        {func(h *handover) { h.users(maxPodReads+1, corev1.PodPending, withoutClaim) }, fails, false},
-		"it goes and never had a node":    {func(h *handover) { h.pod.Spec.NodeName = ""; h.ending(time.Hour) }, reserved, false},
-		"the same, and a user's pod came": {func(h *handover) { h.pod.Spec.NodeName = ""; h.ending(time.Hour); h.user(corev1.PodPending) }, reserved, false},
-		"a user's pod cannot be read":     {func(h *handover) { h.user(corev1.PodRunning); *h.live.unread = "user" }, fails, false},
-		"one unread, one waits":           {func(h *handover) { h.user(corev1.PodRunning); h.user(corev1.PodPending); *h.live.unread = "user" }, reserved, false},
-		"the allocation pod unread":       {func(h *handover) { *h.live.unread = h.pod.Name }, fails, false},
-		"the copy of the claim is old":    {oldClaim(func(h *handover) { h.user(corev1.PodPending) }), reserved, false},
-		"the claim lost its allocation":   {oldClaim(func(h *handover) { h.claim.Status.Allocation = nil; h.live.put(h.claim) }), fails, false},
-		"another claim under its name":    {oldClaim(func(h *handover) { h.claim.UID = "other"; h.live.put(h.claim) }), fails, false},
-		"a stranger's pod has its name":   {func(h *handover) { h.pod.Labels, h.pod.OwnerReferences = nil, nil; h.live.put(h.pod) }, reserved, false},
+		"many have gone, one waits":  {func(h *handover) { h.users(2*maxPodReads, corev1.PodRunning, anotherUID); h.user(corev1.PodPending) }, reserved, false},
+		"many are ending, one waits": {func(h *handover) { h.users(2*maxPodReads, corev1.PodRunning, terminating); h.user(corev1.PodPending) }, reserved, false},
+		"many have gone":             {func(h *handover) { h.users(2*maxPodReads, corev1.PodRunning, anotherUID) }, waits, true},
+		"many cannot be listed":      {func(h *handover) { h.users(2*maxPodReads, corev1.PodPending); *h.live.unread = "PodList" }, fails, false},
+		"more than one look reads":   {func(h *handover) { h.users(maxPodReads+1, corev1.PodPending, withoutClaim) }, fails, false},
+		"many keep out one that waits": {func(h *handover) {
+			h.users(maxPodReads, corev1.PodPending, withoutClaim)
+			h.user(corev1.PodPending)
+		}, fails, false}, // a limit: not known, never taken for none
+		"it goes and never had a node":          {func(h *handover) { h.pod.Spec.NodeName = ""; h.ending(time.Hour) }, waits, false},
+		"no node, kept":                         {func(h *handover) { h.heldUnbound() }, waits, true},
+		"no node, kept, a user's pod waits":     {func(h *handover) { h.heldUnbound(); h.user(corev1.PodPending) }, reserved, true},
+		"no node, kept, one without a node too": {func(h *handover) { h.heldUnbound(); h.user(corev1.PodPending, unbound) }, reserved, true},
+		"no node, kept, a user's pod runs":      {func(h *handover) { h.heldUnbound(); h.user(corev1.PodRunning) }, reserved, true},
+		"no node, kept, one on another node":    {func(h *handover) { h.heldUnbound(); h.user(corev1.PodRunning, onAnotherNode) }, waits, true},
+		"no node, kept, one without the claim":  {func(h *handover) { h.heldUnbound(); h.user(corev1.PodRunning, withoutClaim) }, waits, true},
+		"no node, kept, one ending":             {func(h *handover) { h.heldUnbound(); h.user(corev1.PodRunning, terminating) }, waits, true},
+		"no node, kept, one unread":             {func(h *handover) { h.heldUnbound(); h.user(corev1.PodRunning); *h.live.unread = "user" }, fails, true},
+		"no node, kept, the device's not known": {func(h *handover) {
+			h.heldUnbound()
+			h.live.drop(&resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "slice"}})
+			h.user(corev1.PodRunning)
+		}, fails, true},
+		"a user's pod cannot be read":   {func(h *handover) { h.user(corev1.PodRunning); *h.live.unread = "user" }, fails, false},
+		"one unread, one waits":         {func(h *handover) { h.user(corev1.PodRunning); h.user(corev1.PodPending); *h.live.unread = "user" }, reserved, false},
+		"the allocation pod unread":     {func(h *handover) { *h.live.unread = h.pod.Name }, fails, false},
+		"the copy of the claim is old":  {oldClaim(func(h *handover) { h.user(corev1.PodPending) }), reserved, false},
+		"the claim lost its allocation": {oldClaim(func(h *handover) { h.claim.Status.Allocation = nil; h.live.put(h.claim) }), fails, false},
+		"another claim under its name":  {oldClaim(func(h *handover) { h.claim.UID = "other"; h.live.put(h.claim) }), fails, false},
+		"a stranger's pod has its name": {func(h *handover) { h.pod.Labels, h.pod.OwnerReferences = nil, nil; h.live.put(h.pod) }, reserved, false},
 		"the copy has a stranger's pod": {func(h *handover) {
 			old := h.live.copyNow()
 			stranger := h.pod.DeepCopy()
@@ -247,6 +277,10 @@ func TestFirstReserved(t *testing.T) {
 			h.live.put(h.pod)
 		}, waits, true},
 		"its end has come": {func(h *handover) { h.ga.Status.ExpiresAt = ptr.To(metav1.NewTime(time.Now().Add(-time.Second))) }, reserved, true},
+		"its end has come, no node, kept": {func(h *handover) {
+			h.heldUnbound()
+			h.ga.Status.ExpiresAt = ptr.To(metav1.NewTime(time.Now().Add(-time.Second)))
+		}, reserved, true},
 		"its end has come by the API server's clock": {func(h *handover) {
 			h.ga.Status.ExpiresAt = ptr.To(metav1.NewTime(time.Now().Add(time.Hour)))
 			h.serverTime = func(context.Context, client.ObjectKey) (time.Time, error) { return time.Now().Add(2 * time.Hour), nil }
@@ -352,6 +386,7 @@ func TestHandoverAfterReserved(t *testing.T) {
 		"the claim has lost its GPU": {late, oldClaim(func(h *handover) { h.claim.Status.Allocation = nil; h.live.put(h.claim) }), false},
 		"the claim lost our entry":   {late, oldClaim(func(h *handover) { h.claim.Status.ReservedFor = nil; h.live.put(h.claim) }), false},
 		"the allocation pod failed":  {0, func(h *handover) { h.pod.Status.Phase = corev1.PodFailed; h.live.put(h.pod) }, true},
+		"it never had a node, kept":  {0, func(h *handover) { h.heldUnbound() }, true},
 		"the reservation expired":    {0, func(h *handover) { h.ga.Status.ExpiresAt = ptr.To(metav1.NewTime(time.Now().Add(-time.Second))) }, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -390,8 +425,9 @@ func TestHandoverLimit(t *testing.T) {
 // user's pod that leaves before it ran.
 func TestFirstReservedOnce(t *testing.T) {
 	for _, fromReserved := range []bool{true, false} {
-		for _, beside := range []bool{false, true} {
-			t.Run(fmt.Sprintf("from Reserved %v, user's pod %v", fromReserved, beside), func(t *testing.T) {
+		for _, way := range []string{"alone", "beside a user's pod", "no node, kept"} {
+			beside := way == "beside a user's pod"
+			t.Run(fmt.Sprintf("from Reserved %v, %s", fromReserved, way), func(t *testing.T) {
 				h := newHandover()
 				h.ga.Spec.Duration = &metav1.Duration{Duration: 30 * time.Second}
 				h.ga.CreationTimestamp = metav1.NewTime(time.Now().Add(-20 * time.Second))
@@ -412,11 +448,14 @@ func TestFirstReservedOnce(t *testing.T) {
 				if beside {
 					h.user(corev1.PodPending)
 				} else {
+					if way == "no node, kept" {
+						h.heldUnbound()
+					}
 					pass()
 					h.ending(0)
 					pass()
 					pass()
-					if h.ga.Status.ReservedAt != nil || len(told) != 0 {
+					if held, _, _ := billedHold(h.ga); held || h.ga.Status.ReservedAt != nil || len(told) != 0 {
 						t.Fatalf("before the pod is gone: reservedAt %v, events %q", h.ga.Status.ReservedAt, told)
 					}
 					h.live.drop(h.pod)
@@ -464,19 +503,26 @@ func TestFirstReservedOnce(t *testing.T) {
 // TestReleaseBesideAllocationPod: a release, also a reclaim, removes the
 // allocation pod at once, whatever it waited for.
 func TestReleaseBesideAllocationPod(t *testing.T) {
-	for _, held := range []bool{false, true} {
+	for _, state := range []string{"waiting", "waiting, no node", "held"} {
 		for _, reclaim := range []bool{false, true} {
 			h := newHandover()
-			if held {
+			held := state == "held"
+			switch state {
+			case "held":
 				h.held(0)
 				h.user(corev1.PodPending)
+			case "waiting, no node":
+				h.heldUnbound()
+				if _, err := h.reserve(t.Context(), h.ga, h.claim); err != nil || h.ga.Status.Phase != v1alpha1.PhasePending {
+					t.Errorf("%v, phase %s, want Pending", err, h.ga.Status.Phase)
+				}
 			}
 			if reclaim {
 				h.ga.Annotations = map[string]string{v1alpha1.AnnotationReclaim: fmt.Sprintf(`{"at":%q,"reason":"needed"}`, time.Now().UTC().Format(time.RFC3339))}
 			}
 			h.ga.DeletionTimestamp = ptr.To(metav1.Now())
 			if _, done, err := h.release(t.Context(), h.ga); err != nil || done || !h.deletedPod() || reclaimApplied(h.ga) != reclaim {
-				t.Errorf("held %v, reclaim %v: %v, done %v, allocation pod deleted %v", held, reclaim, err, done, h.deletedPod())
+				t.Errorf("%s, reclaim %v: %v, done %v, allocation pod deleted %v", state, reclaim, err, done, h.deletedPod())
 			}
 			if billed, _, _ := billedHold(h.ga); billed && !held {
 				t.Error("a release before Reserved is billed")
@@ -488,7 +534,15 @@ func TestReleaseBesideAllocationPod(t *testing.T) {
 // TestPreparationLate: a node that does not let the pod go is told once, never
 // taken for ready.
 func TestPreparationLate(t *testing.T) {
+	for _, node := range []string{"node-1", ""} {
+		t.Run("node "+node, func(t *testing.T) { preparationLate(t, node) })
+	}
+}
+
+func preparationLate(t *testing.T, node string) {
 	h := newHandover()
+	h.pod.Spec.NodeName = node
+	named := cmp.Or(node, h.pod.Name)
 	var told []string
 	for _, ago := range []time.Duration{preparingLate - 5*time.Second, preparingLate, time.Hour} {
 		h.ending(ago)
@@ -496,7 +550,7 @@ func TestPreparationLate(t *testing.T) {
 		if _, err := h.reserve(t.Context(), h.ga, h.claim); err != nil || h.ga.Status.Phase != v1alpha1.PhasePending {
 			t.Fatalf("after %v: %v, phase %s, want Pending", ago, err, h.ga.Status.Phase)
 		}
-		if msg := h.ga.Status.Conditions[0].Message; strings.Contains(msg, "node-1") != (ago >= preparingLate) {
+		if msg := h.ga.Status.Conditions[0].Message; strings.Contains(msg, named) != (ago >= preparingLate) || strings.Contains(msg, "  ") {
 			t.Errorf("after %v: %q", ago, msg)
 		}
 		told = append(told, events(h.recorder.(*record.FakeRecorder))...)
@@ -596,7 +650,7 @@ func preparing(t *testing.T, name string) (*v1alpha1.GPUReservation, *corev1.Pod
 	ending := waitForPodAsked(t, ga, pod.UID)
 	got := waitForAssignment(t, ga, "waiting for the node", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
-		return c != nil && c.Status == metav1.ConditionFalse && strings.Contains(c.Message, "ends the preparation")
+		return c != nil && c.Status == metav1.ConditionFalse && strings.Contains(c.Message, "the preparation ends")
 	})
 	if got.Status.Phase != v1alpha1.PhasePending || got.Status.Device != "" || got.Status.ReservedAt != nil {
 		t.Fatalf("Reserved before the allocation pod is gone: %s", describe(got))
@@ -622,6 +676,33 @@ func TestReservedOnceTheAllocationPodIsGone(t *testing.T) {
 	if n := countEvents(t, ga, corev1.EventTypeNormal, eventReserved); n > 1 {
 		t.Errorf("%d events %s, want one", n, eventReserved)
 	}
+}
+
+// TestNotReservedWhileAFinalizerKeepsTheAllocationPod: one that never had a
+// node is gone only when the API server has it no more; it counts in a quota of
+// pods until then.
+func TestNotReservedWhileAFinalizerKeepsTheAllocationPod(t *testing.T) {
+	const keep = "example.com/keep"
+	ga := createAssignment(t, newNamespace(t, true), "handover-kept", time.Hour)
+	pod := waitForPod(t, ga)
+	setFinalizers := func(finalizers string) {
+		t.Helper()
+		if err := k8sClient.Patch(testCtx(t), pod, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"finalizers":`+finalizers+`}}`))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFinalizers(`["` + keep + `"]`)
+	allocate(t, ga, pod)
+	waitForPodAsked(t, ga, pod.UID)
+	got := waitForAssignment(t, ga, "waiting for the pod", func(g *v1alpha1.GPUReservation) bool {
+		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
+		return c != nil && strings.Contains(c.Message, "the preparation ends")
+	})
+	if got.Status.Phase != v1alpha1.PhasePending || got.Status.Device != "" || got.Status.ReservedAt != nil {
+		t.Errorf("Reserved before the allocation pod is gone: %s", describe(got))
+	}
+	setFinalizers("null")
+	waitForAssignment(t, ga, "Reserved", func(g *v1alpha1.GPUReservation) bool { return g.Status.Phase == v1alpha1.PhaseReserved })
 }
 
 func TestReservedAtOnceBesideAUsersPod(t *testing.T) {
