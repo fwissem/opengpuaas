@@ -77,11 +77,18 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		return lifetimeOutcome{}, nil
 	}
 	timed := "it runs as Timed until " + expiryText(ga)
+	// The copy or, for an approved request, the API server says so.
+	removed := rules.poolRemoved || rules.longerHeld == poolRemovedHold(ga.Spec.Pool)
 	a := ga.Spec.Approval
 	switch {
 	case a == nil:
-		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval,
-			"runs as Timed until "+expiryText(ga)+" unless an administrator approves it")
+		msg := "runs as Timed until " + expiryText(ga)
+		if removed {
+			msg += "; it cannot become Lifetime: " + poolRemovedHold(ga.Spec.Pool)
+		} else {
+			msg += " unless an administrator approves it"
+		}
+		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval, msg)
 		return lifetimeOutcome{}, nil
 	case a.Decision == v1alpha1.DecisionRefused:
 		// The requester reads it: the reason, not the administrator.
@@ -94,6 +101,9 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 	notYet := func(msg string) (lifetimeOutcome, error) {
 		r.turn(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonNotRenewable, msg)
 		return lifetimeOutcome{}, nil
+	}
+	if removed { // before the rules that can end: this one cannot
+		return notYet(fmt.Sprintf("approved, but %s: %s and never becomes Lifetime", poolRemovedHold(ga.Spec.Pool), timed))
 	}
 	if blocked != "" {
 		return notYet(fmt.Sprintf("approved, but %s: %s and becomes Lifetime once the rule allows it", blocked, timed))
@@ -192,7 +202,7 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 	case !team.renewable():
 		return "the namespace's team access is not granted (" + team.reason + ")"
 	case rules.poolRemoved:
-		return "pool " + pool + " is being removed"
+		return poolRemovedHold(pool)
 	case !poolOn:
 		return "pool " + pool + " is switched off"
 	case !rules.access.Open:

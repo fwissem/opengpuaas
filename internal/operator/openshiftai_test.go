@@ -352,10 +352,14 @@ func (s servedKinds) ServerGroups() (*metav1.APIGroupList, error) {
 }
 
 func (s servedKinds) ServerResourcesForGroupVersion(gv string) (*metav1.APIResourceList, error) {
+	var list metav1.APIResourceList
 	for _, k := range s {
 		if k.GroupVersion().String() == gv {
-			return &metav1.APIResourceList{APIResources: []metav1.APIResource{{Name: "x/status", Kind: k.Kind}, {Name: "x", Kind: k.Kind}}}, nil
+			list.APIResources = append(list.APIResources, metav1.APIResource{Name: "x/status", Kind: k.Kind}, metav1.APIResource{Name: "x", Kind: k.Kind})
 		}
+	}
+	if len(list.APIResources) > 0 {
+		return &list, nil
 	}
 	return nil, apierrors.NewNotFound(schema.GroupResource{}, gv)
 }

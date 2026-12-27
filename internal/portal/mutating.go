@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"unicode"
-	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -154,7 +152,7 @@ func (m *mutatingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		id, err := s.authn.AuthenticateFresh(r)
 		if err != nil {
-			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", err.Error()}, s.claimedAttrs(r)...)...)
+			s.log.Info("authentication refused", append([]any{"path", r.URL.Path, "reason", auth.RefusalCategory(err)}, s.claimedAttrs(r)...)...)
 			s.refuseAuth(w, r, err)
 			return auth.Identity{}, false
 		}
@@ -324,30 +322,13 @@ func (s *Server) allowFreshReview(r *http.Request, sameOrigin bool) bool {
 	return s.reviewLimiter.allow(key)
 }
 
-// maxClaimedUserLog bounds the claimed user name written to a log line.
-const maxClaimedUserLog = 64
-
-// claimedAttrs returns the log attributes that say who a request claims to
-// be, for a refusal that happens before the identity is authenticated:
-//   - claimedUser is the first value of the proxy's user header, never
-//     trusted and only logged (see sanitizeForLog); claimedUserCount is added
-//     when the header is given more than once, which the authenticator refuses;
-//   - tokenHash is the first 8 hex characters of auth.TokenKey of the token
-//     (the token header or, when the portal accepts bearer tokens and the
-//     header is absent, the bearer token), never the token. It is the prefix
-//     of the key of the revocation set, so an operator can correlate them.
-//
-// An absent header adds no attribute.
+// claimedAttrs counts unverified user headers without recording their values.
+// Keep the short token fingerprint for correlating refusals with revocations.
 func (s *Server) claimedAttrs(r *http.Request) []any {
 	var attrs []any
 	if s.cfg.UserHeader != "" {
-		if us := r.Header.Values(s.cfg.UserHeader); len(us) > 0 {
-			if us[0] != "" {
-				attrs = append(attrs, "claimedUser", sanitizeForLog(us[0], maxClaimedUserLog))
-			}
-			if len(us) > 1 {
-				attrs = append(attrs, "claimedUserCount", len(us))
-			}
+		if n := len(r.Header.Values(s.cfg.UserHeader)); n > 0 {
+			attrs = append(attrs, "claimedUserCount", n)
 		}
 	}
 	name := s.cfg.TokenHeader
@@ -364,28 +345,6 @@ func (s *Server) claimedAttrs(r *http.Request) []any {
 		attrs = append(attrs, "tokenHash", auth.TokenKey(t)[:8])
 	}
 	return attrs
-}
-
-// sanitizeForLog cuts an attacker-controlled value to at most limit bytes,
-// dropping a character the cut would split, and replaces control characters,
-// bidirectional and other invisible format characters, and invalid UTF-8 by
-// "?". The JSON log handler escapes most of these already, but the value is
-// also shown by log viewers and terminals, so it is kept plain.
-func sanitizeForLog(v string, limit int) string {
-	if len(v) > limit {
-		cut := limit
-		for cut > 0 && !utf8.RuneStart(v[cut]) {
-			cut--
-		}
-		v = v[:cut]
-	}
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Bidi_Control, r) ||
-			r == utf8.RuneError || r == 0x2028 || r == 0x2029 || r == 0xfeff {
-			return '?'
-		}
-		return r
-	}, v)
 }
 
 // writesDisabledText is what a write answers, and what every page shows,

@@ -1,0 +1,394 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+)
+
+// This file is the removal of a managed pool. A delete only marks the
+// GPUPoolClass. The pool's name goes into policies that refuse, for ever and
+// to everybody, a new claim or reservation for it; what holds a GPU goes on
+// to its end; when nothing is left and no older request can still arrive, the
+// class is released.
+
+// managedNames are the names every managed pool has or had, sorted: the used
+// names with the UID of a class.
+func managedNames(used []UsedPoolName) []string {
+	var names []string
+	for _, u := range used {
+		if u.UID != "" {
+			names = append(names, u.Name)
+		}
+	}
+	return sortedNames(names)
+}
+
+// closedNames are the managed names that take no new claim or reservation,
+// sorted: no class of that name with a UID noted for it is alive, and the
+// name is no hand-made pool (of spec.pools or of the last applied spec). A
+// refused class with the name of a hand-made pool so never closes that pool.
+//
+// The used names are read first, then the classes and the install object: a
+// class accepted in between is then in the classes, or not yet a used name.
+func closedNames(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, handMade []string) []string {
+	return slices.DeleteFunc(managedNames(used), func(name string) bool {
+		return slices.Contains(handMade, name) || slices.ContainsFunc(classes, func(c v1alpha1.GPUPoolClass) bool {
+			return c.Name == name && c.DeletionTimestamp == nil && slices.ContainsFunc(used, func(u UsedPoolName) bool {
+				return u.Name == name && u.UID != "" && u.UID == c.UID
+			})
+		})
+	})
+}
+
+// The variables of the policies that hold a list of pool names.
+const (
+	managedNamesList = "managedNames"
+	closedNamesList  = "closedNames"
+)
+
+// namePolicies are the policies with a list of pool names, and which one.
+var namePolicies = map[string]string{
+	"gpu-claim-write-protection":          managedNamesList,
+	"gpu-claim-template-write-protection": managedNamesList,
+	"gpu-extended-resource-protection":    managedNamesList,
+	"controller-restrictions-claims":      closedNamesList,
+	"gpureservation-static-policy":        closedNamesList,
+}
+
+// nameTries is how often a write of one of these policies is tried. A
+// conflict is normal: Kubernetes writes the status of a policy just after each
+// change of it.
+const nameTries = 5
+
+// errPoolNames: the names for the lists are not known for certain. A list that
+// is there is then never written from them. errPoolNamesLost: an administrator
+// must help.
+var (
+	errPoolNames     = errors.New("not all names of the managed pools are known")
+	errPoolNamesLost = fmt.Errorf("%w: the list of the used names is lost or cannot be understood. Check the pools, then add the annotation %s (a date or a name) to the ValidatingAdmissionPolicy %s",
+		errPoolNames, usedPoolNamesConfirmed, PoolClassProtectionPolicy)
+)
+
+// poolNameLists reads both lists of names from the API server, by variable:
+// the used names first, then the classes and the install object (closedNames).
+//
+// With an error the lists have what is certain all the same: every used name
+// that could be read, and the pools with nodes or the finalizer. No name is closed then unless
+// the living pools and those made by hand are known: a name that a policy has
+// is never taken out again.
+func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, error) {
+	used, classes, err := r.readUsedPoolNames(ctx)
+	cr, crErr := r.installObject(ctx)
+	if crErr != nil {
+		return map[string][]string{managedNamesList: managedNames(used)}, errors.Join(err, fmt.Errorf("%w: get the OpenGPUaaS: %w", errPoolNames, crErr))
+	}
+	handMade := handMadeNames(cr)
+	if err != nil {
+		for _, c := range classes {
+			if (c.Status.Accepted != nil || controllerutil.ContainsFinalizer(&c, PoolClassFinalizer)) && !slices.Contains(handMade, c.Name) {
+				used = append(used, UsedPoolName{Name: c.Name, UID: c.UID})
+			}
+		}
+	}
+	lists := map[string][]string{managedNamesList: managedNames(used)}
+	if err == nil || classes != nil {
+		lists[closedNamesList] = closedNames(used, classes, handMade)
+	}
+	return lists, err
+}
+
+// readUsedPoolNames reads the used names and then the classes from the API
+// server. Its errors are errPoolNames or errPoolNamesLost, and it returns what
+// it could read all the same; no classes with an error: they are not known.
+func (r *Reconciler) readUsedPoolNames(ctx context.Context) ([]UsedPoolName, []v1alpha1.GPUPoolClass, error) {
+	guard, err := r.readPoolClassGuard(ctx)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errPoolNames, err)
+	}
+	names := guard.usedPoolNames()
+	var classes v1alpha1.GPUPoolClassList
+	if listErr := r.listServed(ctx, &classes, "GPUPoolClass"); listErr != nil {
+		return names.used, nil, errors.Join(err, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, listErr))
+	}
+	if err == nil && names.lost(classes.Items) {
+		err = errPoolNamesLost
+	}
+	return names.used, classes.Items, err
+}
+
+// refuseManagedNames refuses a spec with a pool made by hand that has the name
+// of a managed pool, of now or ever; "": it is not refused. A pool of the last
+// applied spec is no new one. The policies refuse such a name for good, so the
+// pool would give nobody a GPU.
+func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (reason, message string, err error) {
+	added := cr.Spec.Pools
+	if last := cr.Status.AppliedSpec; last != nil {
+		added = slices.DeleteFunc(slices.Clone(added), func(p string) bool { return slices.Contains(last.Pools, p) })
+	}
+	if len(added) == 0 {
+		return "", "", nil
+	}
+	used, _, err := r.readUsedPoolNames(ctx)
+	if err != nil {
+		return ReasonPoolNamesUnknown, "The spec has a new pool, and the operator cannot check whether its name belonged to a managed pool. It tries again.", err
+	}
+	managed := managedNames(used)
+	for _, p := range added {
+		if slices.Contains(managed, p) {
+			return ReasonInvalidSpec, "The name " + p + " belonged to a managed pool and cannot be used again. Choose another name.", nil
+		}
+	}
+	return "", "", nil
+}
+
+// lost tells whether there was a list of used names that nobody can read now.
+// With no list and no class that was ever judged, there was none.
+func (n usedPoolNames) lost(classes []v1alpha1.GPUPoolClass) bool {
+	return !n.found && (n.garbled || slices.ContainsFunc(classes, everJudged))
+}
+
+// applyNamed applies a rendered policy that holds a list of pool names. The
+// list is always the names of now joined with those the live policy has: the
+// operator takes no name out. It is read just before each write, and the write
+// holds only for the version read.
+//
+// A policy that is missing is made at once, from names read after it was found
+// missing: without it the pools made by hand are unprotected too. When not all
+// names are known it gets those that are, and the error says so: the caller
+// comes again. A policy that is there keeps its list then, and is repaired all
+// the same.
+func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unstructured) error {
+	return retryNamed(func() error {
+		live, err := r.getPolicy(ctx, rendered.GetName())
+		if apierrors.IsNotFound(err) {
+			live = nil
+		} else if err != nil {
+			return err
+		}
+		list := namePolicies[rendered.GetName()]
+		names, namesErr := r.poolNameLists(ctx)
+		u := rendered.DeepCopy()
+		if live == nil {
+			if err := setNames(u, list, names[list]); err != nil {
+				return err
+			}
+			if err := r.Kube.Create(ctx, u); err != nil {
+				return err // it is there already: once more, from the live one
+			}
+			if namesErr != nil {
+				return namesErr // sawNames keeps the names of before, and tells of those that come back
+			}
+			r.sawNames(ctx, u.GetName(), sortedNames(names[list]), nil, true)
+			// What was created is applied at once, so that apply owns it.
+			return errNamesAgain
+		}
+		old, understood := policyNames(live, list)
+		if namesErr != nil && !understood {
+			return namesErr
+		}
+		if namesErr != nil {
+			names = nil // the look adds them when all are known
+		}
+		if err := setNames(u, list, slices.Concat(old, names[list])); err != nil {
+			return err
+		}
+		if err := r.ownByApply(ctx, live); err != nil {
+			return err
+		}
+		u.SetResourceVersion(live.GetResourceVersion())
+		if err := r.Kube.Apply(ctx, u); err != nil {
+			return err
+		}
+		if namesErr == nil {
+			r.sawNames(ctx, u.GetName(), sortedNames(old, names[list]), old, false)
+		}
+		return nil
+	})
+}
+
+// sawNames remembers the names a policy now holds, and says so when some of
+// them had been taken out: one this process saw there before, or, at the first
+// look after a start, any that was missing, as after an older operator, which
+// renders these policies without them. What was let in meanwhile stays, so the
+// claims outside a reservation are counted for the administrator.
+func (r *Reconciler) sawNames(ctx context.Context, policy string, now, before []string, made bool) {
+	seen, looked := r.namesSeen[policy]
+	if r.namesSeen == nil {
+		r.namesSeen = map[string][]string{}
+	}
+	r.namesSeen[policy] = now
+	back := slices.DeleteFunc(slices.Clone(now), func(name string) bool {
+		return slices.Contains(before, name) || looked && !slices.Contains(seen, name)
+	})
+	if len(back) == 0 || !looked && made {
+		return // nothing was taken out, or the policy is new
+	}
+	log := ctrl.LoggerFrom(ctx).WithValues("policy", policy)
+	var reservations v1alpha1.GPUReservationList
+	var claims resourcev1.ResourceClaimList
+	countErr := errors.Join(r.listServed(ctx, &reservations, "GPUReservation"), r.Kube.List(ctx, &claims))
+	for _, name := range back {
+		if countErr != nil {
+			log.Error(countErr, "a pool name was missing in the policy and is back; the claims outside a reservation could not be counted", "pool", name)
+			continue
+		}
+		count, _ := pools.CountRemoval(name, reservations.Items, claims.Items) // it refuses an empty name only
+		log.Info("a pool name was missing in the policy and is back", "pool", name, "claimsOutsideReservations", count.OutsideClaims)
+	}
+}
+
+// writePoolNames writes the names into the policies that are there, each time
+// the operator looks at the classes: also while the install is held or its
+// spec refused. It changes the one value and nothing else, and makes no
+// policy: the install pass does.
+func (r *Reconciler) writePoolNames(ctx context.Context) error {
+	return retryNamed(func() error {
+		var policies []*unstructured.Unstructured
+		var errs []error
+		for _, name := range slices.Sorted(maps.Keys(namePolicies)) {
+			live, err := r.getPolicy(ctx, name)
+			switch {
+			case err == nil:
+				policies = append(policies, live)
+			case !apierrors.IsNotFound(err):
+				errs = append(errs, err)
+			}
+		}
+		if len(policies) == 0 {
+			return errors.Join(errs...)
+		}
+		names, err := r.poolNameLists(ctx)
+		if errors.Is(err, errPoolNamesLost) {
+			return errors.Join(errs...) // the classes say so; trying again helps nobody
+		}
+		if err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+		for _, live := range policies {
+			list := namePolicies[live.GetName()]
+			old, understood := policyNames(live, list)
+			want := sortedNames(old, names[list])
+			if understood && slices.Equal(want, old) {
+				r.sawNames(ctx, live.GetName(), want, old, false)
+				continue
+			}
+			if err := setNames(live, list, want); errors.Is(err, errNoNameList) {
+				continue // of an older operator: the install pass replaces it
+			} else if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			variables, _, _ := unstructured.NestedSlice(live.Object, "spec", "variables")
+			body, err := json.Marshal(map[string]any{
+				"metadata": map[string]any{"resourceVersion": live.GetResourceVersion()},
+				"spec":     map[string]any{"variables": variables},
+			})
+			if err == nil {
+				err = r.Kube.Patch(ctx, live, client.RawPatch(types.MergePatchType, body))
+			}
+			if err != nil {
+				errs = append(errs, fmt.Errorf("write the pool names into %s: %w", live.GetName(), err))
+				continue
+			}
+			r.sawNames(ctx, live.GetName(), want, old, false)
+		}
+		return errors.Join(errs...)
+	})
+}
+
+// errNamesAgain asks for another round without an error.
+var errNamesAgain = errors.New("again")
+
+// retryNamed runs the round again after a conflict, with everything read
+// again: also when the policy came or went between the read and the write.
+func retryNamed(round func() error) error {
+	for try := 1; ; try++ {
+		err := round()
+		again := errors.Is(err, errNamesAgain) || apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err)
+		if err == nil || !again || try == nameTries {
+			return err
+		}
+	}
+}
+
+// ownByApply turns the field ownership that Create left into that of apply,
+// on the version read. Apply takes out what it owned and no longer sends, but
+// only if nobody else owns it: without this a field dropped by a later render
+// would stay in a policy made by Create.
+func (r *Reconciler) ownByApply(ctx context.Context, live *unstructured.Unstructured) error {
+	entries := live.GetManagedFields()
+	created := -1
+	for i, e := range entries {
+		if e.Manager != FieldManager || e.Subresource != "" {
+			continue
+		}
+		if e.Operation == metav1.ManagedFieldsOperationApply {
+			return nil
+		}
+		created = i
+	}
+	if created < 0 {
+		return nil
+	}
+	entries[created].Operation = metav1.ManagedFieldsOperationApply
+	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"resourceVersion": live.GetResourceVersion(), "managedFields": entries}})
+	if err != nil {
+		return err
+	}
+	return r.Kube.Patch(ctx, live, client.RawPatch(types.MergePatchType, body))
+}
+
+var errNoNameList = errors.New("the policy has no such list of pool names")
+
+// policyNames are the names in the list of a policy, and whether it could be
+// understood. No such list has no names.
+func policyNames(policy *unstructured.Unstructured, list string) (names []string, understood bool) {
+	variables, _, err := unstructured.NestedSlice(policy.Object, "spec", "variables")
+	if err != nil {
+		return nil, false
+	}
+	for _, v := range variables {
+		if m, _ := v.(map[string]any); m["name"] == list {
+			text, _ := m["expression"].(string)
+			return celStrings(text)
+		}
+	}
+	return nil, true
+}
+
+func setNames(policy *unstructured.Unstructured, list string, names []string) error {
+	variables, _, err := unstructured.NestedSlice(policy.Object, "spec", "variables")
+	if err != nil {
+		return err
+	}
+	for _, v := range variables {
+		if m, _ := v.(map[string]any); m["name"] == list {
+			m["expression"] = celList(sortedNames(names))
+			return unstructured.SetNestedSlice(policy.Object, variables, "spec", "variables")
+		}
+	}
+	return fmt.Errorf("%s: %w %s", policy.GetName(), errNoNameList, list)
+}
+
+// sortedNames are all these names once, sorted.
+func sortedNames(lists ...[]string) []string {
+	names := slices.Concat(lists...)
+	slices.Sort(names)
+	return slices.Compact(names)
+}

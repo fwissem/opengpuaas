@@ -75,7 +75,7 @@ func requirePoolBFree(t *testing.T) {
 	})
 }
 
-// blockerClaim creates a claim of the portal on pool b, as the control plane,
+// blockerClaim creates a claim of the portal on pool b, as claimWriter,
 // and allocates the device to it, as the scheduler would for an assignment.
 // The cleanup deletes it.
 func blockerClaim(t *testing.T, ns, name, device string) *resourcev1.ResourceClaim {
@@ -83,7 +83,7 @@ func blockerClaim(t *testing.T, ns, name, device string) *resourcev1.ResourceCla
 	ctx := testCtx(t)
 	c := poolBClaim(ns, name)
 	c.Labels = map[string]string{LabelPartOf: PartOfValue}
-	if err := k8sClient.Create(ctx, c); err != nil {
+	if err := claimWriter.Create(ctx, c); err != nil {
 		t.Fatalf("create claim %s: %v", name, err)
 	}
 	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), c) })

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -569,5 +570,15 @@ func TestSimDriverClasses(t *testing.T) {
 	}
 	if !strings.Contains(string(overlay), "value: '"+wantDynamicC+"'") {
 		t.Errorf("the dynamic overlay does not set pool C's class to %q (full devices only)", wantDynamicC)
+	}
+}
+
+func TestWarnWithoutPools(t *testing.T) {
+	for _, names := range [][]string{nil, {"a"}} {
+		var out strings.Builder
+		WarnWithoutPools(slog.New(slog.NewTextHandler(&out, nil)), names)
+		if warned := strings.Contains(out.String(), "level=WARN"); warned != (len(names) == 0) {
+			t.Errorf("pools %v: log %q", names, out.String())
+		}
 	}
 }

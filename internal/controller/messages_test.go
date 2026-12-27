@@ -24,7 +24,8 @@ func TestConditionMessagesSayReservationWithUTCTimes(t *testing.T) {
 		return &v1alpha1.GPUReservation{
 			ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"},
 			Spec:       v1alpha1.GPUReservationSpec{Pool: "p"},
-			Status:     v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved, ExpiresAt: &expires, Team: "t"},
+			Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved, ExpiresAt: &expires, Team: "t",
+				Conditions: []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonReserved}}},
 		}
 	}
 	for _, tc := range []struct {
