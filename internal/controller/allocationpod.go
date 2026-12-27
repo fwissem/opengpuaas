@@ -46,8 +46,9 @@ const (
 
 // handOver removes the allocation pod of a reservation whose claim has its
 // entry; before Reserved the caller has read both from the API server. It
-// returns the pod's UID while it exists, when to look again, and whether the
-// reservation may be Reserved.
+// returns the UIDs of the allocation pods it saw, also of one that this look
+// ended (its entry can still be in the claim, and is no consumer), when to look
+// again, and whether the reservation may be Reserved.
 //
 // The pod's end can cost a user's pod its device: a kubelet that lets go of the
 // only pod of a claim can miss one that starts at that moment (corrected by
@@ -58,7 +59,7 @@ const (
 // pod stays. This mitigates a fault of the platform: the pod can still end
 // otherwise. A reservation that has reached its end is not held back.
 func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim,
-	now time.Time) (uid types.UID, again time.Duration, ready bool, err error) {
+	now time.Time) (uids []types.UID, again time.Duration, ready bool, err error) {
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved)
 	reserved := c != nil && c.Status == metav1.ConditionTrue
 	latest := now
@@ -68,21 +69,25 @@ func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GP
 		}
 	}
 	if isExpired(ga, latest) || reserved && now.Sub(c.LastTransitionTime.Time) >= allocationHoldMax {
-		uid, err = r.removeAllocationPod(ctx, ga)
-		return uid, 0, true, err
+		uid, err := r.removeAllocationPod(ctx, ga)
+		return []types.UID{uid}, 0, true, err
+	}
+	saw := func(pod *corev1.Pod) {
+		if pod != nil && isAllocationPod(pod, ga) {
+			uids = append(uids, pod.UID) // else its entry stays with the consumers (removeAllocationPod)
+		}
 	}
 	pod, err := r.allocationPodNow(ctx, ga)
+	saw(pod)
 	if err == nil && pod != nil && pod.Spec.NodeName == "" && pod.DeletionTimestamp.IsZero() {
 		// No kubelet ever had it. One placed since it was read stays.
 		if err = r.deletePodAsRead(ctx, pod, "its claim is reserved, and it has no node"); err == nil {
 			pod, err = r.allocationPodNow(ctx, ga)
+			saw(pod)
 		}
 	}
 	if err != nil || pod == nil {
-		return "", 0, true, err
-	}
-	if isAllocationPod(pod, ga) {
-		uid = pod.UID // else its entry stays with the consumers (removeAllocationPod)
+		return uids, 0, true, err
 	}
 	if reserved {
 		// The copy can miss a pod that has just come.
@@ -97,15 +102,15 @@ func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GP
 	}
 	switch {
 	case err != nil && !reserved:
-		return "", 0, false, err
+		return nil, 0, false, err
 	case (err != nil || live && !runs) && !podDone(pod):
 		if err != nil {
 			logf.FromContext(ctx).Error(err, "not known whether a user's pod has the claim; the allocation pod stays", "pod", pod.Name, "namespace", pod.Namespace)
 		}
-		return uid, allocationRecheck, true, nil
+		return uids, allocationRecheck, true, nil
 	}
 	if err := r.deleteAllocationPod(ctx, ga, pod); err != nil || reserved || live {
-		return uid, 0, true, err
+		return uids, 0, true, err
 	}
 	msg := "the GPU is held for this reservation; the preparation ends in a few seconds"
 	if d := pod.DeletionTimestamp; d != nil && now.Sub(d.Time) >= preparingLate {
@@ -119,7 +124,7 @@ func (r *GPUReservationReconciler) handOver(ctx context.Context, ga *v1alpha1.GP
 		}
 	}
 	r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, msg)
-	return uid, shortRequeue, false, nil
+	return uids, shortRequeue, false, nil
 }
 
 // allocationPodNow reads the allocation pod from the API server, also one that

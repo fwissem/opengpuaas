@@ -363,6 +363,88 @@ func TestFirstReservedOfAnOldCopy(t *testing.T) {
 	}
 }
 
+// lostPrune is a cluster where another writer changes the claim just before the
+// controller's prune, which is refused.
+type lostPrune struct {
+	handoverCluster
+	deleting func() // what else happens as the allocation pod goes
+}
+
+func (c lostPrune) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	err := c.handoverCluster.Delete(ctx, obj, opts...)
+	c.deleting()
+	return err
+}
+
+func (lostPrune) Status() client.SubResourceWriter { return refusedStatus{} }
+
+type refusedStatus struct{ client.SubResourceWriter }
+
+func (refusedStatus) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
+	return apierrors.NewInvalid(schema.GroupKind{}, obj.GetName(), nil)
+}
+
+// TestFirstReservedLostPrune: an allocation pod without a node is gone in the
+// look that makes the reservation Reserved. It is no consumer, also when its
+// entry could not be pruned; another pod under its name is one.
+func TestFirstReservedLostPrune(t *testing.T) {
+	entryGone := func(h *handover) {
+		now := h.claim.DeepCopy()
+		now.Status.ReservedFor = now.Status.ReservedFor[1:]
+		h.live.put(now)
+	}
+	// second is another pod under the allocation pod's name, on its node and in the claim.
+	second := func(h *handover, change func(*corev1.Pod)) func(*handover) {
+		pod := h.pod.DeepCopy()
+		pod.UID, pod.Spec.NodeName = "second", "node-1"
+		change(pod)
+		h.claim.Status.ReservedFor = append(h.claim.Status.ReservedFor, podEntry(pod.Name, pod.UID))
+		h.live.put(h.claim)
+		return func(h *handover) { h.live.put(pod) }
+	}
+	for name, tc := range map[string]struct {
+		setup func(*handover) (deleting func(*handover))
+		want  []string
+	}{
+		"the prune is refused":                {func(*handover) func(*handover) { return func(*handover) {} }, nil},
+		"the entry has gone before the prune": {func(*handover) func(*handover) { return entryGone }, nil},
+		"a user's pod waits": {func(h *handover) func(*handover) {
+			h.user(corev1.PodPending)
+			return func(*handover) {}
+		}, []string{"user"}},
+		"a stranger's pod takes its name": {func(h *handover) func(*handover) {
+			return second(h, func(p *corev1.Pod) { p.Labels, p.OwnerReferences = nil, nil })
+		}, []string{AllocationPodName("r")}},
+		"one without the label takes its name": {func(h *handover) func(*handover) {
+			h.user(corev1.PodPending)
+			return second(h, func(p *corev1.Pod) {
+				p.Labels = nil
+				p.Spec.TerminationGracePeriodSeconds, p.Spec.ActiveDeadlineSeconds = ptr.To[int64](1), ptr.To(allocationPodDeadline)
+				p.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: "gpu", ResourceClaimName: ptr.To(h.claim.Name)}}
+			})
+		}, []string{AllocationPodName("r"), "user"}},
+		"another allocation pod takes its place": {func(h *handover) func(*handover) {
+			h.user(corev1.PodPending)
+			return second(h, func(*corev1.Pod) {})
+		}, []string{"user"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHandover()
+			h.pod.Spec.NodeName = ""
+			h.live.put(h.pod)
+			deleting := tc.setup(h)
+			c := lostPrune{h.live, func() { deleting(h) }}
+			h.client, h.apiReader = c, c
+			if _, err := h.reserve(t.Context(), h.ga, h.claim); err != nil {
+				t.Fatal(err)
+			}
+			if h.ga.Status.Phase != v1alpha1.PhaseReserved || !h.deletedPod() || !slices.Equal(h.ga.Status.Consumers, tc.want) {
+				t.Errorf("phase %s, allocation pod deleted %v, consumers %v; want Reserved, true, %v", h.ga.Status.Phase, h.deletedPod(), h.ga.Status.Consumers, tc.want)
+			}
+		})
+	}
+}
+
 // TestClaimUsersReads: what one look costs, whatever the claim lists.
 func TestClaimUsersReads(t *testing.T) {
 	for name, change := range map[string]func(*corev1.Pod){"gone": anotherUID, "no claim": withoutClaim} {

@@ -2387,7 +2387,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 	}
 
 	// The reservation is in place: the allocation pod is no longer needed for it.
-	allocUID, recheck, ready, err := r.handOver(ctx, ga, claim, time.Now())
+	allocUIDs, recheck, ready, err := r.handOver(ctx, ga, claim, time.Now())
 	if err != nil || !ready {
 		return recheck, err
 	}
@@ -2432,7 +2432,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}
 	r.pruneStaleConsumers(ctx, ga, claim)
-	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
+	st.Consumers = Consumers(claim.Status.ReservedFor, allocUIDs...)
 	st.Phase = v1alpha1.PhaseReserved
 	msg := fmt.Sprintf("claim %s is reserved, device %s", claim.Name, st.Device)
 	prevReserved := meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReserved)
