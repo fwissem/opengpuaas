@@ -1525,8 +1525,13 @@ func TestSwitchLostNames(t *testing.T) {
 			t.Fatalf("%s: the confirmation went without the DeviceClasses", what)
 		}
 
-		if _, err := g.r.ReconcilePoolClasses(g.ctx); err != nil {
+		res, err := g.r.ReconcilePoolClasses(g.ctx)
+		if err != nil {
 			t.Fatal(err)
+		}
+		// The removals were looked at before the new list, so the next look begins this one.
+		if res.RequeueAfter <= 0 || res.RequeueAfter > time.Second {
+			t.Errorf("%s: the next look, which begins the removal, comes after %v", what, res.RequeueAfter)
 		}
 		for i, text := range annotationsOf(g) {
 			if !strings.Contains(text, `"name":"a","uid":`) {

@@ -172,6 +172,7 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 	}
 
 	judgement := pools.JudgePoolClasses(in)
+	orphanNamed := false
 	if judgement.NamesLost {
 		// Without any class there is no status that says so.
 		if !r.poolNamesLost {
@@ -179,6 +180,9 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 				"policy", PoolClassProtectionPolicy, "annotation", usedPoolNamesConfirmed, "classes", len(in.Classes))
 		}
 	} else {
+		orphanNamed = !in.UsedListFound && slices.ContainsFunc(judgement.Note, func(u pools.UsedPoolName) bool {
+			return u.UID != "" && !slices.ContainsFunc(in.Classes, func(c v1alpha1.GPUPoolClass) bool { return c.UID == u.UID })
+		})
 		named := in.AddUsed(judgement.Note)
 		used = named.Used
 		if err := r.writeUsedPoolNames(ctx, guard, used); err != nil {
@@ -229,9 +233,14 @@ func (r *Reconciler) applyPoolClasses(ctx context.Context, removals poolRemovals
 	if classNext > 0 {
 		next = min(next, classNext)
 	}
-	if judgement.NamesLost {
+	switch {
+	case judgement.NamesLost:
 		// The operator may not watch policies, so it looks for the answer.
 		next = waitAssignment
+	case orphanNamed:
+		// The removals were looked at before this new list: only now is the
+		// DeviceClass of a pool that is gone known to be the operator's.
+		next = time.Second
 	}
 	if record := guard.record(); !record.Settled {
 		next = min(next, max(time.Second, record.RepairedAt.Add(r.fenceSettle()).Sub(r.now())))
