@@ -1718,9 +1718,16 @@ func TestSwitchClaimBindings(t *testing.T) {
 	g := newSwitchRig(t)
 	key := vapBinding + "/" + userPolicy
 	delete(g.objs, key)
-	g.failOn("apply " + key)
-	if _, err := g.r.ReconcilePoolClasses(g.ctx); err == nil {
-		t.Error("a binding that cannot be put back: no error, so no soon look")
+	for _, answer := range []error{errors.New("the API server fails"), apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, userPolicy)} {
+		g.before = func(request string) error {
+			if request == "apply "+key {
+				return answer
+			}
+			return nil
+		}
+		if _, err := g.r.ReconcilePoolClasses(g.ctx); err == nil {
+			t.Errorf("a binding that cannot be put back (%v): no error, so no soon look", answer)
+		}
 	}
 }
 

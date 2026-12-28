@@ -284,17 +284,20 @@ func (r *Reconciler) keepClaimBindings(ctx context.Context) error {
 			continue
 		}
 		policy, err := r.getPolicy(ctx, name)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
 		if err == nil {
 			if done, warnings := TypeCheckResult(policy); !done || len(warnings) > 0 {
 				continue
 			}
 			err = r.Kube.Apply(ctx, rules.want.Find(key[0], name))
 		}
-		if client.IgnoreNotFound(err) != nil {
+		if err != nil {
 			errs = append(errs, fmt.Errorf("put back %s %s: %w", key[0], name, err))
-		} else if err == nil {
-			ctrl.LoggerFrom(ctx).Info("put back a binding that keeps users' own claims off the pools", "binding", name)
+			continue
 		}
+		ctrl.LoggerFrom(ctx).Info("put back a binding that keeps users' own claims off the pools", "binding", name)
 	}
 	return errors.Join(errs...)
 }
