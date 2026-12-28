@@ -1,9 +1,11 @@
 package operatorenvtest
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -133,6 +135,82 @@ func testForeignBindingActions(t *testing.T) {
 	}
 }
 
+// switchOff adds a condition that is never true to a policy.
+func switchOff(t *testing.T, name string) {
+	t.Helper()
+	p := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	if err := admin.Get(ctx, client.ObjectKeyFromObject(p), p); err != nil {
+		t.Fatal(err)
+	}
+	p.Spec.MatchConditions = append(p.Spec.MatchConditions, admissionregistrationv1.MatchCondition{Name: "never", Expression: "false"})
+	if err := admin.Update(ctx, p, client.FieldOwner("somebody")); err != nil {
+		t.Fatalf("switch %s off: %v", name, err)
+	}
+}
+
+// switchedOn: the policy does not have the condition of switchOff.
+func switchedOn(name string) error {
+	var p admissionregistrationv1.ValidatingAdmissionPolicy
+	if err := admin.Get(ctx, client.ObjectKey{Name: name}, &p); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(p.Spec.MatchConditions, func(c admissionregistrationv1.MatchCondition) bool { return c.Name == "never" }) {
+		return fmt.Errorf("%s still has the condition that is never true", name)
+	}
+	return nil
+}
+
+// testForeignConditions: the same for the conditions of the policies. The policy
+// that guards the OpenGPUaaS is not among them: testWriteProtectionDiffers.
+func testForeignConditions(t *testing.T) {
+	reconcile(t)
+	generations := func() map[string]int64 {
+		var list admissionregistrationv1.ValidatingAdmissionPolicyList
+		if err := admin.List(ctx, &list, client.HasLabels{operator.ManagedByLabel}); err != nil {
+			t.Fatal(err)
+		}
+		at := map[string]int64{}
+		for _, p := range list.Items {
+			if p.Name != operator.WriteProtectionPolicy && p.Name != operator.DeviceClassProtectionPolicy {
+				at[p.Name] = p.Generation
+			}
+		}
+		return at
+	}
+	names := generations()
+	for _, name := range []string{operator.PoolClassProtectionPolicy, operator.SecretRestrictionPolicy, operator.WebhookRestrictionPolicy,
+		"gpupool-write-protection", "gpu-claim-write-protection", "controller-restrictions-claims", "gpureservation-policy", "openshift-ai-workbenches"} {
+		if _, ok := names[name]; !ok {
+			t.Fatalf("no policy %s among %v", name, names)
+		}
+	}
+	pools := policyLiteral(t, "gpu-claim-write-protection", "pools")
+	for name := range names {
+		switchOff(t, name)
+	}
+	eventuallyWithin(t, time.Minute, "every policy is as the operator renders it", func() error {
+		reconcile(t) // the first ones may wait for the type check
+		var errs []error
+		for name := range names {
+			errs = append(errs, switchedOn(name))
+		}
+		if c := condition(t, operator.ConditionReady); c == nil || c.Status != metav1.ConditionTrue {
+			errs = append(errs, fmt.Errorf("Ready %+v", c))
+		}
+		return errors.Join(errs...)
+	})
+	if got := policyLiteral(t, "gpu-claim-write-protection", "pools"); got != pools {
+		t.Errorf("gpu-claim-write-protection has the pools %s, had %s", got, pools)
+	}
+	before := generations()
+	reconcile(t)
+	for name, at := range generations() {
+		if at != before[name] {
+			t.Errorf("%s was right and was changed", name)
+		}
+	}
+}
+
 // testForeignActionsInALook: a look at the pools does the same, without an
 // install pass, with the bindings it keeps, and the pool stays open.
 func testForeignActionsInALook(t *testing.T, pool string) {
@@ -147,6 +225,20 @@ func testForeignActionsInALook(t *testing.T, pool string) {
 			if err := conditionIs(judged(t, pool), metav1.ConditionTrue, operator.ReasonPoolAccepted); err != nil {
 				t.Errorf("%s in %s: %v", foreign.name, name, err)
 			}
+		}
+	}
+	for _, name := range []string{"gpu-claim-write-protection", "gpu-claim-template-write-protection", "gpu-extended-resource-protection", operator.DeviceClassProtectionPolicy} {
+		listed := policyLiteral(t, name, "managedNames")
+		switchOff(t, name)
+		judge(t)
+		if err := switchedOn(name); err != nil {
+			t.Error(err)
+		}
+		if got := policyLiteral(t, name, "managedNames"); got != listed {
+			t.Errorf("%s has the managed names %s, had %s", name, got, listed)
+		}
+		if err := conditionIs(judged(t, pool), metav1.ConditionTrue, operator.ReasonPoolAccepted); err != nil {
+			t.Errorf("a condition in %s: %v", name, err)
 		}
 	}
 }
