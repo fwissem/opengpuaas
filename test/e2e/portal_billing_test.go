@@ -26,10 +26,14 @@ func TestBillingReportAndExport(t *testing.T) {
 	ns, ga, _ := reservedFor(t, "billing-report")
 	grantEdit(t, ns)
 	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
+	holdGPU(t)
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
 	rec := waitForRecord(t, ga, "the record ended", func(r billing.Record) bool { return r.Ended() })
+	if iv := rec.Intervals[0]; !iv.End.After(iv.Start) {
+		t.Fatalf("the GPU was held from %s to %s: no second to report", iv.Start, iv.End)
+	}
 	month := billing.MonthOf(rec.Intervals[0].Start).String()
 	base := "/api/v1/billing/" + month + "/teams/" + url.PathEscape(testTeamOf(t, ns))
 

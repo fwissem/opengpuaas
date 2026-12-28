@@ -883,7 +883,7 @@ func TestAssignWholeCards(t *testing.T) {
 		t.Errorf("created spec %+v, want two cards and no memory", ga.Spec)
 	}
 	for _, bad := range []url.Values{cardsForm("team-b", "pool-a", "3", "1h"), cardsForm("team-b", "pool-a", "0", "1h"),
-		cardsForm("team-b", "pool-a", "two", "1h"), assignForm("team-b", "pool-a", "80Gi", "1h", "")} {
+		cardsForm("team-b", "pool-a", "two", "1h"), cardsForm("team-b", "pool-a", "4294967297", "1h"), assignForm("team-b", "pool-a", "80Gi", "1h", "")} {
 		rec := s.postForm(t, routeAssign, "alice", bad, true)
 		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose 1 to 2 whole cards in pool SIM-A 80"+nb+"GB.") {
 			t.Errorf("POST %v: %d %s", bad, rec.Code, rec.Body.String())
