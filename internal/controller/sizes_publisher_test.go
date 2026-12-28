@@ -510,7 +510,7 @@ func TestPoolPolicyUnpublishedSizes(t *testing.T) {
 		return err == nil, fmt.Sprint(err)
 	})
 
-	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: extra}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: extra, Enabled: true}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: extra}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: extra, Enabled: new(true), Default: new(false)}}
 	if err := adminClient.Create(ctx, gp); err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +538,7 @@ func TestPoolPolicyUnlistedPoolNotAdmitted(t *testing.T) {
 	alice := clientAs(t, aliceIdentity)
 	ns := policyNamespace(t, true, nil)
 	ctx := testCtx(t)
-	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false)}}
 	if err := adminClient.Create(ctx, gp); err != nil {
 		t.Fatal(err)
 	}
@@ -708,7 +708,7 @@ func TestPolicyGPUReservationSizeUpdates(t *testing.T) {
 func TestGPUPoolSizesBounded(t *testing.T) {
 	const name = "gpu-many.example.com"
 	ctx := testCtx(t)
-	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true}}
+	gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(false)}}
 	if err := adminClient.Create(ctx, gp); err != nil {
 		t.Fatal(err)
 	}

@@ -39,8 +39,8 @@ type OpenGPUaaSSpec struct {
 	// +optional
 	Route OpenGPUaaSRoute `json:"route,omitempty"`
 
-	// Pools are the DeviceClass names the controller offers, in order.
-	// +kubebuilder:validation:MinItems=1
+	// Pools are the DeviceClass names the controller offers, in order: the
+	// pools whose DeviceClass is made by hand. Write [] for none.
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:items:MaxLength=253
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
@@ -786,6 +786,10 @@ type OpenGPUaaSSettings struct {
 	// +optional
 	// +listType=atomic
 	ProtectedDeviceClasses []string `json:"protectedDeviceClasses,omitempty"`
+	// ManagedPools are those of Pools that have a GPUPoolClass.
+	// +optional
+	// +listType=atomic
+	ManagedPools []string `json:"managedPools,omitempty"`
 }
 
 // OpenGPUaaSStatus is the observed state of the application.

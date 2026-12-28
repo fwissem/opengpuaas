@@ -246,7 +246,7 @@ func TestDurationByThisNodesClock(t *testing.T) {
 			ga.Status.Phase = v1alpha1.PhaseReserved
 			orig := ga.DeepCopy()
 			p.r.turn(ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "reserved")
-			p.r.startDuration(orig, ga, 24*time.Hour, nil)
+			p.r.startDuration(orig, ga, 24*time.Hour, nil, nil)
 			now := time.Now()
 			if at := transition(t, ga, v1alpha1.ConditionReserved); !at.Equal(now.Add(max(-ahead, 0))) {
 				t.Errorf("ahead %s: reserved at %s, want the later of the two times", ahead, at)

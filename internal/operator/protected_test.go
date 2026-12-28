@@ -149,7 +149,7 @@ func TestCheckPoolsProtected(t *testing.T) {
 	run := func(t *testing.T, classes []resourcev1.DeviceClass, s Settings, carried *v1alpha1.OpenGPUaaSSettings) (*metav1.Condition, bool) {
 		t.Helper()
 		cr := &v1alpha1.OpenGPUaaS{Status: v1alpha1.OpenGPUaaSStatus{Namespace: DefaultNamespace, PolicySettings: carried}}
-		ok, err := (&Reconciler{Kube: &classKube{classes: classes}}).checkPools(context.Background(), cr, s, carried)
+		ok, err := (&Reconciler{Kube: &classKube{classes: classes}}).checkPools(context.Background(), cr, s, carried, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,14 +194,14 @@ func TestCheckPoolsProtected(t *testing.T) {
 func TestHeldPolicySettings(t *testing.T) {
 	desired := v1alpha1.OpenGPUaaSSettings{Pools: []string{"a100-80gb"}, TeamLabel: "t", AllocationPodImage: "i2", ProtectedDeviceClasses: []string{"gpu.nvidia.com", "new.nvidia.com"}}
 	carried := &v1alpha1.OpenGPUaaSSettings{Pools: []string{"old"}, TeamLabel: "t", AllocationPodImage: "i1", ProtectedDeviceClasses: []string{"mig.nvidia.com", "gpu.nvidia.com"}}
-	got := heldPolicySettings(carried, desired)
+	got := heldPolicySettings(carried, nil, desired)
 	if !slices.Equal(got.Pools, []string{"old"}) || got.AllocationPodImage != "i1" {
 		t.Errorf("held %+v: want the carried pools and image", got)
 	}
 	if !slices.Equal(got.ProtectedDeviceClasses, []string{"mig.nvidia.com", "gpu.nvidia.com", "new.nvidia.com"}) {
 		t.Errorf("held protected %v, want the carried ones then the newly listed", got.ProtectedDeviceClasses)
 	}
-	if first := heldPolicySettings(nil, desired); !SamePolicySettings(first, desired) {
+	if first := heldPolicySettings(nil, nil, desired); !SamePolicySettings(first, desired) {
 		t.Errorf("nothing carried: %+v, want the desired settings", first)
 	}
 }

@@ -120,16 +120,21 @@ func excludeUnlisted(claim *resourcev1.ResourceClaim, pool *inventory.Pool, size
 			cards = append(cards, v)
 		}
 	}
-	text := CELSelector(driver, size) + ExclusionSelector(driver, attribute, cards)
-	if len(cards) == n || len(text) > maxSelectorBytes {
-		return
-	}
 	req := &claim.Spec.Devices.Requests[0]
+	var sel *resourcev1.CELDeviceSelector
 	if req.Exactly != nil {
-		req.Exactly.Selectors[0].CEL.Expression = text
+		sel = req.Exactly.Selectors[0].CEL
+	} else {
+		sel = req.FirstAvailable[len(req.FirstAvailable)-1].Selectors[0].CEL
+	}
+	// The claim says what it asks for (claimText): only the cards after it are
+	// written anew.
+	asked, ok := strings.CutSuffix(sel.Expression, ExclusionSelector(driver, attribute, cards[:n]))
+	text := asked + ExclusionSelector(driver, attribute, cards)
+	if !ok || len(cards) == n || len(text) > maxSelectorBytes {
 		return
 	}
-	req.FirstAvailable[len(req.FirstAvailable)-1].Selectors[0].CEL.Expression = text
+	sel.Expression = text
 }
 
 // nodeAffinity requires one of the named nodes, by name: a node's host name
@@ -234,8 +239,8 @@ func (r *GPUReservationReconciler) deletePodAsRead(ctx context.Context, pod *cor
 	case apierrors.IsNotFound(err), apierrors.IsConflict(err):
 		return nil
 	case err != nil:
-		return fmt.Errorf("delete allocation pod %s to make it again: %w", pod.Name, err)
+		return fmt.Errorf("delete allocation pod %s: %w", pod.Name, err)
 	}
-	logf.FromContext(ctx).Info("deleted allocation pod to make it again", "pod", pod.Name, "namespace", pod.Namespace, "reason", why)
+	logf.FromContext(ctx).Info("deleted allocation pod as it was read", "pod", pod.Name, "namespace", pod.Namespace, "reason", why)
 	return nil
 }

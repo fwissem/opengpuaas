@@ -112,7 +112,12 @@ func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alph
 		return notYet("approved: it becomes Lifetime once it holds its GPU; until then " + timed)
 	}
 	access, req, d, err := r.decideLifetime(ctx, ga, rules)
+	var held lifetimeHeldError
 	switch {
+	case errors.As(err, &held):
+		out, _ := notYet(fmt.Sprintf("approved, but %s: %s and becomes Lifetime once the rule allows it", string(held), timed))
+		out.requeue = noCapacityRequeue // as for longerHeld
+		return out, nil
 	case errors.Is(err, errCopyBehind):
 		// Said, so that the approval is not announced again at each try. What
 		// it was told before stays: a warning would come a second time.
@@ -200,11 +205,11 @@ func lifetimeReason(ga *v1alpha1.GPUReservation) string {
 func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRulesState) string {
 	switch {
 	case !team.renewable():
-		return "the namespace's team access is not granted (" + team.reason + ")"
+		return teamHold(team)
 	case rules.poolRemoved:
 		return poolRemovedHold(pool)
-	case !poolOn:
-		return "pool " + pool + " is switched off"
+	case !poolOn && rules.tellsGate():
+		return rules.gate.holds(pool)
 	case !rules.access.Open:
 		return notOpenRule(pool, rules.team, rules.access.Why)
 	case rules.cardMemoryUnknown:
@@ -215,6 +220,10 @@ func renewalBlocker(pool string, team teamAccessState, poolOn bool, rules poolRu
 		return fmt.Sprintf("team %s is over its limit in pool %s (%s)", rules.team, pool, rules.over)
 	}
 	return ""
+}
+
+func teamHold(team teamAccessState) string {
+	return "the namespace's team access is not granted (" + team.reason + ")"
 }
 
 // notOpenRule says that the pool is not open to the team, and why.
@@ -259,6 +268,11 @@ func lifetimeHoldings(teamOf func(ns string) (string, error), gas []v1alpha1.GPU
 	return out, nil
 }
 
+// lifetimeHeldError is why a managed pool starts no Lifetime now.
+type lifetimeHeldError string
+
+func (e lifetimeHeldError) Error() string { return "the Lifetime does not start: " + string(e) }
+
 // decideLifetime decides whether an approved request of team fits the
 // team's lifetime limit in its pool. It first counts the active Lifetimes
 // the cache shows, without the pool's lock and with the access this
@@ -267,11 +281,14 @@ func lifetimeHoldings(teamOf func(ns string) (string, error), gas []v1alpha1.GPU
 // placements), on the same list, with the access read again and the
 // activations recorded in the pool's queue, and is recorded there when it
 // fits. An activation counts until createdClaimTTL has passed, so a list
-// read before the lock cannot miss one. Nothing under the lock calls the API
-// server; the caller writes the status after it and forgets the activation
-// when that write fails (forgetActivation). rules carries the team, the
-// settings, the namespace's level and the access this reconcile read. Whole
-// cards whose card memory is not known are errCardMemoryUnknown.
+// read before the lock cannot miss one. Under the lock only a managed pool
+// calls the API server, within one slotTimeout for all it reads: what
+// may make a reservation longer is asked again there, and the access with its
+// limit is the one of now (longerHoldLocked); a hold is a lifetimeHeldError. The
+// caller writes the status after it and forgets the activation when that write
+// fails (forgetActivation). rules carries the team, the settings, the
+// namespace's level and the access this reconcile read. Whole cards whose card
+// memory is not known are errCardMemoryUnknown.
 func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alpha1.GPUReservation,
 	rules poolRulesState) (pools.Access, quota.Request, quota.Decision, error) {
 	pool, team, access := ga.Spec.Pool, rules.team, rules.access
@@ -318,7 +335,12 @@ func (r *GPUReservationReconciler) decideLifetime(ctx context.Context, ga *v1alp
 	q := r.queues.pool(pool)
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if access, _, err = r.poolAccess(ctx, rules.settings, pool, team, rules.rank); err != nil || !access.Open {
+	if r.slots.manages(pool) {
+		var why string
+		if access, why = r.longerHoldLocked(ctx, ga, rules); why != "" {
+			return access, req, quota.Decision{}, lifetimeHeldError(why)
+		}
+	} else if access, _, err = r.poolAccess(ctx, rules.settings, pool, team, rules.rank); err != nil || !access.Open {
 		return access, req, quota.Decision{}, err
 	}
 	now := time.Now()

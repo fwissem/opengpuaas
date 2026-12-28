@@ -6,10 +6,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -31,9 +33,17 @@ type Pool struct {
 	// CardMemory is the whole-card size every card has; zero when they differ.
 	CardMemory resource.Quantity
 	// Sizes are the sizes the pool offers, smallest first.
-	Sizes   []resource.Quantity
-	Cards   int
+	Sizes []resource.Quantity
+	Cards int
+	// Managed tells that the pool has a GPUPoolClass.
+	Managed bool
+	// Enabled: it gives new GPUs, to the teams with access (ForTeam): it is
+	// switched on, and a managed pool has no Closed.
 	Enabled bool
+	// Closed is why a managed pool gives none (WhyClosed), and Price what the
+	// least it gives costs.
+	Closed []string
+	Price  billing.Priced
 	// Default opens the pool to every team that has not switched it off.
 	Default bool
 	// noSettings: a managed pool whose GPUPool is missing or names another
@@ -100,6 +110,11 @@ type CatalogOptions struct {
 	// Managed are those of the listed pools that have a GPUPoolClass
 	// (Config.ManagedPools): one whose settings are missing is closed.
 	Managed []string
+	// Classes are what their GPUPoolClasses say, and At the time their prices
+	// are asked for. Without them a managed pool is closed; only what reads
+	// Enabled or Closed needs them.
+	Classes map[string]ClassState
+	At      time.Time
 }
 
 // NewCatalog builds the catalog of the listed pools, in list order. objs are
@@ -108,16 +123,24 @@ type CatalogOptions struct {
 func NewCatalog(listed []string, objs []v1alpha1.GPUPool, invs map[string]*inventory.Pool, o CatalogOptions) *Catalog {
 	c := &Catalog{pools: make([]Pool, 0, len(listed))}
 	for n, name := range listed {
-		spec := v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: o.NewPoolsDefault}
+		spec := v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: &o.NewPoolsDefault}
 		if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 {
 			spec = objs[i].Spec
 		}
-		noSettings := false
-		if slices.Contains(o.Managed, name) {
+		noSettings, managed := false, slices.Contains(o.Managed, name)
+		if managed {
 			spec, noSettings = managedSpec(name, objs)
 		}
-		p := newPool(name, spec, invs[name])
+		p := newPool(name, spec, managed, invs[name])
 		p.noSettings = noSettings
+		if managed {
+			var gp *v1alpha1.GPUPool
+			if i := slices.IndexFunc(objs, func(o v1alpha1.GPUPool) bool { return o.Name == name }); i >= 0 && !noSettings {
+				gp = &objs[i]
+			}
+			p.Closed, p.Price = closed(gp, p.Mode, o.Classes[name], o.At)
+			p.Enabled = len(p.Closed) == 0
+		}
 		if o.NumberUntitled && spec.DisplayName == "" && p.Model == "" {
 			p.Title, p.Numbered = "GPU pool "+strconv.Itoa(n+1), true
 			p.short = p.Title
@@ -140,8 +163,8 @@ func managedSpec(name string, objs []v1alpha1.GPUPool) (spec v1alpha1.GPUPoolSpe
 	return spec, err != nil // closed with any error
 }
 
-func newPool(name string, spec v1alpha1.GPUPoolSpec, inv *inventory.Pool) Pool {
-	p := Pool{Name: name, Enabled: spec.Enabled, Default: spec.Default, Level: spec.Level, Inventory: inv, Mode: v1alpha1.PoolModeSliced}
+func newPool(name string, spec v1alpha1.GPUPoolSpec, managed bool, inv *inventory.Pool) Pool {
+	p := Pool{Name: name, Managed: managed, Enabled: spec.SwitchedOn(managed), Default: spec.OpenToEveryTeam(managed), Level: spec.Level, Inventory: inv, Mode: v1alpha1.PoolModeSliced}
 	if spec.IsWholeCard() {
 		p.Mode = v1alpha1.PoolModeWholeCard
 	}

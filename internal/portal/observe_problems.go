@@ -507,7 +507,7 @@ func (f *problemFinder) addHint(p problem, reason string, h problemHint) {
 }
 
 // pools reads the conditions of the pools. False is wrong in each of them but
-// MIGModeMismatch, a type this version does not know included.
+// MIGModeMismatch and Open, a type this version does not know included.
 func (f *problemFinder) pools() {
 	said := map[string]bool{}
 	for i := range f.in.Pools {
@@ -528,6 +528,8 @@ func (f *problemFinder) pools() {
 			switch {
 			case c.Status != bad, alone != "" && c.Type != alone:
 				continue
+			case c.Type == v1alpha1.PoolConditionOpen:
+				continue // no fault of the pool; a request that waits for it is a row
 			case c.Type == v1alpha1.PoolConditionSlicesSeen && f.emptied[p.Name]:
 				continue
 			case c.Type == v1alpha1.PoolConditionCardsHealthy && f.cardsRead[p.Name]:

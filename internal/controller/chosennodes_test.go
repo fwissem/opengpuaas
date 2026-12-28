@@ -122,6 +122,16 @@ type countingReader struct {
 	client.Reader
 	claims int
 	fail   func(obj client.Object) error
+	teams  func() error // before the GPUTeams are listed
+}
+
+func (c *countingReader) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if _, ok := list.(*v1alpha1.GPUTeamList); ok && c.teams != nil {
+		if err := c.teams(); err != nil {
+			return err
+		}
+	}
+	return c.Reader.List(ctx, list, opts...)
 }
 
 func (c *countingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -149,7 +159,7 @@ type nodesWorld struct {
 func newNodesWorld(t *testing.T, class *v1alpha1.GPUPoolClass, claimNodes ...string) *nodesWorld {
 	t.Helper()
 	w := newSlotWorld()
-	w.put(class)
+	w.put(class, openSettings(slotModelPool))
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{v1alpha1.AddToScheme, corev1.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -158,6 +168,7 @@ func newNodesWorld(t *testing.T, class *v1alpha1.GPUPoolClass, claimNodes ...str
 	}
 	ga := w.request(0)
 	claim := buildClaim(ga, slotModelPool, slotModelPool, nil)
+	nameCards(claim, slotConfig.namedCards()[slotModelPool].text)
 	claim.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ga, v1alpha1.GroupVersion.WithKind("GPUReservation"))}
 	if len(claimNodes) > 0 {
 		claim.Annotations = map[string]string{AnnotationNodes: nodesText(claimNodes)}
@@ -676,7 +687,7 @@ func TestDeviceNumberedOnChosenNodes(t *testing.T) {
 			n := newNodesWorld(t, acceptedClass(slotModelPool, 1, tt.nodes...))
 			n.cfg.CardAttribute = "parentUUID"
 			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
-				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, DisplayName: "m"}})
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), DisplayName: "m"}})
 			n.cached(t)
 			res := resourcev1.DeviceRequestAllocationResult{Driver: slotModelPool, Pool: "b", Device: "gpu-0-p0"}
 			if got := n.readableDevice(t.Context(), cardsOnAB(), slotModelPool, "", res, nil, tt.prev); !strings.HasPrefix(got, tt.want) {
@@ -698,7 +709,7 @@ func TestClaimJudgedByItsOwnNodes(t *testing.T) {
 			n := newNodesWorld(t, class, "a")
 			n.cfg.Pools, n.cfg.CardAttribute = []string{slotModelPool}, "parentUUID"
 			n.put(&resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}},
-				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true, Maintenance: []v1alpha1.CardMaintenance{{Card: down, From: metav1.Now()}}}})
+				&v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: slotModelPool}, Spec: v1alpha1.GPUPoolSpec{Enabled: new(true), Default: new(false), Maintenance: []v1alpha1.CardMaintenance{{Card: down, From: metav1.Now()}}}})
 			for _, s := range cardsOnAB() {
 				n.put(&s)
 			}
@@ -888,7 +899,7 @@ func TestLongerHold(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newNodesWorld(t, tt.class, "a")
 			tt.ga(n.ga)
-			if got := n.longerHold(t.Context(), n.ga); got != tt.want {
+			if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != tt.want {
 				t.Errorf("held by %q, want %q", got, tt.want)
 			}
 		})
@@ -902,7 +913,7 @@ func TestLongerHold(t *testing.T) {
 			if name == guardUnread {
 				want = poolUncheckedHold
 			}
-			if got := n.longerHold(t.Context(), n.ga); got != want {
+			if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != want {
 				t.Errorf("held by %q, want %q", got, want)
 			}
 		})
@@ -911,7 +922,7 @@ func TestLongerHold(t *testing.T) {
 		n := newNodesWorld(t, class(asIs, "a"), "a")
 		n.live.fail = func(client.Object) error { return errNoAnswer }
 		running("a")(n.ga)
-		if got := n.longerHold(t.Context(), n.ga); got != poolUncheckedHold {
+		if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != poolUncheckedHold {
 			t.Errorf("held by %q, want %q", got, poolUncheckedHold)
 		}
 	})
@@ -919,7 +930,7 @@ func TestLongerHold(t *testing.T) {
 		n := newNodesWorld(t, class(asIs, "a"), "a")
 		n.slots = nil
 		running("b")(n.ga)
-		if got := n.longerHold(t.Context(), n.ga); got != "" {
+		if got := n.longerHold(t.Context(), n.ga, poolRulesState{}); got != "" {
 			t.Errorf("held by %q", got)
 		}
 	})

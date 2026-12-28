@@ -318,7 +318,7 @@ func TestNamespaceAdminCannotChangeTeam(t *testing.T) {
 			do: func(ctx context.Context) error {
 				return alice.Create(ctx, &v1alpha1.GPUPool{
 					ObjectMeta: metav1.ObjectMeta{Name: "self-made.example.com"},
-					Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Default: true},
+					Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(true)},
 				}, dry)
 			},
 			want: rbacRefusal("create", "gpupools"),

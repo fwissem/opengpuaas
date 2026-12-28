@@ -20,7 +20,7 @@ func preflightProgram(t *testing.T) string {
 		t.Fatalf("read the preflight script: %v", err)
 	}
 	// The drivers are sorted bytewise, as in Go, only in the C locale.
-	if !strings.Contains(strings.ReplaceAll(string(script), "\r\n", "\n"), `| LC_ALL=C awk -v pools="$pc_pools" -v protected="$pc_protected" -v ack="$pc_ack" "$pc_awk"`) {
+	if !strings.Contains(strings.ReplaceAll(string(script), "\r\n", "\n"), `| LC_ALL=C awk -v pools="$pc_pools" -v protected="$pc_protected,$mn_names" -v ack="$pc_ack" "$pc_awk"`) {
 		t.Fatal("scripts/preflight.sh no longer runs the check 14 program with LC_ALL=C")
 	}
 	return awkProgram(t, "IFS= read -r -d '' pc_awk <<'AWK' || true")

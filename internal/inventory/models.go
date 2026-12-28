@@ -3,6 +3,7 @@ package inventory
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -29,8 +30,9 @@ type NodeModel struct {
 // node and driver, and which of the classes select cards of them. Every driver counts of
 // which a device carries the product attribute; the slices of any other are
 // not looked at. As in Build, only the newest generation of a resource pool
-// counts, one still being published is an error, and so is a class with a
-// selector that does not compile: what is missing is never read as absent.
+// counts. One still being published is an error (BeingPublishedError), and so
+// is a class with a selector that does not compile: what is missing is never
+// read as absent.
 func NodeModels(ctx context.Context, classes []resourcev1.DeviceClass, all []resourcev1.ResourceSlice, productAttribute string) ([]NodeModel, error) {
 	compiled := make([][]dracel.CompilationResult, len(classes))
 	for i := range classes {
@@ -87,6 +89,34 @@ func NodeModels(ctx context.Context, classes []resourcev1.DeviceClass, all []res
 		return cmp.Or(cmp.Compare(a.Model, b.Model), cmp.Compare(a.Node, b.Node), cmp.Compare(a.Driver, b.Driver))
 	})
 	return out, nil
+}
+
+// TrySelector tries a DeviceClass on every device that the driver publishes.
+// It must select one of them at least, and give no error on any: one device
+// that it fails on stops every request that uses the class.
+func TrySelector(ctx context.Context, class *resourcev1.DeviceClass, all []resourcev1.ResourceSlice, driver string) error {
+	compiled, err := compile(class)
+	if err != nil {
+		return err
+	}
+	current, err := newestSlices(all, driver)
+	if err != nil {
+		return err
+	}
+	selected := false
+	for _, s := range current {
+		for i := range s.Spec.Devices {
+			ok, err := evaluate(ctx, compiled, driver, &s.Spec.Devices[i])
+			if err != nil {
+				return fmt.Errorf("device %s of resource pool %s: %w", s.Spec.Devices[i].Name, s.Spec.Pool.Name, err)
+			}
+			selected = selected || ok
+		}
+	}
+	if !selected {
+		return errors.New("it selects none of the cards")
+	}
+	return nil
 }
 
 // compile compiles the CEL selectors of a DeviceClass.

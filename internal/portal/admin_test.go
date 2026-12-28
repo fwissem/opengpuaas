@@ -30,6 +30,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -553,7 +554,7 @@ func TestAdminPoolsPage(t *testing.T) {
 		"<h2>SIM-C-40GB</h2>", "5 of 5 devices in no pool", "The portal creates no DeviceClass",
 		esc("  name: sim-c-40gb.gpu-a.example.com\n"),
 		esc("    app.kubernetes.io/part-of: opengpuaas\n    app.kubernetes.io/managed-by: opengpuaas\n"),
-		esc(`        expression: 'device.driver == "gpu-a.example.com" && device.attributes["gpu-a.example.com"].productName == "SIM-C-40GB"'`),
+		esc(`        expression: 'device.driver == "gpu-a.example.com" && "productName" in device.attributes["gpu-a.example.com"] && device.attributes["gpu-a.example.com"].productName == "SIM-C-40GB"'`),
 		"--pools=pool-a,pool-b,sim-c-40gb.gpu-a.example.com",
 		esc("      name: opengpuaas-policy-params\n    patch: |-\n      - op: replace\n        path: /data/pools\n        value: pool-a,pool-b,sim-c-40gb.gpu-a.example.com\n"),
 		esc("      name: gpu-claim-write-protection\n    patch: |-\n      - op: replace\n        path: /spec/variables/1/expression\n        value: '" + pools + "'\n"),
@@ -618,7 +619,7 @@ func TestPoolManifestSelectsItsModel(t *testing.T) {
 	s := newAdminServer(t)
 	r := withModels(s)
 	class := modelClass("sim-c-40gb.gpu-a.example.com", driverA, "x", "")
-	class.Spec.Selectors[0].CEL.Expression = poolSelector(driverA, s.srv.cfg.ProductAttribute, "SIM-C-40GB")
+	class.Spec.Selectors[0].CEL.Expression = pools.ProductSelector(driverA, s.srv.cfg.ProductAttribute, "SIM-C-40GB")
 	p, err := inventory.Build(t.Context(), class, driverA, r.slices, nil, s.srv.inventory.opts)
 	if err != nil || len(p.Cards) != 1 || !strings.HasPrefix(p.Cards[0].ID, "node-c/") || len(p.Cards[0].Devices) != 5 {
 		t.Fatalf("the written selector selects %+v (%v)", p, err)
@@ -639,9 +640,6 @@ func TestProposePoolName(t *testing.T) {
 		if got := proposePoolName(in[0], in[1]); got != want {
 			t.Errorf("proposePoolName(%q, %q) = %q, want %q", in[0], in[1], got, want)
 		}
-	}
-	if got := poolSelector("gpu.nvidia.com", "example.com/productName", "A100"); got != `device.driver == "gpu.nvidia.com" && device.attributes["example.com"].productName == "A100"` {
-		t.Errorf("qualified attribute: %s", got)
 	}
 	for _, bad := range []string{`a"b`, `a\b`, "a\nb", "", strings.Repeat("a", 65)} {
 		if safeModel.MatchString(bad) {

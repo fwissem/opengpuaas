@@ -297,9 +297,9 @@ func checkPoolsAtDefaults() error {
 	}
 	for _, gp := range gps.Items {
 		s := gp.Spec
-		if !s.Enabled || !s.Default || s.TeamQuota != nil || s.Level != "" || s.LifetimeLimit != nil {
+		if !s.SwitchedOn(false) || !s.OpenToEveryTeam(false) || s.TeamQuota != nil || s.Level != "" || s.LifetimeLimit != nil {
 			return fmt.Errorf("GPUPool %s is not at its defaults (enabled %v, default %v, teamQuota %v, level %q, lifetimeLimit %v): restore it before the suite",
-				gp.Name, s.Enabled, s.Default, s.TeamQuota, s.Level, s.LifetimeLimit)
+				gp.Name, s.SwitchedOn(false), s.OpenToEveryTeam(false), s.TeamQuota, s.Level, s.LifetimeLimit)
 		}
 	}
 	return nil

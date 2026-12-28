@@ -792,6 +792,7 @@ func TestPolicyUserCannotTouchAllocationPod(t *testing.T) {
 	wantDenied(t, "exec into an allocation pod", connect(ctx, t, aliceIdentity, on, pod.Name, "exec"), denyMessage)
 	wantDenied(t, "attach to an allocation pod", connect(ctx, t, aliceIdentity, on, pod.Name, "attach"), denyMessage)
 	wantDenied(t, "delete of an allocation pod", alice.Delete(ctx, pod), denyMessage)
+	wantDenied(t, "forced delete of an allocation pod", alice.Delete(ctx, pod, client.GracePeriodSeconds(0)), denyMessage)
 
 	own := plainPod(on, "own")
 	own.Labels = map[string]string{LabelRole: RoleAllocation}
@@ -3619,7 +3620,7 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	dry := client.DryRunAll
 	newPool := func(name string, enabled bool, displayName string) *v1alpha1.GPUPool {
 		return &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: enabled, Default: true, DisplayName: displayName}}
+			Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(enabled), Default: new(true), DisplayName: displayName}}
 	}
 	// The listed pools exist already: admitted, then refused as existing.
 	err := controller.Create(ctx, newPool(testPoolB, true, ""), dry)
@@ -3631,13 +3632,13 @@ func TestPolicyGPUPoolWrites(t *testing.T) {
 	wantDeniedWith(t, "controller creates a GPUPool switched off",
 		controller.Create(ctx, newPool(testPoolB, false, ""), dry), gpupoolCreateDenial)
 	notDefault := newPool(testPoolB, true, "")
-	notDefault.Spec.Default = false
+	notDefault.Spec.Default = new(false)
 	err = controller.Create(ctx, notDefault, dry)
 	if !apierrors.IsAlreadyExists(err) {
 		t.Errorf("controller creates a GPUPool with default false: got %v, want admitted (AlreadyExists)", err)
 	}
 	leveled := newPool(testPoolB, true, "")
-	leveled.Spec.Default, leveled.Spec.Level = false, "gold"
+	leveled.Spec.Default, leveled.Spec.Level = new(false), "gold"
 	wantDeniedWith(t, "controller creates a GPUPool with a level", controller.Create(ctx, leveled, dry), gpupoolCreateDenial)
 	lifetime := newPool(testPoolB, true, "")
 	lifetime.Spec.LifetimeLimit = resource.NewQuantity(0, resource.BinarySI)

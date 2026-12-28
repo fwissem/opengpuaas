@@ -40,12 +40,29 @@ func (g *poolRig) accepted(name string) bool {
 	return meta.IsStatusConditionTrue(g.class(name).Status.Conditions, ConditionPoolAccepted)
 }
 
-// halfPublished is another driver whose resource pool stays incomplete, so
-// that no look can read the cards.
-func (g *poolRig) halfPublished() {
-	s := publishing("n9", 2, "a network card")
-	s.Name, s.Spec.Driver = "nic", "nic.example.org"
-	g.put(s)
+// blind keeps every look from knowing the cards: they cannot be read, or the
+// resource pool of another driver stays incomplete.
+func (g *poolRig) blind(half bool) {
+	if g.noCards = !half; half {
+		s := publishing("n9", 2, "a network card")
+		s.Name, s.Spec.Driver = "nic", "nic.example.org"
+		g.put(s)
+	}
+}
+
+// blindLook is a look meanwhile: only cards that cannot be read are an error.
+func (g *poolRig) blindLook() {
+	g.t.Helper()
+	if g.noCards {
+		g.fails("cards unreadable")
+		return
+	}
+	g.look()
+}
+
+func (g *poolRig) sees() {
+	g.noCards = false
+	delete(g.objs, "ResourceSlice/nic")
 }
 
 // TestPoolClassesQueue: slices that change without end leave the install its
@@ -215,6 +232,13 @@ func TestPoolNamesOfForgedClasses(t *testing.T) {
 // class that may have been written unprotected does not stay accepted, and a
 // review of its spec does not put a forged verdict in force.
 func TestPoolClassesForgedUnreadable(t *testing.T) {
+	for _, half := range []bool{false, true} {
+		t.Run(fmt.Sprintf("half published %t", half), func(t *testing.T) { testForgedUnreadable(t, half) })
+	}
+}
+
+func testForgedUnreadable(t *testing.T, half bool) {
+	t.Helper()
 	t.Run("a gap", func(t *testing.T) {
 		g := newPoolRig(t)
 		g.add("a", cardA)
@@ -223,8 +247,8 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 		g.look()
 		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
 		g.forgeAccepted("a", 2) // the generation after the review to come
-		g.halfPublished()
-		g.fails("half published")
+		g.blind(half)
+		g.blindLook()
 		for _, name := range []string{"a", "b"} {
 			g.want("unreadable", name, false, ReasonPoolUnprotectedWrite)
 			if a := g.class(name).Status.Accepted; a == nil || !a.AllNodes {
@@ -232,16 +256,16 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 			}
 		}
 		g.later(time.Minute)
-		g.fails("half published")
+		g.blindLook()
 		g.writes = nil
-		g.fails("half published")
+		g.blindLook()
 		g.wantNoWrite("refused already")
 		g.review("a")
-		g.fails("half published")
+		g.blindLook()
 		if g.accepted("a") {
 			t.Error("the review of the spec put the forged verdict in force")
 		}
-		delete(g.objs, "ResourceSlice/nic")
+		g.sees()
 		g.look()
 		g.want("readable again", "a", true, ReasonPoolAccepted)
 		g.want("not reviewed", "b", false, ReasonPoolUnprotectedWrite)
@@ -253,8 +277,8 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 		g.change("a", func(c *v1alpha1.GPUPoolClass) {
 			c.Finalizers, c.DeletionTimestamp = []string{PoolClassFinalizer}, new(metav1.NewTime(g.now))
 		})
-		g.halfPublished()
-		g.look() // the error is logged: the removal needs its next look soon
+		g.blind(half)
+		g.look() // an error is logged: the removal needs its next look soon
 		g.want("unreadable", "a", false, ReasonPoolBeingRemoved)
 	})
 	t.Run("the names lost", func(t *testing.T) {
@@ -264,8 +288,8 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 		for _, kind := range []string{vap, vapBinding} {
 			g.annotate(kind, AnnotationUsedPoolNames, nil)
 		}
-		g.halfPublished()
-		g.fails("half published")
+		g.blind(half)
+		g.fails("the names lost")
 		g.want("unreadable", "a", false, ReasonPoolNamesLost)
 	})
 	for what, other := range map[string]string{
@@ -280,13 +304,13 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 				other = `[{"name":"a","uid":"` + string(g.class("a").UID) + `","model":"` + cardB + `"}]`
 			}
 			g.annotate(vapBinding, AnnotationUsedPoolNames, &other)
-			g.halfPublished()
-			g.fails("half published")
+			g.blind(half)
+			g.blindLook()
 			g.want("unreadable", "a", false, ReasonPoolNameUsedBefore)
 			if a := g.class("a").Status.Accepted; a == nil || !a.AllNodes {
 				t.Errorf("it lost its nodes: %+v", a)
 			}
-			delete(g.objs, "ResourceSlice/nic")
+			g.sees()
 			g.look()
 			g.want("readable again", "a", false, ReasonPoolNameUsedBefore)
 			onPolicy, _ := g.annotation(vap, AnnotationUsedPoolNames)
@@ -302,14 +326,14 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 		g.look()
 		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
 		g.forgeAccepted("a", 2)
-		g.halfPublished()
-		g.fails("half published")
+		g.blind(half)
+		g.blindLook()
 		g.want("a gap", "a", false, ReasonPoolUnprotectedWrite)
 		g.later(time.Minute)
-		g.fails("half published") // the gap is over
+		g.blindLook() // the gap is over
 		g.review("a")
 		g.annotate(vapBinding, AnnotationUsedPoolNames, ptr(`[{"name":"a","uid":"uid-other"}]`))
-		g.fails("half published")
+		g.blindLook()
 		g.want("its nodes are still not vouched for", "a", false, ReasonPoolUnprotectedWrite)
 		last := meta.FindStatusCondition(g.class("a").Status.Conditions, ConditionPoolAccepted)
 		if !strings.Contains(last.Message, "for two different pools") {
@@ -363,14 +387,14 @@ func TestPoolClassesForgedUnreadable(t *testing.T) {
 		g.add("b", cardB)
 		g.look()
 		delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
-		g.halfPublished()
+		g.blind(half)
 		g.before = func(r string) error {
 			if r == "status GPUPoolClass/a" {
 				return apierrors.NewServiceUnavailable("injected")
 			}
 			return nil
 		}
-		g.fails("half published")
+		g.fails("a write fails")
 		g.want("unreadable", "b", false, ReasonPoolUnprotectedWrite)
 	})
 }
@@ -464,8 +488,8 @@ func TestPoolClassForgedListAfterReview(t *testing.T) {
 		"no verdict": func(c *v1alpha1.GPUPoolClass) { c.Status.Conditions = nil },
 	}
 	for name, change := range forge {
-		for _, unreadable := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, cards unreadable %t", name, unreadable), func(t *testing.T) {
+		for _, cards := range []string{"readable", "unreadable", "half published"} {
+			t.Run(name+", cards "+cards, func(t *testing.T) {
 				g := newPoolRig(t)
 				g.add("a", cardA)
 				g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Spec.AllNodes, c.Spec.Nodes = false, []string{"n1"} })
@@ -474,17 +498,13 @@ func TestPoolClassForgedListAfterReview(t *testing.T) {
 				delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
 				g.forgeAccepted("a", 9)
 				g.change("a", change)
-				if unreadable {
-					g.halfPublished()
-					g.fails("half published")
-					g.later(time.Minute)
-					g.fails("half published")
-					delete(g.objs, "ResourceSlice/nic")
-				} else {
-					g.look()
-					g.later(time.Minute)
-					g.look()
+				if cards != "readable" {
+					g.blind(cards == "half published")
 				}
+				g.blindLook()
+				g.later(time.Minute)
+				g.blindLook()
+				g.sees()
 				g.want("the gap", "a", false, ReasonPoolUnprotectedWrite)
 				cards := map[string]*unstructured.Unstructured{}
 				for k, o := range g.objs { // the driver restarts

@@ -81,9 +81,13 @@ type Settings struct {
 	// AllocationPodImage is the application image (the allocation pod runs
 	// its /usr/local/bin/hold), held apart because the policy literal may
 	// carry the previous one while the Deployments change.
-	AllocationPodImage    string
-	RouteHost             string
-	Pools                 []string
+	AllocationPodImage string
+	RouteHost          string
+	Pools              []string
+	// ManagedPools are the pools that have a GPUPoolClass, sorted: the
+	// application works with them beside Pools, which an administrator lists.
+	// One without a driver and a model has none that can be trusted.
+	ManagedPools          []pools.ManagedPool
 	ExtendedResourceNames []string
 	ProductAttribute      string
 	CardAttribute         string
@@ -386,9 +390,6 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 			add("route.host %q is not under the cluster ingress domain %s", s.RouteHost, ingressDomain)
 		}
 	}
-	if len(s.Pools) == 0 {
-		add("pools: at least one pool is required")
-	}
 	validateNameList(add, "pools", s.Pools, maxPools)
 	validateNameList(add, "acknowledgedDeviceClasses", s.AcknowledgedDeviceClasses, maxAcknowledgedClasses)
 	validateNameList(add, "protectedDeviceClasses", s.ProtectedDeviceClasses, maxAcknowledgedClasses)
@@ -566,15 +567,20 @@ func validateNameList(add func(string, ...any), field string, names []string, ma
 // PolicySettings returns the settings the admission policies carry.
 func (s Settings) PolicySettings() v1alpha1.OpenGPUaaSSettings {
 	return v1alpha1.OpenGPUaaSSettings{
-		Pools: slices.Clone(s.Pools), TeamLabel: s.TeamLabel, AllocationPodImage: s.AllocationPodImage,
+		Pools: s.allPools(), ManagedPools: s.managedPoolNames(), TeamLabel: s.TeamLabel, AllocationPodImage: s.AllocationPodImage,
 		AllocationPodTolerationKeys: slices.Clone(s.AllocationPodTolerationKeys),
 		ProtectedDeviceClasses:      slices.Clone(s.ProtectedDeviceClasses),
 	}
 }
 
-// WithPolicySettings returns a copy whose policy settings are p.
+// WithPolicySettings returns a copy whose policy settings are p. The managed
+// pools have their names only: the policies need no more.
 func (s Settings) WithPolicySettings(p v1alpha1.OpenGPUaaSSettings) Settings {
 	s.Pools = slices.Clone(p.Pools)
+	s.ManagedPools = nil
+	for _, name := range p.ManagedPools {
+		s.ManagedPools = append(s.ManagedPools, pools.ManagedPool{Name: name})
+	}
 	s.TeamLabel = p.TeamLabel
 	s.AllocationPodImage = p.AllocationPodImage
 	s.AllocationPodTolerationKeys = slices.Clone(p.AllocationPodTolerationKeys)
@@ -600,14 +606,10 @@ func TransitionalPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1
 		return desired
 	}
 	t := v1alpha1.OpenGPUaaSSettings{
-		Pools:              slices.Clone(desired.Pools),
+		Pools:              withMore(desired.Pools, carried.Pools),
+		ManagedPools:       withMore(desired.ManagedPools, carried.ManagedPools),
 		TeamLabel:          desired.TeamLabel,
 		AllocationPodImage: carried.AllocationPodImage,
-	}
-	for _, p := range carried.Pools {
-		if !slices.Contains(t.Pools, p) {
-			t.Pools = append(t.Pools, p)
-		}
 	}
 	t.AllocationPodTolerationKeys = slices.Clone(desired.AllocationPodTolerationKeys)
 	for _, k := range carried.AllocationPodTolerationKeys {
@@ -627,18 +629,26 @@ func TransitionalPolicySettings(carried *v1alpha1.OpenGPUaaSSettings, desired v1
 }
 
 // WithFallbacks returns carried with the values the live policies did not
-// yield (no valid team label, allocation pod image or pool) taken from
-// desired, so that a malformed or hand-edited policy never makes the
-// operator write an empty literal. TransitionalPolicySettings and the
+// yield (no valid team label or allocation pod image, and no list of pools
+// that could be read: nil, not empty) taken from desired, so that a malformed or hand-edited policy never makes the
+// operator write an empty literal. A pool made by hand is no managed one,
+// whatever a policy says. TransitionalPolicySettings and the
 // drift repair while the DeviceClass gate holds both render through it.
 func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGPUaaSSettings {
 	t := carried
 	t.Pools = slices.Clone(carried.Pools)
 	t.AllocationPodTolerationKeys = slices.Clone(carried.AllocationPodTolerationKeys)
 	t.ProtectedDeviceClasses = slices.Clone(carried.ProtectedDeviceClasses)
-	if len(t.Pools) == 0 {
+	if t.Pools == nil {
 		t.Pools = slices.Clone(desired.Pools)
 	}
+	t.ManagedPools = slices.Clone(carried.ManagedPools)
+	if t.ManagedPools == nil {
+		t.ManagedPools = slices.Clone(desired.ManagedPools)
+	}
+	t.ManagedPools = slices.DeleteFunc(t.ManagedPools, func(name string) bool {
+		return slices.Contains(desired.Pools, name) && !slices.Contains(desired.ManagedPools, name)
+	})
 	if t.TeamLabel == "" {
 		t.TeamLabel = desired.TeamLabel
 	}
@@ -652,7 +662,8 @@ func WithFallbacks(carried, desired v1alpha1.OpenGPUaaSSettings) v1alpha1.OpenGP
 // carry, read from their literal variables, or nil when none of the
 // policies exists (a first install). Every pool and every toleration key of
 // every policy counts, so that a policy left loosened by an interrupted
-// change stays covered until the next tightening; the team label and the allocation pod image are
+// change stays covered until the next tightening; Pools is empty and not nil
+// when the lists could be read and are empty. The team label and the allocation pod image are
 // those of the first policy, in render order, that carries a valid one.
 // Values that are not well formed are ignored. The operator derives the
 // transitional settings from these, never from its status, which records
@@ -675,11 +686,18 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUa
 			switch name {
 			case "pools":
 				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
+					if len(values) == 0 && c.Pools == nil {
+						c.Pools = []string{}
+					}
 					for _, p := range values {
 						if len(validation.IsDNS1123Subdomain(p)) == 0 && !slices.Contains(c.Pools, p) {
 							c.Pools = append(c.Pools, p)
 						}
 					}
+				}
+			case "managedPools":
+				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
+					c.ManagedPools = append([]string{}, values...) // not nil: it was read
 				}
 			case "protectedDeviceClasses":
 				if strings.HasPrefix(strings.TrimSpace(expr), "[") {
@@ -714,7 +732,7 @@ func CarriedPolicySettings(live []*unstructured.Unstructured) *v1alpha1.OpenGPUa
 
 // SamePolicySettings tells whether two policy settings are equal.
 func SamePolicySettings(a, b v1alpha1.OpenGPUaaSSettings) bool {
-	return slices.Equal(a.Pools, b.Pools) && a.TeamLabel == b.TeamLabel && a.AllocationPodImage == b.AllocationPodImage &&
+	return slices.Equal(a.Pools, b.Pools) && slices.Equal(a.ManagedPools, b.ManagedPools) && a.TeamLabel == b.TeamLabel && a.AllocationPodImage == b.AllocationPodImage &&
 		slices.Equal(a.AllocationPodTolerationKeys, b.AllocationPodTolerationKeys) &&
 		slices.Equal(a.ProtectedDeviceClasses, b.ProtectedDeviceClasses)
 }

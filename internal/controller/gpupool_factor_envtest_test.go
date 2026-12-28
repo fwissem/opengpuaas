@@ -35,7 +35,7 @@ func TestGPUPoolLevelFactors(t *testing.T) {
 			pool := fmt.Sprintf("gpu-factor-%d.example.com", time.Now().UnixNano())
 			price := v1alpha1.PriceWeight{From: metav1.NewTime(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)), CostPerGBHour: "1", LevelFactors: tc.factors}
 			gp := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool},
-				Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true, Pricing: []v1alpha1.PriceWeight{price}}}
+				Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(false), Pricing: []v1alpha1.PriceWeight{price}}}
 			err := adminClient.Create(ctx, gp)
 			if tc.message != "" {
 				wantRuleRefused(t, err, tc.message)

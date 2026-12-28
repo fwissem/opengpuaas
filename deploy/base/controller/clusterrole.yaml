@@ -27,6 +27,15 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpupools/status"]
     verbs: ["update", "patch"]
+  # Read the pools the operator manages: their nodes, and whether a new claim may
+  # be made. Patch the status, for the slot of the one claim being made: the
+  # policy gpupoolclass-write-protection refuses every field but the allocation.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupoolclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupoolclasses/status"]
+    verbs: ["patch"]
   # Observe GPU node layouts and publish only their status. No request or node write.
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpunodelayouts"]

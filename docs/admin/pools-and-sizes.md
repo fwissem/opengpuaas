@@ -80,6 +80,27 @@ What happens meanwhile:
 3. Take the finalizer `opengpuaas.io/pool` off the `GPUPoolClass`: `oc edit gpupoolclass <name>`.
 4. Install the operator again. It puts the binding back and removes what is left of the pool. Until then nothing protects the pool classes.
 
+## The DeviceClass of a pool that has a GPUPoolClass
+
+The operator alone may make or delete the `DeviceClass` of such a pool. The policy `managed-deviceclass-protection` refuses everybody else, cluster administrators and Git tools too. It judges only the names of these pools, past ones included; every other `DeviceClass` is as free as before.
+
+- **Never put this `DeviceClass` in Git.** Keep the `GPUPoolClass` there, and nothing else is needed. If a Git tool reports "This DeviceClass belongs to a pool that OpenGPUaaS manages", take the file of the `DeviceClass` out of Git.
+- To remove the pool, delete its `GPUPoolClass` (see above), never the `DeviceClass`.
+- A `DeviceClass` made by hand that has the name of such a pool, now or in the past, can be deleted by whoever may delete a `DeviceClass`: `oc delete deviceclass <name>`.
+
+**To change one by hand all the same (break-glass).** A cluster administrator deletes the **binding**, never the policy, and does the work at once:
+
+```bash
+oc delete validatingadmissionpolicybinding managed-deviceclass-protection
+```
+
+- This opens the names of **all** these pools together, not of one.
+- The operator puts the binding back by itself, maybe before the work is done. Then delete it again.
+- For a little more than 3 minutes after the binding is back, the operator makes no `DeviceClass` again.
+- **After an uninstall nobody puts it back.** The policy and its binding stay on purpose; to take them away for good, see "Remove the operator" in the installation guide.
+
+**The remaining risk.** Whoever steals the access of the OpenGPUaaS operator can switch off this protection and delete card classes, also those of other products. The same access can already change every protection of OpenGPUaaS. Let only cluster administrators into its namespace. A separate owner for the protections is planned for a later version.
+
 ## Protected classes
 
 Some DeviceClasses belong to the driver or its operator and come back when deleted: the GPU Operator's `gpu.nvidia.com`, `mig.nvidia.com` and `vfio.gpu.nvidia.com`. Each selects every device of one type, all card models together, so none can be a pool (a pool selects one product name). List them as **protected**:

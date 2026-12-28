@@ -54,7 +54,7 @@ func poolOf(model string, cards ...inventory.Card) *inventory.Pool {
 func obj(name, display string, enabled bool) v1alpha1.GPUPool {
 	return v1alpha1.GPUPool{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, DisplayName: display, Enabled: enabled},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, DisplayName: display, Enabled: new(enabled), Default: new(false)},
 	}
 }
 

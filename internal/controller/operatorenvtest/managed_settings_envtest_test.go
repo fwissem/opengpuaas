@@ -125,7 +125,7 @@ func refusedWith(err error, text string) error {
 }
 
 func settingsOf(name string) *v1alpha1.GPUPool {
-	return &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: true, Default: true}}
+	return &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.GPUPoolSpec{DeviceClassName: name, Enabled: new(true), Default: new(true)}}
 }
 
 // closedSettings are what the controller creates for a managed pool.
@@ -234,7 +234,7 @@ func TestManagedPoolSettingsCreatedClosed(t *testing.T) {
 		{settingsUnmanaged, false, false, false},
 	} {
 		gp := settingsOf(tt.pool)
-		gp.Spec.Enabled, gp.Spec.Default = tt.enabled, tt.def
+		gp.Spec.Enabled, gp.Spec.Default = new(tt.enabled), new(tt.def)
 		err := c.Create(ctx, gp, client.DryRunAll)
 		if tt.ok && err != nil {
 			t.Errorf("%+v: %v", tt, err)
@@ -274,7 +274,7 @@ func TestManagedPoolSettingsByGit(t *testing.T) {
 		}
 		p, _ := pools.NewCatalog(names, list.Items, nil, pools.CatalogOptions{NewPoolsDefault: true, Managed: names}).Pool(name)
 		granted := teams.Policy{Enabled: true, Pools: map[string]teams.PoolPolicy{name: {Access: v1alpha1.PoolAccessOn}}}
-		return p.Enabled && pools.ForTeam(p, granted, pools.AnyLevel).Open
+		return !p.SwitchedOff() && pools.ForTeam(p, granted, pools.AnyLevel).Open
 	}
 	create := func(name string) error { return controller.Create(ctx, closedSettings(t, name)) }
 	for name, steps := range map[string]func() error{
@@ -330,7 +330,7 @@ func TestManagedPoolSettingsByGit(t *testing.T) {
 		if err := admin.Get(ctx, client.ObjectKey{Name: name}, &gp); err != nil {
 			t.Fatal(err)
 		}
-		if !gp.Spec.Enabled || !gp.Spec.Default || len(gp.Spec.Pricing) != 1 || !usable(name) {
+		if !gp.Spec.SwitchedOn(false) || !gp.Spec.OpenToEveryTeam(false) || len(gp.Spec.Pricing) != 1 || !usable(name) {
 			t.Errorf("%s: %+v, want the file's settings", name, gp.Spec)
 		}
 	}

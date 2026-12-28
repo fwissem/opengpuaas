@@ -146,15 +146,15 @@ func TestLifetimeLimitConfirmationSaysZero(t *testing.T) {
 // without a grant, as a pool that stops being the default does.
 func TestPoolAccessNarrowingIsConfirmed(t *testing.T) {
 	t.Parallel()
-	atLevel := func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "default" }
-	grantOnly := func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "" }
+	atLevel := func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = new(false), "default" }
+	grantOnly := func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = new(false), "" }
 	checkAsks(t, []variant{
 		poolVariant("level to grant only", nil, atLevel, "enabled", "on", "serviceLevel", serviceGrant),
 		poolVariant("level to a higher level", nil, atLevel, "enabled", "on", "serviceLevel", "level:gold"),
 	})
 	checkGoesThrough(t, []variant{
 		poolVariant("grant only to a level", nil, grantOnly, "enabled", "on", "serviceLevel", "level:gold"),
-		poolVariant("a level to a lower one", nil, func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" }, "enabled", "on", "serviceLevel", "level:default"),
+		poolVariant("a level to a lower one", nil, func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = new(false), "gold" }, "enabled", "on", "serviceLevel", "level:default"),
 		poolVariant("level to the default pool", nil, atLevel, "enabled", "on", "serviceLevel", serviceDefault),
 	})
 }

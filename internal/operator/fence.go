@@ -13,14 +13,16 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // Labels the operator sets.
 const (
 	// ManagedByLabel marks every object the operator renders. Uninstall
 	// deletes only objects that carry it with ManagedByValue.
-	ManagedByLabel = "app.kubernetes.io/managed-by"
-	ManagedByValue = "opengpuaas-operator"
+	ManagedByLabel = pools.ManagedByLabel
+	ManagedByValue = pools.ManagedByOperator
 	// ApplicationNamespaceLabel, set to "true" by a cluster administrator,
 	// lets the operator install into a namespace that exists already. The
 	// operator sets it on the namespace it creates.

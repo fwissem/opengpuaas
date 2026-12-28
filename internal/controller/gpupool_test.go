@@ -39,7 +39,7 @@ func fakePool(t *testing.T, devices ...resourcev1.Device) *inventory.Pool {
 func gpuPool(name, displayName string, generation int64) *v1alpha1.GPUPool {
 	return &v1alpha1.GPUPool{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Generation: generation},
-		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, DisplayName: displayName, Enabled: true},
+		Spec:       v1alpha1.GPUPoolSpec{DeviceClassName: name, DisplayName: displayName, Enabled: new(true), Default: new(false)},
 	}
 }
 
@@ -202,9 +202,9 @@ func TestProtectedPoolStatus(t *testing.T) {
 	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionTrue, v1alpha1.PoolReasonDeviceClassFound)
 	condition(t, st, v1alpha1.PoolConditionListed, metav1.ConditionTrue, v1alpha1.PoolReasonInPoolList)
 
-	// The class vanished meanwhile: that is evidence, and says so.
+	// Only a managed pool comes here without a class: the operator makes it.
 	st = protectedStatus(obj, nil)
-	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionFalse, v1alpha1.PoolReasonDeviceClassNotFound)
+	condition(t, st, v1alpha1.PoolConditionDeviceClassFound, metav1.ConditionFalse, v1alpha1.PoolReasonDeviceClassPreparing)
 }
 
 // withConditions keeps the five known types and each one's transition time

@@ -263,3 +263,55 @@ func TestPreflightAdminAccess(t *testing.T) {
 		}
 	}
 }
+
+// TestPreflightManagedNames runs the preflight on the example overlay against
+// a cluster with managed pools: their names are in the live policy, not in the
+// overlay. A claim for one is listed (check 20), and the DeviceClass of one
+// does not count as a class outside the pools (check 14).
+func TestPreflightManagedNames(t *testing.T) {
+	const (
+		listed = "WARN  ResourceClaimTemplates and ResourceClaims for the pools or the protected classes that are not OpenGPUaaS's own: claim team-a/old (managed)."
+		clean  = "PASS  no ResourceClaimTemplate or ResourceClaim requests a pool or a protected class"
+		safe   = "PASS  every DeviceClass outside the pools is protected or pinned to a driver that is not a pool driver (pools: gpu-a.example.com,gpu-b.example.com,gpu-c.example.com; protected: none; pool drivers: gpu.example.com; acknowledged: none)"
+		beside = "FAIL  DeviceClasses outside the pools not pinned to another driver: managed (pool driver gpu.example.com)."
+		unread = "WARN  cannot read the names of the managed pools (managedNames of the live policy gpu-claim-write-protection): their DeviceClasses count as classes outside the pools, and claims for them are not listed"
+	)
+	for name, tc := range map[string]struct {
+		live, class string
+		want        []string
+	}{
+		"managed pools":              {`echo '["gone", "managed"]'`, "managed", []string{listed, safe}},
+		"no managed pool":            {`echo '[]'`, "nic", []string{clean, safe}},
+		"no such policy yet":         {`:`, "nic", []string{clean, safe}},
+		"the policy cannot be read":  {`exit 1`, "managed", []string{clean, beside, unread}},
+		"the list is something else": {`echo 'variables.pools'`, "managed", []string{clean, beside, unread}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			driver := "gpu.example.com"
+			if tc.class == "nic" {
+				driver = "nic.example.com"
+			}
+			out, _, _ := runScript(t, "preflight.sh", `case "$*" in
+whoami*) echo admin ;;
+api-resources*) printf 'resourceslices.resource.k8s.io\ndeviceclasses.resource.k8s.io\n' ;;
+"get deviceclasses.resource.k8s.io "*)
+  for p in gpu-a.example.com gpu-b.example.com gpu-c.example.com; do printf '@@class %s\n@@sel\ndevice.driver == "gpu.example.com"\n' "$p"; done
+  printf '@@class `+tc.class+`\n@@sel\ndevice.driver == "`+driver+`"\n' ;;
+"get validatingadmissionpolicy gpu-claim-write-protection "*) `+tc.live+` ;;
+"get resourceclaims.resource.k8s.io -A "*) echo 'claim|team-a/old|||managed+ ' ;;
+"get resourceclaimtemplates.resource.k8s.io -A "*) : ;;
+*) exit 1 ;;
+esac
+`, "--skip-pull-check", exampleOverlay(t)) // other checks fail against the stub by design
+			for _, want := range tc.want {
+				if !strings.Contains(out, want) {
+					t.Errorf("no %q in:\n%s", want, out)
+				}
+			}
+			if got := strings.Contains(out, "names of the managed pools"); got != (len(tc.want) == 3) {
+				t.Errorf("warned about the names: %v, in:\n%s", got, out)
+			}
+		})
+	}
+}

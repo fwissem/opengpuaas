@@ -123,7 +123,7 @@ func TestSyncGPUPoolsSendsEachWarningOnce(t *testing.T) {
 	from := metav1.NewTime(now.Add(time.Hour))
 	stale := v1alpha1.GPUPool{
 		ObjectMeta: metav1.ObjectMeta{Name: pool, Generation: 2},
-		Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: true,
+		Spec: v1alpha1.GPUPoolSpec{DeviceClassName: pool, Enabled: new(true), Default: new(false),
 			Maintenance: []v1alpha1.CardMaintenance{{Card: card, From: from}}},
 	}
 	invs := map[string]*inventory.Pool{pool: {Name: pool, Cards: []inventory.Card{{

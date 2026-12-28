@@ -58,7 +58,7 @@ func adminWorkflowCases() map[string][2]func(*testing.T, testServer, map[string]
 	updatedPool := func(t *testing.T, s testServer, name string, count int) *v1alpha1.GPUPool {
 		t.Helper()
 		p := s.kube.pool(name)
-		if p == nil || !p.Spec.Enabled || len(trailOf(p)) != count || len(s.kube.writes) != count {
+		if p == nil || !p.Spec.SwitchedOn(false) || len(trailOf(p)) != count || len(s.kube.writes) != count {
 			t.Fatalf("want an enabled pool with exactly %d updates and trail entries", count)
 		}
 		return p
