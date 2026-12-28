@@ -135,6 +135,26 @@ func testForeignBindingActions(t *testing.T) {
 	}
 }
 
+// testClaimBindingsWithoutPool: with exactly its own rights a look at the pools
+// puts back what keeps users' own claims off the pools made by hand, though
+// there is no managed pool and no install pass.
+func testClaimBindingsWithoutPool(t *testing.T) {
+	for _, name := range []string{"gpu-claim-write-protection", "gpu-claim-template-write-protection", "gpu-extended-resource-protection"} {
+		if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: name}}); err != nil {
+			t.Fatal(err)
+		}
+		judge(t)
+		if err := onlyDenies(name); err != nil {
+			t.Errorf("deleted: %v", err)
+		}
+		writeBinding(t, name, foreignActions[0].patch)
+		judge(t)
+		if err := onlyDenies(name); err != nil {
+			t.Errorf("set to Warn: %v", err)
+		}
+	}
+}
+
 // switchOff adds a condition that is never true to a policy.
 func switchOff(t *testing.T, name string) {
 	t.Helper()

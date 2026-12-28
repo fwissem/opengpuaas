@@ -88,11 +88,12 @@ func lookAtPoolClasses(q poolClassesQueue) {
 //
 // The pools being removed come first (removePools): what each still waits for
 // is part of its verdict. Whatever came of all that, the names of the managed
-// pools then go into the policies that refuse them (writePoolNames).
+// pools then go into the policies that refuse them (writePoolNames), and the
+// bindings of those policies are put back (keepClaimBindings).
 func (r *Reconciler) ReconcilePoolClasses(ctx context.Context) (ctrl.Result, error) {
 	removals, removeErr := r.removePools(ctx)
 	res, err := r.judgePoolClasses(ctx, removals)
-	err = errors.Join(removeErr, err, r.writePoolNames(ctx), r.KeepPoolEditorGuard(ctx))
+	err = errors.Join(removeErr, err, r.writePoolNames(ctx), r.keepClaimBindings(ctx), r.KeepPoolEditorGuard(ctx))
 	if removals.next == 0 {
 		return res, err
 	}
