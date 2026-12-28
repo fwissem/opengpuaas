@@ -84,6 +84,7 @@ func testPoolsHoldUninstall(t *testing.T) {
 	rec.Now = func() time.Time { return time.Now().Add(ahead) }
 	t.Cleanup(func() { rec.Now = nil })
 	testManagedPoolOpens(t, inUse, &ahead)
+	testForeignActionsInALook(t, inUse)
 
 	if err := admin.Delete(ctx, getCR(t)); err != nil {
 		t.Fatal(err)
