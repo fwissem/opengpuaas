@@ -380,7 +380,8 @@ const (
 	// ReasonRejected means the controller refused the assignment, for example
 	// because the duration is too long.
 	ReasonRejected = "Rejected"
-	// ReasonWaitingForAllocation means the claim exists but no device is allocated yet.
+	// ReasonWaitingForAllocation means the claim exists but no device is allocated
+	// yet, or the node has not let go of the controller's allocation pod yet.
 	ReasonWaitingForAllocation = "WaitingForAllocation"
 	// ReasonReserved means a device is allocated and the claim is reserved for
 	// the assignment.
