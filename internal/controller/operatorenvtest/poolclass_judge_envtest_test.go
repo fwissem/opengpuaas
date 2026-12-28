@@ -376,7 +376,10 @@ func TestPoolClassDriverLater(t *testing.T) {
 	if err := admin.Delete(ctx, binding); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = admin.Delete(context.Background(), newPoolClass(name)) })
+	t.Cleanup(func() { // an accepted pool has a finalizer
+		_ = mergePatch(opClient, name, `{"metadata":{"finalizers":null}}`)
+		_ = admin.Delete(context.Background(), newPoolClass(name))
+	})
 	eventually(t, "an editor makes a pool while the binding is missing", func() error {
 		return editor.Create(ctx, newPoolClass(name))
 	})
