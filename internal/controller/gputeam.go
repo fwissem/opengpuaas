@@ -492,11 +492,11 @@ func (p *TeamPublisher) readSettings(ctx context.Context) bool {
 	idleChanged := old != nil && old.Idle != idle
 	// A changed MIG setting holds or releases new placements (migGate).
 	migChanged := old != nil && old.MIGMode != mig
+	// Enabling notices inside a lead window must revisit existing reservations.
+	noticesChanged := old != nil && (old.ExpiryNoticeHours != hours || !slices.Equal(old.NotificationEvents, events))
 	// The OpenShift AI option enables or disables every marked reservation's
 	// hardware profile.
 	profilesChanged := old != nil && old.OpenShiftAIProfiles != profiles
-	// Enabling notices inside a lead window must revisit existing reservations.
-	noticesChanged := old != nil && (old.ExpiryNoticeHours != hours || !slices.Equal(old.NotificationEvents, events))
 	if keysChanged || idleChanged || migChanged || profilesChanged || noticesChanged {
 		// Every GPUReservation is judged again under the new keys and levels:
 		// the level opens the pools and its maximum bounds every extension.

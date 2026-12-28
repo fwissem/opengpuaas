@@ -85,6 +85,15 @@ func waitForRecord(t *testing.T, ga *v1alpha1.GPUReservation, what string, check
 	return got
 }
 
+// holdGPU keeps a reservation whose interval is open for a few seconds, before
+// a delete whose figures are checked: times are recorded to the second, and an
+// interval that begins and ends in the same one has no row (billing.Rows). It
+// waits and compares no clock, so this machine's does not matter.
+func holdGPU(t *testing.T) {
+	t.Helper()
+	time.Sleep(5 * time.Second)
+}
+
 // TestBillingRecordLifecycle: a 20Gi reservation held about 5 s then
 // deleted leaves one record with one closed interval from the stored
 // Reserved=True time, ended Deleted, of exactly 20 x seconds / 3600 GB-hours.
@@ -138,6 +147,7 @@ func TestBillingMetricsAgree(t *testing.T) {
 	t.Parallel()
 	ns, ga, _ := reservedFor(t, "billing-metrics")
 	waitForRecord(t, ga, "one open interval", func(r billing.Record) bool { return len(r.Intervals) == 1 && r.Intervals[0].Open() })
+	holdGPU(t)
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete: %v", err)
 	}

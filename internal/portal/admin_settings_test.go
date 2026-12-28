@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -827,4 +828,20 @@ func TestSettingsShowsCreationLimit(t *testing.T) {
 			t.Errorf("the creation limit with the parameters unknown:\n%s", block)
 		}
 	})
+}
+
+// A single quote in a value cannot end the quoted argument of the command
+// the page shows, and the patch still holds the same value.
+func TestOcPatchKeepsAQuoteInsideItsArgument(t *testing.T) {
+	const value = "a'; echo b; 'c"
+	cmd := ocPatch(map[string]string{"k": value})
+	arg, ok := strings.CutPrefix(cmd, "oc patch opengpuaas cluster --type merge -p '")
+	arg, end := strings.CutSuffix(arg, "'")
+	if !ok || !end || strings.Contains(arg, "'") {
+		t.Fatalf("the argument is not one quoted text: %s", cmd)
+	}
+	var got map[string]string
+	if err := json.Unmarshal([]byte(arg), &got); err != nil || got["k"] != value {
+		t.Errorf("patch %s holds %q, %v; want %q", arg, got["k"], err, value)
+	}
 }

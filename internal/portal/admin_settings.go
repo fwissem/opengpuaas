@@ -136,14 +136,14 @@ type keysSpec struct {
 }
 
 // ocPatch is the command that merges patch into the OpenGPUaaS cluster. The
-// values are validated keys, label values and durations: json.Marshal
-// writes them, and none holds the shell's single quote.
+// values are validated keys, label values and durations, so none holds the
+// shell's single quote; one that did would be written as JSON's \u0027.
 func ocPatch(patch any) string {
 	data, err := json.Marshal(patch)
 	if err != nil {
 		return "" // cannot fail for strings, slices and maps of them
 	}
-	return `oc patch opengpuaas cluster --type merge -p '` + string(data) + `'`
+	return `oc patch opengpuaas cluster --type merge -p '` + strings.ReplaceAll(string(data), "'", `\u0027`) + `'`
 }
 
 // levelRow is a service level of the Settings page.
