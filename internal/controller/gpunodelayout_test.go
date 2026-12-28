@@ -159,6 +159,13 @@ func TestGPUNodeLayoutForeignClaimAndModeChange(t *testing.T) {
 		!reflect.DeepEqual(got.Status.Changed, []int32{0}) || !reflect.DeepEqual(got.Status.ModeChanges, []int32{0}) || len(got.Status.Plan) != 0 || !strings.Contains(strings.Join(got.Status.Blocked, " "), "workload/foreign") {
 		t.Fatal("foreign claim on another card did not block a node-wide mode change")
 	}
+	node.Annotations = map[string]string{v1alpha1.AnnotationSavedMIGConfig: "held-entry"}
+	node.Labels[v1alpha1.LabelMIGConfigState] = "pending"
+	if during := r.observe(t.Context(), layout); !reflect.DeepEqual(during, got.Status) {
+		t.Fatal("switch hid the node-wide holder refusal")
+	}
+	delete(node.Annotations, v1alpha1.AnnotationSavedMIGConfig)
+	delete(node.Labels, v1alpha1.LabelMIGConfigState)
 	// A disappeared/unknown allocation must not be assumed to belong elsewhere.
 	claim.Status.Allocation.Devices.Results[0].Device = "not-published"
 	got.Status = r.observe(t.Context(), layout)
@@ -343,6 +350,7 @@ func (r layoutReader) Get(_ context.Context, key client.ObjectKey, obj client.Ob
 	obj.SetName(r.node.Name)
 	obj.SetUID(r.node.UID)
 	obj.SetLabels(r.node.Labels)
+	obj.SetAnnotations(r.node.Annotations)
 	return nil
 }
 func (r layoutReader) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
@@ -386,5 +394,74 @@ func TestGPUNodeLayoutProjectionBounds(t *testing.T) {
 		if ok != tc.valid {
 			t.Fatalf("projection bounds: %+v", tc)
 		}
+	}
+}
+
+func TestGPUNodeLayoutSwitchPreview(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		saved       *string
+		want        string
+	}{
+		{"absent", "", nil, ""},
+		{"cleared", "success", nil, ""},
+		{"pending", "pending", nil, "wait"},
+		{"unknown", "other-state", nil, "wait"},
+		{"failed", "failed", nil, "failed"},
+		{"saved-empty", "success", ptr.To(""), "restore"},
+		{"saved-name", "", ptr.To("hidden-entry"), "restore"},
+		{"saved-and-failed", "failed", ptr.To("hidden-entry"), "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node, sl, layout := layoutFixture("preview-node")
+			if tc.state != "" {
+				node.Labels[v1alpha1.LabelMIGConfigState] = tc.state
+			}
+			if tc.saved != nil {
+				node.Annotations = map[string]string{v1alpha1.AnnotationSavedMIGConfig: *tc.saved}
+			}
+			r := &gpuNodeLayoutReconciler{reader: layoutReader{node: node, slice: sl}, numbers: layoutFixtureNumbers()}
+			if obs := r.observe(t.Context(), layout); obs.Phase != "Ready" || len(obs.Cards) != 2 || len(obs.Plan) != 0 {
+				t.Fatal("observation changed")
+			}
+			layout.Spec.Cards = []v1alpha1.GPUNodeLayoutCard{{Index: 0, UUID: "GPU-A", Mode: "Whole"}}
+			if same := r.observe(t.Context(), layout); same.Phase != "Ready" || len(same.Changed) != 0 {
+				t.Fatal("unchanged layout refused")
+			}
+			layout.Spec.Cards = []v1alpha1.GPUNodeLayoutCard{{Index: 0, UUID: "GPU-A", Mode: "Mig", Profiles: map[string]int32{"1g.10gb": 7}}}
+			got := r.observe(t.Context(), layout)
+			if len(got.Cards) != 2 || !reflect.DeepEqual(got.Changed, []int32{0}) || !reflect.DeepEqual(got.ModeChanges, []int32{0}) {
+				t.Fatal("lost observation or restart warning")
+			}
+			if tc.want == "" {
+				if got.Phase != "Ready" || len(got.Plan) != 2 {
+					t.Fatal("unexpected refusal")
+				}
+				return
+			}
+			if got.Phase != "Refused" || len(got.Plan) != 0 || !strings.Contains(strings.ToLower(got.Reason), tc.want) || strings.Contains(got.Reason, "hidden-entry") {
+				t.Fatal("unsafe switching status")
+			}
+			delete(node.Labels, v1alpha1.LabelMIGConfigState)
+			delete(node.Annotations, v1alpha1.AnnotationSavedMIGConfig)
+			if retry := r.observe(t.Context(), layout); retry.Phase != "Ready" || len(retry.Plan) != 2 {
+				t.Fatal("stale refusal after clearance")
+			}
+		})
+	}
+}
+
+func TestGPUNodeLayoutSwitchAtFinalRead(t *testing.T) {
+	node, sl, layout := layoutFixture("preview-node")
+	layout.Spec.Cards = []v1alpha1.GPUNodeLayoutCard{{Index: 0, UUID: "GPU-A", Mode: "Mig", Profiles: map[string]int32{"1g.10gb": 7}}}
+	r := &gpuNodeLayoutReconciler{reader: layoutReader{node: node, slice: sl}, numbers: layoutFixtureNumbers()}
+	status := r.observe(t.Context(), layout)
+	if status.Phase != "Ready" {
+		t.Fatal("fixture not ready")
+	}
+	node.Labels[v1alpha1.LabelMIGConfigState] = "rebooting"
+	checkLayoutTransition(&status, node.Labels, node.Annotations)
+	if status.Phase != "Refused" || len(status.Plan) != 0 || len(status.ModeChanges) != 1 {
+		t.Fatal("late transition ignored")
 	}
 }
