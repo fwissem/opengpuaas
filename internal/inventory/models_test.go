@@ -128,3 +128,47 @@ func TestNodeModelsCancelled(t *testing.T) {
 		t.Errorf("%+v, %v; want only the error of the context", got, err)
 	}
 }
+
+// TestTrySelector: the selector of a pool is tried on every device of its
+// driver, as the scheduler meets them all.
+func TestTrySelector(t *testing.T) {
+	const byModel = `device.driver == "gpu" && "model" in device.attributes["gpu"] && device.attributes["gpu"].model == "A"`
+	number := modelSlice("gpu", "n2", "n2", 1, "A")
+	number.Spec.Devices[0].Attributes["model"] = resourcev1.DeviceAttribute{IntValue: ptr.To(int64(7))}
+	older := number
+	older.Name, older.Spec.Pool = "older", resourcev1.ResourcePool{Name: "n1", Generation: 0, ResourceSliceCount: 1}
+	good := modelSlice("gpu", "n1", "n1", 1, "A", "")
+	for _, tc := range []struct {
+		name, cel string
+		slices    []resourcev1.ResourceSlice
+		wantErr   string
+	}{
+		{"a card, and a device without the attribute", byModel, []resourcev1.ResourceSlice{good}, ""},
+		{"without the test for the attribute", `device.attributes["gpu"].model == "A"`, []resourcev1.ResourceSlice{good}, "device gpu-1 of resource pool n1"},
+		{"a number for a name", byModel, []resourcev1.ResourceSlice{number}, "selects none"},
+		{"a number for a name beside a good card: no error, not selected", byModel, []resourcev1.ResourceSlice{good, number}, ""},
+		{"an older generation and another driver do not count", byModel, []resourcev1.ResourceSlice{good, older, modelSlice("other", "n2", "n2", 2, "A")}, ""},
+		{"no card", byModel, []resourcev1.ResourceSlice{modelSlice("gpu", "n1", "n1", 1, "B")}, "selects none"},
+		{"still being published", byModel, []resourcev1.ResourceSlice{modelSlice("gpu", "n1", "n1", 2, "A")}, "still being published"},
+		{"not a selector", "device.", []resourcev1.ResourceSlice{good}, "device class c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			class := classSelecting("c", tc.cel)
+			err := TrySelector(t.Context(), &class, tc.slices, "gpu")
+			if (err == nil) != (tc.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Errorf("%v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// TestBeingPublished: who still publishes is told, not only that somebody does.
+func TestBeingPublished(t *testing.T) {
+	for _, node := range []string{"n1", ""} {
+		_, err := NodeModels(t.Context(), nil, []resourcev1.ResourceSlice{modelSlice("gpu", "pool", node, 2, "A")}, "model")
+		var being *BeingPublishedError
+		if !errors.As(err, &being) || being.Driver != "gpu" || being.Pool != "pool" || being.Node != node {
+			t.Errorf("node %q: %v", node, err)
+		}
+	}
+}

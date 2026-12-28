@@ -567,7 +567,7 @@ func firstReservedOnce(t *testing.T, cards int32, fromReserved bool, way string)
 		if _, err := h.reserve(t.Context(), h.ga, h.claim); err != nil {
 			t.Fatal(err)
 		}
-		h.startDuration(orig, h.ga, time.Hour, nil)
+		h.startDuration(orig, h.ga, time.Hour, nil, nil)
 		if _, err := h.bill(t.Context(), h.ga, ns); err != nil {
 			t.Fatal(err)
 		}

@@ -436,11 +436,26 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		reservations: assignments.Items, allocated: map[string]map[[2]string]bool{}, outside: unmanaged}
 	invs := make(map[string]*inventory.Pool, len(i.pools))
 	problems := map[string]string{}
+	classes := map[string]pools.ClassState{} // of the managed pools; without one, closed
 	for _, name := range i.pools {
+		var nodes map[string]bool
+		if slices.Contains(i.managed, name) {
+			var state pools.ClassState
+			var err error
+			if nodes, state, err = controller.PoolState(ctx, i.reader, name); err != nil {
+				i.log.Warn("the nodes of a pool cannot be read; the pool is not shown", "pool", name, "error", err)
+				problems[name] = problemPoolClassUnreadable
+				continue
+			}
+			classes[name] = state
+		}
 		var class resourcev1.DeviceClass
 		if err := i.reader.Get(ctx, client.ObjectKey{Name: name}, &class); err != nil {
 			if apierrors.IsNotFound(err) {
 				problems[name] = problemNoClass
+				if slices.Contains(i.managed, name) {
+					problems[name] = problemPreparing
+				}
 				continue
 			}
 			return nil, fmt.Errorf("get device class %s: %w", name, err)
@@ -451,15 +466,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		// A card whose maintenance has started leaves the free counts.
 		opts.Maintenance, opts.MaintenanceEnd = maint[name], now
 		opts.UnmanagedNodes = unmanaged
-		if slices.Contains(i.managed, name) {
-			nodes, err := controller.PoolNodes(ctx, i.reader, name)
-			if err != nil {
-				i.log.Warn("the nodes of a pool cannot be read; the pool is not shown", "pool", name, "error", err)
-				problems[name] = problemPoolClassUnreadable
-				continue
-			}
-			opts.Nodes = nodes
-		}
+		opts.Nodes = nodes
 		claims := i.claimsOf(name, driver, slicesList.Items, assignments.Items)
 		pool, err := inventory.Build(ctx, &class, driver, slicesList.Items, claims, opts)
 		if err != nil {
@@ -470,7 +477,8 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		invs[name] = pool
 		view.allocated[name] = allocatedBy(claims)
 	}
-	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels, NumberUntitled: true, Managed: i.managed})
+	view.catalog = pools.NewCatalog(i.pools, gpuPools.Items, invs, pools.CatalogOptions{NewPoolsDefault: newDefault, Levels: levels, NumberUntitled: true,
+		Managed: i.managed, Classes: classes, At: now})
 	for _, name := range i.pools {
 		p, _ := view.catalog.Pool(name)
 		if p.Inventory == nil {
@@ -620,6 +628,7 @@ func poolView(cp pools.Pool) PoolView {
 // administrator read them.
 const (
 	problemNoClass         = "The device class does not exist."
+	problemPreparing       = "The device class is being made by OpenGPUaaS." // of a managed pool
 	problemClassUnreadable = "The pool's device class cannot be evaluated."
 	// problemPoolClassUnreadable: of a managed pool.
 	problemPoolClassUnreadable = "The nodes of the pool (its GPUPoolClass) cannot be read."
@@ -631,6 +640,8 @@ func (v PoolView) UserProblem() string {
 	switch v.Problem {
 	case problemNoClass:
 		return "This pool is not set up yet."
+	case problemPreparing:
+		return "This pool is being prepared."
 	case problemClassUnreadable, problemPoolClassUnreadable:
 		return "This pool cannot be read now."
 	}

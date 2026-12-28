@@ -82,6 +82,8 @@ type poolSlots struct {
 	client client.Client
 	live   client.Reader
 	pools  []string
+	// cards are those of each pool, by its name (Config.PoolCards).
+	cards map[string]namedCards
 	// id names this controller process.
 	id  string
 	now func() time.Time
@@ -94,11 +96,11 @@ type poolSlots struct {
 	distrusted sync.Map
 }
 
-func newPoolSlots(managed []string, c client.Client, live client.Reader) *poolSlots {
-	if len(managed) == 0 {
+func newPoolSlots(cfg Config, c client.Client, live client.Reader) *poolSlots {
+	if len(cfg.ManagedPools) == 0 {
 		return nil
 	}
-	return &poolSlots{client: c, live: live, pools: managed, id: string(uuid.NewUUID()), now: time.Now}
+	return &poolSlots{client: c, live: live, pools: cfg.ManagedPools, cards: cfg.namedCards(), id: string(uuid.NewUUID()), now: time.Now}
 }
 
 // manages tells whether the pool has a GPUPoolClass. It is false for every
@@ -109,7 +111,16 @@ func (s *poolSlots) manages(pool string) bool { return s != nil && slices.Contai
 // controller's copy, or the API server while that is behind (liveReads). It
 // decides texts and renewals; a new claim is decided by the slot.
 func (s *poolSlots) removed(ctx context.Context, rd client.Reader, pool string) (bool, error) {
-	if !s.manages(pool) {
+	if s == nil {
+		return false, nil
+	}
+	return managedGone(ctx, rd, s.pools, pool)
+}
+
+// managedGone tells whether the pool is one of the managed ones and has no
+// GPUPoolClass that stays.
+func managedGone(ctx context.Context, rd client.Reader, managed []string, pool string) (bool, error) {
+	if !slices.Contains(managed, pool) {
 		return false, nil
 	}
 	var class v1alpha1.GPUPoolClass

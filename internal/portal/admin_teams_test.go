@@ -486,8 +486,8 @@ func TestAdminTeamAccessSwitchIsTheTriStateOfThePool(t *testing.T) {
 			t.Parallel()
 			s := newWriteServer(t)
 			q := resource.MustParse("9Gi") // keeps the entry when its access is empty
-			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = tt.poolDefault })
-			s.kube.gpuPools[0].Spec.Default = tt.poolDefault
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(tt.poolDefault) })
+			s.kube.gpuPools[0].Spec.Default = new(tt.poolDefault)
 			s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-a", "team-a", func(sp *v1alpha1.GPUTeamSpec) {
 				sp.Pools = []v1alpha1.TeamPool{{Pool: "pool-a", Access: tt.before, Quota: &q}}
 			})}
@@ -680,9 +680,9 @@ func TestAdminTeamAccessRefusesAPoolWhoseDefaultFlipped(t *testing.T) {
 	f := formTo(t, body, "/admin/teams/team-a/pools/pool-a")
 	// An administrator unmarks the pool as default between the render and the save.
 	s.kube.mu.Lock()
-	s.kube.gpuPools[0].Spec.Default = false
+	s.kube.gpuPools[0].Spec.Default = new(false)
 	s.kube.mu.Unlock()
-	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = false })
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(false) })
 	form := f.Fields
 	form.Set("access", "on")
 	form.Set("quota", "5")

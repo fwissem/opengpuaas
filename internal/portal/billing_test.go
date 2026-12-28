@@ -451,7 +451,7 @@ func TestAdminPoolsPricingEditor(t *testing.T) {
 	}
 	got := s.kube.pool("pool-a")
 	if len(got.Spec.Pricing) != 2 || !got.Spec.Pricing[1].From.Equal(&metav1.Time{Time: time.Date(2026, 1, 21, 0, 0, 0, 0, time.UTC)}) ||
-		got.Spec.Pricing[1].CostPerGBHour != "0.5" || got.Spec.Pricing[1].CostPerCardHour != "" || got.Spec.DisplayName != "Big" || !got.Spec.Enabled {
+		got.Spec.Pricing[1].CostPerGBHour != "0.5" || got.Spec.Pricing[1].CostPerCardHour != "" || got.Spec.DisplayName != "Big" || !got.Spec.SwitchedOn(false) {
 		t.Fatalf("after the add: %+v", got.Spec)
 	}
 	if tr := trailOf(got); len(tr) != 1 || tr[0].What != "Pool SIM-A 80 GB: pricing: from 2026-01-21, 0.5 per GB-hour" {

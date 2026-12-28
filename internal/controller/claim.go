@@ -97,7 +97,7 @@ func buildClaim(ga *v1alpha1.GPUReservation, deviceClass, driver string, pref *c
 // name a card that is never excluded. Without any, the claim is byte for
 // byte buildClaim's.
 func buildClaimExcluding(ga *v1alpha1.GPUReservation, deviceClass, driver string, pref *cardPreference, excl *cardExclusion) *resourcev1.ResourceClaim {
-	size := CELSelector(driver, ga.Spec.SliceSize())
+	size := claimText(driver, "", ga.Spec.SliceSize(), false)
 	anyCard := size
 	if excl != nil {
 		anyCard += ExclusionSelector(driver, excl.Attribute, excl.Cards)
@@ -609,42 +609,15 @@ func claimMismatch(have, want *resourcev1.ResourceClaim, driver, cardAttribute s
 }
 
 // positionAttributeOf reads the position attribute out of a "position"
-// selector: after the exact size and card text (in one of the card's forms),
-// the presence guard "<name>" in device.attributes["<domain>"]. A name in
-// the driver's domain is returned unqualified, as positionSelector writes
-// both alike. ok is false when the selector does not start that way or the
-// name is not a valid attribute name; the caller still compares the whole
-// selector with the one rebuilt from the name.
+// selector: the presence guard after the exact size and card text, in one of
+// the card's forms (guardedAttribute).
 func positionAttributeOf(selector, size, driver, cardAttribute string, cards []cardValue) (string, bool) {
 	for _, c := range cards {
 		rest, ok := strings.CutPrefix(selector, size+" && "+CardSelector(driver, cardAttribute, c.Value, c.Int)+" && ")
 		if !ok {
 			continue
 		}
-		lit, err := strconv.QuotedPrefix(rest)
-		if err != nil {
-			return "", false
-		}
-		name, err := strconv.Unquote(lit)
-		if err != nil {
-			return "", false
-		}
-		rest, ok = strings.CutPrefix(rest[len(lit):], " in device.attributes[")
-		if !ok {
-			return "", false
-		}
-		if lit, err = strconv.QuotedPrefix(rest); err != nil {
-			return "", false
-		}
-		domain, err := strconv.Unquote(lit)
-		if err != nil {
-			return "", false
-		}
-		attr := name
-		if domain != driver {
-			attr = domain + "/" + name
-		}
-		return attr, validateAttributeName(attr) == nil
+		return guardedAttribute(rest, driver)
 	}
 	return "", false
 }

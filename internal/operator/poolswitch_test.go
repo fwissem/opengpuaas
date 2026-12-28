@@ -324,7 +324,7 @@ func TestPoolRemovedByTheLooks(t *testing.T) {
 		looks(10 * time.Minute)
 		g.want(name, "a", false, ReasonPoolBeingRemoved)
 		g.wantText(name, g.says("a"), "It still has: 1 running.")
-		if (len(l.errs) > 0) == (name == "nothing else") {
+		if quiet := name == "nothing else" || name == "the cards are half published"; (len(l.errs) > 0) == quiet {
 			t.Errorf("%s: logged %q", name, l.errs)
 		}
 		written := len(g.own())

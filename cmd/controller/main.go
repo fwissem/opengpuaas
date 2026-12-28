@@ -49,7 +49,7 @@ func main() {
 	flag.BoolVar(&leaderElect, "leader-elect", false, "Enable leader election so only one controller replica is active.")
 	flag.StringVar(&leaderElectNS, "leader-election-namespace", "", "Namespace of the leader election lease. Defaults to the in-cluster namespace.")
 	flag.StringVar(&poolNames, "pools", "", "Comma-separated DeviceClass names an assignment may name in spec.pool. Empty: no pool is offered, and what is held is still released.")
-	flag.StringVar(&managedPools, "managed-pools", "", "Comma-separated names, among --pools, of the pools that have a GPUPoolClass: a claim is made in one only while its class is not being deleted. Empty: none.")
+	flag.StringVar(&managedPools, "managed-pools", "", "Comma-separated <name>=<driver>/<model> of the pools, among --pools, that have a GPUPoolClass: a claim is made in one only while its class is accepted, and names the driver and the model of its cards. A name alone: no claim is made. Empty: none.")
 	flag.StringVar(&cfg.ProductAttribute, "product-attribute", controller.DefaultProductAttribute, "Device attribute holding the product name, recorded in status.model.")
 	flag.StringVar(&cfg.CardAttribute, "card-attribute", controller.DefaultCardAttribute, "Device attribute identifying the parent card, recorded in status.card.")
 	flag.StringVar(&cfg.TypeAttribute, "type-attribute", inventory.DefaultTypeAttribute, "Device attribute holding a device's type: gpu for a whole card, mig for a pre-cut MIG slice (static MIG).")
@@ -96,7 +96,7 @@ func main() {
 	flag.StringVar(&cfg.MaintenanceWebhookDir, "maintenance-webhook-dir", "",
 		"Directory where the maintenance webhook Secret is mounted (keys url, hmac_key, bearer_token, ca.crt), read at each send. Empty: no webhook (the default).")
 	flag.Parse()
-	cfg.Pools, cfg.ManagedPools = controller.ParsePools(poolNames), controller.ParsePools(managedPools)
+	cfg.Pools = controller.ParsePools(poolNames)
 	cfg.AllocationPodTolerationKeys = controller.ParseTolerationKeys(tolerations)
 	cfg.ExpiryGrace = &expiryGrace
 	cfg.ReleaseStopDelay, cfg.ExpiryStopDelay = &releaseStop, &expiryStop
@@ -111,13 +111,17 @@ func main() {
 	klog.SetLogger(logrLogger)
 
 	var err error
+	if cfg.ManagedPools, cfg.PoolCards, err = controller.ParseManagedPools(managedPools); err != nil {
+		logger.Error("invalid --managed-pools", "error", err)
+		os.Exit(1)
+	}
 	if cfg.PolicyParams, err = controller.ParsePolicyParams(policyParams); err != nil {
 		logger.Error("invalid --policy-params", "error", err)
 		os.Exit(1)
 	}
 
 	logger.Info("starting controller", "version", version.String(),
-		"pools", cfg.Pools, "managedPools", cfg.ManagedPools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
+		"pools", cfg.Pools, "managedPools", managedPools, "policyParams", cfg.PolicyParams.String(), "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"typeAttribute", cfg.TypeAttribute, "parentAttribute", cfg.ParentAttribute,
 		"driverVersionAttribute", cfg.DriverVersionAttribute, "cudaVersionAttribute", cfg.CUDAVersionAttribute,
 		"allocationPodImage", cfg.AllocationPodImage, "allocationPodTolerationKeys", cfg.AllocationPodTolerationKeys, "packing", cfg.Packing, "serializePerPool", cfg.SerializePerPool, "serializeTimeout", cfg.SerializeTimeout.String(),

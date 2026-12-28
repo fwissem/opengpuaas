@@ -991,6 +991,9 @@ func TestPortalRole(t *testing.T) {
 		"opengpuaas.io/gpuusagehistories": {"get"},
 		// The Overview reads each listed pool's history by name (decision 38).
 		"opengpuaas.io/gpupoolhistories": {"get"},
+		// The chosen nodes of a pool the operator manages, to count its cards
+		// (decision 121): one by name, no list, no write.
+		"opengpuaas.io/gpupoolclasses": {"get"},
 		// The Teams page creates a team's object on a first save and updates
 		// its spec (step 6d): never delete or status.
 		"opengpuaas.io/gputeams":               {"get", "list", "watch", "create", "update"},

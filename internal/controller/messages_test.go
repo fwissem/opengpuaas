@@ -41,7 +41,7 @@ func TestConditionMessagesSayReservationWithUTCTimes(t *testing.T) {
 			r.applyPoolRules(ga, poolRulesState{team: "t", access: pools.Access{Why: "none"}}, &pending)
 		}, v1alpha1.ConditionPoolAccess, "this reservation keeps running until it expires at 2026-12-03T09:00:00Z; it cannot be renewed"},
 		{"pool off", func(r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) {
-			r.applyPoolState(ga, false, nil, &pending)
+			r.applyPoolState(ga, false, poolGate{}, nil, &pending)
 		}, v1alpha1.ConditionPoolEnabled, "this reservation keeps running until it expires at 2026-12-03T09:00:00Z; it cannot be renewed and new reservations wait"},
 		{"expired", func(r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) {
 			r.applyExpiry(ga, true)

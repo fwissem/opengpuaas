@@ -30,6 +30,11 @@ rules:
   - apiGroups: ["opengpuaas.io"]
     resources: ["gpupools"]
     verbs: ["get", "list", "watch", "update"]
+  # Count the cards of the chosen nodes of a pool the operator manages. By name,
+  # get only: a user is shown neither the nodes nor what the operator says.
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpupoolclasses"]
+    verbs: ["get"]
   # Find the namespaces with a team. Read only.
   - apiGroups: [""]
     resources: ["namespaces"]

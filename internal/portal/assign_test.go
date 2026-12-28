@@ -883,7 +883,7 @@ func TestAssignWholeCards(t *testing.T) {
 		t.Errorf("created spec %+v, want two cards and no memory", ga.Spec)
 	}
 	for _, bad := range []url.Values{cardsForm("team-b", "pool-a", "3", "1h"), cardsForm("team-b", "pool-a", "0", "1h"),
-		cardsForm("team-b", "pool-a", "two", "1h"), assignForm("team-b", "pool-a", "80Gi", "1h", "")} {
+		cardsForm("team-b", "pool-a", "two", "1h"), cardsForm("team-b", "pool-a", "4294967297", "1h"), assignForm("team-b", "pool-a", "80Gi", "1h", "")} {
 		rec := s.postForm(t, routeAssign, "alice", bad, true)
 		if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Choose 1 to 2 whole cards in pool SIM-A 80"+nb+"GB.") {
 			t.Errorf("POST %v: %d %s", bad, rec.Code, rec.Body.String())
@@ -3316,7 +3316,7 @@ func TestAssignSizeFirst(t *testing.T) {
 			{"a size the pool does not publish", "pool-b/80Gi", nil},
 			{"a pool the team does not have", "pool-z/20Gi", nil},
 			{"a pool that exists but is not open to the team", "pool-b/20Gi", func(s testServer) {
-				setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = false, "gold" })
+				setPoolSpec(s, "pool-b", func(sp *v1alpha1.GPUPoolSpec) { sp.Default, sp.Level = new(false), "gold" })
 			}},
 			{"a pool switched off since the form was shown", "pool-a/20Gi", func(s testServer) {
 				s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", false, "20Gi", "80Gi"), gpuPool("pool-b", true, "20Gi")}

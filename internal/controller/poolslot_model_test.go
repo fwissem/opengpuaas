@@ -58,6 +58,10 @@ type lateRequest struct {
 	do func()
 }
 
+// slotConfig says what the claims of the pool ask for.
+var slotConfig = Config{Pools: []string{slotModelPool}, ManagedPools: []string{slotModelPool}, ProductAttribute: "product",
+	PoolCards: map[string]PoolCards{slotModelPool: {Driver: slotModelPool, Model: "m"}}}
+
 func newSlotWorld() *slotWorld {
 	w := &slotWorld{memCluster: &memCluster{}, now: time.Unix(1_800_000_000, 0)}
 	w.put(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{teams.DefaultTeamKey: "t"}}},
@@ -113,6 +117,7 @@ func (w *slotWorld) claims() int {
 // makeClaim is the API server making the claim of the reservation.
 func (w *slotWorld) makeClaim(ga *v1alpha1.GPUReservation) error {
 	claim := buildClaim(ga, slotModelPool, slotModelPool, nil)
+	nameCards(claim, slotConfig.namedCards()[slotModelPool].text)
 	claim.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(ga, v1alpha1.GroupVersion.WithKind("GPUReservation"))}
 	w.mu.Lock()
 	_, made := w.objs[memKey(claim)]
@@ -208,7 +213,7 @@ func (w *slotWorld) start(name string) *slotProcess {
 	copied := w.copyNow()
 	c := slotClient{memCluster: copied, world: w}
 	p := &slotProcess{GPUReservationReconciler: freshReconciler(c, w.memCluster), name: name, copy: copied}
-	p.slots = newPoolSlots([]string{slotModelPool}, c, w.memCluster)
+	p.slots = newPoolSlots(slotConfig, c, w.memCluster)
 	p.slots.id, p.slots.now = name, func() time.Time { return w.now }
 	p.state = &p.queues.pool(slotModelPool).slot
 	return p

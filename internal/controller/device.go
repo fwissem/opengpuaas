@@ -102,7 +102,7 @@ func readableCurrent(prev, displayName, model, pool string) bool {
 
 func (r *GPUReservationReconciler) deviceName(ctx context.Context, slices []resourcev1.ResourceSlice, pool, model string,
 	res resourcev1.DeviceRequestAllocationResult, devices []string, prev string) (string, error) {
-	obj := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: v1alpha1.GPUPoolSpec{Enabled: true}}
+	obj := &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}
 	if err := r.client.Get(ctx, client.ObjectKey{Name: pool}, obj); err != nil && !apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("get GPUPool %s: %w", pool, err)
 	}

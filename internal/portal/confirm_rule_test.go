@@ -381,7 +381,7 @@ func TestPoolNoLongerOpenToEveryTeamIsConfirmed(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "no longer open to every team") || len(s.kube.writes) != 0 {
 		t.Fatalf("unconfirmed: %d, writes %v:\n%s", rec.Code, s.kube.writes, textOf(mainContent(rec.Body.String())))
 	}
-	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", serviceGrant), true); rec.Code != http.StatusSeeOther || s.kube.pool("pool-a").Spec.Default {
+	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave("7", "enabled", "on", "serviceLevel", serviceGrant), true); rec.Code != http.StatusSeeOther || s.kube.pool("pool-a").Spec.OpenToEveryTeam(false) {
 		t.Errorf("confirmed: %d, default %v", rec.Code, s.kube.pool("pool-a").Spec.Default)
 	}
 }

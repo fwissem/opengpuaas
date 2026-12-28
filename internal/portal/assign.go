@@ -99,11 +99,12 @@ const generatedNameChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 // reasonWord is the label of a closed GPU type on the form, in place of the
 // reason code of the condition.
 func reasonWord(reason string) string {
+	if w := poolClosedWords[reason].user; w != "" {
+		return w
+	}
 	switch reason {
 	case v1alpha1.ReasonTeamDisabled:
 		return "Team switched off"
-	case v1alpha1.ReasonPoolDisabled:
-		return "Switched off"
 	case v1alpha1.ReasonSwitchedOff:
 		return "Switched off for your team"
 	case v1alpha1.ReasonNoLevel:
@@ -970,7 +971,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	what := ""
 	joins := false
 	if page.WholeCard {
-		n, _ := strconv.Atoi(in.cards)
+		cards, _ := strconv.ParseInt(in.cards, 10, 32) // 0 or the limit when wrong: never offered
+		n := int(cards)
 		i := slices.IndexFunc(page.Cards, func(o CardsOption) bool { return o.Count == n })
 		if i < 0 {
 			fail(http.StatusUnprocessableEntity, fmt.Sprintf("Choose 1 to %d whole cards in pool %s.", len(page.Cards), page.PoolTitle))
@@ -987,7 +989,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			fail(http.StatusUnprocessableEntity, waitingQuotaMessage)
 			return
 		}
-		shape.Cards, what = ptr.To(int32(n)), fmt.Sprintf("%d whole cards", n) //nolint:gosec // G115: n is at most MaxWholeCards
+		shape.Cards, what = ptr.To(int32(cards)), fmt.Sprintf("%d whole cards", n)
 		if n == 1 {
 			what = "1 whole card"
 		}

@@ -14,14 +14,14 @@ func TestEffectivePoolSpecLifecycle(t *testing.T) {
 	quota := resource.MustParse("80Gi")
 	limit := resource.MustParse("40Gi")
 	existing := v1alpha1.GPUPoolSpec{
-		DeviceClassName: "pool-a", Enabled: true, Default: true, DisplayName: "Compute",
+		DeviceClassName: "pool-a", Enabled: new(true), Default: new(true), DisplayName: "Compute",
 		TeamQuota: &quota, LifetimeLimit: &limit, WholeCardOnlyCards: []string{"gpu-0"},
 	}
 	original := existing.DeepCopy()
-	closed := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a"}
-	legacy := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: true, Default: true}
+	closed := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: new(false), Default: new(false)}
+	legacy := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: new(true), Default: new(true)}
 	draining := *existing.DeepCopy()
-	draining.Enabled, draining.Default = false, false
+	draining.Enabled, draining.Default = new(false), new(false)
 	for _, tc := range []struct {
 		name          string
 		lifecycle     PoolSettingsLifecycle
@@ -31,7 +31,7 @@ func TestEffectivePoolSpecLifecycle(t *testing.T) {
 		wantError     bool
 	}{
 		{"legacy absent default on", PoolSettingsLegacy, nil, true, legacy, false},
-		{"legacy absent default off", PoolSettingsLegacy, nil, false, v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: true}, false},
+		{"legacy absent default off", PoolSettingsLegacy, nil, false, v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: new(true), Default: new(false)}, false},
 		{"legacy configured", PoolSettingsLegacy, &existing, false, existing, false},
 		{"managed new default on", PoolSettingsManagedNew, nil, true, closed, false},
 		{"managed new default off", PoolSettingsManagedNew, nil, false, closed, false},
@@ -63,16 +63,16 @@ func TestEffectivePoolSpecLifecycle(t *testing.T) {
 
 func TestEffectivePoolSpecRejectsIdentityAndPreservesCurrentSettings(t *testing.T) {
 	t.Parallel()
-	other := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-ab", Enabled: true, Default: true}
+	other := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-ab", Enabled: new(true), Default: new(true)}
 	for _, lifecycle := range []PoolSettingsLifecycle{PoolSettingsLegacy, PoolSettingsManagedNew, PoolSettingsManagedCurrent, PoolSettingsDraining, PoolSettingsDeleted} {
-		if got, err := EffectivePoolSpec("pool-a", &other, lifecycle, true); err == nil || got.Enabled || got.Default {
+		if got, err := EffectivePoolSpec("pool-a", &other, lifecycle, true); err == nil || got.SwitchedOn(false) || got.OpenToEveryTeam(false) {
 			t.Errorf("different identity accepted for %q: %#v, %v", lifecycle, got, err)
 		}
 	}
-	if got, err := EffectivePoolSpec("", nil, PoolSettingsLegacy, true); err == nil || got.Enabled || got.Default {
+	if got, err := EffectivePoolSpec("", nil, PoolSettingsLegacy, true); err == nil || got.SwitchedOn(false) || got.OpenToEveryTeam(false) {
 		t.Errorf("invalid name accepted: %#v, %v", got, err)
 	}
-	configured := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: false, Default: true, DisplayName: "Closed compute"}
+	configured := v1alpha1.GPUPoolSpec{DeviceClassName: "pool-a", Enabled: new(false), Default: new(true), DisplayName: "Closed compute"}
 	got, err := EffectivePoolSpec("pool-a", &configured, PoolSettingsManagedCurrent, false)
 	if err != nil || !reflect.DeepEqual(got, configured) {
 		t.Fatalf("configured closed pool changed: %#v, %v", got, err)
