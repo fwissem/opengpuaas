@@ -264,6 +264,7 @@ var problemHints = map[string]problemHint{
 	v1alpha1.ReasonNoCapacity:           notProblem,
 	v1alpha1.ReasonQueued:               notProblem,
 	v1alpha1.ReasonWaitingForAllocation: notProblem,
+	"PreparationLate":                   notProblem, // not listed yet: docs/follow-ups.md
 	v1alpha1.ReasonAllocated:            notProblem,
 	v1alpha1.ReasonReserved:             notProblem,
 	v1alpha1.ReasonDevicePublished:      notProblem,

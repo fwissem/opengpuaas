@@ -96,6 +96,7 @@ const (
 	eventDurationStarted = "DurationStarted"
 	eventExpired         = "Expired"
 	eventUnschedulable   = "Unschedulable"
+	eventPreparationLate = "PreparationLate"
 	eventReleased        = "Released"
 	eventClaimInUse      = "ClaimInUse"
 	eventAllocationLost  = "AllocationLost"
@@ -1312,6 +1313,10 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		// Someone deleted the claim. Drop our entry so it can go; it is
 		// recreated once it is gone, but in a pool being removed.
 		if reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0 {
+			// The allocation pod may still be there, and would keep the claim.
+			if _, err := r.removeAllocationPod(ctx, ga); err != nil {
+				return ctrl.Result{}, err
+			}
 			next := "it will be recreated"
 			if rules.poolRemoved {
 				next = "this reservation gets no other GPU: its pool is being removed"
@@ -1332,6 +1337,10 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 
 	case claim.Status.Allocation == nil:
 		if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReserved); c != nil && c.Status == metav1.ConditionTrue {
+			// One that is on a node already brings no other allocation.
+			if _, err := r.removeAllocationPod(ctx, ga); err != nil {
+				return ctrl.Result{}, err
+			}
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventAllocationLost, "claim %s lost its allocation, allocating again", claim.Name)
 		}
 		wait, err := r.allocate(ctx, ga, claim, now, expired)
@@ -2337,19 +2346,31 @@ func (r *GPUReservationReconciler) allocate(ctx context.Context, ga *v1alpha1.GP
 	return 0, nil
 }
 
-// reserve adds the assignment's entry to an allocated claim, removes the
-// allocation pod and records the reserved state. recheck is when to look
-// again with no event (nodeRecheck while its resource pool publishes no
-// slice and its node exists), zero for the next event.
+// reserve adds the assignment's entry to an allocated claim, records the
+// reserved state and removes the allocation pod in time (handOver). recheck is
+// when to look again with no event (allocationRecheck while the allocation pod
+// stays, nodeRecheck while its resource pool publishes no slice and its node
+// exists), zero for the next event.
 func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (time.Duration, error) {
-	if reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
+	first := !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionReserved)
+	if first {
+		// Not from an old copy: it may be released, made again or Reserved.
+		var now v1alpha1.GPUReservation
+		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(ga), &now); err != nil {
+			return 0, fmt.Errorf("get reservation %s: %w", ga.Name, err)
+		}
+		if now.UID != ga.UID || now.ResourceVersion != ga.ResourceVersion {
+			return conflictRequeue, nil
+		}
+	}
+	if first || reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// Read the claim from the API server, not the cache, so the patch's
-		// test op does not fail on a stale copy.
+		// test op does not fail on a stale copy, and handOver sees every pod.
 		var fresh resourcev1.ResourceClaim
 		if err := r.apiReader.Get(ctx, client.ObjectKeyFromObject(claim), &fresh); err != nil {
 			return 0, fmt.Errorf("get claim %s: %w", claim.Name, err)
 		}
-		if fresh.Status.Allocation == nil || !fresh.DeletionTimestamp.IsZero() {
+		if fresh.UID != claim.UID || fresh.Status.Allocation == nil || !fresh.DeletionTimestamp.IsZero() {
 			return 0, fmt.Errorf("claim %s changed while reserving it, retrying", claim.Name)
 		}
 		if reservationIndex(fresh.Status.ReservedFor, ga.UID) < 0 {
@@ -2365,13 +2386,12 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		claim = &fresh
 	}
 
-	// The reservation is in place: the allocation pod is no longer needed.
-	allocUID, err := r.removeAllocationPod(ctx, ga)
-	if err != nil {
-		return 0, err
+	// The reservation is in place: the allocation pod is no longer needed for it.
+	allocUIDs, recheck, ready, err := r.handOver(ctx, ga, claim, time.Now())
+	if err != nil || !ready {
+		return recheck, err
 	}
 
-	var recheck time.Duration
 	st := &ga.Status
 	results := claim.Status.Allocation.Devices.Results
 	prevDevice, prevDevices := st.Device, st.Devices
@@ -2403,7 +2423,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		}
 		st.ReadableDevice = r.readableDevice(ctx, sliceList.Items, ga.Spec.Pool, st.Model, results[0], st.Devices, prevName)
 		gone, again := r.nodeGone(ctx, ga, claim, sliceList.Items)
-		if again {
+		if again && recheck == 0 {
 			recheck = nodeRecheck
 		}
 		r.applyDevicePublished(ga, claim, sliceList.Items, gone)
@@ -2412,7 +2432,7 @@ func (r *GPUReservationReconciler) reserve(ctx context.Context, ga *v1alpha1.GPU
 		st.Model, st.Card, st.ReadableDevice, st.Node = "", "", "", ""
 	}
 	r.pruneStaleConsumers(ctx, ga, claim)
-	st.Consumers = Consumers(claim.Status.ReservedFor, allocUID)
+	st.Consumers = Consumers(claim.Status.ReservedFor, allocUIDs...)
 	st.Phase = v1alpha1.PhaseReserved
 	msg := fmt.Sprintf("claim %s is reserved, device %s", claim.Name, st.Device)
 	prevReserved := meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReserved)
