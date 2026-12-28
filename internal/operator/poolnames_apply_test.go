@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 const (
@@ -38,7 +39,7 @@ func (g *poolRig) note(used ...string) {
 	for _, name := range used {
 		list = append(list, UsedPoolName{Name: name, UID: types.UID("uid-" + name), Model: cardA})
 	}
-	text, err := usedPoolNamesText(list)
+	text, err := pools.UsedPoolNamesText(list)
 	if err != nil {
 		g.t.Fatal(err)
 	}

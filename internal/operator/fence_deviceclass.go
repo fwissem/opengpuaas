@@ -198,10 +198,10 @@ func DeviceClassProtection(id Identity, f DeviceClassFence) ([]*unstructured.Uns
 // that is being removed or whose selector cannot be written, and one that such
 // a pool, now gone, has left behind.
 func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, deviceClasses []resourcev1.DeviceClass, attribute string) DeviceClassFence {
-	f := DeviceClassFence{Names: managedNames(used), Removing: map[string]types.UID{}}
+	f := DeviceClassFence{Names: pools.ManagedNames(used), Removing: map[string]types.UID{}}
 	for i := range classes {
 		c := &classes[i]
-		if c.UID == "" || !controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || !noted(used, c.Name, c.UID) {
+		if c.UID == "" || !controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || !pools.Noted(used, c.Name, c.UID) {
 			continue
 		}
 		p := pools.ManagedPool{Name: c.Name, UID: c.UID, Attribute: attribute}
@@ -220,8 +220,8 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 	}
 	for i := range deviceClasses {
 		dc := &deviceClasses[i]
-		uid := madeFor(dc)
-		if uid == "" || !noted(used, dc.Name, uid) || slices.ContainsFunc(f.Pools, func(p pools.ManagedPool) bool { return p.Name == dc.Name }) {
+		uid := pools.MadeFor(dc)
+		if uid == "" || !pools.Noted(used, dc.Name, uid) || slices.ContainsFunc(f.Pools, func(p pools.ManagedPool) bool { return p.Name == dc.Name }) {
 			continue
 		}
 		f.Removing[dc.Name] = uid
@@ -243,17 +243,9 @@ func deviceClassFence(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, devi
 // and before its binding.
 func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 	return retryNamed(func() error {
-		live := map[string]*unstructured.Unstructured{}
-		for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
-			u := &unstructured.Unstructured{}
-			u.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(kind))
-			err := r.Kube.Get(ctx, client.ObjectKey{Name: DeviceClassProtectionPolicy}, u)
-			switch {
-			case err == nil:
-				live[kind] = u
-			case !apierrors.IsNotFound(err):
-				return fmt.Errorf("get %s %s: %w", kind, DeviceClassProtectionPolicy, err)
-			}
+		live, err := r.livePolicyAndBinding(ctx, DeviceClassProtectionPolicy)
+		if err != nil {
+			return err
 		}
 		used, classes, err := r.readUsedPoolNames(ctx)
 		if err != nil {
@@ -273,7 +265,7 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 			handMade = cr.Status.AppliedSpec.Pools
 			used = slices.DeleteFunc(used, func(u UsedPoolName) bool { return slices.Contains(handMade, u.Name) })
 		}
-		fence := deviceClassFence(used, classes, deviceClasses.Items, productAttribute(cr))
+		fence := deviceClassFence(used, classes, deviceClasses.Items, pools.ProductAttribute(cr))
 		policies, readErr := r.readNamePolicies(ctx)
 		notNew := func(name string) bool {
 			return name == "" || slices.Contains(fence.Names, name) || slices.Contains(handMade, name)
@@ -307,6 +299,24 @@ func (r *Reconciler) keepDeviceClassFence(ctx context.Context) error {
 		}
 		return readErr
 	})
+}
+
+// livePolicyAndBinding reads the policy and the binding of that name, by kind;
+// one that is not there is left out.
+func (r *Reconciler) livePolicyAndBinding(ctx context.Context, name string) (map[string]*unstructured.Unstructured, error) {
+	live := map[string]*unstructured.Unstructured{}
+	for _, kind := range []string{vapGVK.Kind, vapGVK.Kind + "Binding"} {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(kind))
+		err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, u)
+		switch {
+		case err == nil:
+			live[kind] = u
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("get %s %s: %w", kind, name, err)
+		}
+	}
+	return live, nil
 }
 
 // oldFenceNames are those of the names in the fence that stay: all of them,
@@ -403,7 +413,7 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 		if err := r.Kube.Create(ctx, want); err != nil {
 			return err
 		}
-		log.Info("made the protection of the DeviceClasses of the managed pools")
+		log.Info("made a rule of the operator")
 		return nil
 	}
 	labels := live.GetLabels()
@@ -424,6 +434,6 @@ func (r *Reconciler) putFence(ctx context.Context, want, live *unstructured.Unst
 	if err := r.Kube.Patch(ctx, live, client.RawPatch(types.MergePatchType, body)); err != nil {
 		return err
 	}
-	log.Info("wrote the protection of the DeviceClasses of the managed pools again: it was not as the operator writes it, or the pools changed")
+	log.Info("wrote a rule of the operator again: it was not as the operator writes it, or the pools changed")
 	return nil
 }

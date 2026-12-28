@@ -29,6 +29,8 @@ import (
 type passKube struct {
 	poolKube
 	rolled bool
+	// types is the status of the type check of a policy, in place of a good one.
+	types map[string]map[string]any
 }
 
 func (k *passKube) Create(ctx context.Context, obj client.Object) error {
@@ -60,7 +62,14 @@ func (k *passKube) Get(ctx context.Context, key client.ObjectKey, obj client.Obj
 	switch kindOf(obj) {
 	case vap:
 		if u != nil {
-			set(map[string]any{"observedGeneration": u.GetGeneration(), "typeChecking": map[string]any{}})
+			status := map[string]any{"observedGeneration": u.GetGeneration(), "typeChecking": map[string]any{}}
+			if other, ok := k.types[key.Name]; ok {
+				if other["observedGeneration"] == int64(-1) {
+					other["observedGeneration"] = u.GetGeneration() // checked now
+				}
+				status = other
+			}
+			set(status)
 		}
 	case "Deployment":
 		if u != nil && k.rolled {
@@ -118,10 +127,10 @@ func (g *passRig) noteAll(list ...UsedPoolName) {
 	g.t.Helper()
 	for policy, names := range namePolicies {
 		if names == managedNamesList {
-			g.setVariable(policy, names, celList(managedNames(list)))
+			g.setVariable(policy, names, celList(pools.ManagedNames(list)))
 		}
 	}
-	text, err := usedPoolNamesText(list)
+	text, err := pools.UsedPoolNamesText(list)
 	if err != nil {
 		g.t.Fatal(err)
 	}

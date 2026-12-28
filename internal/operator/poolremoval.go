@@ -27,18 +27,6 @@ import (
 // to its end; when nothing is left and no older request can still arrive, the
 // class is released.
 
-// managedNames are the names every managed pool has or had, sorted: the used
-// names with the UID of a class.
-func managedNames(used []UsedPoolName) []string {
-	var names []string
-	for _, u := range used {
-		if u.UID != "" {
-			names = append(names, u.Name)
-		}
-	}
-	return sortedNames(names)
-}
-
 // closedNames are the managed names that take no new claim or reservation,
 // sorted: no class of that name with a UID noted for it is alive, and the
 // name is no hand-made pool (of spec.pools or of the last applied spec). A
@@ -47,7 +35,7 @@ func managedNames(used []UsedPoolName) []string {
 // The used names are read first, then the classes and the install object: a
 // class accepted in between is then in the classes, or not yet a used name.
 func closedNames(used []UsedPoolName, classes []v1alpha1.GPUPoolClass, handMade []string) []string {
-	return slices.DeleteFunc(managedNames(used), func(name string) bool {
+	return slices.DeleteFunc(pools.ManagedNames(used), func(name string) bool {
 		return slices.Contains(handMade, name) || slices.ContainsFunc(classes, func(c v1alpha1.GPUPoolClass) bool {
 			return c.Name == name && c.DeletionTimestamp == nil && slices.ContainsFunc(used, func(u UsedPoolName) bool {
 				return u.Name == name && u.UID != "" && u.UID == c.UID
@@ -164,9 +152,9 @@ func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, er
 	used, classes, err := r.readUsedPoolNames(ctx)
 	cr, crErr := r.installObject(ctx)
 	if crErr != nil {
-		return map[string][]string{managedNamesList: managedNames(used)}, errors.Join(err, fmt.Errorf("%w: get the OpenGPUaaS: %w", errPoolNames, crErr))
+		return map[string][]string{managedNamesList: pools.ManagedNames(used)}, errors.Join(err, fmt.Errorf("%w: get the OpenGPUaaS: %w", errPoolNames, crErr))
 	}
-	handMade := handMadeNames(cr)
+	handMade := pools.HandMadeNames(cr)
 	if err != nil {
 		for _, c := range classes {
 			if (c.Status.Accepted != nil || controllerutil.ContainsFinalizer(&c, PoolClassFinalizer)) && !slices.Contains(handMade, c.Name) {
@@ -174,7 +162,7 @@ func (r *Reconciler) poolNameLists(ctx context.Context) (map[string][]string, er
 			}
 		}
 	}
-	lists := map[string][]string{managedNamesList: managedNames(used)}
+	lists := map[string][]string{managedNamesList: pools.ManagedNames(used)}
 	if err == nil || classes != nil {
 		lists[closedNamesList] = closedNames(used, classes, handMade)
 		open := slices.Clone(handMade)
@@ -196,15 +184,15 @@ func (r *Reconciler) readUsedPoolNames(ctx context.Context) ([]UsedPoolName, []v
 	if err != nil {
 		err = fmt.Errorf("%w: %w", errPoolNames, err)
 	}
-	names := guard.usedPoolNames()
+	names := pools.ReadUsedPoolNames(guard.policy, guard.binding)
 	var classes v1alpha1.GPUPoolClassList
 	if listErr := r.listServed(ctx, &classes, "GPUPoolClass"); listErr != nil {
-		return names.used, nil, errors.Join(err, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, listErr))
+		return names.Used, nil, errors.Join(err, fmt.Errorf("%w: list the GPUPoolClasses: %w", errPoolNames, listErr))
 	}
-	if err == nil && names.lost(classes.Items) {
+	if err == nil && names.Lost(classes.Items) {
 		err = errPoolNamesLost
 	}
-	return names.used, classes.Items, err
+	return names.Used, classes.Items, err
 }
 
 // refuseManagedNames refuses a spec with a pool made by hand, or a protected or
@@ -239,7 +227,7 @@ func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGP
 		}
 		return ReasonPoolNamesUnknown, "The spec has a new " + what + ", and the operator cannot check whether its name belonged to a managed pool. It tries again.", err
 	}
-	managed := managedNames(used)
+	managed := pools.ManagedNames(used)
 	for _, p := range newPools {
 		if slices.Contains(managed, p) {
 			return ReasonInvalidSpec, "The name " + p + " belonged to a managed pool and cannot be used again. Choose another name.", nil
@@ -254,12 +242,6 @@ func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGP
 		}
 	}
 	return "", "", nil
-}
-
-// lost tells whether there was a list of used names that nobody can read now.
-// With no list and no class that was ever judged, there was none.
-func (n usedPoolNames) lost(classes []v1alpha1.GPUPoolClass) bool {
-	return !n.found && (n.garbled || slices.ContainsFunc(classes, everJudged))
 }
 
 // applyNamed applies a rendered policy that holds a list of pool names. The

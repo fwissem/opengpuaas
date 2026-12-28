@@ -74,7 +74,7 @@ func TestNextClassStep(t *testing.T) {
 		},
 		{
 			name: "one part cannot be read, or a list is cut short", state: ClassState{Began: second(500), Ended: second(501), Unread: "the ResourceClaims"}, memory: waited,
-			step: ClassWait, text: "The operator cannot read the ResourceClaims and tries again.", next: 30 * time.Second, want: waited,
+			step: ClassKeep, text: "The operator cannot read the ResourceClaims and tries again.", next: 30 * time.Second, want: waited,
 		},
 		{
 			name: "1: something else speaks against the pool", state: newPool(t, 500), memory: waited, change: func(s *ClassState) { s.Objection = true; s.Confirmed = true },
@@ -159,7 +159,7 @@ func TestNextClassStep(t *testing.T) {
 		{
 			name: "somebody else's", state: newPool(t, 500), memory: waited, change: func(s *ClassState) { s.Live = wantedClass(t); s.Confirmed = true },
 			step: ClassWait, reason: ReasonPoolNameTaken, next: 30 * time.Second, want: waited,
-			text: foreignDeviceClass,
+			text: pools.ForeignDeviceClass,
 		},
 		{
 			name: "made and equal: the pool may open", state: newPool(t, 500), memory: waited, change: func(s *ClassState) { s.Live, s.Ours = wantedClass(t), true },
@@ -221,15 +221,40 @@ func TestNextClassStep(t *testing.T) {
 		{
 			name: "open and somebody else's: closed", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.Ours = false },
 			step: ClassClose, reason: ReasonPoolNameTaken, want: waited,
-			text: foreignDeviceClass,
+			text: pools.ForeignDeviceClass,
 		},
 		{
 			name: "open and its own name not protected: closed", state: openedPool(t, 500), memory: waited, change: func(s *ClassState) { s.NotInPlace = "the fence does not name it" },
 			step: ClassClose, reason: ReasonPoolPreparing, text: preparing + "protection (the fence does not name it).",
 		},
 		{
-			name: "open and something cannot be read: the verdict stays", state: ClassState{Began: second(500), Ended: second(501), Open: true, Unread: "its DeviceClass"}, memory: waited,
-			step: ClassWait, text: "The operator cannot read its DeviceClass and tries again.", next: 30 * time.Second, want: waited,
+			name: "open and something cannot be read: the verdict stays", state: ClassState{Began: second(500), Ended: second(501), Open: true, Unread: "its DeviceClass", LiveUnread: true}, memory: waited,
+			step: ClassKeep, text: "The operator cannot read its DeviceClass and tries again.", next: 30 * time.Second, want: waited,
+		},
+		{
+			name: "open and whose DeviceClass it is cannot be read: the verdict stays", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Unread, s.LiveUnread, s.Ours = "the names of the pools", true, false },
+			step:   ClassKeep, text: "The operator cannot read the names of the pools and tries again.", next: 30 * time.Second, want: waited,
+		},
+		{
+			name: "open and the claims cannot be read, but its DeviceClass is gone: closed", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Live, s.Unread = nil, "the ResourceClaims" },
+			step:   ClassClose, reason: ReasonPoolPreparing, text: preparing + "protection (the operator cannot read the ResourceClaims).", want: waited,
+		},
+		{
+			name: "edited, and a type check is missing: the verdict stays", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Edited, s.TypesUnchecked = true, "the policy x" },
+			step:   ClassKeep, next: 30 * time.Second,
+		},
+		{
+			name: "edited, and the settings are on their way: the verdict stays", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Edited, s.SettingsListed = true, false },
+			step:   ClassKeep, next: 30 * time.Second,
+		},
+		{
+			name: "the cards are in doubt: nothing is made", state: newPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.CardsInDoubt, s.Confirmed = "Driver x is still publishing.", true },
+			step:   ClassWait, reason: ReasonPoolPreparing, text: preparing + "card class. Driver x is still publishing.", next: 30 * time.Second, want: waited,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -355,7 +380,7 @@ func (w *classWorld) look(t *testing.T) ClassState {
 	pause()
 	s.Ended = w.now
 	if !w.calm && w.rng.IntN(20) == 0 {
-		return ClassState{Began: s.Began, Ended: s.Ended, Open: w.open, Unread: "something"}
+		return ClassState{Began: s.Began, Ended: s.Ended, Open: w.open, Unread: "something", LiveUnread: true}
 	}
 	return s
 }
@@ -451,8 +476,8 @@ func TestClassSequences(t *testing.T) {
 				}
 				w.open = true
 				w.pass(10 * time.Minute)
-			case ClassWait:
-				if state.Unread == "" && w.open {
+			case ClassWait, ClassKeep:
+				if (state.Unread == "" || decision.Step != ClassKeep) && w.open {
 					fail("a pool that must close waits: %+v", decision)
 				}
 				if decision.Text == "" || decision.Next <= 0 || decision.Next > classLook {
@@ -492,100 +517,5 @@ func TestSecondPoolLeavesTheFirstOpen(t *testing.T) {
 		if waiting = next; decision.Step != ClassWait {
 			t.Fatalf("look %d: the pool that waits gets %+v", i, decision)
 		}
-	}
-}
-
-func TestPoolBypass(t *testing.T) {
-	t.Parallel()
-	const driver = "gpu.nvidia.com"
-	pinned := func(name, driver string) resourcev1.DeviceClass {
-		return deviceClass(name, fmt.Sprintf("device.driver == %q", driver))
-	}
-	claim := func(change func(*resourcev1.ResourceClaim), requests ...resourcev1.DeviceRequest) resourcev1.ResourceClaim {
-		c := resourcev1.ResourceClaim{Spec: resourcev1.ResourceClaimSpec{Devices: resourcev1.DeviceClaim{Requests: requests}}}
-		if change != nil {
-			change(&c)
-		}
-		return c
-	}
-	exact := func(class string, admin *bool) resourcev1.DeviceRequest {
-		return resourcev1.DeviceRequest{Name: "r", Exactly: &resourcev1.ExactDeviceRequest{DeviceClassName: class, AdminAccess: admin}}
-	}
-	alternative := resourcev1.DeviceRequest{Name: "r", FirstAvailable: []resourcev1.DeviceSubRequest{{Name: "a", DeviceClassName: "other"}, {Name: "b", DeviceClassName: "gpu.nvidia.com"}}}
-	withCard := func(c *resourcev1.ResourceClaim) {
-		c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Request: "r", Driver: driver, Pool: "n", Device: "gpu-0"}}}}
-	}
-	protected := []string{"gpu.nvidia.com"}
-	for _, tc := range []struct {
-		name    string
-		classes []resourcev1.DeviceClass
-		in      BypassInput
-		want    string
-	}{
-		{name: "only pools", classes: []resourcev1.DeviceClass{pinned("a100", driver), pinned("hand", driver)}},
-		{name: "a class of another driver", classes: []resourcev1.DeviceClass{pinned("nic", "nic.example.com")}},
-		{
-			name: "the driver's own class", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver)},
-			want: "The DeviceClass gpu.nvidia.com can give the cards of this pool without a reservation. Add it to protectedDeviceClasses in the installation, or remove it.",
-		},
-		{
-			name: "two classes, one without a driver", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver), deviceClass("any", "true")},
-			want: "The DeviceClasses any, gpu.nvidia.com can give the cards of this pool without a reservation. Add them to protectedDeviceClasses in the installation, or remove them.",
-		},
-		{name: "protected", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver)}, in: BypassInput{Protected: protected}},
-		{name: "acknowledged, no driver", classes: []resourcev1.DeviceClass{deviceClass("any", "true")}, in: BypassInput{Acknowledged: []string{"any"}}},
-		{
-			name: "acknowledged but of the pool's driver", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver)}, in: BypassInput{Acknowledged: protected},
-			want: "The DeviceClass gpu.nvidia.com can give the cards of this pool without a reservation. Add it to protectedDeviceClasses in the installation, or remove it.",
-		},
-		{
-			name: "an older claim through a protected class", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver)},
-			in:   BypassInput{Protected: protected, Claims: []resourcev1.ResourceClaim{claim(nil, exact("gpu.nvidia.com", nil))}},
-			want: "1 claim through gpu.nvidia.com can take cards of this pool: an administrator must delete it.",
-		},
-		{
-			name: "with a card, as an alternative, and beside a request for monitoring", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver)},
-			in: BypassInput{Protected: protected, Claims: []resourcev1.ResourceClaim{
-				claim(withCard, exact("gpu.nvidia.com", nil)), claim(nil, alternative), claim(nil, exact("gpu.nvidia.com", new(true)), exact("gpu.nvidia.com", new(false))),
-			}},
-			want: "3 claims through gpu.nvidia.com can take cards of this pool: an administrator must delete them.",
-		},
-		{
-			name: "the protected class is gone: it may come back", in: BypassInput{Protected: protected, Claims: []resourcev1.ResourceClaim{claim(nil, exact("gpu.nvidia.com", nil))}},
-			want: "1 claim through gpu.nvidia.com can take cards of this pool: an administrator must delete it.",
-		},
-		{
-			name: "a protected class of another driver", classes: []resourcev1.DeviceClass{pinned("nic", "nic.example.com")},
-			in: BypassInput{Protected: []string{"nic"}, Claims: []resourcev1.ResourceClaim{claim(nil, exact("nic", nil))}},
-		},
-		{
-			name: "monitoring", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver)},
-			in: BypassInput{Protected: protected, Claims: []resourcev1.ResourceClaim{claim(withCard, exact("gpu.nvidia.com", new(true)))}},
-		},
-		{
-			name: "monitoring with a configuration, and with a constraint", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver)},
-			in: BypassInput{Protected: protected, Claims: []resourcev1.ResourceClaim{
-				claim(func(c *resourcev1.ResourceClaim) {
-					c.Spec.Devices.Config = []resourcev1.DeviceClaimConfiguration{{}}
-				}, exact("gpu.nvidia.com", new(true))),
-				claim(func(c *resourcev1.ResourceClaim) {
-					c.Spec.Devices.Constraints = []resourcev1.DeviceConstraint{{}}
-				}, exact("gpu.nvidia.com", new(true))),
-			}},
-			want: "2 claims through gpu.nvidia.com can take cards of this pool: an administrator must delete them.",
-		},
-		{
-			name: "claims of the pools and of others", classes: []resourcev1.DeviceClass{pinned("gpu.nvidia.com", driver), pinned("a100", driver)},
-			in: BypassInput{Protected: protected, Claims: []resourcev1.ResourceClaim{claim(withCard, exact("a100", nil)), claim(nil, exact("nic", nil)), claim(nil)}},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			in := tc.in
-			in.Driver, in.Pools, in.Classes = driver, []string{"a100", "hand"}, tc.classes
-			if got := PoolBypass(in); got != tc.want {
-				t.Errorf("PoolBypass = %q\nwant         %q", got, tc.want)
-			}
-		})
 	}
 }

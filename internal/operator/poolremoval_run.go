@@ -130,7 +130,7 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 		}
 		if controllerutil.ContainsFinalizer(c, PoolClassFinalizer) || look.deviceClass(c.Name) == DeviceClassOurs {
 			look.removing[c.Name] = c
-		} else if look.unread == "" && !look.rules.names.lost(look.rules.classes) {
+		} else if look.unread == "" && !look.rules.names.Lost(look.rules.classes) {
 			look.released[c.UID] = true
 		}
 	}
@@ -168,14 +168,22 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 	class := look.removing[name]
 	s := RemovalState{Began: look.began, Ended: look.ended, Unread: look.unread, DeviceClass: look.deviceClass(name)}
 	s.Finalizer = class != nil && controllerutil.ContainsFinalizer(class, PoolClassFinalizer)
-	look.rules.say(&s, name)
+	var made types.UID // whose entry the DeviceClass needs to be deleted
+	if s.DeviceClass == DeviceClassOurs {
+		made = pools.MadeFor(&look.deviceClasses[slices.IndexFunc(look.deviceClasses, func(dc resourcev1.DeviceClass) bool { return dc.Name == name })])
+	}
+	look.rules.say(&s, name, made)
 	var err error
 	if s.Count, err = pools.CountRemoval(name, look.reservations, look.claims); err != nil {
 		return removalWait(""), err
 	}
 	d, memory := NextRemovalStep(s, r.removals[name])
 	r.removals[name] = memory
+	write := ctx // for the write that relies on the last look
 	if d.Step == RemovalConfirm {
+		var cancel context.CancelFunc
+		write, cancel = r.limitWrite(ctx)
+		defer cancel()
 		rules, err := r.readRemovalRules(ctx)
 		if err = errors.Join(err, r.readDenial(ctx, &rules)); err != nil {
 			return removalWait(""), err
@@ -183,7 +191,7 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 		// What is in place now is known to be so since now, not since the
 		// count began.
 		s.Ended, s.Confirmed = r.now(), true
-		rules.say(&s, name)
+		rules.say(&s, name, made)
 		d, memory = NextRemovalStep(s, memory)
 		r.removals[name] = memory
 	}
@@ -208,15 +216,18 @@ func (r *Reconciler) removePool(ctx context.Context, look *removalReads, name st
 		if dc.DeletionTimestamp != nil {
 			return removalWait("Its DeviceClass is being deleted."), nil
 		}
-		err := r.Kube.Delete(ctx, dc, client.Preconditions{UID: &dc.UID, ResourceVersion: &dc.ResourceVersion})
+		err := r.Kube.Delete(write, dc, client.Preconditions{UID: &dc.UID, ResourceVersion: &dc.ResourceVersion})
+		if errors.Is(err, errWriteTooLate) {
+			return again("Nothing uses it any more."), nil
+		}
 		if err != nil && !apierrors.IsConflict(err) {
 			return removalWait("Its DeviceClass cannot be deleted. The operator tries again."), err
 		}
 		return again("Its DeviceClass is being deleted."), nil
 	case RemovalRelease:
-		err := r.setPoolFinalizer(ctx, class, false)
-		if apierrors.IsConflict(err) {
-			return again("Nothing uses it any more."), nil // changed since it was read
+		err := r.setPoolFinalizer(write, class, false)
+		if apierrors.IsConflict(err) || errors.Is(err, errWriteTooLate) {
+			return again("Nothing uses it any more."), nil // changed since it was read, or not sent
 		}
 		if client.IgnoreNotFound(err) != nil {
 			return removalWait("The operator cannot take its finalizer off. It tries again."), err
@@ -243,7 +254,7 @@ func (r *Reconciler) setPoolFinalizer(ctx context.Context, c *v1alpha1.GPUPoolCl
 // readDenial), and what that is decided on.
 type removalRules struct {
 	guard    poolClassGuard
-	names    usedPoolNames
+	names    pools.UsedPoolNames
 	classes  []v1alpha1.GPUPoolClass
 	handMade []string
 	install  *v1alpha1.OpenGPUaaS
@@ -254,6 +265,9 @@ type removalRules struct {
 	// notInPlace says what of them is missing or changed; id identifies them
 	// all.
 	notInPlace, id string
+	// fence is the policy that protects the DeviceClasses, and its binding.
+	fence, fenceBinding *unstructured.Unstructured
+	operator            Identity
 }
 
 // readDenial reads the policies and bindings from the API server and compares
@@ -275,19 +289,29 @@ func (r *Reconciler) readDenial(ctx context.Context, rules *removalRules) error 
 			rules.denial[[2]string{kind, name}] = u
 		}
 	}
+	for kind, into := range map[string]**unstructured.Unstructured{vapGVK.Kind: &rules.fence, vapGVK.Kind + "Binding": &rules.fenceBinding} {
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(kind))
+		switch err := r.Kube.Get(ctx, client.ObjectKey{Name: DeviceClassProtectionPolicy}, u); {
+		case err == nil:
+			*into = u
+		case !apierrors.IsNotFound(err):
+			errs = append(errs, fmt.Errorf("get %s %s: %w", kind, DeviceClassProtectionPolicy, err))
+		}
+	}
 	return errors.Join(append(errs, rules.compare(r.Images))...)
 }
 
 // readRemovalRules reads the rest of them from the API server, the classes also
 // when something before them could not be read.
 func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error) {
-	rules := removalRules{}
+	rules := removalRules{operator: r.identity()}
 	var errs []error
 	var err error
 	if rules.guard, err = r.readPoolClassGuard(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	rules.names = rules.guard.usedPoolNames()
+	rules.names = pools.ReadUsedPoolNames(rules.guard.policy, rules.guard.binding)
 	var classes v1alpha1.GPUPoolClassList
 	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
 		errs = append(errs, err)
@@ -296,7 +320,7 @@ func (r *Reconciler) readRemovalRules(ctx context.Context) (removalRules, error)
 	if rules.install, err = r.installObject(ctx); err != nil {
 		errs = append(errs, err)
 	}
-	rules.handMade = handMadeNames(rules.install)
+	rules.handMade = pools.HandMadeNames(rules.install)
 	return rules, errors.Join(errs...)
 }
 
@@ -328,12 +352,26 @@ func (u *removalRules) compare(images Images) error {
 	return nil
 }
 
-// say puts into s what the rules say about the pool.
-func (u *removalRules) say(s *RemovalState, name string) {
-	s.NamesLost = u.names.lost(u.classes)
+// say puts into s what the rules say about the pool. made is the UID its
+// DeviceClass was made for; empty: there is none of ours, and so no entry is
+// needed to delete it.
+func (u *removalRules) say(s *RemovalState, name string, made types.UID) {
+	s.NamesLost = u.names.Lost(u.classes)
 	s.HandMade = slices.Contains(u.handMade, name)
 	s.NotedTwice = notedOn(u.guard.policy, name) && notedOn(u.guard.binding, name)
-	s.NotInPlace, s.Denial = u.notInPlace, u.id
+	var right func(string) bool
+	if made != "" {
+		// Of a pool in use until now it still has the selector.
+		entry := fmt.Sprintf(`%s: {"uid": %s`, celString(name), celString(string(made)))
+		right = func(e string) bool { return e == entry+"}" || strings.HasPrefix(e, entry+", ") }
+	}
+	s.NotInPlace = cmp.Or(u.notInPlace, fenceFault(u.operator, u.fence, name, right), fenceBindingFault(u.operator, u.fenceBinding))
+	s.Denial = u.id
+	for _, o := range []*unstructured.Unstructured{u.fence, u.fenceBinding} {
+		if o != nil { // its generation also changes with other pools
+			s.Denial += " " + string(o.GetUID())
+		}
+	}
 	s.Listed = true
 	for key, p := range u.denial {
 		list := namePolicies[key[1]]
@@ -346,23 +384,14 @@ func (u *removalRules) say(s *RemovalState, name string) {
 	}
 }
 
-func (u *removalRules) closed() []string { return closedNames(u.names.used, u.classes, u.handMade) }
+func (u *removalRules) closed() []string { return closedNames(u.names.Used, u.classes, u.handMade) }
 
 // ours tells whether the operator made this DeviceClass for a managed pool:
 // its label, and the name together with the UID of the class on the list of
 // the used names. The name of a pool made by hand is never ours.
 func (u *removalRules) ours(dc resourcev1.DeviceClass) bool {
-	uid := madeFor(&dc)
-	return uid != "" && !slices.Contains(u.handMade, dc.Name) && noted(u.names.used, dc.Name, uid)
-}
-
-// madeFor is the UID of the GPUPoolClass that a DeviceClass with the operator's
-// label says it was made for; empty: none. Anybody could write both.
-func madeFor(dc *resourcev1.DeviceClass) types.UID {
-	if !IsManaged(dc.Labels) {
-		return ""
-	}
-	return types.UID(dc.Annotations[AnnotationPoolClassUID])
+	uid := pools.MadeFor(&dc)
+	return uid != "" && !slices.Contains(u.handMade, dc.Name) && pools.Noted(u.names.Used, dc.Name, uid)
 }
 
 // notedOn tells whether the object keeps the name as one of a managed pool.
@@ -370,8 +399,8 @@ func notedOn(object *unstructured.Unstructured, name string) bool {
 	if object == nil {
 		return false
 	}
-	list, err := parseUsedPoolNames(object.GetAnnotations()[AnnotationUsedPoolNames])
-	return err == nil && slices.Contains(managedNames(list), name)
+	list, err := pools.ParseUsedPoolNames(object.GetAnnotations()[AnnotationUsedPoolNames])
+	return err == nil && slices.Contains(pools.ManagedNames(list), name)
 }
 
 // sameRule tells whether a live policy or binding refuses what the rendered

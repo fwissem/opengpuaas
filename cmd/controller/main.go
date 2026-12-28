@@ -156,7 +156,7 @@ func main() {
 		}
 	}
 
-	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
+	mgr, err := ctrl.NewManager(controller.SendClaimLimit(ctrl.GetConfigOrDie()), ctrl.Options{
 		Scheme:                        scheme,
 		Cache:                         controller.CacheOptions(cfg.PolicyParams, cfg.Pools),
 		Client:                        controller.ClientOptions(),

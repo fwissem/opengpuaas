@@ -87,6 +87,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.MetricsTLSKeyFile, "metrics-tls-key-file", "", "PEM private key of --metrics-tls-cert-file.")
 	fs.StringVar(&cfg.TokenHeader, "token-header", cfg.TokenHeader, "Header in which the proxy passes the user's access token (oauth-proxy --pass-access-token); a TokenReview turns it into the identity.")
 	scopes := fs.String("required-token-scopes", auth.DefaultRequiredScopes, "Comma-separated scopes a scoped OpenShift token must carry, exactly (in any order); a token with other scopes is refused, an unscoped token is accepted.")
+	alsoScopes := fs.String("also-accepted-token-scopes", "", "A second set of scopes, comma-separated, that a scoped OpenShift token may carry instead, exactly (in any order). The operator sets it, so that nobody is refused when the proxy starts or stops asking for the right to change pools. Empty: only --required-token-scopes.")
 	fs.BoolVar(&cfg.AcceptBearer, "accept-bearer", false, "Also accept the token as \"Authorization: Bearer\" when the token header is absent.")
 	fs.StringVar(&cfg.OAuthClient, "oauth-client", cfg.OAuthClient, "OAuth client whose tokens alone are accepted: the token's OAuthAccessToken object must name this client and the reviewed user (needs get on oauthaccesstokens). Empty disables the check, allowed only with --accept-bearer (tests).")
 	fs.StringVar(&cfg.UserHeader, "user-header", cfg.UserHeader, "Header in which the proxy passes the user name. When present it must match the token's user; it is never the source of the identity. Empty: not compared.")
@@ -112,6 +113,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.StringVar(&cfg.DocsURL, "docs-url", "", "https URL where the same user guide is published, linked from the Help page (no user information). Empty: no link; the Help page shows the guide embedded in the portal (docs/user-guide.md).")
 	err := fs.Parse(args)
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
+	cfg.AlsoAcceptedScopes = auth.ParseScopes(*alsoScopes)
 	cfg.Pools = controller.ParsePools(*pools)
 	if err == nil {
 		// The portal makes no claim: it needs the names only.
@@ -166,14 +168,15 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	}
 
 	authenticator := auth.NewAuthenticator(authn.TokenReviews(), auth.AuthenticatorOptions{
-		TokenHeader:    cfg.TokenHeader,
-		UserHeader:     cfg.UserHeader,
-		AcceptBearer:   cfg.AcceptBearer,
-		RequiredScopes: cfg.RequiredScopes,
-		CacheTTL:       cfg.IdentityCacheTTL,
-		OAuthClient:    cfg.OAuthClient,
-		Tokens:         reader,
-		Timeout:        cfg.RequestTimeout,
+		TokenHeader:        cfg.TokenHeader,
+		UserHeader:         cfg.UserHeader,
+		AcceptBearer:       cfg.AcceptBearer,
+		RequiredScopes:     cfg.RequiredScopes,
+		AlsoAcceptedScopes: cfg.AlsoAcceptedScopes,
+		CacheTTL:           cfg.IdentityCacheTTL,
+		OAuthClient:        cfg.OAuthClient,
+		Tokens:             reader,
+		Timeout:            cfg.RequestTimeout,
 	})
 	checker := auth.NewChecker(authz.SubjectAccessReviews(), cfg.SARCacheTTL, cfg.RequestTimeout, nil)
 	namespaces := portal.NewNamespaces(reader, checker, nil, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, nil)
@@ -252,7 +255,7 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	logger.Info("starting portal", "version", version.String(),
 		"listen", cfg.Listen, "tls", cfg.TLSCertFile != "", "allowNonLoopback", cfg.AllowNonLoopback, "healthProbeBindAddress", cfg.ProbeAddr,
 		"metricsBindAddress", cfg.MetricsAddr, "metricsTLS", cfg.MetricsTLSCertFile != "", "userHeader", cfg.UserHeader,
-		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
+		"tokenHeader", cfg.TokenHeader, "requiredTokenScopes", cfg.RequiredScopes, "alsoAcceptedTokenScopes", cfg.AlsoAcceptedScopes, "acceptBearer", cfg.AcceptBearer, "oauthClient", cfg.OAuthClient, "identityCacheTTL", cfg.IdentityCacheTTL.String(), "adminClusterRole", cfg.AdminClusterRole, "sarCacheTTL", cfg.SARCacheTTL.String(),
 		"namespaceConcurrency", cfg.NamespaceConcurrency, "requestTimeout", cfg.RequestTimeout.String(),
 		"pools", cfg.Pools, "productAttribute", cfg.ProductAttribute, "cardAttribute", cfg.CardAttribute,
 		"typeAttribute", cfg.TypeAttribute, "parentAttribute", cfg.ParentAttribute, "policyParams", cfg.PolicyParams.String(),

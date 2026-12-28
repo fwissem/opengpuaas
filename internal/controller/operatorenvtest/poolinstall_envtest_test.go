@@ -3,6 +3,7 @@ package operatorenvtest
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -78,6 +80,10 @@ func testPoolsHoldUninstall(t *testing.T) {
 	judge(t)
 	wantVerdict(t, "installed", inUse, metav1.ConditionTrue, operator.ReasonPoolAccepted)
 	testManagedPoolInLists(t, inUse)
+	var ahead time.Duration
+	rec.Now = func() time.Time { return time.Now().Add(ahead) }
+	t.Cleanup(func() { rec.Now = nil })
+	testManagedPoolOpens(t, inUse, &ahead)
 
 	if err := admin.Delete(ctx, getCR(t)); err != nil {
 		t.Fatal(err)
@@ -119,16 +125,9 @@ func testPoolsHoldUninstall(t *testing.T) {
 	installObjects(t, other)
 	judge(t)
 	wantVerdict(t, "being uninstalled", late, metav1.ConditionFalse, operator.ReasonPoolWaitingForInstall)
-	wantVerdict(t, "being uninstalled", inUse, metav1.ConditionTrue, operator.ReasonPoolAccepted)
-
-	// Only the operator can make it: the protection of the DeviceClasses is there.
-	judgedPool := pools.ManagedPool{Name: inUse, UID: judged(t, inUse).UID, Driver: "cards.example.com", Attribute: attributeOf(getCR(t)), Model: realModel}
-	orphan, err := judgedPool.DeviceClass()
-	if err != nil {
-		t.Fatal(err)
+	if err := conditionIs(judged(t, inUse), metav1.ConditionTrue, operator.ReasonPoolAccepted); err != nil {
+		t.Errorf("being uninstalled: %v", err)
 	}
-	t.Cleanup(func() { _ = opClient.Delete(context.Background(), orphan) })
-	eventually(t, "the operator makes the DeviceClass", func() error { return opClient.Create(ctx, orphan) })
 	if err := admin.Delete(ctx, newPoolClass(inUse)); err != nil {
 		t.Fatal(err)
 	}
@@ -136,18 +135,84 @@ func testPoolsHoldUninstall(t *testing.T) {
 	letGo(t, inUse)
 	held("its class is gone, its DeviceClass is not", "1 managed pool is still being removed")
 	// It is the last trace of the pool, so it goes at the end of the removal.
-	var ahead time.Duration
-	rec.Now = func() time.Time { return time.Now().Add(ahead) }
-	t.Cleanup(func() { rec.Now = nil })
+	start := ahead
 	for exists(t, &resourcev1.DeviceClass{}, client.ObjectKey{Name: inUse}) {
-		if ahead > 10*time.Minute {
+		if ahead-start > 10*time.Minute {
 			t.Fatal("the operator does not delete the DeviceClass that is left")
 		}
 		judge(t)
 		ahead += 20 * time.Second
 	}
-	if ahead < 3*time.Minute {
-		t.Errorf("deleted after %s", ahead)
+	if ahead-start < 3*time.Minute {
+		t.Errorf("deleted after %s", ahead-start)
+	}
+}
+
+// testManagedPoolOpens: with exactly its own rights, under its own policies,
+// the operator makes the DeviceClass when the name was protected long enough,
+// notes it and only then accepts the pool; and it makes a changed one again.
+func testManagedPoolOpens(t *testing.T, pool string, ahead *time.Duration) {
+	t.Helper()
+	key := client.ObjectKey{Name: pool}
+	want, err := pools.ManagedPool{Name: pool, UID: judged(t, pool).UID, Driver: "cards.example.com", Attribute: attributeOf(getCR(t)), Model: realModel}.DeviceClass()
+	if err != nil {
+		t.Fatal(err)
+	}
+	right := func() error {
+		var live resourcev1.DeviceClass
+		if err := admin.Get(ctx, key, &live); err != nil {
+			return err
+		}
+		if diff := pools.DeviceClassDifference(&live, want); diff != "" {
+			return errors.New("another " + diff)
+		}
+		return nil
+	}
+	opens := func(when string) (after time.Duration) {
+		t.Helper()
+		for start := *ahead; ; *ahead += 20 * time.Second {
+			judge(t)
+			class := judged(t, pool)
+			if conditionIs(class, metav1.ConditionTrue, operator.ReasonPoolAccepted) == nil {
+				if err := right(); err != nil {
+					t.Fatalf("%s: accepted, and its DeviceClass: %v", when, err)
+				}
+				if p, b := usedNames(t); !strings.Contains(p, `"made":true`) || !strings.Contains(b, `"made":true`) {
+					t.Errorf("%s: accepted, and not noted as made: %s, %s", when, p, b)
+				}
+				return *ahead - start
+			}
+			if *ahead-start > 10*time.Minute {
+				t.Fatalf("%s: not accepted: %+v", when, class.Status.Conditions)
+			}
+			time.Sleep(200 * time.Millisecond) // for the type check of a policy just written
+		}
+	}
+	if after := opens("new"); after < 3*time.Minute {
+		t.Errorf("accepted %s after the roll-out", after)
+	}
+
+	// Nobody but the operator writes it, so the protection goes first.
+	master := asMaster(t, "envtest-master")
+	broken := func(c client.Client) error {
+		return c.Patch(ctx, &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: pool}}, client.RawPatch(types.MergePatchType, []byte(`{"spec":{"selectors":null}}`)))
+	}
+	if err := refusedWith(broken(master), fenceDenial); err != nil {
+		t.Errorf("a cluster administrator changes the DeviceClass: %v", err)
+	}
+	if err := admin.Delete(ctx, &admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: operator.DeviceClassProtectionPolicy}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the DeviceClass is changed without its protection", func() error { return broken(master) })
+	judge(t)
+	if err := conditionIs(judged(t, pool), metav1.ConditionFalse, operator.ReasonPoolDeviceClassChanged); err != nil {
+		t.Errorf("changed: %v", err)
+	}
+	if err := right(); err == nil || apierrors.IsNotFound(err) {
+		t.Errorf("deleted in the look that closes the pool: %v", err)
+	}
+	if after := opens("changed"); after < 3*time.Minute {
+		t.Errorf("made again %s after its protection was back", after)
 	}
 }
 

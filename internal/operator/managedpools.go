@@ -44,7 +44,7 @@ func (r *Reconciler) managedPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, 
 // managedNow are the managed pools of managedPools, by the used names and the
 // classes read just before.
 func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classes []v1alpha1.GPUPoolClass, handMade []string) ([]pools.ManagedPool, error) {
-	if len(managedNames(used)) == 0 {
+	if len(pools.ManagedNames(used)) == 0 {
 		return nil, nil
 	}
 	var deviceClasses resourcev1.DeviceClassList
@@ -53,11 +53,11 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 	}
 	var out []pools.ManagedPool
 	add := func(name string, uid types.UID) {
-		if uid == "" || !noted(used, name, uid) || slices.Contains(handMade, name) ||
+		if uid == "" || !pools.Noted(used, name, uid) || slices.Contains(handMade, name) ||
 			slices.ContainsFunc(out, func(p pools.ManagedPool) bool { return p.Name == name }) {
 			return
 		}
-		out = append(out, usedPool(used, name, uid))
+		out = append(out, pools.NotedPool(used, name, uid))
 	}
 	for i := range classes {
 		// One in use that lost its finalizer gets it back at the next look.
@@ -66,7 +66,7 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 		}
 	}
 	for i := range deviceClasses.Items {
-		add(deviceClasses.Items[i].Name, madeFor(&deviceClasses.Items[i]))
+		add(deviceClasses.Items[i].Name, pools.MadeFor(&deviceClasses.Items[i]))
 	}
 	slices.SortFunc(out, func(a, b pools.ManagedPool) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
@@ -79,8 +79,8 @@ func (r *Reconciler) managedNow(ctx context.Context, used []UsedPoolName, classe
 // an error, and no settings may be written.
 func (r *Reconciler) likelyManaged(ctx context.Context) ([]string, error) {
 	guard, err := r.readPoolClassGuard(ctx)
-	if names := guard.usedPoolNames(); err == nil && names.found {
-		return managedNames(names.used), nil
+	if names := pools.ReadUsedPoolNames(guard.policy, guard.binding); err == nil && names.Found {
+		return pools.ManagedNames(names.Used), nil
 	}
 	var classes v1alpha1.GPUPoolClassList
 	if err := r.listServed(ctx, &classes, "GPUPoolClass"); err != nil {
@@ -97,7 +97,7 @@ func (r *Reconciler) likelyManaged(ctx context.Context) ([]string, error) {
 		}
 	}
 	for i := range deviceClasses.Items {
-		if madeFor(&deviceClasses.Items[i]) != "" {
+		if pools.MadeFor(&deviceClasses.Items[i]) != "" {
 			out = append(out, deviceClasses.Items[i].Name)
 		}
 	}
@@ -128,7 +128,7 @@ func neverManaged(cr *v1alpha1.OpenGPUaaS, live []*unstructured.Unstructured) bo
 	if cr.Status.PolicySettings == nil || len(cr.Status.PolicySettings.ManagedPools) > 0 {
 		return false
 	}
-	handMade := slices.Concat(handMadeNames(cr), cr.Status.PolicySettings.Pools) // also one being taken out
+	handMade := slices.Concat(pools.HandMadeNames(cr), cr.Status.PolicySettings.Pools) // also one being taken out
 	if slices.ContainsFunc(cr.Status.ObservedPools, func(name string) bool { return !slices.Contains(handMade, name) }) {
 		return false
 	}
@@ -147,23 +147,6 @@ func neverManaged(cr *v1alpha1.OpenGPUaaS, live []*unstructured.Unstructured) bo
 		}
 	}
 	return true
-}
-
-// usedPool is the pool with the driver and the model noted for it; without
-// them when the entries disagree.
-func usedPool(used []UsedPoolName, name string, uid types.UID) pools.ManagedPool {
-	p := pools.ManagedPool{Name: name, UID: uid}
-	entries := 0
-	for _, u := range used {
-		if u.Name == name && u.UID == uid {
-			entries++
-			p.Driver, p.Model = u.Driver, u.Model
-		}
-	}
-	if entries != 1 {
-		p.Driver, p.Model = "", ""
-	}
-	return p
 }
 
 // managedModel is what a GPUPoolClass takes for a model. The regexp is never

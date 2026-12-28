@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -43,6 +44,13 @@ const (
 	ConditionSpecUntrusted   = "SpecUntrusted"
 	ConditionSpecValid       = "SpecValid"
 	ConditionRouteAdmitted   = "RouteAdmitted"
+	// ConditionPoolLogin tells whether the login asks for the right to change
+	// pools (askPoolScope). Ready does not wait for it.
+	ConditionPoolLogin = "PoolLoginReady"
+	// ConditionPoolRoleUnbound tells whether nobody is bound to the role that
+	// limits a portal token for the pools (reportPoolRole). Ready does not wait
+	// for it.
+	ConditionPoolRoleUnbound = "PoolRoleUnbound"
 	ConditionPermissions     = "PermissionsReady"
 	ConditionPoolsAvailable  = "PoolsAvailable"
 	ConditionReady           = "Ready"
@@ -66,7 +74,7 @@ const ReasonPoolNamesUnknown = "PoolNamesUnknown"
 const (
 	// ReasonUnprotectedDeviceClasses: a DeviceClass outside the pools may
 	// select a pool driver's devices (pools.Bypassing).
-	ReasonUnprotectedDeviceClasses = "UnprotectedDeviceClasses"
+	ReasonUnprotectedDeviceClasses = pools.ReasonUnprotectedDeviceClasses
 	// ReasonPoolDriverUnknown: a pool's DeviceClass pins no driver, so the
 	// classes that bypass the pool cannot be found (pools.PoolDrivers).
 	ReasonPoolDriverUnknown = "PoolDriverUnknown"
@@ -109,6 +117,12 @@ const (
 // cluster administrator's.
 const DefaultFenceSettle = 30 * time.Second
 
+// DefaultClientSettle is how long the OAuth client must be written and found
+// right, without a failure in between, before the login asks for the scope of
+// PoolEditorRole (askPoolScope). Each change of mind rolls the proxy out, so a
+// client that fails now and then must not turn it to and fro.
+const DefaultClientSettle = 10 * time.Minute
+
 var (
 	routeGVK   = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
 	ingressGVK = schema.GroupVersionKind{Group: "config.openshift.io", Version: "v1", Kind: "Ingress"}
@@ -140,6 +154,8 @@ type Reconciler struct {
 	OperatorUID string
 	// FenceSettle overrides DefaultFenceSettle (tests).
 	FenceSettle time.Duration
+	// ClientSettle overrides DefaultClientSettle (tests).
+	ClientSettle time.Duration
 	// TypeCheckWait overrides DefaultTypeCheckWait (tests).
 	TypeCheckWait time.Duration
 	// SettleRetry overrides waitShort between SettleFence's retries (tests).
@@ -155,12 +171,20 @@ type Reconciler struct {
 	// removed, and what was last logged of each, by name.
 	removals    map[string]RemovalMemory
 	removalSaid map[string]string
+	// classMemory is since when the name of each managed pool is protected, by
+	// the UID of its GPUPoolClass.
+	classMemory map[types.UID]ClassMemory
 	// namesSeen are the pool names this process knows to be in each policy
 	// that holds a list of them.
 	namesSeen map[string][]string
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool
+	// guardSeen is since when the guard of the pool editor role is in force.
+	guardSeen guardSight
+	// clientGood is since when each look found the OAuth client written and
+	// right for the scope of that role; zero: not at the last one.
+	clientGood time.Time
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -178,6 +202,8 @@ func (r *Reconciler) fenceSettle() time.Duration {
 	}
 	return DefaultFenceSettle
 }
+
+func (r *Reconciler) clientSettle() time.Duration { return cmp.Or(r.ClientSettle, DefaultClientSettle) }
 
 // SetupWithManager registers the reconciler. The OpenGPUaaS is watched,
 // and the deletion of the parameter ConfigMap (the manager's cache must be
@@ -217,7 +243,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	}
 	// The protection of the GPUPoolClasses never holds back the application: a
 	// failure is returned with the rest, so it is logged and tried again.
-	poolClasses := r.ProtectPoolClasses(ctx)
+	poolClasses := errors.Join(r.ProtectPoolClasses(ctx), r.KeepPoolEditorGuard(ctx))
 	defer func() { err = errors.Join(err, poolClasses) }()
 	// Nothing is done while the OpenGPUaaS is not protected: whoever
 	// could write it could choose what the operator runs and removes.
@@ -235,6 +261,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	if err := r.Kube.Get(ctx, req.NamespacedName, &cr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	r.reportPoolRole(ctx, &cr)
 	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
 	// Nor while the spec may have been written when it was not protected.
 	if res, untrusted := r.checkTrust(&cr, record); untrusted {
@@ -809,7 +836,20 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// 8. The OAuthClient with the client secret.
 	oauthOK := r.applyOAuthClient(ctx, cr, s, want, actual)
 	// 9. The Deployments, with the new settings.
-	if err := r.applyPart(ctx, cr, PartDeployments, want[PartDeployments]); err != nil {
+	ask, askAgain, err := r.askPoolScope(ctx, cr, s.Namespace, oauthOK)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if s.PoolScope = ask; ask {
+		if want, err = Render(s); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	deployments := want[PartDeployments]
+	if !ask {
+		deployments = proxyFirst(deployments)
+	}
+	if err := r.applyPart(ctx, cr, PartDeployments, deployments); err != nil {
 		return ctrl.Result{}, err
 	}
 	// 10. Wait for the rollout before tightening the policies.
@@ -819,6 +859,9 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		setCondition(cr, ConditionFor(PartDeployments), false, "RollingOut", msg)
 		notReady(cr, "RollingOut", msg)
 		return ctrl.Result{RequeueAfter: waitRollout}, nil
+	}
+	if ask {
+		poolScopeAsked(cr)
 	}
 	st.ObservedPools = s.allPools()
 	setCondition(cr, ConditionFor(PartDeployments), true, "Available", "the three Deployments are rolled out")
@@ -838,7 +881,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		return ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	setCondition(cr, ConditionReady, true, "Ready", "the application is installed and rolled out")
-	return ctrl.Result{RequeueAfter: resyncPeriod}, nil
+	return ctrl.Result{RequeueAfter: cmp.Or(askAgain, resyncPeriod)}, nil
 }
 
 // heldPolicySettings are the settings the policies keep while checkPools
@@ -1408,6 +1451,7 @@ func (r *Reconciler) ingressController(ctx context.Context) func(string) (*unstr
 // running portal keeps the public URL it read at start; it is reached only
 // through the Route.
 func (r *Reconciler) withdrawRedirect(ctx context.Context, cr *v1alpha1.OpenGPUaaS, want Rendered, ns string) {
+	r.clientGood = time.Time{} // askPoolScope is not reached in this pass
 	var pub corev1.ConfigMap
 	if err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: PublicURLConfigMap}, &pub); err == nil && pub.Data["publicURL"] != "" {
 		if err := r.Kube.Apply(ctx, PublicURLConfig(ns, "")); err != nil {

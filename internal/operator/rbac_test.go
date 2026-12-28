@@ -261,6 +261,11 @@ func TestOwnRulesGolden(t *testing.T) {
 		// the operator to those.
 		rule("resource.k8s.io", strs("deviceclasses"), strs("create", "delete")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "managed-deviceclass-protection"),
+		// Decision 123: the role that limits a portal token, its bindings, and
+		// the guard against them.
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get"), "opengpuaas-pool-editor"),
+		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("list")),
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), "pool-editor-binding-guard"),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "delete"), "portal-namespace-protection", "portal-quota-protection"),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("create")),
 		rule("oauth.openshift.io", strs("oauthclients"), strs("get", "patch", "delete"), "opengpuaas"),

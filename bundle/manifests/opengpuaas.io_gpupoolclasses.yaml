@@ -85,7 +85,8 @@ spec:
               nodes:
                 description: |-
                   Nodes are the names of the nodes whose cards belong to the pool, when
-                  not all do.
+                  not all do, each once. The list is one choice with one owner: for
+                  server-side apply another list is a conflict, never joined to this one.
                 items:
                   maxLength: 253
                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
@@ -93,7 +94,10 @@ spec:
                 maxItems: 256
                 minItems: 1
                 type: array
-                x-kubernetes-list-type: set
+                x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: 'a node is named twice: name each node once'
+                  rule: 'self.transformMapEntry(i, n, {n: i}).size() == self.size()'
               reviewed:
                 description: |-
                   Reviewed has no effect on the pool. A cluster administrator changes it
