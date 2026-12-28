@@ -1724,6 +1724,35 @@ func TestSwitchClaimBindings(t *testing.T) {
 	}
 }
 
+// TestSwitchDriverLater: a pool that was reviewed while nobody published its
+// cards, with nodes that a stranger had written, was noted without its driver.
+// It opens all the same once the cards are back.
+func TestSwitchDriverLater(t *testing.T) {
+	t.Parallel()
+	g := newSwitchRig(t)
+	g.cards(cardB)
+	delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+	g.add("a", cardA)
+	g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n9"}} })
+	for range 3 {
+		_ = g.round()
+		g.later(time.Minute)
+	}
+	g.wantVerdict("before the review", "a", false, ReasonPoolUnprotectedWrite)
+	g.review("a")
+	noted := func() string {
+		text, _ := g.annotation(vap, AnnotationUsedPoolNames)
+		list, _ := pools.ParseUsedPoolNames(text)
+		return pools.NotedPool(list, "a", g.class("a").UID).Driver
+	}
+	g.stays("no cards", func() bool { return !g.open("a") && noted() == "" && g.deviceClass("a") == nil })
+	g.cards(cardA, cardB)
+	g.until("the cards are back", func() bool { return g.open("a") })
+	if d := noted(); d != "gpu.example.com" {
+		t.Errorf("noted with the driver %q", d)
+	}
+}
+
 // TestSwitchCreateRefused: an API server that does not know the operator's
 // right to this name yet refuses the create. That is no verdict.
 func TestSwitchCreateRefused(t *testing.T) {

@@ -363,6 +363,46 @@ func TestPoolClassWrittenUnprotected(t *testing.T) {
 	wantVerdict(t, "not confirmed", forged, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
 }
 
+// TestPoolClassDriverLater: a pool with nodes of a stranger, reviewed while
+// nobody published its cards, is noted without its driver, and gets it in the
+// same entry when the cards are back.
+func TestPoolClassDriverLater(t *testing.T) {
+	judgeRig(t)
+	if err := admin.Delete(ctx, &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: "judge-slice"}}); err != nil {
+		t.Fatal(err)
+	}
+	const name = "later.example.com"
+	_, binding := judgeObjects()
+	if err := admin.Delete(ctx, binding); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = admin.Delete(context.Background(), newPoolClass(name)) })
+	eventually(t, "an editor makes a pool while the binding is missing", func() error {
+		return editor.Create(ctx, newPoolClass(name))
+	})
+	eventually(t, "and writes its nodes", func() error {
+		return editor.Status().Patch(ctx, newPoolClass(name), client.RawPatch(types.MergePatchType, []byte(`{"status":{"accepted":{"nodes":["another-node"]}}}`)))
+	})
+	settleJudge(t)
+	wantVerdict(t, "after the gap", name, metav1.ConditionFalse, operator.ReasonPoolUnprotectedWrite)
+	reviewPool(t, name, "2026-12-28")
+	judge(t)
+	entries := func(when string, driver bool) {
+		t.Helper()
+		onPolicy, onBinding := usedNames(t)
+		for _, list := range []string{onPolicy, onBinding} {
+			if n := strings.Count(list, `"name":"`+name+`"`); n != 1 || strings.Contains(list, `"driver":"cards.example.com"`) != driver {
+				t.Errorf("%s: the list is %s; want one entry, with its driver: %v", when, list, driver)
+			}
+		}
+	}
+	entries("no cards", false)
+	publishCards(t)
+	judge(t)
+	entries("the cards are back", true)
+	wantVerdict(t, "the cards are back", name, metav1.ConditionTrue, operator.ReasonPoolAccepted)
+}
+
 // TestPoolClassForgedUnreadable: also while a driver has published only a part
 // of its cards, a forged verdict does not stay, nor a condition the operator
 // does not know.

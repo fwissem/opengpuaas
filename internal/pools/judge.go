@@ -183,6 +183,17 @@ func (in PoolClassInput) driverOf(model string, nodes *v1alpha1.PoolClassNodes) 
 	return found[0]
 }
 
+// laterDriver is the one driver that publishes the model, on any node, for a
+// pool that was noted without one: the nodes it has may be a stranger's. Empty:
+// that is not one, or no DeviceClass can select its cards.
+func (in PoolClassInput) laterDriver(model string) string {
+	found := in.drivers(model, nil)
+	if len(found) != 1 || slices.ContainsFunc(in.Published, func(c PublishedCards) bool { return c.Model == model && c.NoSelector != "" }) {
+		return ""
+	}
+	return found[0]
+}
+
 // PoolClassVerdict is what the operator writes in the status of one
 // GPUPoolClass.
 type PoolClassVerdict struct {
@@ -203,7 +214,8 @@ type PoolClassVerdict struct {
 // PoolClassJudgement is the result of one look at all GPUPoolClasses.
 type PoolClassJudgement struct {
 	// Note are the names to add to the used ones, before any verdict is
-	// written: a name that was given and not noted could be given again.
+	// written: a name that was given and not noted could be given again. One
+	// that is there already is noted again with the driver that it lacked.
 	Note []UsedPoolName
 	// NamesLost: there was a list of used names and it is lost, so no pool is
 	// accepted. The caller then writes no list, not even an empty one: the
@@ -318,6 +330,9 @@ type judgedPool struct {
 	// driver is the one noted with it, or else the one that is to be; empty:
 	// not known, and then the cards of every driver count.
 	driver string
+	// driverLater: it was noted without a driver and never had a DeviceClass, so
+	// it may still get one (laterDriver).
+	driverLater bool
 	// unsure: nobody can tell now whether it is ready (PoolReadiness.Unsure),
 	// so it keeps the nodes it has, and no other pool gets them.
 	unsure bool
@@ -388,9 +403,11 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 			p.unsure = in.Readiness[c.UID].Unsure
 		}
 		var drivers []string
+		entries, made := 0, in.DeviceClasses[c.Name] == c.UID
 		for _, u := range in.Used {
 			if u.Name == c.Name && u.UID == c.UID {
 				p.noted = true
+				entries, made = entries+1, made || u.Made
 				if u.Driver != "" && !slices.Contains(drivers, u.Driver) {
 					drivers = append(drivers, u.Driver)
 				}
@@ -408,6 +425,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		case len(drivers) == 1:
 			p.driver = drivers[0]
 		}
+		p.driverLater = entries == 1 && len(drivers) == 0 && len(p.models) == 1 && !made && c.DeletionTimestamp.IsZero() && !j.untrusted(c)
 		j.pools = append(j.pools, p)
 	}
 	slices.SortFunc(j.pools, func(a, b *judgedPool) int {
@@ -434,6 +452,12 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		if managed && !p.noted && !j.usedBefore(p) && !(in.UsedListFound && j.untrusted(p.class)) {
 			j.note(UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: p.driver})
 			p.noted = true
+		}
+		if p.driver == "" && p.driverLater {
+			if p.driver = in.laterDriver(p.model); p.driver != "" {
+				// No new name, so it needs no room on the list.
+				j.notes = append(j.notes, UsedPoolName{Name: p.class.Name, UID: p.class.UID, Model: p.model, Driver: p.driver})
+			}
 		}
 	}
 	// A new list has the DeviceClasses that are left of pools whose class is
