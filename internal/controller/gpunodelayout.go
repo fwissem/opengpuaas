@@ -75,6 +75,8 @@ func (r *gpuNodeLayoutReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		current := unmanagedNodeMetadata()
 		if err := r.reader.Get(ctx, req.NamespacedName, current); err != nil || string(current.UID) != layout.Status.NodeUID || current.Labels[v1alpha1.LabelManaged] == "false" || !current.DeletionTimestamp.IsZero() {
 			layout.Status = v1alpha1.GPUNodeLayoutStatus{ObservedGeneration: layout.Generation, Phase: "Refused", Reason: "The node identity or management state changed during observation."}
+		} else {
+			checkLayoutTransition(&layout.Status, current.Labels, current.Annotations)
 		}
 	}
 	// Leave room for spec and metadata in the API server's object limit.
@@ -295,7 +297,30 @@ func (r *gpuNodeLayoutReconciler) observe(ctx context.Context, layout *v1alpha1.
 		status.Plan = append(status.Plan, projected)
 	}
 	status.Phase, status.Reason = "Ready", "Read-only plan estimate from the observed layout (sizes not checked). No layout is being applied."
+	checkLayoutTransition(&status, node.Labels, node.Annotations)
 	return status
+}
+
+// checkLayoutTransition only restricts a read-only estimate. A missing
+// state or an old success never proves the requested layout was applied.
+func checkLayoutTransition(status *v1alpha1.GPUNodeLayoutStatus, labels, annotations map[string]string) {
+	if status.Phase != "Ready" || len(status.Changed) == 0 {
+		return
+	}
+	state := labels[v1alpha1.LabelMIGConfigState]
+	_, saved := annotations[v1alpha1.AnnotationSavedMIGConfig]
+	switch {
+	case state == v1alpha1.MIGConfigStateFailed:
+		status.Reason = "MIG Manager failed to apply the previous layout. Resolve the failure before requesting a new layout."
+	case saved:
+		status.Reason = "The GPU stack has a pending restore. Wait for the switch back to finish before requesting a new layout."
+	case migBusy(state):
+		status.Reason = "MIG Manager has not finished the previous change. Wait for it to finish before requesting a new layout."
+	default:
+		return
+	}
+	status.Phase = "Refused"
+	status.Plan = nil
 }
 
 func apiLayoutCard(card miglayout.CardLayout) (v1alpha1.GPUNodeLayoutCard, bool) {
