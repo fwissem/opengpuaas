@@ -311,6 +311,9 @@ func TestReservedWithoutItsClass(t *testing.T) {
 				Results: []resourcev1.DeviceRequestAllocationResult{{Request: RequestName, Driver: slotModelPool, Pool: "a", Device: "gpu-0"}}}}
 			n.put(n.claim)
 			n.cached(t)
+			if err := n.live.Get(t.Context(), client.ObjectKeyFromObject(n.ga), n.ga); err != nil { // reserve refuses an old copy
+				t.Fatal(err)
+			}
 			if before != "" {
 				n.ga.Status.Device, n.ga.Status.ReadableDevice = "gpu-0", before
 			}
