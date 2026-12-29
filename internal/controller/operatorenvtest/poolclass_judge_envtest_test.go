@@ -136,7 +136,7 @@ func settleJudge(t *testing.T) {
 // that an earlier test began.
 func restartOperator() {
 	rec = &operator.Reconciler{Client: rec.Client, Discovery: rec.Discovery, Kube: rec.Kube, Images: rec.Images,
-		OperatorNamespace: rec.OperatorNamespace, OperatorUID: rec.OperatorUID, FenceSettle: rec.FenceSettle}
+		OperatorNamespace: rec.OperatorNamespace, OperatorUID: rec.OperatorUID, FenceSettle: rec.FenceSettle, ClientSettle: rec.ClientSettle}
 }
 
 // letGo takes the operator's finalizer off a class being deleted, as the end

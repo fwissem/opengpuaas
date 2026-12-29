@@ -18,6 +18,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/poolguard"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // AnnotationPoolClassRecord, on the policy that guards the GPUPoolClasses,
@@ -162,7 +163,7 @@ func (r *Reconciler) recordPoolClassGap(ctx context.Context, want []*unstructure
 	// next, has replaced it.
 	seen.Settled = FenceRecord{RepairedAt: next.RepairedAt}.Due(now, r.fenceSettle()) &&
 		!slices.ContainsFunc(classes.Items, func(c v1alpha1.GPUPoolClass) bool {
-			return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted) || c.DeletionTimestamp.IsZero() && !nodesNotVouched(&c)
+			return meta.IsStatusConditionTrue(c.Status.Conditions, ConditionPoolAccepted) || c.DeletionTimestamp.IsZero() && !pools.NodesNotVouched(&c)
 		})
 	if !seen.Settled && maps.Equal(seen.Untrusted, next.Untrusted) {
 		return nil

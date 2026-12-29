@@ -347,7 +347,7 @@ func TestDeviceClassFenceOf(t *testing.T) {
 			if !slices.Equal(f.Pools, wantPools) || !maps.Equal(f.Removing, tt.removing) {
 				t.Errorf("pools %v, removing %v, want %v and %v", f.Pools, f.Removing, wantPools, tt.removing)
 			}
-			if want := managedNames(append(tt.used, b)); !slices.Equal(f.Names, want) {
+			if want := pools.ManagedNames(append(tt.used, b)); !slices.Equal(f.Names, want) {
 				t.Errorf("names %q, want %q", f.Names, want)
 			}
 			if _, err := DeviceClassProtection(fenceOperator, f); err != nil {

@@ -7,6 +7,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
 )
 
@@ -282,6 +283,13 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// while there is a managed pool; never deleted by the operator.
 		rule("resource.k8s.io", strs("deviceclasses"), strs("create", "delete")),
 		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), DeviceClassProtectionPolicy),
+		// The login (askPoolScope, decision 123): whether the role that limits
+		// a portal token is there, and that nobody is bound to it, which RBAC
+		// cannot narrow by name. The operator writes neither.
+		rule("rbac.authorization.k8s.io", strs("clusterroles"), strs("get"), auth.PoolEditorRole),
+		rule("rbac.authorization.k8s.io", strs("clusterrolebindings"), strs("list")),
+		// The guard against such a binding, never deleted by the operator.
+		rule("admissionregistration.k8s.io", strs("validatingadmissionpolicies", "validatingadmissionpolicybindings"), strs("get", "patch"), PoolEditorGuardPolicy),
 		// 0.1's portal-namespace-protection and portal-quota-protection,
 		// deleted on upgrade (pruneObsoletePolicies) when they carry the
 		// operator's label.

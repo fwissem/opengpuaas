@@ -87,7 +87,7 @@ func (g *switchRig) wanted(name string) *resourcev1.DeviceClass {
 }
 
 // open says whether the pool is Accepted; false also without its class.
-func (g *switchRig) open(name string) bool { return g.there(name) && poolOpen(g.class(name)) }
+func (g *switchRig) open(name string) bool { return g.there(name) && pools.PoolOpen(g.class(name)) }
 
 // made says on how many of the two objects it is noted that the DeviceClass
 // was made.
@@ -95,7 +95,7 @@ func (g *switchRig) made(name string) int {
 	n := 0
 	for _, kind := range []string{vap, vapBinding} {
 		text, _ := g.annotation(kind, AnnotationUsedPoolNames)
-		list, _ := parseUsedPoolNames(text)
+		list, _ := pools.ParseUsedPoolNames(text)
 		if slices.ContainsFunc(list, func(u UsedPoolName) bool { return u.Name == name && u.Made }) {
 			n++
 		}
@@ -576,7 +576,7 @@ func TestSwitchNoted(t *testing.T) {
 	// Either of the two objects tells it, and a DeviceClass that only says so
 	// of itself comes on no list that is there.
 	made := UsedPoolName{Name: "a", UID: "x", Made: true}
-	if list := joinUsedPoolName([]UsedPoolName{made}, UsedPoolName{Name: "a", UID: "x"}); !list[0].Made {
+	if list := pools.JoinUsedPoolName([]UsedPoolName{made}, UsedPoolName{Name: "a", UID: "x"}); !list[0].Made {
 		t.Error("the note is lost when the second object lacks it")
 	}
 	forged := openRig(t)
@@ -1089,7 +1089,7 @@ func TestSwitchRefusesAll(t *testing.T) {
 	if a := g.class("a").Status.Accepted; a == nil || !a.AllNodes {
 		t.Errorf("a has %+v", a)
 	}
-	if b := g.class("b"); everJudged(*b) {
+	if b := g.class("b"); pools.EverJudged(*b) {
 		t.Errorf("b got %+v, %q", b.Status, b.Finalizers)
 	}
 
@@ -1563,28 +1563,9 @@ func annotationsOf(g *switchRig) []string {
 	return []string{policy, binding}
 }
 
-// TestSwitchOrphanAndNewClass: a new pool class with the name of an orphan
-// does not get its DeviceClass, and the list does not contradict itself.
-func TestSwitchOrphanAndNewClass(t *testing.T) {
-	w := newPoolWorld()
-	w.create("a", cardA, "n1")
-	w.in.DeviceClasses = map[string]types.UID{"a": "uid-old", "b": "uid-older"}
-	w.in.UsedListFound, w.in.NoUsedList = false, false // confirmed
-	j := w.judge()
-	if v := verdictOf(t, j, "a"); v.Accepted || v.Nodes != nil || v.Reason != ReasonPoolNameUsedBefore {
-		t.Errorf("%+v", v)
-	}
-	if want := []UsedPoolName{{Name: "a", UID: "uid-old"}, {Name: "b", UID: "uid-older"}}; !slices.Equal(j.Note, want) {
-		t.Errorf("noted %+v, want %+v", j.Note, want)
-	}
-	w.in.NoUsedList = true
-	if j := w.judge(); !j.NamesLost || len(j.Note) > 0 {
-		t.Errorf("not confirmed: %+v", j)
-	}
-}
-
 // lookWithoutPools is what a look at a site without a GPUPoolClass asks, as
-// recorded before the operator made any DeviceClass.
+// recorded before the operator made any DeviceClass, and at its end the reads
+// of KeepPoolEditorGuard, which needs no pool.
 var lookWithoutPools = []string{
 	"get ValidatingAdmissionPolicy/gpupoolclass-write-protection",
 	"get ValidatingAdmissionPolicyBinding/gpupoolclass-write-protection",
@@ -1616,6 +1597,10 @@ var lookWithoutPools = []string{
 	"get ValidatingAdmissionPolicyBinding/gpupoolclass-write-protection",
 	"list GPUPoolClass",
 	"get OpenGPUaaS/cluster",
+	"get ValidatingAdmissionPolicy/pool-editor-binding-guard",
+	"get ValidatingAdmissionPolicyBinding/pool-editor-binding-guard",
+	"get ValidatingAdmissionPolicy/pool-editor-binding-guard",
+	"get ValidatingAdmissionPolicyBinding/pool-editor-binding-guard",
 }
 
 // TestSwitchWithoutPools: a site without a GPUPoolClass asks the API server the

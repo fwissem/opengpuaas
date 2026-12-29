@@ -367,6 +367,38 @@ func TestRequiredScopes(t *testing.T) {
 	}
 }
 
+// TestAlsoAcceptedScopes: with two sets exactly these two are accepted.
+func TestAlsoAcceptedScopes(t *testing.T) {
+	t.Parallel()
+	today, more := ParseScopes(DefaultRequiredScopes), ParseScopes(PoolScopes)
+	for _, tt := range []struct {
+		name         string
+		also, scopes []string
+		ok           bool
+	}{
+		{"today's", more, today, true},
+		{"with the pool scope", more, more, true},
+		{"the pool scope in place of the labeler's", more, append(slices.Clone(today[:2]), more[3]), false},
+		{"less than today's", more, today[:2], false},
+		{"more than both", more, append(slices.Clone(more), "user:full"), false},
+		{"another role", more, append(slices.Clone(today), "role:admin:*"), false},
+		{"none", more, []string{}, false},
+		{"no second set: today's", nil, today, true},
+		{"no second set: with the pool scope", nil, more, false},
+		{"no second set: none", nil, []string{}, false},
+		{"an empty second set: none", []string{}, []string{}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			u := authenticationv1.UserInfo{Username: "alice", Groups: []string{"system:authenticated"}, Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: tt.scopes}}
+			a := NewAuthenticator(&fakeTokenReviewer{users: map[string]authenticationv1.UserInfo{aliceToken: u}}, AuthenticatorOptions{CacheTTL: time.Minute, AlsoAcceptedScopes: tt.also})
+			if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); (err == nil) != tt.ok || (err != nil && !errors.Is(err, ErrUnauthenticated)) {
+				t.Errorf("%v, want accepted %v", err, tt.ok)
+			}
+		})
+	}
+}
+
 func TestRefusedTokenCache(t *testing.T) {
 	t.Parallel()
 	clk := newFakeClock()

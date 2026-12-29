@@ -32,7 +32,7 @@ const (
 	DefaultLevelLabel         = teams.DefaultLevelKey
 	DefaultTimedDefault       = 72 * time.Hour
 	DefaultTimedMaximum       = 720 * time.Hour
-	DefaultProductAttribute   = "model"
+	DefaultProductAttribute   = pools.DefaultProductAttribute
 	DefaultCardAttribute      = "uuid"
 	DefaultTypeAttribute      = "type"
 	DefaultParentAttribute    = "parentUUID"
@@ -43,7 +43,7 @@ const (
 	DefaultOAuthClientSecret  = "opengpuaas-portal-oauth-client"
 	maxExpiryGrace            = 720 * time.Hour
 	maxTimed                  = 8760 * time.Hour // the CRD's bound on a level's durations
-	maxPools                  = 32
+	maxPools                  = pools.MaxPools
 	maxAcknowledgedClasses    = 32 // the CRD's MaxItems
 	defaultSerializePerPool   = true
 	defaultPositionPreference = false
@@ -151,6 +151,9 @@ type Settings struct {
 	PositionPreference bool
 	SessionSecret      string
 	OAuthClientSecret  string
+	// PoolScope makes the login ask for the scope of PoolEditorRole. It is no
+	// setting of the spec: askPoolScope decides it.
+	PoolScope bool
 	// MaintenanceWebhookSecret is spec.maintenanceWebhook.secret, mounted
 	// into the controller (decision 87); empty: no webhook.
 	MaintenanceWebhookSecret string
