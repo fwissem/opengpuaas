@@ -252,7 +252,7 @@ func TestJudgePoolClassesOwnDeviceClass(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newPoolWorld()
 			w.create("a", cardA, "n1")
-			w.in.DeviceClasses, w.in.Used = map[string]types.UID{"a": tc.uid}, tc.used
+			w.in.DeviceClasses, w.in.Used, w.in.UsedListFound = map[string]types.UID{"a": tc.uid}, tc.used, true
 			v := verdictOf(t, w.judge(), "a")
 			if v.Reason != tc.want {
 				t.Fatalf("%s (%s), want %s", v.Reason, v.Message, tc.want)
@@ -364,8 +364,10 @@ func TestPoolClassesListedClass(t *testing.T) {
 	g.put(cr)
 	g.add("a", cardA)
 	g.look()
-	own := labelledClass("a", "true", map[string]string{ManagedByLabel: ManagedByValue})
-	own.Annotations = map[string]string{AnnotationPoolClassUID: string(g.class("a").UID)}
+	own, err := g.poolA().DeviceClass()
+	if err != nil {
+		t.Fatal(err)
+	}
 	g.put(own)
 	g.add("wanted", cardB)
 	g.add("applied", cardB)

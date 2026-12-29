@@ -74,7 +74,7 @@ func TestNextClassStep(t *testing.T) {
 		},
 		{
 			name: "one part cannot be read, or a list is cut short", state: ClassState{Began: second(500), Ended: second(501), Unread: "the ResourceClaims"}, memory: waited,
-			step: ClassWait, text: "The operator cannot read the ResourceClaims and tries again.", next: 30 * time.Second, want: waited,
+			step: ClassKeep, text: "The operator cannot read the ResourceClaims and tries again.", next: 30 * time.Second, want: waited,
 		},
 		{
 			name: "1: something else speaks against the pool", state: newPool(t, 500), memory: waited, change: func(s *ClassState) { s.Objection = true; s.Confirmed = true },
@@ -228,8 +228,33 @@ func TestNextClassStep(t *testing.T) {
 			step: ClassClose, reason: ReasonPoolPreparing, text: preparing + "protection (the fence does not name it).",
 		},
 		{
-			name: "open and something cannot be read: the verdict stays", state: ClassState{Began: second(500), Ended: second(501), Open: true, Unread: "its DeviceClass"}, memory: waited,
-			step: ClassWait, text: "The operator cannot read its DeviceClass and tries again.", next: 30 * time.Second, want: waited,
+			name: "open and something cannot be read: the verdict stays", state: ClassState{Began: second(500), Ended: second(501), Open: true, Unread: "its DeviceClass", LiveUnread: true}, memory: waited,
+			step: ClassKeep, text: "The operator cannot read its DeviceClass and tries again.", next: 30 * time.Second, want: waited,
+		},
+		{
+			name: "open and whose DeviceClass it is cannot be read: the verdict stays", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Unread, s.LiveUnread, s.Ours = "the names of the pools", true, false },
+			step:   ClassKeep, text: "The operator cannot read the names of the pools and tries again.", next: 30 * time.Second, want: waited,
+		},
+		{
+			name: "open and the claims cannot be read, but its DeviceClass is gone: closed", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Live, s.Unread = nil, "the ResourceClaims" },
+			step:   ClassClose, reason: ReasonPoolPreparing, text: preparing + "protection (the operator cannot read the ResourceClaims).", want: waited,
+		},
+		{
+			name: "edited, and a type check is missing: the verdict stays", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Edited, s.TypesUnchecked = true, "the policy x" },
+			step:   ClassKeep, next: 30 * time.Second,
+		},
+		{
+			name: "edited, and the settings are on their way: the verdict stays", state: openedPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.Edited, s.SettingsListed = true, false },
+			step:   ClassKeep, next: 30 * time.Second,
+		},
+		{
+			name: "the cards are in doubt: nothing is made", state: newPool(t, 500), memory: waited,
+			change: func(s *ClassState) { s.CardsInDoubt, s.Confirmed = "Driver x is still publishing.", true },
+			step:   ClassWait, reason: ReasonPoolPreparing, text: preparing + "card class. Driver x is still publishing.", next: 30 * time.Second, want: waited,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -355,7 +380,7 @@ func (w *classWorld) look(t *testing.T) ClassState {
 	pause()
 	s.Ended = w.now
 	if !w.calm && w.rng.IntN(20) == 0 {
-		return ClassState{Began: s.Began, Ended: s.Ended, Open: w.open, Unread: "something"}
+		return ClassState{Began: s.Began, Ended: s.Ended, Open: w.open, Unread: "something", LiveUnread: true}
 	}
 	return s
 }
@@ -451,8 +476,8 @@ func TestClassSequences(t *testing.T) {
 				}
 				w.open = true
 				w.pass(10 * time.Minute)
-			case ClassWait:
-				if state.Unread == "" && w.open {
+			case ClassWait, ClassKeep:
+				if (state.Unread == "" || decision.Step != ClassKeep) && w.open {
 					fail("a pool that must close waits: %+v", decision)
 				}
 				if decision.Text == "" || decision.Next <= 0 || decision.Next > classLook {

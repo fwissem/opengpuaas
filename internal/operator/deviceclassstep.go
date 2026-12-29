@@ -46,17 +46,25 @@ const (
 	ClassDelete ClassStep = "Delete"
 	// ClassReady: the DeviceClass is right, so the pool may be Accepted.
 	ClassReady ClassStep = "Ready"
+	// ClassKeep: nobody can tell now. A pool that has nodes keeps its verdict,
+	// for the spec it was given for, and its nodes.
+	ClassKeep ClassStep = "Keep"
 )
 
 // ClassState is one look at a managed pool. All of it is read from the API
 // server between Began and Ended: the protection first, the claims after it.
 type ClassState struct {
 	Began, Ended time.Time
-	// Unread says what could not be read, or was cut short; the rest is then
-	// not known.
-	Unread string
-	// Open: the pool is Accepted in its status.
-	Open bool
+	// Unread says what could not be read, or was cut short. What NotInPlace
+	// says is a fault all the same, and so is what Live says, but for
+	// LiveUnread. The rest is then not known.
+	Unread     string
+	LiveUnread bool
+	// CardsInDoubt says why it is not known which cards there are; empty: it is.
+	// Then no DeviceClass is made or deleted.
+	CardsInDoubt string
+	// Open: the pool is Accepted in its status. Edited: for an earlier spec.
+	Open, Edited bool
 	// Objection: something other than its DeviceClass speaks against the pool
 	// (JudgePoolClasses): it is being deleted, was written unprotected, and so
 	// on. That has its own reason and text.
@@ -88,8 +96,10 @@ type ClassState struct {
 	// its driver is not known. WantedText says which cards it selects.
 	Wanted     *resourcev1.DeviceClass
 	WantedText string
-	// Published: a published device matches Wanted.
-	Published bool
+	// Published: a published device matches Wanted, which was tried on all of
+	// the driver. NoSelector: it was tried and does not work.
+	Published  bool
+	NoSelector string
 	// Live is the DeviceClass with the name of the pool; nil: there is none.
 	// Ours: the operator made it for this GPUPoolClass.
 	Live *resourcev1.DeviceClass
@@ -136,11 +146,15 @@ type ClassDecision struct {
 // needs no clock: only its own protection and the right DeviceClass, so a
 // second pool, which changes the shared policies, never closes the first.
 func NextClassStep(s ClassState, m ClassMemory) (ClassDecision, ClassMemory) {
+	keep := ClassDecision{Step: ClassKeep, Next: classLook}
 	if s.Unread != "" {
-		// Protection tells at the next look whether it was changed meanwhile.
-		return ClassDecision{Step: ClassWait, Text: "The operator cannot read " + s.Unread + " and tries again.", Next: classLook}, m
+		keep.Text = "The operator cannot read " + s.Unread + " and tries again."
+		if !s.Open {
+			return keep, m
+		}
 	}
 	switch {
+	case s.Unread != "": // Protection tells at the next look whether it was changed meanwhile.
 	case s.NotInPlace != "" || s.TypesUnchecked != "" || !s.SettingsListed:
 		m = ClassMemory{}
 	case m.Since.IsZero() || m.Protection != s.Protection:
@@ -153,7 +167,7 @@ func NextClassStep(s ClassState, m ClassMemory) (ClassDecision, ClassMemory) {
 	next := "This pool is being prepared. This takes about five minutes. Next: "
 	right := false
 	switch {
-	case s.Live == nil:
+	case s.LiveUnread || s.Live == nil:
 	case !s.Ours:
 		d.Reason, d.Text = ReasonPoolNameTaken, foreignDeviceClass
 		return closeFirst(s, d), m
@@ -170,7 +184,10 @@ func NextClassStep(s ClassState, m ClassMemory) (ClassDecision, ClassMemory) {
 			right = true
 		}
 	}
-	if s.Open && right && s.NotInPlace == "" {
+	if s.Open && (right || s.LiveUnread) && s.NotInPlace == "" {
+		if s.Unread != "" || s.Edited && (s.TypesUnchecked != "" || !s.SettingsListed) {
+			return keep, m
+		}
 		if s.Bypass != "" {
 			return ClassDecision{Step: ClassReady, Reason: ReasonUnprotectedDeviceClasses, Text: s.Bypass}, m
 		}
@@ -193,6 +210,10 @@ func NextClassStep(s ClassState, m ClassMemory) (ClassDecision, ClassMemory) {
 		d.Text = "This pool waits: the OpenGPUaaS does not exist or is being deleted."
 	case s.NotInPlace != "":
 		d.Text = next + "protection (" + s.NotInPlace + ")."
+	case s.Unread != "":
+		d.Text = next + "protection (the operator cannot read " + s.Unread + ")."
+	case !right && s.CardsInDoubt != "":
+		d.Text = next + "card class. " + s.CardsInDoubt
 	case s.TypesUnchecked != "":
 		d.Text = next + "protection (the API server has not checked " + s.TypesUnchecked + ")."
 	case !s.Prepared:
@@ -201,6 +222,8 @@ func NextClassStep(s ClassState, m ClassMemory) (ClassDecision, ClassMemory) {
 		d.Text = next + "roll-out."
 	case s.Bypass != "":
 		d.Reason, d.Text = ReasonUnprotectedDeviceClasses, s.Bypass
+	case !right && s.NoSelector != "":
+		d.Text = "No DeviceClass can select the cards of this pool now: " + s.NoSelector + "."
 	case !right && !s.Published:
 		d.Text = "The cards of this pool are not published as " + s.WantedText + "."
 	case !right && claims > 0:

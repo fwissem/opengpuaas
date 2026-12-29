@@ -3,6 +3,7 @@ package operator
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -57,6 +58,10 @@ type UsedPoolName struct {
 	// Driver is the DRA driver that published the cards then; empty when that
 	// was not one driver, and for a hand-made pool.
 	Driver string
+	// Made: the operator made the DeviceClass of the pool once, and read it
+	// back. So one that is missing was deleted, and the claims of the pool's
+	// reservations may be there.
+	Made bool
 }
 
 // PublishedCards says that a node publishes cards of a model.
@@ -78,6 +83,8 @@ type PublishedCards struct {
 type PoolReadiness struct {
 	// Ready: it is right, and so is the protection of its name.
 	Ready bool
+	// Unsure: that cannot be told now. Ready is false.
+	Unsure bool
 	// Reason and Message are for the administrator: why it is not ready, or a
 	// warning about a pool that is.
 	Reason, Message string
@@ -87,6 +94,8 @@ type PoolReadiness struct {
 // now. A caller that could not read a part of it does not judge: missing
 // cards or names would be taken for the truth.
 type PoolClassInput struct {
+	// Incomplete: a part could not be read, so only RefusePoolClasses may have it.
+	Incomplete bool
 	// Classes are all GPUPoolClasses, those being deleted included.
 	Classes []v1alpha1.GPUPoolClass
 	// HandMade are the pools whose DeviceClass is made by hand
@@ -117,8 +126,9 @@ type PoolClassInput struct {
 	// Published is then not complete, and proves nothing.
 	BeingPublished string
 	// Readiness has an entry for every pool, by the UID of its GPUPoolClass; a
-	// pool without one is not ready. nil: no DeviceClass is made yet, and
-	// readiness decides nothing.
+	// pool without one is not ready. nil: the question is what speaks against
+	// a pool but for its DeviceClass, which must be known before that one is
+	// looked at (keepDeviceClasses). Such a verdict is never written.
 	Readiness map[types.UID]PoolReadiness
 	// Untrusted gives, for a GPUPoolClass that existed while its write
 	// protection was missing, the highest generation that may have been
@@ -192,7 +202,7 @@ type PoolClassJudgement struct {
 	// Else it writes the list before the first verdict, also when it is empty.
 	NamesLost bool
 	// Verdicts has one for every GPUPoolClass, but for a pool in use that
-	// cannot be judged now (BeingPublished), in the order in which they are
+	// cannot be judged now (BeingPublished, PoolReadiness.Unsure), in the order in which they are
 	// written: a pool that gives up a node comes before the one that gets it.
 	// So after any number of writes, no two pools have the same node. When a
 	// write fails, those behind it are not made; the classes are read and
@@ -233,7 +243,16 @@ func JudgePoolClasses(in PoolClassInput) PoolClassJudgement {
 	for _, p := range written {
 		v := j.verdict(p)
 		if v.Reason == ReasonPoolCardsBeingPublished && p.nodes != nil {
-			continue // a pool in use keeps the verdict it has
+			// A pool in use keeps the verdict it has. But a fault of its
+			// DeviceClass or its protection is known without the cards.
+			ready, seen := in.Readiness[p.class.UID]
+			if !seen || ready.Ready || ready.Unsure {
+				continue
+			}
+			v.Unknown, v.Reason, v.Message = false, ready.Reason, ready.Message
+		}
+		if v.Reason == poolKeeps {
+			continue
 		}
 		out.Verdicts = append(out.Verdicts, v)
 	}
@@ -290,29 +309,48 @@ type judgedPool struct {
 	// driver is the one noted with it, or else the one that is to be; empty:
 	// not known, and then the cards of every driver count.
 	driver string
+	// unsure: nobody can tell now whether it is ready (PoolReadiness.Unsure),
+	// so it keeps the nodes it has, and no other pool gets them.
+	unsure bool
 }
+
+// poolKeeps is no reason that is ever written: the verdict stays as it is.
+const poolKeeps = "Keep"
 
 // inForce: the spec asks for nothing that the pool does not have already.
 func (p *judgedPool) inForce() bool {
 	return p.nodes != nil && p.nodes.AllNodes == p.wants.AllNodes && slices.Equal(p.nodes.Nodes, p.wants.Nodes)
 }
 
-// RefusePoolClasses are the refusals that need only the classes, the names
-// and Untrusted, for a caller that could not read the rest. It accepts
-// nothing, and leaves out every class that this says nothing about.
+// RefusePoolClasses are the refusals that hold for the pools as they stand,
+// for a caller that cannot write its whole judgement: none depends on a spec
+// that is still to be accepted. It accepts nothing, gives no pool a node, and
+// leaves out every pool that nothing proven speaks against. Of an Incomplete
+// input it takes what needs only the classes, the names and Untrusted. A fault
+// in Readiness closes an open pool in every case.
 func RefusePoolClasses(in PoolClassInput) []PoolClassVerdict {
 	j := newPoolJudge(in)
+	j.in.Readiness = nil // what speaks against the pool but for its DeviceClass
 	var out []PoolClassVerdict
 	for _, p := range j.pools {
 		v := j.verdict(p)
+		var proven bool
 		switch v.Reason {
 		case ReasonPoolNamesLost, ReasonPoolBeingRemoved, ReasonPoolUnprotectedWrite:
-			out = append(out, v)
+			proven = true
 		case ReasonPoolNameUsedBefore:
-			if j.namesContradict(p) != "" {
-				out = append(out, v)
-			}
+			proven = !in.Incomplete || j.namesContradict(p) != ""
+		default:
+			proven = !in.Incomplete && !v.Accepted && !v.Unknown && v.Reason != poolKeeps
 		}
+		if !proven {
+			ready, seen := in.Readiness[p.class.UID]
+			if !seen || ready.Ready || ready.Unsure || !poolOpen(p.class) {
+				continue
+			}
+			v = PoolClassVerdict{Name: p.class.Name, Reason: ready.Reason, Message: ready.Message, Nodes: p.nodes}
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -333,6 +371,7 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 		p := &judgedPool{class: c, model: c.Spec.Model, wants: nodeChoice(c.Spec.AllNodes, c.Spec.Nodes)}
 		if a := c.Status.Accepted; a != nil && (a.AllNodes || len(a.Nodes) > 0) {
 			p.nodes = nodeChoice(a.AllNodes, a.Nodes)
+			p.unsure = in.Readiness[c.UID].Unsure
 		}
 		var drivers []string
 		for _, u := range in.Used {
@@ -363,7 +402,9 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	// A first install has no list at all and no verdict yet. Else the write protection
 	// that held the list was gone, and a status may be forged: it must not
 	// start the new list.
-	j.namesLost = in.UsedListGarbled || in.NoUsedList && slices.ContainsFunc(in.Classes, everJudged)
+	// A DeviceClass made for a pool class that is gone proves a list too.
+	orphans := j.orphans()
+	j.namesLost = in.UsedListGarbled || in.NoUsedList && (len(orphans) > 0 || slices.ContainsFunc(in.Classes, everJudged))
 	if j.namesLost {
 		return j
 	}
@@ -381,6 +422,13 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 			p.noted = true
 		}
 	}
+	// A new list has the DeviceClasses that are left of pools whose class is
+	// gone: else nobody knows them, and an uninstall leaves them behind.
+	for _, u := range orphans {
+		if !in.UsedListFound && !slices.ContainsFunc(j.notes, func(n UsedPoolName) bool { return n.Name == u.Name }) {
+			j.note(u)
+		}
+	}
 	for _, p := range j.pools {
 		if in.Released[p.class.UID] {
 			p.nodes = nil // its name stays used
@@ -396,6 +444,19 @@ func newPoolJudge(in PoolClassInput) *poolJudge {
 	return j
 }
 
+// orphans are the DeviceClasses with the operator's label and the UID of a
+// GPUPoolClass that is gone, as used names.
+func (j *poolJudge) orphans() []UsedPoolName {
+	var out []UsedPoolName
+	for _, name := range slices.Sorted(maps.Keys(j.in.DeviceClasses)) {
+		uid := j.in.DeviceClasses[name]
+		if uid != "" && !slices.ContainsFunc(j.pools, func(p *judgedPool) bool { return p.class.UID == uid }) {
+			out = append(out, UsedPoolName{Name: name, UID: uid})
+		}
+	}
+	return out
+}
+
 // untrusted: the present spec may have been written without the protection.
 func (j *poolJudge) untrusted(c *v1alpha1.GPUPoolClass) bool {
 	generation, was := j.in.Untrusted[c.UID]
@@ -404,7 +465,7 @@ func (j *poolJudge) untrusted(c *v1alpha1.GPUPoolClass) bool {
 
 // usedBefore: the name was given, and not to this pool.
 func (j *poolJudge) usedBefore(p *judgedPool) bool {
-	return !p.noted && slices.ContainsFunc(j.in.Used, func(u UsedPoolName) bool { return u.Name == p.class.Name })
+	return !p.noted && slices.ContainsFunc(slices.Concat(j.in.Used, j.notes), func(u UsedPoolName) bool { return u.Name == p.class.Name })
 }
 
 // namesContradict says how the list contradicts itself on the pool: its name is
@@ -575,6 +636,9 @@ func (j *poolJudge) objection(p *judgedPool) (reason, message string) {
 			return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. This change is applied when it is installed. What runs goes on."
 		}
 		return ReasonPoolWaitingForInstall, "OpenGPUaaS is not installed, or is being removed. The pool starts by itself when it is installed."
+	}
+	if p.unsure {
+		return poolKeeps, ""
 	}
 	if published {
 		return "", ""

@@ -825,6 +825,9 @@ func (l *lateClaim) Create(ctx context.Context, obj client.Object, opts ...clien
 	if !ok || l.land != nil || claim.Name != ClaimName("late") {
 		return l.Client.Create(ctx, obj, opts...)
 	}
+	if ctx.Value(claimLimitKey{}) == nil {
+		return errors.New("the request for the claim of a managed pool has no time limit of its own")
+	}
 	sent := claim.DeepCopy()
 	l.land = func() error { return l.Client.Create(context.WithoutCancel(ctx), sent) }
 	return apierrors.NewTimeoutError("request did not complete within the allotted timeout", 0)

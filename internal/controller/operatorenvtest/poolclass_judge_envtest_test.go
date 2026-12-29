@@ -207,8 +207,17 @@ func judged(t *testing.T, name string) *v1alpha1.GPUPoolClass {
 }
 
 // verdictIs returns nil when the class has this verdict on its present
-// generation.
+// generation. Accepted means here that nothing but the DeviceClass is missing:
+// these tests have no whole installation, so no pool gets one
+// (testManagedPoolOpens is about that).
 func verdictIs(c *v1alpha1.GPUPoolClass, status metav1.ConditionStatus, reason string) error {
+	if status == metav1.ConditionTrue {
+		status, reason = metav1.ConditionFalse, operator.ReasonPoolPreparing
+	}
+	return conditionIs(c, status, reason)
+}
+
+func conditionIs(c *v1alpha1.GPUPoolClass, status metav1.ConditionStatus, reason string) error {
 	cond := meta.FindStatusCondition(c.Status.Conditions, operator.ConditionPoolAccepted)
 	if cond == nil || cond.Status != status || cond.Reason != reason || cond.ObservedGeneration != c.Generation || c.Status.ObservedGeneration != c.Generation {
 		return fmt.Errorf("%s at generation %d has the status %+v, want %s, %s", c.Name, c.Generation, c.Status, status, reason)
