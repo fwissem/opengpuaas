@@ -56,7 +56,10 @@ type stackAPI struct {
 	// the node after the switch's last look.
 	beforePatch func()
 	// onClaims, when set, runs at each list of the claims.
-	onClaims  func()
+	onClaims func()
+	// onRead, when set, runs in each read ("node", "pods", "slices",
+	// "claims", "daemonset"): time that passes before its answer.
+	onRead    func(what string)
 	bodies    []string
 	listCalls int
 	// The plugin's DaemonSets, the error of their Get and how often it ran.
@@ -70,7 +73,13 @@ type stackAPINode struct{ corev1.Node }
 
 func (a *stackAPI) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	if ds, ok := obj.(*appsv1.DaemonSet); ok {
+		if a.onRead != nil {
+			a.onRead("daemonset")
+		}
 		return a.getDaemonSet(key, ds)
+	}
+	if a.onRead != nil {
+		a.onRead("node")
 	}
 	if a.getErr != nil {
 		return a.getErr
@@ -94,6 +103,9 @@ func (a *stackAPI) List(_ context.Context, list client.ObjectList, opts ...clien
 	node, byNode := "", false
 	if o.FieldSelector != nil {
 		node, byNode = o.FieldSelector.RequiresExactMatch("spec.nodeName")
+	}
+	if what := map[string]string{"*v1.PodList": "pods", "*v1.ResourceSliceList": "slices", "*v1.ResourceClaimList": "claims"}[fmt.Sprintf("%T", list)]; a.onRead != nil && what != "" {
+		a.onRead(what)
 	}
 	switch l := list.(type) {
 	case *corev1.PodList:
