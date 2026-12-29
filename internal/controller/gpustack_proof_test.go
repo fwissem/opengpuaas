@@ -856,12 +856,20 @@ func TestStackProofReversalAtLastRead(t *testing.T) {
 // TestStackProofNodeMadeAgainAtLastRead (security review L5): a node made
 // again between the two reads is not written on what was seen of the old one.
 func TestStackProofNodeMadeAgainAtLastRead(t *testing.T) {
-	r := outRig(t)
-	r.leave()
-	writes := r.writes()
-	r.api.onClaims = func() { r.api.nodes[stackTestNode].UID = "uid-2" }
-	if r.pass(); r.writes() != writes {
-		t.Errorf("wrote %v", r.api.bodies[writes:])
+	for name, before := range map[string]func(*stackRig){
+		"marked":   (*stackRig).leave,
+		"unmarked": func(*stackRig) {}, // the first write, the label
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := outRig(t)
+			before(r)
+			writes := r.writes()
+			made := false
+			r.api.onClaims = func() { r.api.nodes[stackTestNode].UID, made = "uid-2", true }
+			if r.pass(); !made || r.writes() != writes {
+				t.Errorf("made again %v, wrote %v", made, r.api.bodies[writes:])
+			}
+		})
 	}
 }
 
