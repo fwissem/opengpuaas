@@ -14,6 +14,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -145,7 +146,12 @@ func TestOLMInstall(t *testing.T) {
 	// 1. The operator: namespace, CatalogSource, OperatorGroup (all
 	// namespaces), Subscription.
 	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmOperatorNS}})
-	t.Cleanup(func() { deleteAndWait(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmOperatorNS}}) })
+	releaseOperator := true
+	t.Cleanup(func() {
+		if releaseOperator {
+			deleteAndWait(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmOperatorNS}})
+		}
+	})
 	create(olmObject("operators.coreos.com/v1alpha1", "CatalogSource", olmOperatorNS, olmCatalog, map[string]any{
 		"spec": map[string]any{
 			"sourceType":    "grpc",
@@ -194,6 +200,47 @@ func TestOLMInstall(t *testing.T) {
 	// cluster administrator has marked it.
 	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmAppNS,
 		Labels: map[string]string{"opengpuaas.io/application-namespace": "true"}}})
+	// Removal order on the way out: the OpenGPUaaS (the operator removes the
+	// application), then the operator (registered first, so it runs last).
+	t.Cleanup(func() {
+		if !releaseOperator {
+			return
+		}
+		deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "Subscription", olmOperatorNS, olmPackage, nil))
+		if csvName != "" {
+			deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "ClusterServiceVersion", olmOperatorNS, csvName, nil))
+		}
+		deleteAndWait(olmObject("operators.coreos.com/v1", "OperatorGroup", olmOperatorNS, olmOperatorNS, nil))
+		deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "CatalogSource", olmOperatorNS, olmCatalog, nil))
+	})
+	// Never release a reusable operator identity while the grant survives.
+	const grant = "opengpuaas-operator-adoption"
+	md := metav1.ObjectMeta{Name: grant, Namespace: olmAppNS}
+	role := &rbacv1.Role{ObjectMeta: md, Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "replicasets", "statefulsets", "daemonsets"}, Verbs: []string{"list"}},
+		{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: []string{"list"}},
+	}}
+	binding := &rbacv1.RoleBinding{ObjectMeta: md, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: grant}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "opengpuaas-operator", Namespace: olmOperatorNS}}}
+	releaseOperator = false
+	t.Cleanup(func() {
+		for _, obj := range []client.Object{binding, role} {
+			uid, rv := obj.GetUID(), obj.GetResourceVersion()
+			if uid != "" && rv != "" {
+				if err := k8sClient.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
+					t.Errorf("remove adoption grant: %v", err)
+					return
+				}
+			}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
+				t.Errorf("adoption grant removal unconfirmed, retaining operator: %v", err)
+				return
+			}
+		}
+		releaseOperator = true
+	})
+	create(role)
+	create(binding)
+
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-session"},
 		StringData: map[string]string{"session_secret": randomSecret(t, 24)}})
 	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-oauth-client"},
@@ -210,16 +257,6 @@ func TestOLMInstall(t *testing.T) {
 	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
 		Spec: v1alpha1.OpenGPUaaSSpec{Pools: pools, ProtectedDeviceClasses: protected}}
 	create(cr)
-	// Removal order on the way out: the OpenGPUaaS (the operator removes the
-	// application), then the operator (registered first, so it runs last).
-	t.Cleanup(func() {
-		deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "Subscription", olmOperatorNS, olmPackage, nil))
-		if csvName != "" {
-			deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "ClusterServiceVersion", olmOperatorNS, csvName, nil))
-		}
-		deleteAndWait(olmObject("operators.coreos.com/v1", "OperatorGroup", olmOperatorNS, olmOperatorNS, nil))
-		deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "CatalogSource", olmOperatorNS, olmCatalog, nil))
-	})
 	t.Cleanup(func() {
 		deleteAndWait(&v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}})
 	})

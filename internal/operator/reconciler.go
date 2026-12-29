@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -713,6 +714,9 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		return ctrl.Result{}, errors.New(msg)
 	}
 
+	// Both normal and gated reconciliation apply the remaining accounts.
+	// Never replay the namespace write with its pre-marker version.
+	want[PartNamespace] = slices.DeleteFunc(want[PartNamespace], func(u *unstructured.Unstructured) bool { return u == nsObj })
 	desired := s.PolicySettings()
 	if !poolsOK {
 		var likely []string
@@ -1040,12 +1044,40 @@ func (r *Reconciler) preflight(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s S
 	return true, nil
 }
 
+const adoptionGrant = "opengpuaas-operator-adoption"
+
+type adoptionDenied struct{ kind string }
+
+func (e *adoptionDenied) Error() string { return "cannot list " + e.kind }
+
+func (r *Reconciler) adoptionMessage(ns, kind string) string {
+	return fmt.Sprintf("Cannot list %s in %s. A cluster administrator must verify exclusive administrator control, the operator account and both objects. Stop on any mismatch. Create only the missing Role or RoleBinding. Retrying in 30 seconds.\noc -n %[2]s create role %[3]s --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch\noc -n %[2]s create rolebinding %[3]s --role=%[3]s --serviceaccount=%[4]s:%[5]s", kind, ns, adoptionGrant, r.OperatorNamespace, OperatorServiceAccountName)
+}
+
+func (r *Reconciler) adoptionBinding(ns string, rb rbacv1.RoleBinding) bool {
+	return rb.Namespace == ns && rb.Name == adoptionGrant && rb.DeletionTimestamp.IsZero() &&
+		r.OperatorNamespace != "" && r.OperatorNamespace != ns &&
+		rb.RoleRef == (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: adoptionGrant}) &&
+		len(rb.Subjects) == 1 && rb.Subjects[0] == (rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Namespace: r.OperatorNamespace, Name: OperatorServiceAccountName})
+}
+
+// Pin the marker to the namespace we inspected or just created. Never retry
+// this write unconditionally after a conflict.
+func pinNamespace(obj *unstructured.Unstructured, observed metav1.Object) (bool, ctrl.Result, error) {
+	if obj == nil || observed.GetUID() == "" || observed.GetResourceVersion() == "" {
+		return false, ctrl.Result{}, errors.New("missing namespace identity or resource version")
+	}
+	obj.SetUID(observed.GetUID())
+	obj.SetResourceVersion(observed.GetResourceVersion())
+	return true, ctrl.Result{}, nil
+}
+
 // acceptNamespace makes sure the application may take its namespace: one
 // that does not exist yet is created by the operator; one that exists must
 // carry ApplicationNamespaceLabel=true, which only a cluster administrator
 // can set, and hold no RoleBinding the operator did not render but
-// OpenShift's defaults, and, until it carries this OpenGPUaaS's install
-// marker, no Pod or workload controller at all. Otherwise the operator would
+// OpenShift's defaults and the adoption grant. Until it carries this
+// OpenGPUaaS's install marker, it must hold no Pod or workload controller. Otherwise the operator would
 // take over a namespace whose administrators could mint tokens of the
 // controller's ServiceAccount. A namespace it creates carries the marker
 // from the start; apply writes it on an accepted one before anything else.
@@ -1058,7 +1090,8 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 		if obj == nil {
 			return false, ctrl.Result{}, fmt.Errorf("the render has no namespace %s", ns)
 		}
-		if err := r.Kube.Create(ctx, obj.DeepCopy()); err != nil {
+		created := obj.DeepCopy()
+		if err := r.Kube.Create(ctx, created); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				return false, ctrl.Result{RequeueAfter: time.Second}, nil // check it again
 			}
@@ -1067,7 +1100,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 		}
 		cr.Status.UnexpectedRoleBindings = nil
 		cr.Status.UnexpectedServiceAccountUse = nil
-		return true, ctrl.Result{}, nil
+		return pinNamespace(obj, created)
 	}
 	if err != nil {
 		return false, ctrl.Result{}, err
@@ -1091,7 +1124,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	}
 	cr.Status.UnexpectedRoleBindings = unexpected
 	if len(unexpected) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. Only cluster administrators may hold rights in the application namespace: remove them", ns, strings.Join(unexpected, ", "))
+		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. A cluster administrator must verify ownership and resolve the conflict before installation. Never delete an unverified binding", ns, strings.Join(unexpected, ", "))
 		setCondition(cr, cond, false, "UnexpectedRoleBindings", msg)
 		notReady(cr, "UnexpectedRoleBindings", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -1102,7 +1135,14 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	installed := cr.UID != "" && cur.Annotations[InstallMarkerAnnotation] == string(cr.UID)
 	use, err := r.unexpectedServiceAccountUse(ctx, ns, installed, want)
 	if err != nil {
-		setCondition(cr, cond, false, "ListFailed", "cannot read the ServiceAccounts or Pods of "+ns+": "+string(apierrors.ReasonForError(err)))
+		var denied *adoptionDenied
+		if errors.As(err, &denied) && len(validation.IsDNS1123Label(ns)) == 0 && len(validation.IsDNS1123Label(r.OperatorNamespace)) == 0 && ns != r.OperatorNamespace {
+			msg := r.adoptionMessage(ns, denied.kind)
+			setCondition(cr, cond, false, "AdoptionAccessRequired", msg)
+			notReady(cr, "AdoptionAccessRequired", msg)
+			return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+		}
+		setCondition(cr, cond, false, "ListFailed", "cannot read the ServiceAccounts or workloads of "+ns+": "+string(apierrors.ReasonForError(err)))
 		return false, ctrl.Result{}, err
 	}
 	cr.Status.UnexpectedServiceAccountUse = use
@@ -1114,7 +1154,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 		notReady(cr, "UnexpectedServiceAccounts", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
-	return true, ctrl.Result{}, nil
+	return pinNamespace(want.Find("Namespace", ns), &cur)
 }
 
 // unexpectedServiceAccountUse returns, for an existing namespace, the
@@ -1178,8 +1218,11 @@ func (r *Reconciler) workloads(ctx context.Context, ns string) ([]string, error)
 		list := &metav1.PartialObjectMetadataList{}
 		list.SetGroupVersionKind(gvk.GroupVersion().WithKind(gvk.Kind + "List"))
 		if err := r.Kube.List(ctx, list, client.InNamespace(ns)); err != nil {
-			if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
-				continue // not served here
+			if gvk.Group == "apps.openshift.io" && gvk.Kind == "DeploymentConfig" && meta.IsNoMatchError(err) {
+				continue
+			}
+			if (gvk.Group == "apps" || gvk.Group == "batch") && apierrors.IsForbidden(err) {
+				return nil, &adoptionDenied{kind: gvk.Kind}
 			}
 			return nil, fmt.Errorf("list %s in %s: %w", gvk.Kind, ns, err)
 		}
@@ -1191,7 +1234,7 @@ func (r *Reconciler) workloads(ctx context.Context, ns string) ([]string, error)
 }
 
 // unexpectedRoleBindings returns the names of the RoleBindings of ns that
-// are neither rendered by the operator (same role and subjects) nor one of
+// are outside the adoption grant, the render (same role and subjects) and
 // the bindings OpenShift creates in every namespace. In UserWorkload mode,
 // the platform Prometheus' binding as the Platform mode renders it is not
 // foreign either: switchMonitoring deletes it (decision 84).
@@ -1228,7 +1271,7 @@ func (r *Reconciler) unexpectedRoleBindings(ctx context.Context, ns string, want
 		if w, ok := rendered[rb.Name]; ok && w.RoleRef == rb.RoleRef && reflect.DeepEqual(w.Subjects, rb.Subjects) {
 			continue
 		}
-		if IsOpenShiftDefaultRoleBinding(rb) {
+		if r.adoptionBinding(ns, rb) || IsOpenShiftDefaultRoleBinding(rb) {
 			continue
 		}
 		out = append(out, rb.Name)

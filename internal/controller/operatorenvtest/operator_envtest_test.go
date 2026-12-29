@@ -2,7 +2,7 @@
 // (envtest). It lives under internal/controller so that make test-envtest
 // runs it and make test-unit, which needs no API server, leaves it out.
 //
-// The operator runs with exactly the rights of its ClusterServiceVersion
+// The operator runs with the local adoption grant and its ClusterServiceVersion
 // (operator.OperatorRules), impersonating its ServiceAccount, so the API
 // server's RBAC escalation prevention checks that those rights suffice to
 // create every role of the application. Route, OAuthClient and
@@ -936,6 +936,8 @@ func testNamespaceAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	exerciseAdoptionGrant(t)
+
 	// A ServiceAccount with the controller's name that the operator did not
 	// create, a Pod running as it, and a planted Deployment whose Pods would
 	// run as the portal's: refused, and all three reported.
@@ -1011,6 +1013,15 @@ func testNamespaceAcceptance(t *testing.T) {
 	}
 	if err := admin.Delete(ctx, leftover); err != nil {
 		t.Fatal(err)
+	}
+	racing := *rec
+	race := &racingNamespace{Kube: rec.Kube}
+	racing.Kube = race
+	if _, err := racing.Reconcile(ctx, ctrl.Request{NamespacedName: crKey}); err == nil || !race.conflicted {
+		t.Fatalf("marker write did not conflict: %v", err)
+	}
+	if !exists(t, ns, client.ObjectKey{Name: appNS}) || ns.Annotations[operator.InstallMarkerAnnotation] != "" || exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
+		t.Fatal("adopted stale namespace")
 	}
 }
 
@@ -2388,4 +2399,96 @@ func testOperatorSecretRestriction(t *testing.T) {
 	if err := admin.Create(ctx, secret(appNS, "an-administrators-secret", corev1.SecretTypeOpaque, ""), client.DryRunAll); err != nil {
 		t.Errorf("a cluster administrator's Secret refused: %v", err)
 	}
+}
+
+// exerciseAdoptionGrant uses the operator client, including its service account
+// groups. Wait for authorization caches to settle before each reconcile.
+func exerciseAdoptionGrant(t *testing.T) {
+	t.Helper()
+	const grant = "opengpuaas-operator-adoption"
+	md := metav1.ObjectMeta{Name: grant, Namespace: appNS}
+	role := &rbacv1.Role{ObjectMeta: md}
+	binding := &rbacv1.RoleBinding{ObjectMeta: md, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: grant}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: operator.OperatorServiceAccountName, Namespace: operatorNS}}}
+	rules := []rbacv1.PolicyRule{
+		{APIGroups: []string{"apps"}, Resources: []string{"deployments", "replicasets", "statefulsets", "daemonsets"}, Verbs: []string{"list"}},
+		{APIGroups: []string{"batch"}, Resources: []string{"jobs", "cronjobs"}, Verbs: []string{"list"}},
+	}
+	kinds := []string{"Deployment", "ReplicaSet", "StatefulSet", "DaemonSet", "Job", "CronJob"}
+	for _, obj := range []client.Object{role, binding} {
+		if err := admin.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for missing := range len(kinds) + 1 {
+		role.Rules = nil
+		for _, rule := range rules {
+			copyRule := rule.DeepCopy()
+			if missing < len(kinds) {
+				resource := strings.ToLower(kinds[missing]) + "s"
+				copyRule.Resources = slices.DeleteFunc(copyRule.Resources, func(s string) bool { return s == resource })
+			}
+			role.Rules = append(role.Rules, *copyRule)
+		}
+		if err := admin.Update(ctx, role); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "operator workload list scope", func() error {
+			for i, kind := range kinds {
+				group := "apps"
+				if i >= 4 {
+					group = "batch"
+				}
+				for _, ns := range []string{appNS, operatorNS, "default", ""} {
+					list := &metav1.PartialObjectMetadataList{}
+					list.SetGroupVersionKind(schema.GroupVersionKind{Group: group, Version: "v1", Kind: kind + "List"})
+					err := opClient.List(ctx, list, client.InNamespace(ns))
+					if ns == appNS && i != missing {
+						if err != nil {
+							return err
+						}
+					} else if !apierrors.IsForbidden(err) {
+						return fmt.Errorf("list %s in %q should be forbidden, got %v", kind, ns, err)
+					}
+				}
+			}
+			return nil
+		})
+		if missing == len(kinds) {
+			break
+		}
+		res := reconcile(t)
+		cr := getCR(t)
+		c := meta.FindStatusCondition(cr.Status.Conditions, operator.ConditionFor(operator.PartNamespace))
+		if res.RequeueAfter != 30*time.Second || c == nil || c.Reason != "AdoptionAccessRequired" || !strings.Contains(c.Message, kinds[missing]) {
+			t.Fatalf("missing %s: %+v %+v", kinds[missing], res, c)
+		}
+		var n corev1.Namespace
+		if !exists(t, &n, client.ObjectKey{Name: appNS}) || n.Annotations[operator.InstallMarkerAnnotation] != "" {
+			t.Fatal("namespace changed on refusal")
+		}
+		for _, name := range []string{operator.ControllerSA, operator.PortalSA} {
+			if exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: name}) {
+				t.Fatalf("created %s on refusal", name)
+			}
+		}
+	}
+}
+
+// Change the namespace between the last check and the marker write.
+type racingNamespace struct {
+	operator.Kube
+	conflicted bool
+}
+
+func (k *racingNamespace) Apply(ctx context.Context, obj *unstructured.Unstructured) error {
+	if obj.GetKind() != "Namespace" || obj.GetName() != appNS {
+		return k.Kube.Apply(ctx, obj)
+	}
+	n := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: appNS}}
+	if err := admin.Patch(ctx, n, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"annotations":{"test-adoption-race":"changed"}}}`))); err != nil {
+		return err
+	}
+	err := k.Kube.Apply(ctx, obj)
+	k.conflicted = apierrors.IsConflict(err)
+	return err
 }
