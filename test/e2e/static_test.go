@@ -197,9 +197,6 @@ func TestStaticMIGCardOffersNoWholeCard(t *testing.T) {
 	assertNoClaim(t, ga)
 }
 
-// simNamespace is the simulated driver's namespace.
-const simNamespace = "dra-sim-driver"
-
 // setSimLayout sets MIG_LAYOUT of the simulated driver's pool b and restarts
 // its DaemonSet, as an administrator re-cuts a card and restarts the
 // driver's plugin.
