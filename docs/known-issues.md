@@ -60,11 +60,11 @@ Static MIG is the supported mode. A cluster administrator cuts each card's layou
 - What to do, once `nvidia.com/mig.config.state` is `success` on the node again, restart the plugin of that node (the names are those of the lab install; check yours with the first command):
 
   ```sh
-  oc -n nvidia-gpu-operator get pods -o wide --field-selector spec.nodeName=<node> | grep kubelet-plugin
-  oc -n nvidia-gpu-operator delete pod <the kubelet-plugin pod of the node>
+  oc -n nvidia-dra-driver-gpu get pods -o wide --field-selector spec.nodeName=<node> | grep kubelet-plugin
+  oc -n nvidia-dra-driver-gpu delete pod <the kubelet-plugin pod of the node>
   ```
 
-  To restart the plugin on every node instead: `oc -n nvidia-gpu-operator rollout restart daemonset/nvidia-dra-driver-kubelet-plugin`. The reservations turn `DevicePublished` True when the slices are back. No fix in 0.2.
+  To restart the plugin on every node instead: `oc -n nvidia-dra-driver-gpu rollout restart daemonset/dra-driver-nvidia-gpu-kubelet-plugin`. Where the GPU Operator installs the driver itself, the namespace is `nvidia-gpu-operator` and the DaemonSet `nvidia-dra-driver-kubelet-plugin`. The reservations turn `DevicePublished` True when the slices are back. No fix in 0.2.
 
 ### Pods keep a claim on a device that is gone
 
