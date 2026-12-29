@@ -235,7 +235,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 	kept := keptStacks(stored, p.unmanaged)
 	on := p.gpuStackOn != nil && p.gpuStackOn()
 	if p.unmanaged == nil || !p.reservationsKnown {
-		p.recheckStacks(on && anyBack(kept))
+		p.recheckStacks(on && len(kept) > 0)
 		return kept
 	}
 	phases := map[string][]v1alpha1.UnmanagedNodePhase{}
@@ -263,7 +263,8 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		}
 	}
 	drivers := poolDrivers(invs)
-	// retry: something could not be read, looked at again in gpuStackPoll.
+	// retry: a node could not be read or is held on its way out; looked at
+	// again in gpuStackPoll, before what this run knows of it ends.
 	retry := false
 	out := map[string]stackState{}
 	keep := func(node string) {
@@ -382,6 +383,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 					msg += "; " + m.Problem
 				}
 				out[node] = stackState{step: m.Step, message: msg, back: back}
+				retry = true
 			}
 			continue
 		}
@@ -532,9 +534,10 @@ func nodeReady(n *corev1.Node) bool {
 }
 
 // recheckStacks arms the next pass of the switch in gpuStackPoll when poll:
-// while a node waits for a step or could not be read, and while a node going back is held (pods
-// using a device-plugin GPU) or kept (something unknown) with a published
-// step, as nothing else publishes when its pods end (pods are not watched).
+// while a node waits for a step, is held or could not be read, and while a
+// node going back is held (pods using a device-plugin GPU) or kept (something
+// unknown) with a published step, as nothing else publishes when its pods end
+// (pods are not watched).
 func (p *SizesPublisher) recheckStacks(poll bool) {
 	if !poll || p.armGrace == nil {
 		return

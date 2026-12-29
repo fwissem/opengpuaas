@@ -611,3 +611,36 @@ func TestStackProofLostMIGAnswer(t *testing.T) {
 		t.Errorf("the device plugin came on with the old success: %v", r.labels())
 	}
 }
+
+// TestStackProofOutHeldPolls: a node on its way out that a pool lists
+// Draining (a claim allocated just as the label was written), or a pass whose
+// labels are unknown, is looked at again in gpuStackPoll: a longer gap would
+// end what the controller knows, and with it the way back for that claim.
+func TestStackProofOutHeldPolls(t *testing.T) {
+	r := outRig(t)
+	r.pass()
+	r.plugin = nil
+	r.slices(false)
+	r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+	r.pools["pool-a"][0].Phase = v1alpha1.NodePhaseDraining
+	for range 4 {
+		r.clock = r.clock.Add(gpuStackPoll)
+		if s, _, armed := r.armedPass(); !armed || !strings.Contains(s.message, "until every pool lists the node Unmanaged") {
+			t.Fatalf("draining: state %+v, re-check armed %v", s, armed)
+		}
+	}
+	r.stored = r.pools
+	r.stored["pool-a"][0].GPUStack = v1alpha1.GPUStackDRAPluginOff
+	outside := r.p.unmanaged
+	r.p.unmanaged = nil
+	r.clock = r.clock.Add(gpuStackPoll)
+	if _, _, armed := r.armedPass(); !armed {
+		t.Error("labels unknown: the re-check is not armed")
+	}
+	r.p.unmanaged = outside
+	r.back(v1alpha1.GPUStackDRAPluginOff)
+	r.clock = r.clock.Add(gpuStackPoll)
+	if s, _ := r.pass(); r.labels()[v1alpha1.LabelGPUStack] != "" {
+		t.Errorf("back with the claim: the plugin did not return: state %+v", s)
+	}
+}
