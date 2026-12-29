@@ -69,7 +69,8 @@ var migSettle = 2 * time.Minute
 
 // pluginSettle is how long the DRA plugin must have been away, at every look,
 // before MIG goes off or the device plugin on: a debounce of a pod that comes
-// back at once, no proof that none comes later. A variable for the envtest suite.
+// back at once, no proof that none comes later. The publisher's settle, which
+// the envtest suite shortens before the manager starts.
 var pluginSettle = time.Minute
 
 // stackLookGap is the longest time between two looks at a node that still
@@ -84,17 +85,26 @@ type stackFacts struct {
 	// plugins is the DaemonSet of each driver's plugin that the node had when
 	// this run took the plugin off, for the way out; nil: not known.
 	plugins map[string]inventory.PluginOwner
-	// untouched: since that write nobody changed MIG, for the way back.
-	untouched bool
+	// untouched: since that write nobody changed MIG and the plugin, once it
+	// had left, did not come back; for the way back.
+	untouched, left bool
 	// mig is what the last look saw; answered: MIG Manager left success since
 	// that value was written, this run wrote it (migWritten then tells), or
 	// the success lasted migSettle of unbroken looks.
 	mig      stackMIG
 	answered bool
-	// pass and seen are the last look's; away and steady when the unbroken
-	// looks without the plugin, and at the same mig, began.
-	pass               int
+	// blocked is the wait for the claims that started the settle time again.
+	blocked pools.GPUStackMove
+	// seen is the last look's time; away and steady when the unbroken looks
+	// without the plugin, and at the same mig, began.
 	seen, away, steady time.Time
+}
+
+// interrupted is f after a pass that did not look at the node to its end:
+// what ended stays ended, and the unbroken looks start again.
+func (f stackFacts) interrupted() *stackFacts {
+	f.away, f.steady = time.Time{}, time.Time{}
+	return &f
 }
 
 // stackMIG is a node's nvidia.com/mig.config, absent or not, and its state.
@@ -104,30 +114,48 @@ type stackMIG struct {
 	state  string
 }
 
-// see records a look at the node; present: the plugin is there, or the node
-// is not on its way out.
-func (f *stackFacts) see(obj *corev1.Node, present bool, pass int, now time.Time) {
+// see records a read of the node; plugin: the DRA plugin's pod or slices are
+// there. A node that is managed, or not Ready, is no look at a plugin gone.
+func (f *stackFacts) see(obj *corev1.Node, plugin bool, now time.Time) {
 	near := now.Sub(f.seen) <= stackLookGap
-	unbroken := near && f.pass >= pass-1
 	mig := stackMIG{state: obj.Labels[v1alpha1.LabelMIGConfigState]}
 	mig.config, mig.set = obj.Labels[v1alpha1.LabelMIGConfig]
 	sameConfig := mig.config == f.mig.config && mig.set == f.mig.set
 	_, saved := obj.Annotations[v1alpha1.AnnotationSavedMIGConfig]
-	f.untouched = f.untouched && near && mig == f.mig && !saved
-	if !unbroken || mig != f.mig {
+	f.untouched = f.untouched && near && mig == f.mig && !saved && !(plugin && f.left)
+	f.left = f.left || !plugin
+	f.answered = sameConfig && (f.answered || mig.state != v1alpha1.MIGConfigStateSuccess)
+	if !near || f.steady.IsZero() || mig != f.mig {
 		f.steady = now
 	}
-	f.answered = sameConfig && (f.answered || mig.state != v1alpha1.MIGConfigStateSuccess || now.Sub(f.steady) >= migSettle)
+	managed := !outside(obj)
+	if managed {
+		f.plugins = nil // turned round: out again needs a new look at the plugin
+	}
+	if plugin {
+		f.blocked = pools.GPUStackMove{}
+	}
 	switch {
-	case present:
+	case plugin || managed || !nodeReady(obj):
 		f.away = time.Time{}
-	case !unbroken || f.away.IsZero():
+	case !near || f.away.IsZero():
 		f.away = now
 	}
 	if obj.Labels[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
 		f.plugins, f.untouched = nil, false
 	}
-	f.mig, f.pass, f.seen = mig, pass, now
+	f.mig, f.seen = mig, now
+}
+
+// migAnswered tells whether a success is MIG Manager's answer to the present
+// layout, as far as this run's looks tell.
+func (f *stackFacts) migAnswered(now time.Time) bool {
+	return f.answered || now.Sub(f.steady) >= migSettle
+}
+
+// outside tells whether the node is labelled outside OpenGPUaaS.
+func outside(n *corev1.Node) bool {
+	return n.Labels[v1alpha1.LabelManaged] == v1alpha1.LabelManagedFalse
 }
 
 // stackLook is a fresh look at what is on a node: its slices, the plugins'
@@ -159,25 +187,21 @@ func (p *SizesPublisher) lookAtNode(ctx context.Context, node string, drivers []
 // one, a driver no pool has any more, or no plugin at all.
 func (l stackLook) identified(drivers []string, known map[string]inventory.PluginOwner) map[string]inventory.PluginOwner {
 	out := map[string]inventory.PluginOwner{}
-	maps.Copy(out, known)
-	for driver, owners := range l.plugins {
-		have, ok := out[driver]
-		if len(owners) != 1 || ok && have != owners[0] || !ok && known != nil {
+	for _, d := range drivers {
+		owners := l.plugins[d]
+		have, ok := known[d]
+		switch {
+		case len(owners) > 1, len(owners) == 1 && known != nil && have != owners[0]:
 			return nil
-		}
-		out[driver] = owners[0]
-	}
-	for _, s := range l.slices {
-		if _, ok := out[s.Spec.Driver]; !ok && slices.Contains(drivers, s.Spec.Driver) {
-			return nil
-		}
-	}
-	for driver := range out {
-		if !slices.Contains(drivers, driver) {
+		case len(owners) == 1:
+			out[d] = owners[0]
+		case ok:
+			out[d] = have
+		case slices.ContainsFunc(l.slices, func(s resourcev1.ResourceSlice) bool { return s.Spec.Driver == d }):
 			return nil
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 || len(out) < len(known) {
 		return nil
 	}
 	return out
@@ -210,7 +234,9 @@ type stackState struct {
 // by pool) and of stored (the published ones), when the setting
 // switchGPUStack is on: a node every pool publishes Unmanaged goes to whole
 // cards, a node back to managed with no pod using a device-plugin GPU goes
-// back, if the switch marked it. A marked node it does not write (the setting
+// back, if the switch marked it. The device plugin goes off whatever holds
+// the switch when it and the DRA plugin both serve a marked node. A marked
+// node it does not write otherwise (the setting
 // off, pods still using a device-plugin GPU, a pool that does not list it
 // Unmanaged) keeps its step, read only, with what it waits for and the
 // step's problem if any (owner decision, section 13). When the labels, the reservations, a node, its
@@ -228,9 +254,16 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		p.stackWaits = nil
 		return nil
 	}
-	p.stackPass++
-	if p.stackFacts == nil {
-		p.stackFacts = map[string]*stackFacts{}
+	// What this run knows of each node, as if this pass could not look at it:
+	// a pass that ends early for a node leaves it so, a whole look stores its
+	// own (E13).
+	before := p.stackFacts
+	p.stackFacts = map[string]*stackFacts{}
+	for node, f := range before {
+		p.stackFacts[node] = f.interrupted()
+		if p.unmanaged != nil && !p.unmanaged[node] {
+			p.stackFacts[node].plugins = nil // turned round
+		}
 	}
 	kept := keptStacks(stored, p.unmanaged)
 	on := p.gpuStackOn != nil && p.gpuStackOn()
@@ -280,36 +313,18 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			hold = gpuStackOffMessage
 		}
 		back := !p.unmanaged[node]
-		if f := p.stackFacts[node]; f != nil && back {
-			f.plugins = nil // turned round: out again needs a new look at the plugin
-		}
-		if !inventoryKnown(node, invs, entries, stored) {
-			// A pool's slices and claims are unknown (code review L1).
+		// known: every pool of the node has an inventory. Without one its slices
+		// and claims are unknown (code review L1): no step, no look counts.
+		known := inventoryKnown(node, invs, entries, stored)
+		if !on && !known {
 			keep(node)
 			continue
 		}
-		look := stackLook{slices: p.passSlices}
-		if on {
-			var err error
-			if look, err = p.lookAtNode(ctx, node, drivers); err != nil {
-				logf.FromContext(ctx).Error(err, "look at a node for the GPU stack switch; it waits for the next publication", "node", node)
-				keep(node)
-				retry = true
-				continue
-			}
-		}
-		if back {
-			if look.gpuPods > 0 {
-				hold = fmt.Sprintf("the switch back waits until no pod on the node uses a device-plugin GPU "+
-					"(nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*; %d now)", look.gpuPods)
-			}
-		} else {
-			// Every pool must agree the node is free (C2 of the part 2 review).
-			ph := phases[node]
-			notFree := len(ph) == 0 || slices.ContainsFunc(ph, func(x v1alpha1.UnmanagedNodePhase) bool { return x != v1alpha1.NodePhaseUnmanaged })
-			if hold == "" && notFree {
-				hold = "the switch waits until every pool lists the node Unmanaged (no reservation or claim left on it)"
-			}
+		// Every pool must agree the node is free (C2 of the part 2 review).
+		ph := phases[node]
+		notFree := len(ph) == 0 || slices.ContainsFunc(ph, func(x v1alpha1.UnmanagedNodePhase) bool { return x != v1alpha1.NodePhaseUnmanaged })
+		if !back && hold == "" && notFree {
+			hold = "the switch waits until every pool lists the node Unmanaged (no reservation or claim left on it)"
 		}
 		// read gives the node as it is now; false: it is gone, or kept.
 		read := func() (*corev1.Node, bool) {
@@ -329,21 +344,47 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		if !ok {
 			continue
 		}
-		f := p.stackFacts[node]
-		if f == nil || f.uid != obj.UID {
-			if f != nil {
-				delete(p.migWritten, node) // of the node that had this name
-			}
-			f = &stackFacts{uid: obj.UID}
-			p.stackFacts[node] = f
-		}
-		n := p.stackNode(obj, look, f, drivers, back, on, hold != "")
-		if (back || hold != "") && !pools.Marked(n) {
+		if (back || hold != "") && !pools.Marked(pools.GPUStackNode{Labels: obj.Labels, Annotations: obj.Annotations}) {
 			// A node the switch never touched shows no step.
 			delete(p.stackFacts, node)
 			continue
 		}
-		m := p.stackMove(n, node, back)
+		look := stackLook{slices: p.passSlices}
+		if on {
+			var err error
+			if look, err = p.lookAtNode(ctx, node, drivers); err != nil {
+				logf.FromContext(ctx).Error(err, "look at a node for the GPU stack switch; it waits for the next publication", "node", node)
+				keep(node)
+				retry = true
+				continue
+			}
+			if back && look.gpuPods > 0 {
+				hold = fmt.Sprintf("the switch back waits until no pod on the node uses a device-plugin GPU "+
+					"(nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*; %d now)", look.gpuPods)
+			}
+		}
+		f := &stackFacts{uid: obj.UID}
+		if was := p.stackFacts[node]; was != nil && was.uid == obj.UID {
+			*f = *was
+			f.away, f.steady = before[node].away, before[node].steady
+		} else if was != nil {
+			delete(p.migWritten, node) // of the node that had this name
+		}
+		decide := func() (pools.GPUStackNode, pools.GPUStackMove) {
+			n := p.stackNode(obj, look, f, drivers, back, on, hold != "")
+			if on && known {
+				p.stackFacts[node] = f.interrupted() // until the pass has looked to its end
+			}
+			return n, p.stackMove(n, obj, f, back)
+		}
+		n, m := decide()
+		// The device plugin off while both stacks serve the node waits for no
+		// hold (security review M1, M2).
+		correct := on && m.Writes() && m.Problem != ""
+		if !known && !correct {
+			keep(node)
+			continue
+		}
 		if hold == "" && m.Guarded() {
 			// The last look before a write: every claim, read live for this
 			// node (the cache holds the controller's own claims only, trimmed),
@@ -351,30 +392,37 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			var list resourcev1.ResourceClaimList
 			if err := p.nodeReader.List(ctx, &list); err != nil {
 				logf.FromContext(ctx).Error(err, "list the claims for the GPU stack switch; the node is not switched this time", "node", node)
-				f.away = time.Time{}
 				keep(node)
 				retry = true
 				continue
 			}
 			look.claims, look.unclear = claimsOnNode(list.Items, look.slices, drivers, node)
+			f.blocked = pools.GPUStackMove{}
 			if obj, ok = read(); !ok {
 				continue
 			}
-			if outside := obj.Labels[v1alpha1.LabelManaged] == v1alpha1.LabelManagedFalse; obj.UID != f.uid || outside == back {
-				m = pools.GPUStackMove{Step: m.Step, Wait: true} // another node, or turned round: the next pass
-			} else {
-				n = p.stackNode(obj, look, f, drivers, back, on, false)
-				m = p.stackMove(n, node, back)
+			if obj.UID != f.uid {
+				keep(node) // another node under this name: the next pass
+				retry = true
+				continue
+			}
+			n, m = decide()
+			if outside(obj) == back {
+				m = pools.GPUStackMove{Step: m.Step, Wait: true} // turned round: the next pass
 			}
 			if look.claims+look.unclear > 0 {
 				f.away = time.Time{}
-			}
-			if m.Guarded() && !nodeReady(obj) {
-				m = pools.GPUStackMove{Step: m.Step, Wait: true, Note: "the node is not Ready: the switch waits until it is"}
+				if !back && m.Problem != "" {
+					f.blocked = m
+				}
 			}
 		}
+		if on && known {
+			f.answered = f.migAnswered(p.now())
+			p.stackFacts[node] = f
+		}
 		written, awaited := p.migWritten[node]
-		if hold != "" {
+		if hold != "" && !correct {
 			// Read only: no write, no event, no bound; a problem stays
 			// visible beside the hold (code review L-2 of the F13 fixes).
 			if m.Step != "" {
@@ -383,7 +431,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 					msg += "; " + m.Problem
 				}
 				out[node] = stackState{step: m.Step, message: msg, back: back}
-				retry = true
+				retry = retry || on && m.Step != v1alpha1.GPUStackWholeCards
 			}
 			continue
 		}
@@ -400,7 +448,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 				f.untouched = false // before the attempt: a lost answer may hide a write
 			}
 			err := p.patchNodeStack(ctx, obj, m)
-			if mig && !(apierrors.IsConflict(err) || apierrors.IsForbidden(err) || apierrors.IsInvalid(err)) {
+			if mig && !refused(err) {
 				p.noteMIGWrite(node, obj.Labels, m)
 				f.mig.config, f.mig.set, f.answered = ptr.Deref(layout, ""), layout != nil, true
 			}
@@ -412,7 +460,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 				problem = "the controller could not write the node: " + err.Error()
 			default:
 				if v := m.Labels[v1alpha1.LabelGPUStack]; v != nil {
-					f.plugins, f.untouched = look.identified(drivers, nil), true
+					f.plugins, f.untouched, f.left = look.identified(drivers, nil), !migBusy(f.mig.state), false
 				}
 				if p.recorder != nil {
 					p.recorder.Event(obj, corev1.EventTypeNormal, eventGPUStackSwitch, stackWriteMessage(m, back))
@@ -455,6 +503,7 @@ func (p *SizesPublisher) stackNode(obj *corev1.Node, look stackLook, f *stackFac
 		Slices:           nodeHasSlices(look.slices, drivers, node),
 		Published:        nodePublished(look.slices, drivers, node, p.opts),
 		PluginPod:        len(look.plugins) > 0,
+		GPUPods:          look.gpuPods,
 		Claims:           look.claims, UnclearClaims: look.unclear}
 	if n.Labels == nil {
 		n.Labels = map[string]string{}
@@ -464,7 +513,7 @@ func (p *SizesPublisher) stackNode(obj *corev1.Node, look stackLook, f *stackFac
 	}
 	now := p.now()
 	if on {
-		f.see(obj, back || n.PluginPod || n.Slices, p.stackPass, now)
+		f.see(obj, n.PluginPod || n.Slices, now)
 	}
 	known := f.plugins
 	switch {
@@ -475,7 +524,7 @@ func (p *SizesPublisher) stackNode(obj *corev1.Node, look stackLook, f *stackFac
 		known = f.plugins
 	}
 	n.Identified, n.Untouched = known != nil, f.untouched
-	n.Settled = held || !f.away.IsZero() && now.Sub(f.away) >= pluginSettle
+	n.Settled = held || !f.away.IsZero() && now.Sub(f.away) >= p.settle
 	// A success is MIG Manager's answer once it was seen leaving success
 	// after the controller's write; past migSettle the entry says MIG Manager
 	// has not answered. After a restart the time of the write is lost: on the
@@ -485,7 +534,7 @@ func (p *SizesPublisher) stackNode(obj *corev1.Node, look stackLook, f *stackFac
 		delete(p.migWritten, node)
 		awaited = false
 	}
-	n.StaleMIGState = awaited || back && on && !f.answered
+	n.StaleMIGState = awaited || back && on && !f.migAnswered(now)
 	return n
 }
 
@@ -495,17 +544,23 @@ func (p *SizesPublisher) stackNode(obj *corev1.Node, look stackLook, f *stackFac
 // W22-F13-INTEGRATION-01, section 10). The write waits until it settles; for
 // the controller's own write at most migSettle, as a pending shorter than a
 // publication is never seen (MIG Manager then already applied it, or applies
-// the latest value once back).
-func (p *SizesPublisher) stackMove(n pools.GPUStackNode, node string, back bool) pools.GPUStackMove {
+// the latest value once back). While the settle time runs again because of a
+// claim, the move still says so.
+func (p *SizesPublisher) stackMove(n pools.GPUStackNode, obj *corev1.Node, f *stackFacts, back bool) pools.GPUStackMove {
 	m := pools.GPUStackOut(n)
 	if back {
 		m = pools.GPUStackBack(n)
+	} else if f.blocked.Step != "" && !n.Settled && m.Step == v1alpha1.GPUStackDRAPluginOff && m.Wait && m.Problem == "" {
+		return f.blocked
 	}
-	written, awaited := p.migWritten[node]
+	if m.Guarded() && !nodeReady(obj) {
+		return pools.GPUStackMove{Step: m.Step, Wait: true, Note: "the node is not Ready: the switch waits until it is"}
+	}
+	written, awaited := p.migWritten[obj.Name]
 	if _, mig := m.Labels[v1alpha1.LabelMIGConfig]; mig &&
 		(migBusy(n.Labels[v1alpha1.LabelMIGConfigState]) || awaited && p.now().Sub(written) < migSettle) {
 		return pools.GPUStackMove{Step: m.Step, Wait: true,
-			Note: "the switch waits until MIG Manager has finished with the previous nvidia.com/mig.config before it writes the next one"}
+			Note: "the switch waits until MIG Manager has finished with the previous nvidia.com/mig.config before it writes the next one; if that lasts, check MIG Manager on the node"}
 	}
 	return m
 }
@@ -582,10 +637,7 @@ func (p *SizesPublisher) markedNodes(ctx context.Context) []string {
 // or a removal waits for nothing: MIG Manager answers neither (code review
 // H1(a) of part 3).
 func (p *SizesPublisher) noteMIGWrite(node string, labels map[string]string, m pools.GPUStackMove) {
-	v, wrote := m.Labels[v1alpha1.LabelMIGConfig]
-	if !wrote {
-		return
-	}
+	v := m.Labels[v1alpha1.LabelMIGConfig]
 	if cur, had := labels[v1alpha1.LabelMIGConfig]; v == nil || had && cur == *v {
 		delete(p.migWritten, node)
 		return

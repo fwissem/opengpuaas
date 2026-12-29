@@ -13,11 +13,17 @@ import (
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // The proof the GPU stack switch needs before each write that can take a GPU
 // from a pod: on the way out the DRA plugin was there, left and stayed away;
 // on the way back no claim is allocated, or MIG was never changed.
+
+// settleTime is the settle time of these tests: the envtest suite, which runs
+// them too, shortens pluginSettle.
+const settleTime = time.Minute
 
 const heldUnknown = "then take it out again"
 
@@ -216,7 +222,7 @@ func TestStackProofSettle(t *testing.T) {
 			r.plugin = nil
 			r.slices(false)
 			r.pass()
-			if tc.at < pluginSettle {
+			if tc.at < settleTime {
 				r.wait(tc.at)
 			} else {
 				r.wait(tc.at - time.Second)
@@ -225,7 +231,7 @@ func TestStackProofSettle(t *testing.T) {
 			r.noMIG("before the break")
 			tc.breaks(r)
 			r.pass()
-			r.wait(pluginSettle - time.Second)
+			r.wait(settleTime - time.Second)
 			r.noMIG("the settle time not over since the break")
 			if r.wait(time.Second); r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
 				t.Errorf("settled: MIG still on: %v", r.labels())
@@ -244,6 +250,13 @@ func TestStackProofIdentityEnds(t *testing.T) {
 	}{
 		{"daemonset installed again", func(r *stackRig) { r.plugin = stackPlugin("dra-plugin", "ds-9"); r.pass(); r.plugin = nil }},
 		{"another daemonset", func(r *stackRig) { r.plugin = stackPlugin("dra-plugin-2", "ds-1"); r.pass(); r.plugin = nil }},
+		{"a second daemonset", func(r *stackRig) {
+			r.plugin = stackPlugin("dra-plugin", "ds-1")
+			r.podsOn(*stackPlugin("dra-plugin-2", "ds-2"))
+			r.pass()
+			r.plugin = nil
+			r.podsOn()
+		}},
 		{"pool driver changed", func(r *stackRig) { r.invs["pool-a"].Driver = "gpu-b.example.com" }},
 		{"node made again", func(r *stackRig) { r.api.nodes[stackTestNode].UID = "uid-2" }},
 		{"turned round twice", func(r *stackRig) {
@@ -283,7 +296,7 @@ func TestStackProofLateReplacement(t *testing.T) {
 	}
 	r.plugin = nil
 	r.pass()
-	if r.wait(pluginSettle - time.Second); r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
+	if r.wait(settleTime - time.Second); r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
 		t.Fatalf("device plugin on before the plugin had been away for the settle time")
 	}
 	if r.wait(time.Second); r.labels()[v1alpha1.LabelDevicePlugin] != "true" {
@@ -488,7 +501,7 @@ func TestStackProofBackWithClaim(t *testing.T) {
 			r.api.patchErr = errors.New("connection reset")
 			r.clock = r.clock.Add(30 * time.Second)
 			r.pass()
-			r.wait(pluginSettle)
+			r.wait(settleTime)
 			r.api.patchErr = nil
 		}, false},
 		{"a mig write refused by a conflict", func(r *stackRig) {
@@ -508,10 +521,22 @@ func TestStackProofBackWithClaim(t *testing.T) {
 		}, false},
 		{"mig state changed", func(r *stackRig) { r.label(v1alpha1.LabelMIGConfigState, "pending") }, false},
 		{"node made again", func(r *stackRig) { r.api.nodes[stackTestNode].UID = "uid-2" }, false},
+		{"a saved layout seen", func(r *stackRig) {
+			r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+			r.pass()
+			delete(r.api.nodes[stackTestNode].Annotations, v1alpha1.AnnotationSavedMIGConfig)
+		}, false},
+		{"the plugin back for a while", func(r *stackRig) {
+			r.plugin = stackPlugin("dra-plugin", "ds-1")
+			r.pass()
+			r.plugin = nil
+		}, false},
+		{"a slice back for a while", func(r *stackRig) { r.slices(true); r.pass(); r.slices(false) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := outRig(t)
 			r.pass()
+			r.pass() // the plugin has not left yet: that is no return
 			r.plugin = nil
 			r.slices(false)
 			claim := claimOn(stackTestNode, nodeTerm(stackTestNode))
@@ -538,8 +563,18 @@ func TestStackProofBackWithClaim(t *testing.T) {
 			}
 		})
 	}
+	t.Run("mig manager at work at the label write", func(t *testing.T) {
+		r := outRig(t)
+		r.label(v1alpha1.LabelMIGConfigState, "pending")
+		r.pass()
+		r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+		r.back(v1alpha1.GPUStackDRAPluginOff)
+		if s, _ := r.pass(); r.labels()[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
+			t.Errorf("plugin back while MIG changes: state %+v", s)
+		}
+	})
 	t.Run("absent is not empty", func(t *testing.T) {
-		r := newStackRig(t, nil)
+		r := newStackRig(t, map[string]string{v1alpha1.LabelDevicePlugin: "false"})
 		r.pass()
 		r.label(v1alpha1.LabelMIGConfig, "")
 		r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
@@ -612,35 +647,364 @@ func TestStackProofLostMIGAnswer(t *testing.T) {
 	}
 }
 
-// TestStackProofOutHeldPolls: a node on its way out that a pool lists
-// Draining (a claim allocated just as the label was written), or a pass whose
-// labels are unknown, is looked at again in gpuStackPoll: a longer gap would
-// end what the controller knows, and with it the way back for that claim.
-func TestStackProofOutHeldPolls(t *testing.T) {
-	r := outRig(t)
+// wholeRig is a node this run took to whole cards, the device plugin serving.
+func wholeRig(t *testing.T) *stackRig {
+	t.Helper()
+	r := migOffWritten(t)
+	r.label(v1alpha1.LabelMIGConfigState, "pending")
 	r.pass()
+	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
+	r.wait(15 * time.Second)
+	r.gpus("nvidia.com/gpu")
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackWholeCards {
+		t.Fatalf("not at whole cards: state %+v, labels %v", s, r.labels())
+	}
+	return r
+}
+
+// settled runs passes until the settle time after a break is over, and fails
+// the test when MIG goes off before that, or not then.
+func (r *stackRig) settled(since string) {
+	r.t.Helper()
+	r.wait(15 * time.Second)
+	r.wait(settleTime - time.Second)
+	r.noMIG("less than the settle time since " + since)
+	if r.wait(time.Second); r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+		r.t.Errorf("the settle time over since %s: labels %v", since, r.labels())
+	}
+}
+
+// TestStackProofGPUPodHoldsMIGOff (security review H1): a pod that still uses
+// a device-plugin GPU holds MIG off on the way out, though the device plugin
+// itself is off already.
+func TestStackProofGPUPodHoldsMIGOff(t *testing.T) {
+	r := outRig(t)
+	r.label(v1alpha1.LabelDevicePlugin, "true")
+	r.gpus("nvidia.com/mig-3g.40gb")
+	r.podsOn(gpuPod("job", corev1.PodRunning, false))
+	r.pass()
+	if r.pass(); r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
+		t.Fatalf("both stacks: labels %v", r.labels())
+	}
+	r.gpus()
 	r.plugin = nil
 	r.slices(false)
-	r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
-	r.pools["pool-a"][0].Phase = v1alpha1.NodePhaseDraining
-	for range 4 {
-		r.clock = r.clock.Add(gpuStackPoll)
-		if s, _, armed := r.armedPass(); !armed || !strings.Contains(s.message, "until every pool lists the node Unmanaged") {
-			t.Fatalf("draining: state %+v, re-check armed %v", s, armed)
+	r.pass()
+	s := r.wait(5 * time.Minute)
+	r.noMIG("a pod uses a GPU of the device plugin")
+	if s.step != v1alpha1.GPUStackMIGOff || !strings.Contains(s.message, "1 now") {
+		t.Errorf("state %+v, want the wait with the number of pods", s)
+	}
+	r.podsOn(gpuPod("job", corev1.PodSucceeded, false))
+	if r.wait(15 * time.Second); r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+		t.Errorf("the pod ended: labels %v", r.labels())
+	}
+}
+
+// TestStackProofBothWhileHeld (security review M1, M2): the device plugin goes
+// off when the DRA plugin is back beside it, whatever holds the switch; only
+// the setting off keeps it read only.
+func TestStackProofBothWhileHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		hold func(*stackRig)
+		want string
+	}{
+		{"draining", func(r *stackRig) { r.pools["pool-a"][0].Phase = v1alpha1.NodePhaseDraining }, "false"},
+		{"no pool lists it", func(r *stackRig) { r.pools["pool-a"] = nil }, "false"},
+		{"a pool without inventory", func(r *stackRig) { r.invs["pool-b"] = nil; r.pools["pool-b"] = r.pools["pool-a"] }, "false"},
+		{"back, a pod on the device plugin", func(r *stackRig) {
+			r.podsOn(gpuPod("job", corev1.PodRunning, false))
+			r.back(v1alpha1.GPUStackWholeCards)
+		}, "false"},
+		{"switch off", func(r *stackRig) {
+			r.pools["pool-a"][0].GPUStack = v1alpha1.GPUStackWholeCards
+			r.stored, r.on = r.pools, false
+		}, "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := wholeRig(t)
+			r.plugin = stackPlugin("dra-plugin", "ds-1")
+			r.slices(true, "gpu")
+			tc.hold(r)
+			first, _ := r.pass()
+			if got := r.labels()[v1alpha1.LabelDevicePlugin]; got != tc.want {
+				t.Fatalf("device plugin %q, want %q: state %+v", got, tc.want, first)
+			}
+			if tc.want == "true" {
+				return
+			}
+			if !strings.Contains(first.message, "both serve") {
+				t.Errorf("the write: state %+v", first)
+			}
+			if tc.name == "a pool without inventory" {
+				return // the published step is kept after the correction
+			}
+			// The node still advertises its GPUs: said beside the hold.
+			if s := r.wait(5 * time.Minute); !strings.Contains(s.message, "both serve") {
+				t.Errorf("later: state %+v", s)
+			}
+		})
+	}
+}
+
+// TestStackProofNotReadyRestartsSettle (security review L1): looks at a node
+// that is not Ready prove nothing of what still runs there; the claims of the
+// cluster are not even listed for it.
+func TestStackProofNotReadyRestartsSettle(t *testing.T) {
+	r := outRig(t)
+	r.pass()
+	ready := &r.api.nodes[stackTestNode].Status.Conditions[0].Status
+	*ready = corev1.ConditionUnknown
+	r.plugin = nil
+	r.slices(false)
+	r.pass()
+	r.wait(5 * time.Minute)
+	*ready = corev1.ConditionTrue
+	r.settled("the node is Ready")
+
+	r = outRig(t)
+	r.api.nodes[stackTestNode].Status.Conditions[0].Status = corev1.ConditionUnknown
+	r.api.onClaims = func() { t.Error("claims listed for a node that is not Ready") }
+	if s, _ := r.pass(); !strings.Contains(s.message, "not Ready") {
+		t.Errorf("first step, not Ready: state %+v", s)
+	}
+}
+
+// TestStackProofBackDevicePluginOff (security review L3): the DRA plugin
+// returns only once the device plugin's label is false, not merely not true.
+func TestStackProofBackDevicePluginOff(t *testing.T) {
+	for _, v := range []string{"", "paused-for-mig-change"} {
+		r := outRig(t)
+		r.pass()
+		r.label(v1alpha1.LabelDevicePlugin, v)
+		if v == "" {
+			delete(r.labels(), v1alpha1.LabelDevicePlugin)
+		}
+		r.back(v1alpha1.GPUStackDRAPluginOff)
+		if s, _ := r.pass(); r.labels()[v1alpha1.LabelDevicePlugin] != "false" || r.labels()[v1alpha1.LabelGPUStack] == "" {
+			t.Errorf("%q: labels %v, state %+v; want the device plugin off first", v, r.labels(), s)
+		}
+		if r.pass(); r.labels()[v1alpha1.LabelGPUStack] != "" {
+			t.Errorf("%q: the plugin did not return: %v", v, r.labels())
 		}
 	}
-	r.stored = r.pools
-	r.stored["pool-a"][0].GPUStack = v1alpha1.GPUStackDRAPluginOff
+}
+
+// TestStackProofFailedLastRead: a pass whose last read of the node fails is no
+// whole look: the settle time starts again, a claim seen in it or not, and
+// what its first read ended stays ended.
+func TestStackProofFailedLastRead(t *testing.T) {
+	refuse := func(r *stackRig) {
+		r.api.onClaims = func() { r.api.getErr = errors.New("refused") }
+		r.pass()
+		r.api.onClaims, r.api.getErr, r.api.claims = nil, nil, nil
+	}
+	claims := []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+	for _, seen := range [][]resourcev1.ResourceClaim{nil, claims} {
+		r := outRig(t)
+		r.leave()
+		r.api.claims = seen
+		refuse(r)
+		r.settled("the failed read")
+	}
+
+	r := outRig(t)
+	r.leave()
+	r.label(v1alpha1.LabelMIGConfig, "all-1g.10gb")
+	refuse(r)
+	r.label(v1alpha1.LabelMIGConfig, "all-3g.40gb")
+	r.api.claims = claims
+	r.back(v1alpha1.GPUStackDRAPluginOff)
+	if s, _ := r.pass(); r.labels()[v1alpha1.LabelGPUStack] == "" {
+		t.Errorf("the changed layout was forgotten: state %+v", s)
+	}
+}
+
+// TestStackProofReversalAtLastRead: a turn round seen only by the last read of
+// a pass, and undone before the next one, ends what was known of the plugin,
+// not what is known of MIG.
+func TestStackProofReversalAtLastRead(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	r.api.onClaims = func() {
+		delete(r.labels(), v1alpha1.LabelManaged)
+		r.api.nodes[stackTestNode].changed()
+	}
+	r.pass()
+	r.api.onClaims = nil
+	r.label(v1alpha1.LabelManaged, v1alpha1.LabelManagedFalse)
+	s := r.wait(5 * time.Minute)
+	r.noMIG("turned round twice")
+	if !strings.Contains(s.message, heldUnknown) {
+		t.Errorf("state %+v, want held", s)
+	}
+	r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+	r.back(v1alpha1.GPUStackDRAPluginOff)
+	if s, _ := r.pass(); r.labels()[v1alpha1.LabelGPUStack] != "" {
+		t.Errorf("back: state %+v", s)
+	}
+}
+
+// TestStackProofNodeMadeAgainAtLastRead (security review L5): a node made
+// again between the two reads is not written on what was seen of the old one.
+func TestStackProofNodeMadeAgainAtLastRead(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	writes := r.writes()
+	r.api.onClaims = func() { r.api.nodes[stackTestNode].UID = "uid-2" }
+	if r.pass(); r.writes() != writes {
+		t.Errorf("wrote %v", r.api.bodies[writes:])
+	}
+}
+
+// TestStackProofClaimStaysNamed (code review, finding 2): a claim that blocks
+// after the settle time is said at every pass, with one Warning, though each
+// time it is seen the settle time starts again; so is an unclear one.
+func TestStackProofClaimStaysNamed(t *testing.T) {
+	for name, claim := range map[string]resourcev1.ResourceClaim{
+		"on the node": claimOn(stackTestNode, nodeTerm(stackTestNode)), "unclear": claimOn("p")} {
+		t.Run(name, func(t *testing.T) {
+			r := outRig(t)
+			r.leave()
+			r.warnings()
+			r.api.claims = []resourcev1.ResourceClaim{claim}
+			for range 40 {
+				if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || !strings.Contains(s.message, "released") {
+					t.Fatalf("state %+v, want the claim named", s)
+				}
+				r.clock = r.clock.Add(15 * time.Second)
+			}
+			r.noMIG("a claim")
+			if w := r.warnings(); len(w) != 1 {
+				t.Errorf("warnings %q, want one", w)
+			}
+			r.api.claims = nil
+			// Something else in the way is said instead.
+			r.plugin = stackPlugin("dra-plugin", "ds-1")
+			if s, _ := r.pass(); s.step != v1alpha1.GPUStackDRAPluginOff || s.message != "" {
+				t.Errorf("the plugin is back: state %+v", s)
+			}
+			r.plugin = nil
+			r.settled("the plugin left again")
+		})
+	}
+}
+
+// TestStackProofReleasedClaimForgotten: a claim that was released is not named
+// again when the settle time runs for another reason.
+func TestStackProofReleasedClaimForgotten(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+	r.pass()
+	r.api.claims = nil
+	r.wait(settleTime + 45*time.Second)
+	if r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+		t.Fatalf("the claim released and the settle time over: labels %v", r.labels())
+	}
+	r.label(v1alpha1.LabelMIGConfigState, "pending")
+	r.pass()
+	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
+	r.clock = r.clock.Add(time.Minute) // a gap: the settle time runs again
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDRAPluginOff || s.message != "" {
+		t.Errorf("state %+v, want the settle time without a claim named", s)
+	}
+}
+
+// TestStackLookIdentifiedDrivers: a driver that no pool has any more ends the
+// record, though another driver's plugin still fits.
+func TestStackLookIdentifiedDrivers(t *testing.T) {
+	a, b := inventory.PluginOwner{Name: "a"}, inventory.PluginOwner{Name: "b"}
+	known := map[string]inventory.PluginOwner{"a.example.com": a, "b.example.com": b}
+	if got := (stackLook{}).identified([]string{"a.example.com", "b.example.com"}, known); len(got) != 2 {
+		t.Errorf("both drivers still there: %v", got)
+	}
+	if got := (stackLook{}).identified([]string{"a.example.com"}, known); got != nil {
+		t.Errorf("one driver gone: %v, want nothing known", got)
+	}
+}
+
+// TestStackProofUnclearClaimBack (code review, finding 3): an unclear claim
+// holds the way back too.
+func TestStackProofUnclearClaimBack(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	r.restart()
+	r.api.claims = []resourcev1.ResourceClaim{claimOn("p")}
+	r.back(v1alpha1.GPUStackDRAPluginOff)
+	if s, _ := r.pass(); r.labels()[v1alpha1.LabelGPUStack] == "" || !strings.Contains(s.message, "does not clearly say") {
+		t.Errorf("state %+v, labels %v", s, r.labels())
+	}
+}
+
+// TestStackProofNoLookForUnmarked (code review, finding 4): a node a pool
+// still drains, never marked by the switch, costs one read of the node.
+func TestStackProofNoLookForUnmarked(t *testing.T) {
+	r := outRig(t)
+	r.pools["pool-a"][0].Phase = v1alpha1.NodePhaseDraining
+	r.pass()
+	if r.api.listCalls != 1 { // the marked nodes
+		t.Errorf("%d lists, want only that of the marked nodes", r.api.listCalls)
+	}
+}
+
+// TestStackProofOutHeldPolls (code review, finding 1): a claim allocated just
+// as the label was written makes the pool list the node Draining. The switch
+// holds it but looks again in gpuStackPoll, so that it still knows, minutes
+// later, that MIG was never touched: back, the plugin returns and can release
+// the claim. The same after a correction of both stacks under that hold and a
+// failed last read.
+func TestStackProofOutHeldPolls(t *testing.T) {
+	phase := func(r *stackRig) v1alpha1.UnmanagedNodePhase {
+		list, _ := pools.UnmanagedNodes(pools.NodeFacts{Pool: "pool-a", Unmanaged: r.p.unmanaged, Stored: r.pools["pool-a"],
+			ReservationsKnown: true, Claims: gpuClaimNodes(r.api.claims, r.api.slices, map[string]bool{stackTestDriver: true})})
+		if len(list) != 1 {
+			t.Fatalf("published nodes %+v", list)
+		}
+		return list[0].Phase
+	}
+	poll := func(r *stackRig) stackState {
+		t.Helper()
+		r.clock = r.clock.Add(gpuStackPoll)
+		s, _, armed := r.armedPass()
+		if !armed {
+			t.Fatalf("state %+v: the re-check is not armed", s)
+		}
+		return s
+	}
+	r := outRig(t)
+	r.label(v1alpha1.LabelDevicePlugin, "true")
+	r.api.onClaims = func() { r.api.getErr = errors.New("refused") }
+	r.stored = map[string][]v1alpha1.UnmanagedNodeStatus{"pool-a": {{Node: stackTestNode, Phase: v1alpha1.NodePhaseUnmanaged,
+		GPUStack: v1alpha1.GPUStackDRAPluginOff}}}
+	poll(r) // the last read fails: no write
+	if r.writes() != 0 {
+		t.Fatalf("wrote after a failed last read: %v", r.api.bodies)
+	}
+	r.api.onClaims, r.api.getErr = nil, nil
+	poll(r)
+	r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+	r.pools["pool-a"][0].Phase = phase(r)
+	if got := r.pools["pool-a"][0].Phase; got != v1alpha1.NodePhaseDraining {
+		t.Fatalf("phase %s, want Draining", got)
+	}
+	if poll(r); r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
+		t.Fatalf("both stacks under the hold: labels %v", r.labels())
+	}
+	r.plugin = nil
+	r.slices(false)
+	for range 20 {
+		if s := poll(r); !strings.Contains(s.message, "until every pool lists the node Unmanaged") {
+			t.Fatalf("draining: state %+v", s)
+		}
+	}
 	outside := r.p.unmanaged
 	r.p.unmanaged = nil
-	r.clock = r.clock.Add(gpuStackPoll)
-	if _, _, armed := r.armedPass(); !armed {
-		t.Error("labels unknown: the re-check is not armed")
-	}
+	poll(r) // labels unknown for a pass
 	r.p.unmanaged = outside
 	r.back(v1alpha1.GPUStackDRAPluginOff)
-	r.clock = r.clock.Add(gpuStackPoll)
-	if s, _ := r.pass(); r.labels()[v1alpha1.LabelGPUStack] != "" {
+	if s := poll(r); r.labels()[v1alpha1.LabelGPUStack] != "" {
 		t.Errorf("back with the claim: the plugin did not return: state %+v", s)
 	}
 }

@@ -391,7 +391,7 @@ func TestSwitchGPUStacksMissingInventoryKeepsStep(t *testing.T) {
 	}
 	r.invs["pool-a"] = inv
 	r.pass()
-	if s := r.wait(pluginSettle); s.step != v1alpha1.GPUStackMIGOff || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+	if s := r.wait(settleTime); s.step != v1alpha1.GPUStackMIGOff || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
 		t.Errorf("inventory back: state %+v, labels %v", s, r.labels())
 	}
 }

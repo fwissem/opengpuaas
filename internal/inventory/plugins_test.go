@@ -22,10 +22,40 @@ func pluginPod(name string, c corev1.Container) corev1.Pod {
 	}
 }
 
-// nvidiaContainer is the container gpus of NVIDIA's chart 0.5.1.
+// nvidiaArgs is, word for word, the script of the container gpus.
+const nvidiaArgs = `# Conditionally mask the params file to prevent this container from
+# recreating any missing GPU device nodes. This is necessary, for
+# example, when running under nvkind to limit the set GPUs governed
+# by the plugin even though it has cgroup access to all of them.
+if [ "${MASK_NVIDIA_DRIVER_PARAMS}" = "true" ]; then
+  cp /proc/driver/nvidia/params /root/gpu-params
+  sed -i 's/^ModifyDeviceFiles: 1$/ModifyDeviceFiles: 0/' /root/gpu-params
+  mount --bind /root/gpu-params /proc/driver/nvidia/params
+fi
+gpu-kubelet-plugin -v $(LOG_VERBOSITY)`
+
+// nvidiaContainer and nvidiaPod: the container as read from a running v0.5.1
+// DaemonSet; the volumes from chart 0.5.1, at its default paths.
 func nvidiaContainer() corev1.Container {
-	return corev1.Container{Name: "gpus", Command: []string{"bash", "-c"},
-		Args: []string{"set -e\n# wait for the driver\nexec gpu-kubelet-plugin -v $(LOG_VERBOSITY)\n"}}
+	return corev1.Container{Name: "gpus", Command: []string{"bash", "-c"}, Args: []string{nvidiaArgs},
+		Env: []corev1.EnvVar{{Name: "NVIDIA_MIG_CONFIG_DEVICES", Value: "all"}, {Name: "HEALTHCHECK_PORT", Value: "51516"}}}
+}
+
+func nvidiaPod() corev1.Pod {
+	p := pluginPod("dra", nvidiaContainer())
+	c := &p.Spec.Containers[0]
+	p.Spec.Volumes, c.VolumeMounts = nil, nil
+	for _, v := range []struct{ name, host, mount string }{
+		{"plugins-registry", "/var/lib/kubelet/plugins_registry", "/var/lib/kubelet/plugins_registry"},
+		{"plugins", "/var/lib/kubelet/plugins", "/var/lib/kubelet/plugins"},
+		{"cdi", "/var/run/cdi", "/var/run/cdi"},
+		{"driver-root", "/", "/driver-root"},
+	} {
+		p.Spec.Volumes = append(p.Spec.Volumes, corev1.Volume{Name: v.name,
+			VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: v.host}}})
+		c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: v.name, MountPath: v.mount})
+	}
+	return p
 }
 
 func simulatedContainer(driver string) corev1.Container {
@@ -38,7 +68,7 @@ func simulatedContainer(driver string) corev1.Container {
 func TestDRAPlugins(t *testing.T) {
 	const simulated = "gpu-a.example.com"
 	with := func(p corev1.Pod, change func(*corev1.Pod)) corev1.Pod { change(&p); return p }
-	nvidia := pluginPod("dra", nvidiaContainer())
+	nvidia := nvidiaPod()
 	own := func(name string) PluginOwner {
 		return PluginOwner{Namespace: "gpu", Name: name, UID: types.UID(name + "-uid")}
 	}

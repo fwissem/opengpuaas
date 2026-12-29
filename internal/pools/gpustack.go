@@ -52,6 +52,8 @@ type GPUStackNode struct {
 	// Untouched: this controller run took the plugin off and knows that MIG
 	// was not changed since.
 	Untouched bool
+	// GPUPods are the pods on the node that use a device-plugin GPU.
+	GPUPods int
 	// Claims are the ResourceClaims allocated on devices of the node;
 	// UnclearClaims those that may be: their allocation does not say where.
 	Claims, UnclearClaims int
@@ -93,9 +95,9 @@ func Marked(n GPUStackNode) bool {
 }
 
 const (
+	bothServe     = "the device plugin and the DRA kubelet plugin both serve this node's GPUs (double allocation possible): "
 	problemClaims = "a ResourceClaim is still allocated on a device of this node; the switch waits until it is released"
-	problemBoth   = "the device plugin and the DRA kubelet plugin both serve this node's GPUs (double allocation possible): " +
-		"the switch turns the device plugin off and waits until the DRA plugin's pod and slices are gone; " +
+	problemBoth   = bothServe + "the switch turns the device plugin off and waits until the DRA plugin's pod and slices are gone; " +
 		"check the node affinity of the DRA driver's kubelet plugin DaemonSet (docs/install.md)"
 	// problemUnclear, with the number of claims.
 	problemUnclear = "%d ResourceClaims hold a GPU and their allocation does not clearly say on which node; the switch waits until they are released"
@@ -107,6 +109,12 @@ const (
 	// problemRecovery, with the number of claims and what is known of MIG.
 	problemRecovery = "%d ResourceClaims are allocated on this node and %s. End their reservations or delete their pods. " +
 		"If a pod stays Terminating, the switch cannot go on safely: see the guide."
+	// problemBothBack is problemBoth on the way back.
+	problemBothBack = bothServe + "the switch turns the device plugin off; pods that already have a GPU keep it until they end; " +
+		"check the node affinity of the DRA driver's kubelet plugin DaemonSet (docs/install.md)"
+	// noteGPUPods, with the number of pods.
+	noteGPUPods = "MIG stays as it is until no pod on the node uses a device-plugin GPU " +
+		"(nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*; %d now)"
 	noteNoPlugin = "the switch waits until it finds the DRA driver's kubelet plugin on the node: one DaemonSet's pod for each driver that publishes GPUs there"
 	problemMIG   = "MIG Manager failed to apply nvidia.com/mig.config (nvidia.com/mig.config.state=failed); " +
 		"read the MIG Manager pod's log on this node"
@@ -145,6 +153,8 @@ func GPUStackOut(n GPUStackNode) GPUStackMove {
 	case !m.Guarded():
 	case marked && !n.Settled:
 		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOff, Wait: true}
+	case n.GPUPods > 0 && m.Labels[v1alpha1.LabelMIGConfig] != nil:
+		return GPUStackMove{Step: m.Step, Wait: true, Note: fmt.Sprintf(noteGPUPods, n.GPUPods)}
 	case n.Claims > 0:
 		return GPUStackMove{Step: m.Step, Wait: true, Problem: problemClaims}
 	case n.UnclearClaims > 0:
@@ -226,8 +236,14 @@ func gpuStackBack(n GPUStackNode) GPUStackMove {
 	l := n.Labels
 	saved, hasSaved := n.Annotations[v1alpha1.AnnotationSavedMIGConfig]
 	current, hasCurrent := l[v1alpha1.LabelMIGConfig]
+	// The DRA plugin came back before its turn.
+	early := l[v1alpha1.LabelGPUStack] == v1alpha1.GPUStackWhole && (n.PluginPod || n.Slices)
 	switch {
-	case l[v1alpha1.LabelDevicePlugin] == "true":
+	case early && l[v1alpha1.LabelDevicePlugin] != "false" && (l[v1alpha1.LabelDevicePlugin] == "true" || n.DevicePluginGPUs):
+		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOff, Labels: set(v1alpha1.LabelDevicePlugin, "false"), Problem: problemBothBack}
+	case early && n.DevicePluginGPUs:
+		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOff, Wait: true, Problem: problemBothBack}
+	case l[v1alpha1.LabelDevicePlugin] != "false":
 		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOff, Labels: set(v1alpha1.LabelDevicePlugin, "false")}
 	case n.DevicePluginGPUs:
 		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOff, Wait: true}

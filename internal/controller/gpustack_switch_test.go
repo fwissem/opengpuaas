@@ -212,7 +212,7 @@ func newStackRig(t *testing.T, labels map[string]string) *stackRig {
 		r.plugin = stackPlugin("dra-plugin", "ds-1")
 	}
 	maps.Copy(r.api.nodes[stackTestNode].Labels, labels)
-	r.p = &SizesPublisher{nodeReader: r.api, writer: r.api, recorder: r.events, reservationsKnown: true,
+	r.p = &SizesPublisher{nodeReader: r.api, writer: r.api, recorder: r.events, reservationsKnown: true, settle: settleTime,
 		now: func() time.Time { return r.clock }, gpuStackOn: func() bool { return r.on }}
 	r.outside(v1alpha1.NodePhaseUnmanaged)
 	return r
@@ -286,7 +286,7 @@ func (r *stackRig) leave() {
 	r.plugin = nil
 	r.slices(false)
 	r.pass()
-	r.wait(pluginSettle - 30*time.Second)
+	r.wait(settleTime - 30*time.Second)
 	r.clock = r.clock.Add(30 * time.Second)
 }
 
@@ -429,7 +429,7 @@ func TestSwitchGPUStacksMIGUnanswered(t *testing.T) {
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || s.message != "" {
 		t.Errorf("pending: state %+v", s)
 	}
-	r.wait(pluginSettle) // the clock jumped above: a new unbroken watch
+	r.wait(settleTime) // the clock jumped above: a new unbroken watch
 	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDevicePluginOn || r.labels()[v1alpha1.LabelDevicePlugin] != "true" {
 		t.Errorf("MIG Manager answered: state %+v, labels %v", s, r.labels())
@@ -763,7 +763,11 @@ func TestSwitchGPUStacksUnknownKeepsStep(t *testing.T) {
 	}{
 		{"node unreadable", func(r *stackRig) { r.api.getErr = errors.New("connection refused") }},
 		{"claims unreadable", func(r *stackRig) { r.api.listErr = errors.New("connection refused") }},
-		{"pods unreadable", func(r *stackRig) { r.back(v1alpha1.GPUStackMIGOff); r.api.podsErr = errors.New("connection refused") }},
+		{"pods unreadable", func(r *stackRig) {
+			r.back(v1alpha1.GPUStackMIGOff)
+			r.label(v1alpha1.LabelGPUStack, v1alpha1.GPUStackWhole)
+			r.api.podsErr = errors.New("connection refused")
+		}},
 		{"reservations unknown", func(r *stackRig) { r.p.reservationsKnown = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
