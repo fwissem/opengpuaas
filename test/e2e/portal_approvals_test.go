@@ -41,13 +41,13 @@ func reservedAs(t *testing.T, ns, name string, kind v1alpha1.ReservationKind) *v
 }
 
 // waitUnchanged waits until the controller has stopped writing to ga, which is
-// Reserved (settle: its version holds and its first usage figures are there),
+// Reserved (settling: its version holds and its first usage figures are there),
 // so a portal form opened next carries the version a confirm will find: a write
 // in between answers 409 "Changed since you looked".
 func waitUnchanged(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
 	source, _ := controllerArg(t, "activity-source")
-	s := settle{measured: source != "" && source != "none"}
+	s := settling{measured: source != "" && source != "none"}
 	poll(t, 2*time.Minute, ga.Name+" stops changing", func(ctx context.Context) (bool, string) {
 		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
@@ -210,6 +210,7 @@ func TestPortalApproveRefusedOverLimit(t *testing.T) {
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
 	approve := "/admin/approvals/" + ns + "/" + ga.Name + "/approve"
+	waitUnchanged(t, ga) // else the 409 below can be that of a moved version
 	f, body := approvalsForm(t, admin, host, approve)
 	if !strings.Contains(body, "choose a lifetime limit") || !strings.Contains(body, `disabled aria-describedby="why-`) {
 		t.Errorf("Approve is not disabled with the limit-0 reason")

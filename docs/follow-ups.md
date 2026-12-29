@@ -18,7 +18,7 @@ Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) a
 
 ## Lifetime decision test, 21 Dec 2026
 
-- **A Lifetime decision form can become stale during fixture setup** [Medium, fixed, owner decision: no] The refusal in TestPortalApprovesLifetime returned HTTP 409 with the changed-object page. Both decisions now wait for the fixture version to settle before opening the form. Each original form is submitted once and must succeed. Recommendation: Preserve conflict rejection and investigate any further changes after the wait.
+- **A Lifetime decision form can become stale during fixture setup** [Medium, fixed, owner decision: no] The refusal in TestPortalApprovesLifetime returned HTTP 409 with the changed-object page. Both decisions now wait for the fixture version to settle before opening the form. That wait was shorter than the time to the first usage figures, so the direct switch met the same conflict on 29 Dec 2026; it now waits for them too. Each original form is submitted once and must succeed. Recommendation: Preserve conflict rejection and investigate any further changes after the wait.
 
 ## A stopping controller, 23 Dec 2026
 

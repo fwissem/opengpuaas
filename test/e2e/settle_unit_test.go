@@ -12,7 +12,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-func TestSettle(t *testing.T) {
+func TestSettling(t *testing.T) {
 	seen := func(version string, figures bool) *v1alpha1.GPUReservation {
 		ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{ResourceVersion: version}}
 		if figures {
@@ -34,7 +34,7 @@ func TestSettle(t *testing.T) {
 		{"after the first usage figures", true, []*v1alpha1.GPUReservation{before, before, before, before, after, after, after, after}, 7},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, got := settle{measured: tc.measured}, -1
+			s, got := settling{measured: tc.measured}, -1
 			for i, ga := range tc.polls {
 				if s.see(ga) {
 					got = i
