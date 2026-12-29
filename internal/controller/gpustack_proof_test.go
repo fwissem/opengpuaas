@@ -966,7 +966,7 @@ func TestStackProofOutHeldPolls(t *testing.T) {
 	}
 	poll := func(r *stackRig) stackState {
 		t.Helper()
-		r.clock = r.clock.Add(gpuStackPoll)
+		r.clock = r.clock.Add(15 * time.Second) // the suite shortens gpuStackPoll
 		s, _, armed := r.armedPass()
 		if !armed {
 			t.Fatalf("state %+v: the re-check is not armed", s)
@@ -1006,5 +1006,323 @@ func TestStackProofOutHeldPolls(t *testing.T) {
 	r.back(v1alpha1.GPUStackDRAPluginOff)
 	if s := poll(r); r.labels()[v1alpha1.LabelGPUStack] != "" {
 		t.Errorf("back with the claim: the plugin did not return: state %+v", s)
+	}
+}
+
+// TestStackProofUntouchedEnds: whatever ends "MIG is untouched" ends it for
+// good, though the pass that saw it broke off and all is as before at the
+// next look: after a reversal the plugin does not return while a claim is
+// allocated.
+func TestStackProofUntouchedEnds(t *testing.T) {
+	refused := errors.New("refused")
+	label := func(k, v string) func(*stackRig) { return func(r *stackRig) { r.label(k, v) } }
+	config := label(v1alpha1.LabelMIGConfig, "all-3g.40gb")
+	plugin := func(r *stackRig) { r.plugin = stackPlugin("dra-plugin", "ds-1") }
+	noPlugin := func(r *stackRig) { r.plugin = nil }
+	// A pass sees the node, its pods or its slices: what it must have read.
+	const node, pods, slices = 1, 2, 3
+	endings := []struct {
+		name        string
+		seen        int
+		slice       bool // a slice stays all the time
+		event, undo func(*stackRig)
+	}{
+		{"mig.config changed", node, false, label(v1alpha1.LabelMIGConfig, "all-1g.10gb"), config},
+		{"mig.config removed", node, false, func(r *stackRig) { delete(r.labels(), v1alpha1.LabelMIGConfig) }, config},
+		{"mig state changed", node, false, label(v1alpha1.LabelMIGConfigState, "pending"), label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)},
+		{"a saved layout", node, false, func(r *stackRig) { r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb") },
+			func(r *stackRig) { delete(r.api.nodes[stackTestNode].Annotations, v1alpha1.AnnotationSavedMIGConfig) }},
+		{"node made again", node, false, func(r *stackRig) { r.api.nodes[stackTestNode].UID = "uid-2" }, func(*stackRig) {}},
+		{"a gap between looks", node, false, func(r *stackRig) { r.clock = r.clock.Add(46 * time.Second) }, func(*stackRig) {}},
+		{"the switch's label removed", node, false, func(r *stackRig) { delete(r.labels(), v1alpha1.LabelGPUStack) },
+			label(v1alpha1.LabelGPUStack, v1alpha1.GPUStackWhole)},
+		{"the plugin back", pods, false, plugin, noPlugin},
+		{"the plugin back, a slice never gone", pods, true, plugin, noPlugin},
+		{"a slice back", slices, false, func(r *stackRig) { r.slices(true) }, func(r *stackRig) { r.slices(false) }},
+	}
+	passes := []struct {
+		name        string
+		seen        int
+		writes      bool // the label, when the node lacks it
+		start, stop func(*stackRig)
+	}{
+		{"whole pass", slices, true, func(*stackRig) {}, func(*stackRig) {}},
+		{"no inventory", slices, false, func(r *stackRig) { r.invs["pool-a"] = nil },
+			func(r *stackRig) { r.invs["pool-a"] = &inventory.Pool{Name: "pool-a", Driver: stackTestDriver} }},
+		{"no inventory of another pool", slices, false, func(r *stackRig) { r.invs["pool-b"], r.pools["pool-b"] = nil, r.pools["pool-a"] },
+			func(r *stackRig) { delete(r.invs, "pool-b"); delete(r.pools, "pool-b") }},
+		{"pods not read", node, false, func(r *stackRig) { r.api.podsErr = refused }, func(r *stackRig) { r.api.podsErr = nil }},
+		{"slices not read", pods, false, func(r *stackRig) { r.api.slicesErr = refused }, func(r *stackRig) { r.api.slicesErr = nil }},
+		{"claims not read", slices, false, func(r *stackRig) { r.clock = r.clock.Add(30 * time.Second); r.api.listErr = refused }, func(r *stackRig) { r.api.listErr = nil }},
+		{"last read failed", slices, false, func(r *stackRig) {
+			r.clock = r.clock.Add(30 * time.Second)
+			r.api.onClaims = func() { r.api.getErr = refused }
+		}, func(r *stackRig) { r.api.onClaims, r.api.getErr = nil, nil }},
+		{"draining", slices, false, func(r *stackRig) { r.pools["pool-a"][0].Phase = v1alpha1.NodePhaseDraining }, func(*stackRig) {}},
+		{"not Ready", slices, false, func(r *stackRig) { r.api.nodes[stackTestNode].Status.Conditions[0].Status = corev1.ConditionFalse },
+			func(r *stackRig) { r.api.nodes[stackTestNode].Status.Conditions[0].Status = corev1.ConditionTrue }},
+		{"turned round already", slices, false, func(r *stackRig) { r.back(v1alpha1.GPUStackDRAPluginOff) }, func(*stackRig) {}},
+		{"switch off", node, false, func(r *stackRig) {
+			r.pools["pool-a"][0].GPUStack = v1alpha1.GPUStackDRAPluginOff
+			r.stored, r.on = r.pools, false
+		},
+			func(r *stackRig) { r.on = true }},
+	}
+	run := func(t *testing.T, slice bool, start, event, stop, undo func(*stackRig)) bool {
+		r := outRig(t)
+		r.pass()
+		r.plugin = nil
+		r.slices(slice)
+		r.pass()
+		r.wait(30 * time.Second)
+		r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+		start(r)
+		event(r)
+		r.pass()
+		stop(r)
+		undo(r)
+		r.slices(false)
+		r.back(v1alpha1.GPUStackDRAPluginOff)
+		s, _ := r.pass()
+		_, held := r.labels()[v1alpha1.LabelGPUStack]
+		if held && !strings.Contains(s.message, "1 ResourceClaims are allocated on this node and it is not known") {
+			t.Errorf("state %+v, want the recovery hold", s)
+		}
+		return held
+	}
+	for _, p := range passes {
+		if run(t, false, p.start, func(*stackRig) {}, p.stop, func(*stackRig) {}) {
+			t.Errorf("%s, nothing ended: the plugin did not return", p.name)
+		}
+		for _, e := range endings {
+			if p.seen < e.seen {
+				continue // the pass could not see it
+			}
+			if e.name == "the switch's label removed" && p.writes {
+				continue // written again: a new start
+			}
+			t.Run(p.name+"/"+e.name, func(t *testing.T) {
+				if !run(t, e.slice, p.start, e.event, p.stop, e.undo) {
+					t.Error("the plugin returned while a claim is allocated")
+				}
+			})
+		}
+	}
+}
+
+// TestStackProofIdentifiedEnds: a node read as managed, or a plugin of
+// another DaemonSet, ends what is known of the plugin though the pass broke
+// off there: MIG stays on, whatever the wait.
+func TestStackProofIdentifiedEnds(t *testing.T) {
+	refused := errors.New("refused")
+	for name, broken := range map[string]func(*stackRig){
+		"pods not read":         func(r *stackRig) { r.api.podsErr = refused },
+		"slices not read":       func(r *stackRig) { r.api.slicesErr = refused },
+		"no inventory":          func(r *stackRig) { r.invs["pool-b"], r.pools["pool-b"] = nil, r.pools["pool-a"] },
+		"its own pool has none": func(r *stackRig) { r.invs["pool-a"] = nil },
+	} {
+		for event, end := range map[string]func(*stackRig){
+			"read as managed":     func(r *stackRig) { delete(r.labels(), v1alpha1.LabelManaged) },
+			"another DaemonSet":   func(r *stackRig) { r.plugin = stackPlugin("dra-plugin", "ds-9") },
+			"nothing (only wait)": func(*stackRig) {},
+		} {
+			if name == "pods not read" && event == "another DaemonSet" {
+				continue // not seen
+			}
+			t.Run(name+"/"+event, func(t *testing.T) {
+				r := outRig(t)
+				r.leave()
+				broken(r)
+				end(r)
+				r.pass()
+				r.api.podsErr, r.api.slicesErr, r.plugin = nil, nil, nil
+				r.invs = map[string]*inventory.Pool{"pool-a": {Name: "pool-a", Driver: stackTestDriver}}
+				r.outside(v1alpha1.NodePhaseUnmanaged)
+				if event == "nothing (only wait)" {
+					r.settled("the broken pass")
+					return
+				}
+				s := r.wait(5 * time.Minute)
+				r.noMIG(event)
+				if !strings.Contains(s.message, heldUnknown) {
+					t.Errorf("state %+v, want held", s)
+				}
+			})
+		}
+	}
+}
+
+// TestStackProofUntouchedStays: a slice that lingers after its pod left, a
+// slice list that fails meanwhile and slices published again while the pod is
+// there are no return of the plugin; a minute without an inventory is one
+// that nobody watched.
+func TestStackProofUntouchedStays(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event func(*stackRig)
+		want  bool
+	}{
+		{"a slice lingers", func(r *stackRig) { r.plugin = nil; r.pass(); r.pass() }, true},
+		{"slices not read meanwhile", func(r *stackRig) {
+			r.plugin, r.api.slicesErr = nil, errors.New("refused")
+			r.pass()
+			r.api.slicesErr = nil
+			r.pass()
+		}, true},
+		{"published again", func(r *stackRig) { r.slices(false); r.pass(); r.slices(true); r.pass() }, true},
+		{"a minute without inventory", func(r *stackRig) {
+			r.invs["pool-b"], r.pools["pool-b"] = nil, r.pools["pool-a"]
+			r.wait(time.Minute)
+			delete(r.invs, "pool-b")
+			delete(r.pools, "pool-b")
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := outRig(t)
+			r.pass()
+			r.pass()
+			tc.event(r)
+			r.plugin = nil
+			r.slices(false)
+			r.pass()
+			r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+			r.back(v1alpha1.GPUStackDRAPluginOff)
+			s, _ := r.pass()
+			if _, held := r.labels()[v1alpha1.LabelGPUStack]; held == tc.want {
+				t.Errorf("plugin back %v, want %v: state %+v", !held, tc.want, s)
+			}
+		})
+	}
+}
+
+// notReady sets whether the node's kubelet reports.
+func (r *stackRig) notReady(on bool) {
+	st := corev1.ConditionTrue
+	if on {
+		st = corev1.ConditionUnknown
+	}
+	r.api.nodes[stackTestNode].Status.Conditions[0].Status = st
+}
+
+// TestStackProofNotReadyMidway: one look at a node that is not Ready starts
+// the settle time again, and the entry says why it waits, not a claim that is
+// long gone.
+func TestStackProofNotReadyMidway(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+	r.pass()
+	r.api.claims = nil
+	r.wait(30 * time.Second)
+	r.notReady(true)
+	r.warnings()
+	for _, d := range []time.Duration{15 * time.Second, 11 * time.Minute} {
+		if s := r.wait(d); !strings.Contains(s.message, "the node is not Ready") {
+			t.Errorf("after %s: state %+v, want the node not Ready", d, s)
+		}
+	}
+	if w := r.warnings(); len(w) != 1 || !strings.Contains(w[0], "the node is not Ready") {
+		t.Errorf("warnings %q, want one that says not Ready", w)
+	}
+	r.notReady(false)
+	r.settled("the node is Ready")
+
+	r = outRig(t)
+	r.leave()
+	r.clock = r.clock.Add(-15 * time.Second)
+	r.pass()
+	r.notReady(true)
+	r.clock = r.clock.Add(15 * time.Second)
+	r.pass()
+	r.notReady(false)
+	r.settled("one look at a node not Ready")
+}
+
+// TestStackProofTurnedAtFirstRead: the labels the pass knows are older than
+// its first read of the node: no write and no warning for the old direction.
+func TestStackProofTurnedAtFirstRead(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	r.warnings()
+	delete(r.labels(), v1alpha1.LabelManaged)
+	if s, _ := r.pass(); len(r.warnings()) != 0 || s.message != "" {
+		t.Errorf("managed again: state %+v, want no problem", s)
+	}
+
+	r = wholeRig(t)
+	n := r.writes()
+	r.back(v1alpha1.GPUStackWholeCards)
+	r.label(v1alpha1.LabelManaged, v1alpha1.LabelManagedFalse)
+	if r.pass(); r.writes() != n || r.labels()[v1alpha1.LabelDevicePlugin] != "true" {
+		t.Errorf("out again at whole cards: labels %v", r.labels())
+	}
+}
+
+// TestStackProofSteadyFailedRead: a success seen for two minutes with one
+// failed read inside is no answer of MIG Manager yet.
+func TestStackProofSteadyFailedRead(t *testing.T) {
+	r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+		v1alpha1.LabelMIGConfig: "all-3g.40gb", v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
+		v1alpha1.LabelDevicePlugin: "false"})
+	r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+	r.back(v1alpha1.GPUStackMIGRestore)
+	r.pass()
+	r.wait(migSettle - 15*time.Second)
+	r.api.getErr = errors.New("refused")
+	r.pass()
+	r.api.getErr = nil
+	if r.wait(15 * time.Second); r.writes() != 0 {
+		t.Errorf("two minutes counted over a failed read: labels %v", r.labels())
+	}
+	if r.wait(migSettle); r.labels()[v1alpha1.LabelGPUStack] != "" {
+		t.Errorf("two whole minutes: labels %v", r.labels())
+	}
+}
+
+// TestStackProofOutUnknownPolls: a node on its way out is looked at again
+// while a pool has no inventory.
+func TestStackProofOutUnknownPolls(t *testing.T) {
+	r := outRig(t)
+	r.pass()
+	r.invs["pool-b"], r.pools["pool-b"] = nil, r.pools["pool-a"]
+	if _, _, armed := r.armedPass(); !armed {
+		t.Error("the re-check is not armed")
+	}
+}
+
+// TestStackProofClaimNamedAfterFailedRead: the claim that holds the node is
+// still named after a pass whose last read failed.
+func TestStackProofClaimNamedAfterFailedRead(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+	r.pass()
+	r.wait(settleTime)
+	r.clock = r.clock.Add(30 * time.Second)
+	r.api.onClaims = func() { r.api.getErr = errors.New("refused") }
+	r.pass()
+	if r.api.getErr == nil {
+		t.Fatal("no last read")
+	}
+	r.api.onClaims, r.api.getErr = nil, nil
+	if s := r.wait(15 * time.Second); !strings.Contains(s.message, "still allocated") {
+		t.Errorf("state %+v, want the claim named", s)
+	}
+}
+
+// TestStackProofTurnedNodeNotRead: a node listed as managed ends what is
+// known of its plugin though it could not be read in that pass.
+func TestStackProofTurnedNodeNotRead(t *testing.T) {
+	r := outRig(t)
+	r.leave()
+	r.back(v1alpha1.GPUStackDRAPluginOff)
+	r.api.getErr = errors.New("refused")
+	r.pass()
+	r.api.getErr = nil
+	r.outside(v1alpha1.NodePhaseUnmanaged)
+	s := r.wait(5 * time.Minute)
+	r.noMIG("turned round twice")
+	if !strings.Contains(s.message, heldUnknown) {
+		t.Errorf("state %+v, want held", s)
 	}
 }
