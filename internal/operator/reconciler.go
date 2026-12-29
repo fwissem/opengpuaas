@@ -1051,7 +1051,11 @@ type adoptionDenied struct{ kind string }
 func (e *adoptionDenied) Error() string { return "cannot list " + e.kind }
 
 func (r *Reconciler) adoptionMessage(ns, kind string) string {
-	return fmt.Sprintf("Cannot list %s in %s. A cluster administrator must verify exclusive administrator control, the operator account and both objects. Stop on any mismatch. Create only the missing Role or RoleBinding. Retrying in 30 seconds.\noc -n %[2]s create role %[3]s --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch\noc -n %[2]s create rolebinding %[3]s --role=%[3]s --serviceaccount=%[4]s:%[5]s", kind, ns, adoptionGrant, r.OperatorNamespace, OperatorServiceAccountName)
+	return fmt.Sprintf("Cannot list %s in %s. Retrying in 30 seconds. A cluster administrator must verify exclusive control, both namespaces, the operator account and all RoleBindings including other names referencing this Role. Stop after any error or mismatch. Create only the missing object at each step.\n"+
+		"If the binding already exists, verify its sole subject and exact local Role reference first. Creating the Role activates every reference. Only if the Role is absent:\n"+
+		"oc -n %[2]s create role %[3]s --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch\n"+
+		"Stop. Verify the Role before continuing, including on retry. Require exactly the two list rules above, one per group. Only if the binding is absent:\n"+
+		"oc -n %[2]s create rolebinding %[3]s --role=%[3]s --serviceaccount=%[4]s:%[5]s", kind, ns, adoptionGrant, r.OperatorNamespace, OperatorServiceAccountName)
 }
 
 func (r *Reconciler) adoptionBinding(ns string, rb rbacv1.RoleBinding) bool {

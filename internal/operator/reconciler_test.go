@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -290,7 +291,7 @@ func TestAdoptionAccess(t *testing.T) {
 			t.Errorf("%s refusal: %v %+v %v %+v", kind, ok, res, err, c)
 			continue
 		}
-		for _, part := range []string{"oc -n custom-app create role " + grant + " --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch", "oc -n custom-app create rolebinding " + grant + " --role=" + grant + " --serviceaccount=custom-operator:opengpuaas-operator", "only the missing"} {
+		for _, part := range []string{"oc -n custom-app create role " + grant + " --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch", "oc -n custom-app create rolebinding " + grant + " --role=" + grant + " --serviceaccount=custom-operator:opengpuaas-operator", "only the missing", "all RoleBindings", "other names", "Stop after any error", "Verify the Role before", "binding already exists"} {
 			if !strings.Contains(c.Message, part) {
 				t.Errorf("missing %q in %s", part, c.Message)
 			}
@@ -366,5 +367,30 @@ func TestAdoptionCreate(t *testing.T) {
 	k.collision = false
 	if ok, _, err := r.acceptNamespace(t.Context(), cr, DefaultNamespace, want); !ok || err != nil || ns.GetUID() != "server-uid" || ns.GetResourceVersion() != "12" {
 		t.Fatalf("create response: %v %v %s %s", ok, err, ns.GetUID(), ns.GetResourceVersion())
+	}
+}
+
+func TestAdoptionGuide(t *testing.T) {
+	raw, err := os.ReadFile("../../docs/install.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, step, ok := strings.Cut(string(raw), "### 3. The namespace and the two Secrets")
+	if !ok {
+		t.Fatal("missing OLM grant instructions")
+	}
+	step, _, _ = strings.Cut(step, "Every value of the private overlay")
+	for _, bad := range []string{"APP_NS=opengpuaas", "OP_NS=opengpuaas", "oc -n opengpuaas ", "oc create namespace opengpuaas"} {
+		if strings.Contains(step, bad) {
+			t.Errorf("overrides verified target: %s", bad)
+		}
+	}
+	for _, part := range []string{"oc create namespace \"$APP_NS\"", "oc label namespace \"$APP_NS\"", "all RoleBindings", "other names", "Stop after any error", "namespace: <verified-application-namespace>"} {
+		if !strings.Contains(step, part) {
+			t.Errorf("missing safety step %q", part)
+		}
+	}
+	if strings.Count(step, "oc -n \"$APP_NS\"") < 6 {
+		t.Error("use the verified application namespace throughout")
 	}
 }

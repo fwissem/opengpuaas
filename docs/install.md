@@ -498,34 +498,64 @@ Installing the operator installs nothing of the application yet. On start the op
 
 ### 3. The namespace and the two Secrets, first
 
-The operator copies the OAuth client secret from a Secret and never generates one. Create the application namespace and both Secrets before the `OpenGPUaaS` (bash; no secret on a command line). The operator takes a namespace that exists already only when it carries the label `opengpuaas.io/application-namespace=true`, which only a cluster administrator can set, and only while it holds no RoleBinding but the adoption binding below, the operator's own and OpenShift's defaults (`system:deployers`, `system:image-builders`, `system:image-pullers`, unchanged); any other is listed in `status.unexpectedRoleBindings` and the operator installs nothing until it is removed. Nor does it install while a ServiceAccount named like one of the application's (`opengpuaas-controller`, `opengpuaas-portal`, `opengpuaas-proxy`) exists without the operator's label, or, until the namespace carries the operator's install marker, while it holds any Pod or any ReplicationController, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or DeploymentConfig (when served), whatever its name and labels: all are listed in `status.unexpectedServiceAccountUse` (`ServiceAccount/<name>`, `Pod/<name>`, `Deployment/<name>` and so on). A Pod that names one of those ServiceAccounts is refused until the operator creates it and then receives its tokens, and a controller keeps creating such Pods from its template. A Deployment that carries the operator's label and the name of one of its Deployments is no exception: the operator's server-side apply takes over only the fields it sets, and would keep, say, extra init containers and volumes. Before the first install keep the namespace empty except for platform defaults, the adoption grant and the two Secrets. The install marker is the annotation `opengpuaas.io/installed-by` on the Namespace object, holding the UID of the `OpenGPUaaS`: the operator writes it once it has accepted the namespace (or creates the namespace with it) and before it applies anything else, and from then on its own ReplicaSets and Pods do not stop it. Namespace administrators cannot write the Namespace object on OpenShift. A marker with another UID, left by an earlier `OpenGPUaaS`, does not count: a `OpenGPUaaS` created again finds that namespace as if never installed, and the workloads of the earlier install must be deleted first (or the namespace with them). The operator does not look for Secrets of type `kubernetes.io/service-account-token` (that would need `list` on every Secret of the cluster): make sure none exists in the namespace for those names (`oc -n opengpuaas get secrets --field-selector type=kubernetes.io/service-account-token`). Use `oc create namespace`, not `oc new-project`, which binds `admin` to the requester: whoever administers the namespace could mint tokens of the controller's ServiceAccount.
+The operator copies the OAuth client secret from a Secret and never generates one. Create the application namespace and both Secrets before the `OpenGPUaaS` (bash; no secret on a command line). The operator takes a namespace that exists already only when it carries the label `opengpuaas.io/application-namespace=true`, which only a cluster administrator can set, and only while it holds no RoleBinding but the adoption binding below, the operator's own and OpenShift's defaults (`system:deployers`, `system:image-builders`, `system:image-pullers`, unchanged); any other is listed in `status.unexpectedRoleBindings` and the operator installs nothing until it is removed. Nor does it install while a ServiceAccount named like one of the application's (`opengpuaas-controller`, `opengpuaas-portal`, `opengpuaas-proxy`) exists without the operator's label, or, until the namespace carries the operator's install marker, while it holds any Pod or any ReplicationController, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job, CronJob or DeploymentConfig (when served), whatever its name and labels: all are listed in `status.unexpectedServiceAccountUse` (`ServiceAccount/<name>`, `Pod/<name>`, `Deployment/<name>` and so on). A Pod that names one of those ServiceAccounts is refused until the operator creates it and then receives its tokens, and a controller keeps creating such Pods from its template. A Deployment that carries the operator's label and the name of one of its Deployments is no exception: the operator's server-side apply takes over only the fields it sets, and would keep, say, extra init containers and volumes. Before the first install keep the namespace empty except for platform defaults, the adoption grant and the two Secrets. The install marker is the annotation `opengpuaas.io/installed-by` on the Namespace object, holding the UID of the `OpenGPUaaS`: the operator writes it once it has accepted the namespace (or creates the namespace with it) and before it applies anything else, and from then on its own ReplicaSets and Pods do not stop it. Namespace administrators cannot write the Namespace object on OpenShift. A marker with another UID, left by an earlier `OpenGPUaaS`, does not count: a `OpenGPUaaS` created again finds that namespace as if never installed, and the workloads of the earlier install must be deleted first (or the namespace with them). The operator does not look for Secrets of type `kubernetes.io/service-account-token` (that would need `list` on every Secret of the cluster): make sure none exists in the namespace for those names (check with `oc -n "$APP_NS" get secrets --field-selector type=kubernetes.io/service-account-token` after verifying the target below). Use `oc create namespace`, not `oc new-project`, which binds `admin` to the requester: whoever administers the namespace could mint tokens of the controller's ServiceAccount.
+
+Before running any command, set `OP_NS` in your Bash shell to the actual operator namespace from the succeeded CSV. Check the operator Deployment and its ServiceAccount against that CSV. Set `APP_NS` to the distinct namespace you intend to use in `spec.namespace`. Keep both under exclusive administrator control. Stop after any error. Run each step separately. If the application namespace already exists, verify its ownership and label instead of creating it again.
 
 ```sh
-oc create namespace opengpuaas
-oc label namespace opengpuaas opengpuaas.io/application-namespace=true
+verify_targets() {
+  [[ ${APP_NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ &&
+     ${OP_NS:-} =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ &&
+     $APP_NS != "$OP_NS" ]] || return 1
+  oc -n "$OP_NS" get serviceaccount opengpuaas-operator -o name
+}
+verify_targets && oc create namespace "$APP_NS" &&
+  oc label namespace "$APP_NS" opengpuaas.io/application-namespace=true
 ```
 
-Before creating the Secrets, verify the namespace of the installed operator and its `opengpuaas-operator` ServiceAccount against the succeeded CSV. Set `OP_NS` to that namespace and `APP_NS` to the distinct application namespace. Keep both under exclusive cluster administrator control through installation and afterwards. Complete the binding, workload and token checks below before granting access. Stop if another writer or a controller outside the namespace can create workloads there.
+Complete the binding, workload and token checks below before granting access. Stop if another writer or a controller outside the namespace can create workloads there. The grant allows the operator to list full workload specifications after installation even though it requests only metadata.
 
-The following grant allows the operator to list full workload specifications in the application namespace even after installation. The operator requests metadata only. Inspect any existing Role and RoleBinding first. Reuse only trusted exact matches. Stop on a collision, unexpected ownership, extra permissions or an unverifiable target. For a partial installation create only the missing object. Verify the Role before creating the binding. If only the binding exists, verify it before creating the Role because the grant takes effect immediately.
+**Inspect first.** Review all RoleBindings in the application namespace, including other names and labels, and inspect the Role. Check the administrator provenance of any existing objects. Stop on any uncertainty, termination, foreign object or mismatch. Never overwrite an existing object.
 
 ```sh
-APP_NS=opengpuaas
-OP_NS=opengpuaas-operator
-oc -n "$APP_NS" create role opengpuaas-operator-adoption --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch
-oc -n "$APP_NS" get role opengpuaas-operator-adoption -o yaml
-oc -n "$APP_NS" create rolebinding opengpuaas-operator-adoption --role=opengpuaas-operator-adoption --serviceaccount="$OP_NS:opengpuaas-operator"
-oc -n "$APP_NS" get rolebinding opengpuaas-operator-adoption -o yaml
+verify_targets && oc -n "$APP_NS" get rolebindings -o yaml &&
+  oc -n "$APP_NS" get role opengpuaas-operator-adoption --ignore-not-found -o yaml
 ```
 
-Require exactly two rules, each with only `list`. The `apps` rule covers deployments, replicasets, statefulsets and daemonsets. The `batch` rule covers jobs and cronjobs. Require the local Role reference and only the verified operator ServiceAccount as subject. Verify effective access including group grants for each kind in the application namespace and denial across all namespaces, in the operator namespace and in an unrelated namespace. Resolve any broader grants before continuing. Missing list access reports `AdoptionAccessRequired` and retries after 30 seconds.
+The only permitted reference to this local Role is the live RoleBinding named `opengpuaas-operator-adoption`, with roleRef group `rbac.authorization.k8s.io`, kind `Role`, the same name and exactly one subject, ServiceAccount `opengpuaas-operator` in the verified operator namespace. If that binding already exists, verify it before creating the Role. Creating a missing Role activates every reference immediately.
+
+**Only if the Role is absent** and the inspection passed, run this command.
+
+```sh
+verify_targets && oc -n "$APP_NS" create role opengpuaas-operator-adoption --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch
+```
+
+**Stop and verify the Role**, including when only the binding is missing.
+
+```sh
+verify_targets && oc -n "$APP_NS" get role opengpuaas-operator-adoption -o yaml
+```
+
+Require exactly two rules, each with only `list`. The `apps` rule covers deployments, replicasets, statefulsets and daemonsets. The `batch` rule covers jobs and cronjobs. Stop on any difference. Recheck all RoleBindings. **Only if the binding is missing** and the Role passed verification, run this command.
+
+```sh
+verify_targets && oc -n "$APP_NS" create rolebinding opengpuaas-operator-adoption --role=opengpuaas-operator-adoption --serviceaccount="$OP_NS:opengpuaas-operator"
+```
+
+Verify the resulting binding against the exact reference and subject above.
+
+```sh
+verify_targets && oc -n "$APP_NS" get rolebindings -o yaml
+```
+
+Verify effective access including group grants for each kind in the application namespace and denial across all namespaces, in the operator namespace and in an unrelated namespace. Resolve any broader grants before continuing. Missing list access reports `AdoptionAccessRequired` and retries after 30 seconds.
 
 Create both Secrets before submitting the application resource.
 
 ```sh
-head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n opengpuaas \
+verify_targets && head -c 24 /dev/urandom | base64 | tr -d '\n' | oc -n "$APP_NS" \
   create secret generic opengpuaas-portal-session --from-file=session_secret=/dev/stdin
-head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | oc -n opengpuaas \
+verify_targets && head -c 32 /dev/urandom | base64 | tr -d '/+=\n' | oc -n "$APP_NS" \
   create secret generic opengpuaas-portal-oauth-client --from-file=client_secret=/dev/stdin
 ```
 
@@ -548,12 +578,15 @@ For check 12b, after step 4, keep the rights the admin guide lists under "Protec
 
 ### 4. The `OpenGPUaaS`
 
+Replace the namespace placeholder with the exact verified value of `APP_NS`. Check the saved file before submitting it. YAML does not expand shell variables.
+
 ```yaml
 apiVersion: opengpuaas.io/v1alpha1
 kind: OpenGPUaaS
 metadata:
   name: cluster              # the only name accepted
 spec:
+  namespace: <verified-application-namespace>
   pools:                     # your DeviceClass names, in order; [] when the operator manages every pool
     - gpu-a.example.com
     - gpu-b.example.com

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -198,8 +200,9 @@ func TestOLMInstall(t *testing.T) {
 	// 2. The application: namespace and the two Secrets first, then the
 	// OpenGPUaaS. The operator takes an existing namespace only when a
 	// cluster administrator has marked it.
-	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmAppNS,
-		Labels: map[string]string{"opengpuaas.io/application-namespace": "true"}}})
+	appNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmAppNS,
+		Labels: map[string]string{"opengpuaas.io/application-namespace": "true"}}}
+	create(appNamespace)
 	// Removal order on the way out: the OpenGPUaaS (the operator removes the
 	// application), then the operator (registered first, so it runs last).
 	t.Cleanup(func() {
@@ -222,29 +225,65 @@ func TestOLMInstall(t *testing.T) {
 	}}
 	binding := &rbacv1.RoleBinding{ObjectMeta: md, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: grant}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "opengpuaas-operator", Namespace: olmOperatorNS}}}
 	releaseOperator = false
+	attempted := false
+	accepted := false
+	secrets := map[string]types.UID{}
 	t.Cleanup(func() {
-		for _, obj := range []client.Object{binding, role} {
-			uid, rv := obj.GetUID(), obj.GetResourceVersion()
-			if uid != "" && rv != "" {
-				if err := k8sClient.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &rv}); err != nil && !apierrors.IsNotFound(err) {
-					t.Errorf("remove adoption grant: %v", err)
+		// An attempted CR create may have reached the server even on timeout.
+		// After that point only normal operator uninstall may remove the namespace.
+		if attempted {
+			if !accepted || applicationAbsent(ctx, k8sClient) != nil {
+				t.Error("application creation or uninstall uncertain, retaining operator")
+				return
+			}
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(appNamespace), &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+				t.Error("application namespace removal uncertain, retaining operator")
+				return
+			}
+			for _, obj := range []client.Object{binding, role} {
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
+					t.Error("adoption grant removal unconfirmed, retaining operator")
 					return
 				}
 			}
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
-				t.Errorf("adoption grant removal unconfirmed, retaining operator: %v", err)
-				return
-			}
+		} else if err := recoverOLMNamespace(ctx, k8sClient, appNamespace, attempted, role, binding, func() error {
+			return inspectOLMNamespace(ctx, k8sClient, discover, olmAppNS, secrets)
+		}); err != nil {
+			t.Errorf("pre-install cleanup unconfirmed, retaining operator: %v", err)
+			return
 		}
 		releaseOperator = true
 	})
+	// Even a differently named binding would become effective on Role creation.
+	var refs rbacv1.RoleBindingList
+	if err := k8sClient.List(ctx, &refs, client.InNamespace(olmAppNS)); err != nil {
+		t.Fatal(err)
+	}
+	for _, rb := range refs.Items {
+		if rb.Name == grant || (rb.RoleRef.Kind == "Role" && rb.RoleRef.Name == grant) {
+			t.Fatal("unexpected pre-existing adoption binding")
+		}
+	}
+	expected := role.DeepCopy()
 	create(role)
+	if !reflect.DeepEqual(role.Rules, expected.Rules) || role.UID == "" || role.ResourceVersion == "" || !role.DeletionTimestamp.IsZero() {
+		t.Fatal("unverified adoption Role")
+	}
+	expectedBinding := binding.DeepCopy()
 	create(binding)
+	if binding.RoleRef != expectedBinding.RoleRef || !reflect.DeepEqual(binding.Subjects, expectedBinding.Subjects) || binding.UID == "" || binding.ResourceVersion == "" || !binding.DeletionTimestamp.IsZero() {
+		t.Fatal("unverified adoption RoleBinding")
+	}
 
-	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-session"},
-		StringData: map[string]string{"session_secret": randomSecret(t, 24)}})
-	create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-oauth-client"},
-		StringData: map[string]string{"client_secret": randomSecret(t, 32)}})
+	for _, secret := range []*corev1.Secret{
+		{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-session"},
+			StringData: map[string]string{"session_secret": randomSecret(t, 24)}},
+		{ObjectMeta: metav1.ObjectMeta{Namespace: olmAppNS, Name: "opengpuaas-portal-oauth-client"},
+			StringData: map[string]string{"client_secret": randomSecret(t, 32)}},
+	} {
+		create(secret)
+		secrets[secret.Name] = secret.UID
+	}
 	// The protected classes (decision 48), as the development install has
 	// them: the simulated driver ships a broad class over pool C's driver,
 	// which holds the install unless it is protected.
@@ -256,7 +295,9 @@ func TestOLMInstall(t *testing.T) {
 	}
 	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
 		Spec: v1alpha1.OpenGPUaaSSpec{Pools: pools, ProtectedDeviceClasses: protected}}
+	attempted = true
 	create(cr)
+	accepted = true
 	t.Cleanup(func() {
 		deleteAndWait(&v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}})
 	})
