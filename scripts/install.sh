@@ -3,7 +3,8 @@
 # running it again repairs what is missing and never resets a secret.
 #
 # Usage: scripts/install.sh [--print] [--no-preflight] [--admin-user NAME]...
-#                           [--admin-group NAME]... <overlay dir> [route host]
+#                           [--admin-group NAME]... [--plugin-daemonset NAMESPACE/NAME[@UID]]
+#                           <overlay dir> [route host]
 #        scripts/install.sh --typecheck-only [--apply-crd] [--print] <overlay dir>
 #
 #   --print             print the plain oc commands each step runs and run
@@ -13,6 +14,10 @@
 #   --admin-user NAME   make this user a portal administrator (repeatable)
 #   --admin-group NAME  make this group's members portal administrators
 #                       (repeatable)
+#   --plugin-daemonset NAMESPACE/NAME[@UID]
+#                       NVIDIA's GPU plugin, whose DaemonSet the controller
+#                       may then read for the GPU stack switch; the preflight
+#                       prints it, checked by you (scripts/grant-rights.sh)
 #   route host          the host the Route carries (spec.host), when it is
 #                       known beforehand, instead of reading it from the Route;
 #                       it must be the Route's host either way
@@ -99,7 +104,10 @@
 #      with the OpenShift AI option)
 #   7. wait for the three Deployments (four with the OpenShift AI option, whose
 #      webhook and policy bindings are applied only then)
-#   8. print the portal URL and the next steps, and a WARNING when no
+#   8. with --plugin-daemonset, give the controller the right to read that one
+#      DaemonSet (scripts/grant-rights.sh, which also checks it before step 1);
+#      without, give none and print the command for it
+#   9. print the portal URL and the next steps, and a WARNING when no
 #      ClusterRoleBinding grants opengpuaas-admin to anyone
 #
 # Secrets are generated here, passed to oc through a pipe or a private file
@@ -108,7 +116,7 @@
 set -u
 
 usage() {
-  echo "usage: $0 [--print] [--no-preflight] [--admin-user NAME]... [--admin-group NAME]... <overlay dir> [route host]" >&2
+  echo "usage: $0 [--print] [--no-preflight] [--admin-user NAME]... [--admin-group NAME]... [--plugin-daemonset NAMESPACE/NAME[@UID]] <overlay dir> [route host]" >&2
   echo "       $0 --typecheck-only [--apply-crd] [--print] <overlay dir>   (type-check the policies only; may create, with --apply-crd update, the overlay's CustomResourceDefinitions)" >&2
   exit 2
 }
@@ -117,6 +125,7 @@ no_preflight=0
 typecheck_only=0
 apply_crd=0
 admin_args=()
+plugin_ds=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) print_only=1; shift ;;
@@ -128,6 +137,7 @@ while [ $# -gt 0 ]; do
       admin_args+=("--${1#--admin-}" "$2")
       shift 2
       ;;
+    --plugin-daemonset) [ $# -ge 2 ] && [ -n "$2" ] || usage; plugin_ds="$2"; shift 2 ;;
     --) shift; break ;;
     -*) echo "unknown option: $1" >&2; usage ;;
     *) break ;;
@@ -140,10 +150,10 @@ fi
 if [ $# -lt 1 ] || [ $# -gt 2 ] || [ ! -d "$1" ]; then
   usage
 fi
-# --typecheck-only grants nobody and reads no Route: such arguments would be
+# --typecheck-only grants nothing and reads no Route: such arguments would be
 # ignored, so they are refused.
-if [ "$typecheck_only" -eq 1 ] && { [ $# -gt 1 ] || [ "${#admin_args[@]}" -gt 0 ]; }; then
-  echo "--typecheck-only takes no route host, --admin-user or --admin-group" >&2
+if [ "$typecheck_only" -eq 1 ] && { [ $# -gt 1 ] || [ "${#admin_args[@]}" -gt 0 ] || [ -n "$plugin_ds" ]; }; then
+  echo "--typecheck-only takes no route host, --admin-user, --admin-group or --plugin-daemonset" >&2
   usage
 fi
 overlay="$1"
@@ -182,6 +192,8 @@ grant_admin="$(dirname "$0")/grant-admin.sh"
 if [ "${#admin_args[@]}" -gt 0 ]; then
   OC=oc bash "$grant_admin" --print "${admin_args[@]}" >/dev/null || exit 2
 fi
+
+grant_rights="$(dirname "$0")/grant-rights.sh"
 
 step() { printf '\n== %s\n' "$1"; }
 # Print the command, then run it unless --print was given.
@@ -240,6 +252,10 @@ elif [ "$print_only" -eq 1 ]; then
 elif ! PREFLIGHT_INSTALLING=1 bash "$preflight" --skip-pull-check "$overlay"; then
   echo "install.sh: the preflight failed: fix what its FAIL lines name and run install.sh again, or pass --no-preflight to install anyway (docs/install.md, \"Install\")" >&2
   exit 1
+fi
+# The GPU plugin of --plugin-daemonset, looked at before the first write.
+if [ -n "$plugin_ds" ] && [ "$print_only" -eq 0 ]; then
+  OC=oc bash "$grant_rights" --print --daemonset "$plugin_ds" "$ns" || { echo "Nothing was changed. Fix --plugin-daemonset, or leave it out." >&2; exit 1; }
 fi
 
 session_secret_name=opengpuaas-portal-session
@@ -1283,7 +1299,20 @@ if [ "$openshift_ai" -eq 1 ]; then
 fi
 
 # ---------------------------------------------------------------- step 8
-step "8. Done"
+step "8. The controller's right to read the GPU plugin's DaemonSet"
+if [ "$print_only" -eq 1 ]; then
+  show "$grant_rights ${plugin_ds:+--daemonset $plugin_ds }$ns"
+elif [ -n "$plugin_ds" ]; then
+  OC=oc bash "$grant_rights" --daemonset "$plugin_ds" "$ns" ||
+    { echo "The right was not given. Everything else is installed: https://$host/. Fix the error above, then run: scripts/grant-rights.sh --daemonset $plugin_ds $ns" >&2; exit 1; }
+else
+  # 3: no plugin found or none named; what it printed says what to run.
+  OC=oc bash "$grant_rights" "$ns" || [ $? -eq 3 ] ||
+    echo "WARNING: could not look for the GPU plugin. The GPU stack switch takes no node out until its DaemonSet may be read: scripts/grant-rights.sh $ns" >&2
+fi
+
+# ---------------------------------------------------------------- step 9
+step "9. Done"
 echo "Portal URL: https://$host/"
 scraper="the platform Prometheus"
 [ "$monitoring" = user-workload ] && scraper="the user workload Prometheus"

@@ -27,6 +27,12 @@
 # only those that carry its labels and serve this namespace: a cluster that
 # never had the option loses nothing (scripts/openshift-ai.sh).
 #
+# The controller's right to read NVIDIA's DaemonSet (scripts/grant-rights.sh)
+# is taken away first, before anything else is deleted: its RoleBinding names
+# the ServiceAccount, and whoever made that again would have it. The script
+# stops there, also with --force, while the right is not proven gone or
+# another grant of that name may serve the account.
+#
 # Order (docs/architecture.md, section 9): the webhook configuration of the
 # OpenShift AI option, the policy bindings and the
 # ClusterRoleBindings go first, then the namespace, then the remaining
@@ -137,7 +143,7 @@ if [ "$crd_present" -eq 1 ]; then
   fi
 fi
 
-echo "This removes OpenGPUaaS: namespace $ns and the cluster-scoped objects of $overlay."
+echo "This removes OpenGPUaaS: namespace $ns, the cluster-scoped objects of $overlay and the controller's right to read the GPU plugin's DaemonSet."
 if [ "$yes" -ne 1 ]; then
   printf 'Type the namespace name (%s) to continue: ' "$ns"
   read -r answer
@@ -153,6 +159,10 @@ del() {
     oc delete "$(lower "$kind")" "$n" --ignore-not-found || rc=1
   done
 }
+
+echo; echo "== 0. The controller's right to read the GPU plugin's DaemonSet"
+OC=oc bash "$(dirname "$0")/grant-rights.sh" --remove "$ns" ||
+  { echo "Uninstall stopped. Nothing of OpenGPUaaS was removed. Fix the error above and run it again." >&2; exit 1; }
 
 echo; echo "== 1. Webhook configuration, policy bindings and ClusterRoleBindings"
 # Nothing else goes while something of the option stays: it would call a

@@ -2381,5 +2381,15 @@ check_policy_params
 # 25. The OpenShift AI option.
 check_openshift_ai
 
+# 26. The GPU plugin whose DaemonSet install.sh may let the controller read:
+# only what scripts/grant-rights.sh finds, for a person to check. Without
+# --daemonset it creates nothing.
+gr_rc=0
+gr_out="$(OC=oc bash "$(dirname "$0")/grant-rights.sh" "$ns" 2>&1)" || gr_rc=$?
+case "$gr_rc" in
+  0 | 3) pass "the GPU plugin's DaemonSet: $(printf '%s\n' "$gr_out" | sed -n '/^No pod\|^The controller already/p; s/^  scripts\/grant-rights.sh --daemonset \([^ ]*\) .*/found; check that it is NVIDIA'"'"'s, in a namespace only cluster administrators can write to, then: install.sh --plugin-daemonset \1/p')" ;;
+  *) warn "the GPU plugin's DaemonSet was not looked for (scripts/grant-rights.sh): $(printf '%s\n' "$gr_out" | tail -n 1)" ;;
+esac
+
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]

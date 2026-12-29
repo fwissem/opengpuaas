@@ -30,6 +30,9 @@ type fakeCluster struct {
 	Rules []fakeRule
 	Next  int  // the next uid and resourceVersion
 	Dead  bool // no call is answered any more
+	// others is the stub that answers the calls of the other scripts, which
+	// run grant-rights.sh with OC=oc.
+	others string
 }
 
 type fakeRule struct {
@@ -279,7 +282,11 @@ func (c *fakeCluster) run(t *testing.T, name string, args ...string) (out string
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd, dir := scriptCmd(t, name, `FAKE_OC="$STUB_DIR/cluster.json" exec "$FAKE_OC_BIN" "$@"`+"\n", args...)
+	stub := `FAKE_OC="$STUB_DIR/cluster.json" exec "$FAKE_OC_BIN" "$@"` + "\n"
+	if c.others != "" {
+		stub = `if [ "${OC:-}" = oc ]; then ` + strings.TrimSpace(stub) + "; fi\n" + c.others
+	}
+	cmd, dir := scriptCmd(t, name, stub, args...)
 	file := filepath.Join(dir, "cluster.json")
 	b, err := json.Marshal(c)
 	if err == nil {
@@ -296,7 +303,7 @@ func (c *fakeCluster) run(t *testing.T, name string, args ...string) (out string
 		}
 	}
 	if b, err = os.ReadFile(file); err == nil { //nolint:gosec // the test's own file
-		*c = fakeCluster{}
+		*c = fakeCluster{others: c.others}
 		err = json.Unmarshal(b, c)
 	}
 	if err != nil {
