@@ -263,41 +263,61 @@ func TestManagedPool(t *testing.T) {
 		}, "request a GPU with a GPUReservation")
 	})
 
-	// 2. Each of the settings is needed. A team without access is told of that
-	// before the price.
+	// 2. Each of the settings is needed. While the pool is switched off a new
+	// request is refused, and one that waits already goes on waiting. A team
+	// without access is told of that before the price.
 	ga := newAssignment(ns, "work")
 	ga.Spec.Pool, ga.Spec.Memory = c.Name, nil
 	if size != "" {
 		ga.Spec.Memory = sliceOf(size)
 	}
+	set := func(spec map[string]any) {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"spec": spec})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := k8sClient.Patch(opContext(t), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: c.Name}}, client.RawPatch("application/merge-patch+json", body)); err != nil {
+			t.Fatalf("set %v: %v", spec, err)
+		}
+	}
+	try := func(ctx context.Context) error { return k8sClient.Create(ctx, ga.DeepCopy(), client.DryRunAll) }
+	waitDenied(t, "a request while the pool is switched off", try, "pool "+c.Name+" is switched off by an administrator")
+	set(on)
+	// The policy reads the settings through an informer.
+	poll(t, time.Minute, "a request taken once the pool is switched on", func(ctx context.Context) (bool, string) {
+		err := try(ctx)
+		return err == nil, fmt.Sprint(err)
+	})
 	createAssignment(t, ga)
 	for _, step := range []struct {
 		waits string
 		then  map[string]any
 	}{
+		{v1alpha1.ReasonPoolNotOpen, map[string]any{"enabled": false}},
 		{v1alpha1.ReasonPoolDisabled, on},
 		{v1alpha1.ReasonPoolNotOpen, map[string]any{"default": true}},
 		{v1alpha1.ReasonNoPriceInForce, map[string]any{"pricing": []any{map[string]any{
 			"from": clusterNow(t).Add(-time.Hour).Format(time.RFC3339), "costPerGBHour": "1", "costPerCardHour": "1"}}}},
 	} {
 		waitForAssignment(t, ga, 2*time.Minute, "waiting with "+step.waits, func(g *v1alpha1.GPUReservation) bool {
-			if g.Status.ClaimName != "" {
-				t.Fatalf("a claim was made while the pool was closed: %s", g.Status.ClaimName)
+			// The status names the claim before it exists: the claim itself is looked up.
+			if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: ns, Name: "gpur-" + ga.Name}, &resourcev1.ResourceClaim{}); !apierrors.IsNotFound(err) {
+				t.Fatalf("the claim while the pool is closed: %v, want not found", err)
 			}
 			r := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionReserved)
 			return r != nil && r.Status == metav1.ConditionFalse && r.Reason == step.waits
 		})
-		body, err := json.Marshal(map[string]any{"spec": step.then})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := k8sClient.Patch(opContext(t), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: c.Name}}, client.RawPatch("application/merge-patch+json", body)); err != nil {
-			t.Fatalf("set %v: %v", step.then, err)
-		}
+		set(step.then)
 	}
 	got := waitReserved(t, ga)
+	if got.Status.ClaimName != "gpur-"+ga.Name {
+		t.Fatalf("the claim is %s, not the one looked up while the pool was closed", got.Status.ClaimName)
+	}
 	pod := runningPod(t, ns, "one", got.Status.ClaimName)
-	got = waitActive(t, ga)
+	got = waitForAssignment(t, ga, 2*time.Minute, "Reserved with an end", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ExpiresAt != nil
+	})
 	claim := getClaim(t, ns, got.Status.ClaimName)
 
 	// undisturbed: the pool never stopped being accepted, and its work is the
