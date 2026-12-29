@@ -832,10 +832,9 @@ type OpenGPUaaSStatus struct {
 	// current spec is invalid, the operator keeps repairing drift with it.
 	// +optional
 	AppliedSpec *OpenGPUaaSSpec `json:"appliedSpec,omitempty"`
-	// UnexpectedRoleBindings are the RoleBindings of the application
-	// namespace that the operator did not render and that are not one of
-	// OpenShift's default bindings; the operator does not install into the
-	// namespace while any exists.
+	// UnexpectedRoleBindings lists bindings outside the rendered set,
+	// OpenShift defaults and the exact local operator adoption binding.
+	// Installation stops while any unexpected binding exists.
 	// +optional
 	// +listType=atomic
 	UnexpectedRoleBindings []string `json:"unexpectedRoleBindings,omitempty"`

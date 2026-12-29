@@ -708,6 +708,9 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// 0. The install marker, before anything else: from now on the
 	// operator's own ReplicaSets and Pods do not stop the install.
 	if err := r.Kube.Apply(ctx, nsObj); err != nil {
+		if apierrors.IsConflict(err) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
 		msg := fmt.Sprintf("cannot write the install marker on the namespace %s: %v", s.Namespace, err)
 		setCondition(cr, ConditionFor(PartNamespace), false, "MarkFailed", msg)
 		notReady(cr, "ApplyFailed", string(PartNamespace)+": "+msg)
@@ -1129,6 +1132,9 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	cr.Status.UnexpectedRoleBindings = unexpected
 	if len(unexpected) > 0 {
 		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. A cluster administrator must verify ownership and resolve the conflict before installation. Never delete an unverified binding", ns, strings.Join(unexpected, ", "))
+		if slices.Contains(unexpected, adoptionGrant) {
+			msg += fmt.Sprintf(". Expected local Role %s and only ServiceAccount %s:%s", adoptionGrant, r.OperatorNamespace, OperatorServiceAccountName)
+		}
 		setCondition(cr, cond, false, "UnexpectedRoleBindings", msg)
 		notReady(cr, "UnexpectedRoleBindings", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -1138,10 +1144,14 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	// of another UID was left by another OpenGPUaaS.
 	installed := cr.UID != "" && cur.Annotations[InstallMarkerAnnotation] == string(cr.UID)
 	use, err := r.unexpectedServiceAccountUse(ctx, ns, installed, want)
+	cr.Status.UnexpectedServiceAccountUse = use
 	if err != nil {
 		var denied *adoptionDenied
 		if errors.As(err, &denied) && len(validation.IsDNS1123Label(ns)) == 0 && len(validation.IsDNS1123Label(r.OperatorNamespace)) == 0 && ns != r.OperatorNamespace {
 			msg := r.adoptionMessage(ns, denied.kind)
+			if len(use) > 0 {
+				msg = "Unexpected objects already found: " + strings.Join(use, ", ") + ". Resolve these before granting access. " + msg
+			}
 			setCondition(cr, cond, false, "AdoptionAccessRequired", msg)
 			notReady(cr, "AdoptionAccessRequired", msg)
 			return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -1149,7 +1159,6 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 		setCondition(cr, cond, false, "ListFailed", "cannot read the ServiceAccounts or workloads of "+ns+": "+string(apierrors.ReasonForError(err)))
 		return false, ctrl.Result{}, err
 	}
-	cr.Status.UnexpectedServiceAccountUse = use
 	if len(use) > 0 {
 		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s. "+
 			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
@@ -1189,10 +1198,11 @@ func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string,
 	}
 	if !installed {
 		found, err := r.workloads(ctx, ns)
-		if err != nil {
-			return nil, err
-		}
 		out = append(out, found...)
+		if err != nil {
+			slices.Sort(out)
+			return out, err
+		}
 	}
 	slices.Sort(out)
 	return out, nil
@@ -1226,9 +1236,9 @@ func (r *Reconciler) workloads(ctx context.Context, ns string) ([]string, error)
 				continue
 			}
 			if (gvk.Group == "apps" || gvk.Group == "batch") && apierrors.IsForbidden(err) {
-				return nil, &adoptionDenied{kind: gvk.Kind}
+				return out, &adoptionDenied{kind: gvk.Kind}
 			}
-			return nil, fmt.Errorf("list %s in %s: %w", gvk.Kind, ns, err)
+			return out, fmt.Errorf("list %s in %s: %w", gvk.Kind, ns, err)
 		}
 		for _, o := range list.Items {
 			out = append(out, gvk.Kind+"/"+o.Name)

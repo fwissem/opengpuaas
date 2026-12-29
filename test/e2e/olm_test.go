@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"os"
 	"reflect"
 	"regexp"
@@ -14,13 +15,13 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -124,34 +125,59 @@ func TestOLMInstall(t *testing.T) {
 		}
 	}
 
+	// A clean cluster may not serve OpenGPUaaS yet. Distinguish an absent
+	// CRD from discovery failure before installing an operator.
+	crd := olmObject("apiextensions.k8s.io/v1", "CustomResourceDefinition", "", "opengpuaas.opengpuaas.io", nil)
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(crd), crd); err == nil {
+		if err := applicationAbsent(ctx, k8sClient); err != nil {
+			t.Fatal(err)
+		}
+	} else if !apierrors.IsNotFound(err) {
+		t.Fatal(err)
+	}
+
 	create := func(obj client.Object) {
 		t.Helper()
 		if err := k8sClient.Create(ctx, obj); err != nil {
 			t.Fatalf("create %s %s: %v", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), err)
 		}
 	}
-	deleteAndWait := func(obj client.Object) {
-		if err := k8sClient.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+	deleteAndWait := func(obj client.Object) bool {
+		uid := obj.GetUID()
+		var opts []client.DeleteOption
+		if uid != "" {
+			opts = append(opts, client.Preconditions{UID: &uid})
+		}
+		if err := k8sClient.Delete(ctx, obj, opts...); err != nil && !apierrors.IsNotFound(err) {
 			t.Errorf("delete %s: %v", obj.GetName(), err)
-			return
+			return false
 		}
 		deadline := time.Now().Add(10 * time.Minute)
 		for time.Now().Before(deadline) {
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-				return
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); apierrors.IsNotFound(err) {
+				return true
+			}
+			if uid != "" && obj.GetUID() != uid {
+				t.Errorf("%s replaced during removal", obj.GetName())
+				return false
 			}
 			time.Sleep(5 * time.Second)
 		}
 		t.Errorf("%s not removed", obj.GetName())
+		return false
 	}
 
 	// 1. The operator: namespace, CatalogSource, OperatorGroup (all
 	// namespaces), Subscription.
-	create(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmOperatorNS}})
+	operatorNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmOperatorNS}}
+	create(operatorNamespace)
+	if operatorNamespace.UID == "" {
+		t.Fatal("missing operator namespace UID")
+	}
 	releaseOperator := true
 	t.Cleanup(func() {
 		if releaseOperator {
-			deleteAndWait(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: olmOperatorNS}})
+			deleteAndWait(operatorNamespace)
 		}
 	})
 	create(olmObject("operators.coreos.com/v1alpha1", "CatalogSource", olmOperatorNS, olmCatalog, map[string]any{
@@ -209,6 +235,12 @@ func TestOLMInstall(t *testing.T) {
 		if !releaseOperator {
 			return
 		}
+		var live corev1.Namespace
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(operatorNamespace), &live); err != nil || live.UID != operatorNamespace.UID {
+			releaseOperator = false
+			t.Error("operator namespace identity uncertain")
+			return
+		}
 		deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "Subscription", olmOperatorNS, olmPackage, nil))
 		if csvName != "" {
 			deleteAndWait(olmObject("operators.coreos.com/v1alpha1", "ClusterServiceVersion", olmOperatorNS, csvName, nil))
@@ -225,35 +257,17 @@ func TestOLMInstall(t *testing.T) {
 	}}
 	binding := &rbacv1.RoleBinding{ObjectMeta: md, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: grant}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "opengpuaas-operator", Namespace: olmOperatorNS}}}
 	releaseOperator = false
-	attempted := false
-	accepted := false
-	secrets := map[string]types.UID{}
+	uncertain := false
 	t.Cleanup(func() {
-		// An attempted CR create may have reached the server even on timeout.
-		// After that point only normal operator uninstall may remove the namespace.
-		if attempted {
-			if !accepted || applicationAbsent(ctx, k8sClient) != nil {
-				t.Error("application creation or uninstall uncertain, retaining operator")
-				return
-			}
-			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(appNamespace), &corev1.Namespace{}); !apierrors.IsNotFound(err) {
-				t.Error("application namespace removal uncertain, retaining operator")
-				return
-			}
-			for _, obj := range []client.Object{binding, role} {
-				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
-					t.Error("adoption grant removal unconfirmed, retaining operator")
-					return
-				}
-			}
-		} else if err := recoverOLMNamespace(ctx, k8sClient, appNamespace, attempted, role, binding, func() error {
-			return inspectOLMNamespace(ctx, k8sClient, discover, olmAppNS, secrets)
-		}); err != nil {
-			t.Errorf("pre-install cleanup unconfirmed, retaining operator: %v", err)
+		if err := removeOLMNamespace(ctx, k8sClient, appNamespace, uncertain); err != nil {
+			t.Errorf("retaining operator: %v", err)
 			return
 		}
 		releaseOperator = true
 	})
+	if err := applicationAbsent(ctx, k8sClient); err != nil {
+		t.Fatal(err)
+	}
 	// Even a differently named binding would become effective on Role creation.
 	var refs rbacv1.RoleBindingList
 	if err := k8sClient.List(ctx, &refs, client.InNamespace(olmAppNS)); err != nil {
@@ -261,6 +275,7 @@ func TestOLMInstall(t *testing.T) {
 	}
 	for _, rb := range refs.Items {
 		if rb.Name == grant || (rb.RoleRef.Kind == "Role" && rb.RoleRef.Name == grant) {
+			uncertain = true
 			t.Fatal("unexpected pre-existing adoption binding")
 		}
 	}
@@ -282,7 +297,6 @@ func TestOLMInstall(t *testing.T) {
 			StringData: map[string]string{"client_secret": randomSecret(t, 32)}},
 	} {
 		create(secret)
-		secrets[secret.Name] = secret.UID
 	}
 	// The protected classes (decision 48), as the development install has
 	// them: the simulated driver ships a broad class over pool C's driver,
@@ -295,11 +309,24 @@ func TestOLMInstall(t *testing.T) {
 	}
 	cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName},
 		Spec: v1alpha1.OpenGPUaaSSpec{Pools: pools, ProtectedDeviceClasses: protected}}
-	attempted = true
-	create(cr)
-	accepted = true
+	verifyOLMAdoptionScope(t, ctx)
+	uncertain = true
+	if err := k8sClient.Create(ctx, cr); err != nil {
+		// Explicit rejections cannot have installed the CR. Timeouts or
+		// collisions leave ownership uncertain, so retain the namespace.
+		uncertain = !(apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err))
+		t.Fatalf("create OpenGPUaaS: %v", err)
+	}
+	if cr.UID == "" {
+		t.Fatal("missing application UID")
+	}
 	t.Cleanup(func() {
-		deleteAndWait(&v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName}})
+		var live corev1.Namespace
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(appNamespace), &live); err != nil || live.UID != appNamespace.UID {
+			t.Error("application namespace identity uncertain, retaining application and operator")
+			return
+		}
+		uncertain = !deleteAndWait(cr)
 	})
 
 	waitFor(t, 10*time.Minute, "the OpenGPUaaS to be Ready", func() (bool, error) {
@@ -322,4 +349,42 @@ func TestOLMInstall(t *testing.T) {
 			t.Errorf("Deployment %s has no available replica", name)
 		}
 	}
+}
+
+// Ask the real authorizer after OLM has installed its CSV and the local
+// grant has propagated. Check the ServiceAccount's groups as well as its name.
+func verifyOLMAdoptionScope(t *testing.T, ctx context.Context) {
+	t.Helper()
+	var sa corev1.ServiceAccount
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: olmOperatorNS, Name: "opengpuaas-operator"}, &sa); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, time.Minute, "the operator's six local workload lists", func() (bool, error) {
+		for _, resource := range []string{"deployments", "replicasets", "statefulsets", "daemonsets", "jobs", "cronjobs"} {
+			group := "apps"
+			if resource == "jobs" || resource == "cronjobs" {
+				group = "batch"
+			}
+			for _, ns := range []string{"", olmOperatorNS, "default", olmAppNS} {
+				sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+					User: "system:serviceaccount:" + olmOperatorNS + ":" + sa.Name, UID: string(sa.UID),
+					Groups:             []string{"system:authenticated", "system:serviceaccounts", "system:serviceaccounts:" + olmOperatorNS},
+					ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "list", Group: group, Version: "v1", Resource: resource, Namespace: ns},
+				}}
+				if err := k8sClient.Create(ctx, sar); err != nil {
+					return false, err
+				}
+				if sar.Status.EvaluationError != "" {
+					return false, fmt.Errorf("inconclusive access review for %s in %q", resource, ns)
+				}
+				if ns != olmAppNS && sar.Status.Allowed {
+					return false, fmt.Errorf("unexpected list access to %s in %q", resource, ns)
+				}
+				if ns == olmAppNS && !sar.Status.Allowed {
+					return false, nil
+				}
+			}
+		}
+		return true, nil
+	})
 }

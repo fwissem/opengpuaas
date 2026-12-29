@@ -279,6 +279,7 @@ func TestAdoptionAccess(t *testing.T) {
 	cr.UID = "current"
 	ctx := t.Context()
 	rb := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: grant, Namespace: app}, RoleRef: rbacv1.RoleRef{Kind: "Role", Name: grant, APIGroup: rbacv1.GroupName}, Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: op, Name: "opengpuaas-operator"}}}
+	k.workloads = map[string]map[string]string{"Pod/planted": nil}
 	for i, kind := range []string{"Deployment", "ReplicaSet", "StatefulSet", "DaemonSet", "Job", "CronJob"} {
 		if i == 3 {
 			k.binding = rb
@@ -291,12 +292,25 @@ func TestAdoptionAccess(t *testing.T) {
 			t.Errorf("%s refusal: %v %+v %v %+v", kind, ok, res, err, c)
 			continue
 		}
+		if !slices.Equal(cr.Status.UnexpectedServiceAccountUse, []string{"Pod/planted"}) || !strings.Contains(c.Message, "Pod/planted") {
+			t.Errorf("lost planted pod on %s denial", kind)
+		}
 		for _, part := range []string{"oc -n custom-app create role " + grant + " --verb=list --resource=deployments.apps,replicasets.apps,statefulsets.apps,daemonsets.apps,jobs.batch,cronjobs.batch", "oc -n custom-app create rolebinding " + grant + " --role=" + grant + " --serviceaccount=custom-operator:opengpuaas-operator", "only the missing", "all RoleBindings", "other names", "Stop after any error", "Verify the Role before", "binding already exists"} {
 			if !strings.Contains(c.Message, part) {
 				t.Errorf("missing %q in %s", part, c.Message)
 			}
 		}
 	}
+	for _, invalid := range []string{"", app, "invalid;echo"} {
+		r.OperatorNamespace = invalid
+		k.binding = nil
+		if ok, _, err := r.acceptNamespace(ctx, cr, app, want); ok || err == nil {
+			t.Errorf("offered grant for unsafe operator namespace %q", invalid)
+		}
+	}
+	r.OperatorNamespace = op
+	k.binding = rb
+	k.workloads = nil
 	for _, gvk := range WorkloadKinds {
 		k.fail = gvk.Kind
 		k.err = apierrors.NewNotFound(schema.GroupResource{Resource: "namespaces"}, app)
@@ -330,8 +344,12 @@ func TestAdoptionAccess(t *testing.T) {
 	} {
 		k.binding = rb.DeepCopy()
 		change(k.binding)
+
 		if ok, _, err := r.acceptNamespace(ctx, cr, app, want); ok || err != nil || len(cr.Status.UnexpectedRoleBindings) != 1 {
 			t.Errorf("bad binding %s: %v %v", name, ok, err)
+		}
+		if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionFor(PartNamespace)); name != "name" && (c == nil || !strings.Contains(c.Message, "custom-operator:opengpuaas-operator")) {
+			t.Errorf("missing expected subject for %s", name)
 		}
 	}
 }
@@ -385,10 +403,13 @@ func TestAdoptionGuide(t *testing.T) {
 			t.Errorf("overrides verified target: %s", bad)
 		}
 	}
-	for _, part := range []string{"oc create namespace \"$APP_NS\"", "oc label namespace \"$APP_NS\"", "all RoleBindings", "other names", "Stop after any error", "namespace: <verified-application-namespace>"} {
+	for _, part := range []string{"oc create namespace \"$APP_NS\"", "oc label namespace \"$APP_NS\"", "all RoleBindings", "other names", "Stop after any error", "namespace: <verified-application-namespace>", "oc auth can-i list", "--as-group=system:serviceaccounts", "--as-group=system:authenticated", "oc -n \"$APP_NS\" get pods,replicationcontrollers"} {
 		if !strings.Contains(step, part) {
 			t.Errorf("missing safety step %q", part)
 		}
+	}
+	if !strings.Contains(string(raw), "oc -n \"$APP_NS\" delete rolebinding opengpuaas-operator-adoption") {
+		t.Error("missing revocation command")
 	}
 	if strings.Count(step, "oc -n \"$APP_NS\"") < 6 {
 		t.Error("use the verified application namespace throughout")

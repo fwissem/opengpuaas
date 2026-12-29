@@ -1017,7 +1017,7 @@ func testNamespaceAcceptance(t *testing.T) {
 	racing := *rec
 	race := &racingNamespace{Kube: rec.Kube}
 	racing.Kube = race
-	if _, err := racing.Reconcile(ctx, ctrl.Request{NamespacedName: crKey}); err == nil || !race.conflicted {
+	if res, err := racing.Reconcile(ctx, ctrl.Request{NamespacedName: crKey}); err != nil || !race.conflicted || res.RequeueAfter != time.Second {
 		t.Fatalf("marker write did not conflict: %v", err)
 	}
 	if !exists(t, ns, client.ObjectKey{Name: appNS}) || ns.Annotations[operator.InstallMarkerAnnotation] != "" || exists(t, &corev1.ServiceAccount{}, client.ObjectKey{Namespace: appNS, Name: operator.ControllerSA}) {
