@@ -40,26 +40,20 @@ func reservedAs(t *testing.T, ns, name string, kind v1alpha1.ReservationKind) *v
 	return ga
 }
 
-// waitUnchanged waits until the controller has stopped writing to ga (its
-// resourceVersion holds for three polls), so a portal form opened next
-// carries the version a confirm will find. shortcut: duplicates settled of
-// workflows_fixtures_test.go, which builds in static mode only; merge the two
-// when both branches are in dev.
+// waitUnchanged waits until the controller has stopped writing to ga, which is
+// Reserved (settle: its version holds and its first usage figures are there),
+// so a portal form opened next carries the version a confirm will find: a write
+// in between answers 409 "Changed since you looked".
 func waitUnchanged(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	var last string
-	stable := 0
+	source, _ := controllerArg(t, "activity-source")
+	s := settle{measured: source != "" && source != "none"}
 	poll(t, 2*time.Minute, ga.Name+" stops changing", func(ctx context.Context) (bool, string) {
 		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
 			return false, err.Error()
 		}
-		if cur.ResourceVersion == last {
-			stable++
-		} else {
-			last, stable = cur.ResourceVersion, 0
-		}
-		return stable >= 3, "resourceVersion " + cur.ResourceVersion
+		return s.see(&cur), fmt.Sprintf("resourceVersion %s, usage figures written %v", cur.ResourceVersion, cur.Status.Usage != nil)
 	})
 }
 
