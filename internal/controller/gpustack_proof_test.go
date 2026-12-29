@@ -363,7 +363,8 @@ func TestClaimsOnNode(t *testing.T) {
 		{name: "by label", claim: claimOn("p", byLabel), wantUnclear: 1},
 		{name: "no values", claim: claimOn("p", noValues), wantUnclear: 1},
 		{name: "an empty value", claim: claimOn("p", nodeTerm("")), wantUnclear: 1},
-		{name: "one of two terms open", claim: claimOn("p", nodeTerm("n2"), corev1.NodeSelectorTerm{}), wantUnclear: 1},
+		{name: "the last of two terms open", claim: claimOn("p", nodeTerm("n2"), corev1.NodeSelectorTerm{}), wantUnclear: 1},
+		{name: "the first of two terms open", claim: claimOn("p", corev1.NodeSelectorTerm{}, nodeTerm("n2")), wantUnclear: 1},
 		{name: "names another node, the pool here", claim: claimOn("p", nodeTerm("n2")), slices: []resourcev1.ResourceSlice{here}, wantUnclear: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
