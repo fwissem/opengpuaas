@@ -106,7 +106,7 @@ func (w *poolWorld) write(j PoolClassJudgement, n int) {
 		return
 	}
 	if !j.NamesLost {
-		w.in.Used = slices.Concat(w.in.Used, j.Note)
+		w.in.Used = w.in.AddUsed(j.Note).Used
 		w.in.NoUsedList, w.in.UsedListGarbled = false, false
 	}
 	for _, v := range j.Verdicts[:n-1] {
@@ -728,6 +728,77 @@ func TestJudgePoolClassesReview(t *testing.T) {
 			}
 			w.review("a")
 			checkOutcome(t, "reviewed", outcome(w.judge()), tc.want)
+		})
+	}
+}
+
+// TestJudgePoolClassesDriverLater: a pool that was noted without its driver
+// gets it at the first look at which one driver publishes its cards, once and
+// for all, and only when it never had a DeviceClass.
+func TestJudgePoolClassesDriverLater(t *testing.T) {
+	by := func(drivers ...string) []PublishedCards {
+		var out []PublishedCards
+		for i, d := range drivers {
+			out = append(out, PublishedCards{Model: cardA, Node: fmt.Sprintf("n%d", i+1), Driver: d})
+		}
+		return out
+	}
+	const one, two = "one.example.com", "two.example.com"
+	for name, tc := range map[string]struct {
+		entry   func(*UsedPoolName)
+		change  func(*poolWorld)
+		cards   []PublishedCards
+		drivers []string // on the entries of the pool afterwards
+	}{
+		"published by one driver":     {cards: by(one, one), drivers: []string{one}},
+		"not published yet":           {drivers: []string{""}},
+		"published by two":            {cards: by(one, two), drivers: []string{""}},
+		"only another model":          {cards: []PublishedCards{{Model: cardB, Node: "n1", Driver: one}}, drivers: []string{""}},
+		"it has a driver already":     {entry: func(u *UsedPoolName) { u.Driver = two }, cards: by(one), drivers: []string{two}},
+		"it had its DeviceClass once": {entry: func(u *UsedPoolName) { u.Made = true }, cards: by(one), drivers: []string{""}},
+		"it has its DeviceClass": {change: func(w *poolWorld) {
+			w.in.DeviceClasses = map[string]types.UID{"a": w.class("a").UID}
+		}, cards: by(one), drivers: []string{""}},
+		"cards still being published":  {change: func(w *poolWorld) { w.in.BeingPublished = "wait" }, cards: by(one), drivers: []string{""}},
+		"no DeviceClass can select it": {cards: []PublishedCards{{Model: cardA, Node: "n1", Driver: one, NoSelector: "why"}}, drivers: []string{""}},
+		"being removed":                {change: func(w *poolWorld) { w.remove("a") }, cards: by(one), drivers: []string{""}},
+		"not reviewed":                 {change: func(w *poolWorld) { w.gap() }, cards: by(one), drivers: []string{""}},
+		"the list is full": {change: func(w *poolWorld) {
+			for i := len(w.in.Used); i < MaxUsedPoolNames; i++ {
+				w.in.Used = append(w.in.Used, UsedPoolName{Name: fmt.Sprint("old-", i), UID: "x"})
+			}
+		}, cards: by(one), drivers: []string{one}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newPoolWorld()
+			w.create("a", cardA, every)
+			w.class("a").Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n9"}}
+			entry := UsedPoolName{Name: "a", UID: w.class("a").UID, Model: cardA}
+			if tc.entry != nil {
+				tc.entry(&entry)
+			}
+			w.in.Used, w.in.UsedListFound, w.in.Published = []UsedPoolName{entry}, true, tc.cards
+			if tc.change != nil {
+				tc.change(w)
+			}
+			before := slices.Clone(w.in.Used)
+			first := JudgePoolClasses(w.in)
+			w.write(first, 1)
+			var drivers []string
+			for _, u := range w.in.Used {
+				if u.Name == "a" {
+					drivers = append(drivers, u.Driver)
+				}
+			}
+			if !slices.Equal(drivers, tc.drivers) || len(w.in.Used) != len(before) {
+				t.Errorf("the drivers %q on %d entries, want %q on %d", drivers, len(w.in.Used), tc.drivers, len(before))
+			}
+			// Another driver that comes later changes nothing.
+			w.in.Published = by(two)
+			w.write(JudgePoolClasses(w.in), 1)
+			if d := NotedPool(w.in.Used, "a", entry.UID).Driver; tc.drivers[0] == one && d != one {
+				t.Errorf("the driver is %q later", d)
+			}
 		})
 	}
 }

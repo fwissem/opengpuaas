@@ -213,7 +213,10 @@ func (in PoolClassInput) AddUsed(note []UsedPoolName) PoolClassInput {
 	if in.InstallUntrusted {
 		note = slices.DeleteFunc(slices.Clone(note), func(u UsedPoolName) bool { return u.UID == "" })
 	}
-	in.Used = slices.Concat(in.Used, note)
+	in.Used = slices.Clone(in.Used)
+	for _, u := range note {
+		in.Used = JoinUsedPoolName(in.Used, u)
+	}
 	in.UsedListFound, in.NoUsedList, in.UsedListGarbled = true, false, false
 	return in
 }

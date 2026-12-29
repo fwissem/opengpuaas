@@ -1059,7 +1059,9 @@ func TestSwitchFaultCloses(t *testing.T) {
 				if w := g.classWrites(); len(w) > 0 {
 					t.Errorf("written %q", w)
 				}
-				if c.soon && (err != nil || res.RequeueAfter != time.Second) || !c.soon && err == nil {
+				// A binding that cannot be put back is an error of its own.
+				soon := c.soon && fault != "its protection only warns"
+				if soon && (err != nil || res.RequeueAfter != time.Second) || !soon && err == nil {
 					t.Errorf("the next look after %s, %v", res.RequeueAfter, err)
 				}
 				g.before = nil
@@ -1523,8 +1525,13 @@ func TestSwitchLostNames(t *testing.T) {
 			t.Fatalf("%s: the confirmation went without the DeviceClasses", what)
 		}
 
-		if _, err := g.r.ReconcilePoolClasses(g.ctx); err != nil {
+		res, err := g.r.ReconcilePoolClasses(g.ctx)
+		if err != nil {
 			t.Fatal(err)
+		}
+		// The removals were looked at before the new list, so the next look begins this one.
+		if res.RequeueAfter <= 0 || res.RequeueAfter > time.Second {
+			t.Errorf("%s: the next look, which begins the removal, comes after %v", what, res.RequeueAfter)
 		}
 		for i, text := range annotationsOf(g) {
 			if !strings.Contains(text, `"name":"a","uid":`) {
@@ -1565,7 +1572,7 @@ func annotationsOf(g *switchRig) []string {
 
 // lookWithoutPools is what a look at a site without a GPUPoolClass asks, as
 // recorded before the operator made any DeviceClass, and at its end the reads
-// of KeepPoolEditorGuard, which needs no pool.
+// of keepClaimBindings and KeepPoolEditorGuard, which need no pool.
 var lookWithoutPools = []string{
 	"get ValidatingAdmissionPolicy/gpupoolclass-write-protection",
 	"get ValidatingAdmissionPolicyBinding/gpupoolclass-write-protection",
@@ -1597,6 +1604,10 @@ var lookWithoutPools = []string{
 	"get ValidatingAdmissionPolicyBinding/gpupoolclass-write-protection",
 	"list GPUPoolClass",
 	"get OpenGPUaaS/cluster",
+	"get OpenGPUaaS/cluster",
+	"get ValidatingAdmissionPolicyBinding/gpu-claim-template-write-protection",
+	"get ValidatingAdmissionPolicyBinding/gpu-claim-write-protection",
+	"get ValidatingAdmissionPolicyBinding/gpu-extended-resource-protection",
 	"get ValidatingAdmissionPolicy/pool-editor-binding-guard",
 	"get ValidatingAdmissionPolicyBinding/pool-editor-binding-guard",
 	"get ValidatingAdmissionPolicy/pool-editor-binding-guard",
@@ -1629,6 +1640,128 @@ func TestSwitchWithoutPools(t *testing.T) {
 			t.Errorf("deleting %v: the claims are read for nothing", deleting)
 		}
 		g.wantNoWrite("without a pool")
+	}
+}
+
+// TestSwitchClaimBindings: a look puts back a binding that keeps users' own
+// claims off the pools, also without an open pool, and writes nothing else for
+// it. What the install pass or the uninstall decides stays theirs.
+func TestSwitchClaimBindings(t *testing.T) {
+	t.Parallel()
+	waiting := func(g *switchRig) {
+		g.add("a", cardA)
+		g.until("the wait", func() bool { return strings.HasSuffix(g.says("a"), "3 minutes of waiting.") })
+	}
+	for what, c := range map[string]struct {
+		pools  func(*switchRig)
+		change func(*switchRig, string)
+		stays  bool // the look leaves it to the install pass, or to nobody
+	}{
+		"no pool":           {},
+		"a pool that waits": {pools: waiting},
+		"a pool that was just closed": {pools: func(g *switchRig) {
+			waiting(g)
+			g.until("open", func() bool { return g.open("a") })
+			delete(g.objs, "DeviceClass/a")
+			g.until("closed", func() bool { return !g.open("a") })
+		}},
+		"it only warns": {change: func(g *switchRig, policy string) {
+			g.changeSpec(vapBinding+"/"+policy, warnOnly)
+		}},
+		"its policy is gone too": {change: func(g *switchRig, policy string) { delete(g.objs, vap+"/"+policy) }, stays: true},
+		"its policy has a type error": {change: func(g *switchRig, policy string) {
+			g.kube.types = map[string]map[string]any{policy: {"observedGeneration": int64(-1), "typeChecking": map[string]any{
+				"expressionWarnings": []any{map[string]any{"fieldRef": "x", "warning": "y"}}}}}
+		}, stays: true},
+		"being uninstalled": {change: func(g *switchRig, _ string) {
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.DeletionTimestamp = ptr(metav1.NewTime(g.now)) })
+		}, stays: true},
+		"never applied": {change: func(g *switchRig, _ string) {
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.AppliedSpec = nil })
+		}, stays: true},
+	} {
+		for policy, list := range namePolicies {
+			if list != managedNamesList {
+				continue
+			}
+			g := newSwitchRig(t)
+			if c.pools != nil {
+				c.pools(g)
+			}
+			key := vapBinding + "/" + policy
+			was := g.objs[key].DeepCopy()
+			if what != "it only warns" {
+				delete(g.objs, key)
+			}
+			if c.change != nil {
+				c.change(g, policy)
+			}
+			g.writes = nil
+			if _, err := g.r.ReconcilePoolClasses(g.ctx); err != nil {
+				t.Fatalf("%s, %s: %v", what, policy, err)
+			}
+			live := g.objs[key]
+			if c.stays {
+				if live != nil {
+					t.Errorf("%s: the binding of %s was made", what, policy)
+				}
+				continue
+			}
+			if live == nil || !equality.Semantic.DeepEqual(live.Object["spec"], was.Object["spec"]) {
+				t.Errorf("%s: the binding of %s is %+v", what, policy, live)
+			}
+			// Once it is there, a pool that waits costs no write.
+			g.writes = nil
+			if _, err := g.r.ReconcilePoolClasses(g.ctx); err != nil {
+				t.Fatal(err)
+			}
+			if slices.Contains(g.writes, "apply "+key) {
+				t.Errorf("%s: %s was right and was written", what, key)
+			}
+		}
+	}
+	g := newSwitchRig(t)
+	key := vapBinding + "/" + userPolicy
+	delete(g.objs, key)
+	for _, answer := range []error{errors.New("the API server fails"), apierrors.NewNotFound(schema.GroupResource{Resource: "x"}, userPolicy)} {
+		g.before = func(request string) error {
+			if request == "apply "+key {
+				return answer
+			}
+			return nil
+		}
+		if _, err := g.r.ReconcilePoolClasses(g.ctx); err == nil {
+			t.Errorf("a binding that cannot be put back (%v): no error, so no soon look", answer)
+		}
+	}
+}
+
+// TestSwitchDriverLater: a pool that was reviewed while nobody published its
+// cards, with nodes that a stranger had written, was noted without its driver.
+// It opens all the same once the cards are back.
+func TestSwitchDriverLater(t *testing.T) {
+	t.Parallel()
+	g := newSwitchRig(t)
+	g.cards(cardB)
+	delete(g.objs, vapBinding+"/"+PoolClassProtectionPolicy)
+	g.add("a", cardA)
+	g.change("a", func(c *v1alpha1.GPUPoolClass) { c.Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"n9"}} })
+	for range 3 {
+		_ = g.round()
+		g.later(time.Minute)
+	}
+	g.wantVerdict("before the review", "a", false, ReasonPoolUnprotectedWrite)
+	g.review("a")
+	noted := func() string {
+		text, _ := g.annotation(vap, AnnotationUsedPoolNames)
+		list, _ := pools.ParseUsedPoolNames(text)
+		return pools.NotedPool(list, "a", g.class("a").UID).Driver
+	}
+	g.stays("no cards", func() bool { return !g.open("a") && noted() == "" && g.deviceClass("a") == nil })
+	g.cards(cardA, cardB)
+	g.until("the cards are back", func() bool { return g.open("a") })
+	if d := noted(); d != "gpu.example.com" {
+		t.Errorf("noted with the driver %q", d)
 	}
 }
 

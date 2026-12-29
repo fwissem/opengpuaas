@@ -234,14 +234,72 @@ func (r *Reconciler) readClassRules(ctx context.Context) (*classRules, error) {
 		errs = append(errs, fmt.Errorf("list the DeviceClasses: %w", err))
 	}
 	rules.deviceClasses = deviceClasses.Items
-	if cr := rules.install; cr != nil && cr.Status.AppliedSpec != nil && cr.Status.PolicySettings != nil {
-		rules.want, err = Render(FromSpec(*cr.Status.AppliedSpec, r.Images).WithPolicySettings(*cr.Status.PolicySettings))
-		if err != nil {
-			rules.baseUnread, rules.unread = true, cmp.Or(rules.unread, "the OpenGPUaaS")
-			errs = append(errs, err)
-		}
+	if rules.want, err = r.appliedLast(rules.install); err != nil {
+		rules.baseUnread, rules.unread = true, cmp.Or(rules.unread, "the OpenGPUaaS")
+		errs = append(errs, err)
 	}
 	return rules, errors.Join(errs...)
+}
+
+// appliedLast is the application as it was applied last; nil: never, or cr is
+// nil.
+func (r *Reconciler) appliedLast(cr *v1alpha1.OpenGPUaaS) (Rendered, error) {
+	if cr == nil || cr.Status.AppliedSpec == nil || cr.Status.PolicySettings == nil {
+		return nil, nil
+	}
+	return Render(FromSpec(*cr.Status.AppliedSpec, r.Images).WithPolicySettings(*cr.Status.PolicySettings))
+}
+
+// keepClaimBindings puts back a binding of a policy that keeps users' own
+// claims off the pools, when it is gone or changed. It is at the end of every
+// look, whatever the state of the pools: those made by hand need it too, and
+// the install pass may be ten minutes away. A policy that is gone or has a type
+// error is left to that pass, which knows when it may be bound, and nothing is
+// put back during an uninstall.
+func (r *Reconciler) keepClaimBindings(ctx context.Context) error {
+	cr, err := r.installObject(ctx)
+	if err != nil || cr == nil || !cr.DeletionTimestamp.IsZero() {
+		return err
+	}
+	rules := classRules{removalRules: removalRules{denial: map[[2]string]*unstructured.Unstructured{}}}
+	if rules.want, err = r.appliedLast(cr); err != nil || rules.want == nil {
+		return err
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(namePolicies)) {
+		if namePolicies[name] != managedNamesList {
+			continue
+		}
+		key := [2]string{vapGVK.Kind + "Binding", name}
+		live := &unstructured.Unstructured{}
+		live.SetGroupVersionKind(vapGVK.GroupVersion().WithKind(key[0]))
+		switch err := r.Kube.Get(ctx, client.ObjectKey{Name: name}, live); {
+		case err == nil:
+			rules.denial[key] = live
+		case !apierrors.IsNotFound(err):
+			errs = append(errs, fmt.Errorf("get %s %s: %w", key[0], name, err))
+			continue
+		}
+		if rules.refuses(key) {
+			continue
+		}
+		policy, err := r.getPolicy(ctx, name)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err == nil {
+			if done, warnings := TypeCheckResult(policy); !done || len(warnings) > 0 {
+				continue
+			}
+			err = r.Kube.Apply(ctx, rules.want.Find(key[0], name))
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("put back %s %s: %w", key[0], name, err))
+			continue
+		}
+		ctrl.LoggerFrom(ctx).Info("put back a binding that keeps users' own claims off the pools", "binding", name)
+	}
+	return errors.Join(errs...)
 }
 
 // putClassRulesBack applies the policies and bindings with the names of the

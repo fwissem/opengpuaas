@@ -775,6 +775,8 @@ func TestOperatorLifecycle(t *testing.T) {
 		{"the operator may create only the scraper's token Secret", testOperatorSecretRestriction},
 		{"the OpenShift AI option on, held to its content, off and on again", testOpenShiftAI},
 		{"what somebody else wrote into a binding is taken out", testForeignBindingActions},
+		{"a look puts the bindings for the claims back without a managed pool", testClaimBindingsWithoutPool},
+		{"a condition that somebody else added to a policy is taken out", testForeignConditions},
 		{"pool change applies arguments, ConfigMap and policies together", testPoolChange},
 		{"the list of pools made by hand may be empty", testNoPoolMadeByHand},
 		{"the names of managed pools stay in the policies", testPoolNamesStay},
