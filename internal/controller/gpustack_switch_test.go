@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,18 +37,31 @@ const (
 )
 
 // stackAPI plays the API server for the switch: nodes by name (a Get copies
-// one, a merge patch of metadata changes it), the claims, the marked nodes'
-// metadata, and errors to inject.
+// one, a merge patch of metadata changes it when its uid and version hold),
+// pods and slices by node (a list that names no node is refused), the
+// claims, the marked nodes' metadata, and errors to inject.
 type stackAPI struct {
 	client.Client
-	nodes     map[string]*corev1.Node
+	nodes     map[string]*stackAPINode
 	claims    []resourcev1.ResourceClaim
+	pods      []corev1.Pod
+	slices    []resourcev1.ResourceSlice
 	getErr    error
 	listErr   error
+	podsErr   error
+	slicesErr error
 	patchErr  error
+	// beforePatch, when set, runs once before the next patch: a change of
+	// the node after the switch's last look.
+	beforePatch func()
+	// onClaims, when set, runs at each list of the claims.
+	onClaims  func()
 	bodies    []string
 	listCalls int
 }
+
+// stackAPINode is a node the fake API keeps.
+type stackAPINode struct{ corev1.Node }
 
 func (a *stackAPI) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
 	if a.getErr != nil {
@@ -65,10 +79,37 @@ func (a *stackAPI) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	return nil
 }
 
-func (a *stackAPI) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+func (a *stackAPI) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	a.listCalls++
+	o := client.ListOptions{}
+	o.ApplyOptions(opts)
+	node, byNode := "", false
+	if o.FieldSelector != nil {
+		node, byNode = o.FieldSelector.RequiresExactMatch("spec.nodeName")
+	}
 	switch l := list.(type) {
+	case *corev1.PodList:
+		if a.podsErr != nil || !byNode {
+			return cmp.Or(a.podsErr, errors.New("pods of every node listed"))
+		}
+		for _, p := range a.pods {
+			if p.Spec.NodeName == node {
+				l.Items = append(l.Items, p)
+			}
+		}
+	case *resourcev1.ResourceSliceList:
+		if a.slicesErr != nil || !byNode {
+			return cmp.Or(a.slicesErr, errors.New("slices of every node listed"))
+		}
+		for _, s := range a.slices {
+			if ptr.Deref(s.Spec.NodeName, "") == node {
+				l.Items = append(l.Items, s)
+			}
+		}
 	case *resourcev1.ResourceClaimList:
+		if a.onClaims != nil {
+			a.onClaims()
+		}
 		if a.listErr != nil {
 			return a.listErr
 		}
@@ -94,9 +135,14 @@ func (a *stackAPI) Patch(_ context.Context, obj client.Object, patch client.Patc
 	if a.patchErr != nil {
 		return a.patchErr
 	}
+	if do := a.beforePatch; do != nil {
+		a.beforePatch = nil
+		do()
+	}
 	var p struct {
 		Metadata struct {
 			UID         types.UID          `json:"uid"`
+			Version     string             `json:"resourceVersion"`
 			Labels      map[string]*string `json:"labels"`
 			Annotations map[string]*string `json:"annotations"`
 		} `json:"metadata"`
@@ -110,6 +156,9 @@ func (a *stackAPI) Patch(_ context.Context, obj client.Object, patch client.Patc
 	}
 	if p.Metadata.UID != "" && p.Metadata.UID != n.UID {
 		return apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, n.Name, errors.New("uid changed"))
+	}
+	if p.Metadata.Version != "" && p.Metadata.Version != n.ResourceVersion {
+		return apierrors.NewConflict(schema.GroupResource{Resource: "nodes"}, n.Name, errors.New("the node changed"))
 	}
 	apply := func(m map[string]string, w map[string]*string) map[string]string {
 		if m == nil {
@@ -125,8 +174,12 @@ func (a *stackAPI) Patch(_ context.Context, obj client.Object, patch client.Patc
 		return m
 	}
 	n.Labels, n.Annotations = apply(n.Labels, p.Metadata.Labels), apply(n.Annotations, p.Metadata.Annotations)
+	n.changed()
 	return nil
 }
+
+// changed gives the node its next resourceVersion.
+func (n *stackAPINode) changed() { n.ResourceVersion += "1" }
 
 // stackRig is a publisher with the switch's seams on a fake API and clock.
 type stackRig struct {
@@ -139,17 +192,25 @@ type stackRig struct {
 	// pools are the entries of this pass by pool; stored the published ones.
 	pools, stored map[string][]v1alpha1.UnmanagedNodeStatus
 	invs          map[string]*inventory.Pool
-	pods          map[string][]string
-	podsErr       error
+	// plugin is the DRA driver's plugin pod on the node, nil when it left;
+	// gpuPods the node's other pods.
+	plugin  *corev1.Pod
+	gpuPods []corev1.Pod
 }
 
+// The node starts with the DRA driver's plugin pod, unless labels already
+// take it off.
 func newStackRig(t *testing.T, labels map[string]string) *stackRig {
 	t.Helper()
 	r := &stackRig{t: t, clock: time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC), on: true,
-		events: record.NewFakeRecorder(100), pods: map[string][]string{},
-		invs: map[string]*inventory.Pool{"pool-a": {Name: "pool-a", Driver: stackTestDriver}}}
-	r.api = &stackAPI{nodes: map[string]*corev1.Node{stackTestNode: {
-		ObjectMeta: metav1.ObjectMeta{Name: stackTestNode, UID: "uid-1", Labels: map[string]string{}}}}}
+		events: record.NewFakeRecorder(100),
+		invs:   map[string]*inventory.Pool{"pool-a": {Name: "pool-a", Driver: stackTestDriver}}}
+	r.api = &stackAPI{nodes: map[string]*stackAPINode{stackTestNode: {corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: stackTestNode, UID: "uid-1", ResourceVersion: "1", Labels: map[string]string{}},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}}}}
+	if labels[v1alpha1.LabelGPUStack] == "" {
+		r.plugin = stackPlugin("dra-plugin", "ds-1")
+	}
 	maps.Copy(r.api.nodes[stackTestNode].Labels, labels)
 	r.p = &SizesPublisher{nodeReader: r.api, writer: r.api, recorder: r.events, reservationsKnown: true,
 		now: func() time.Time { return r.clock }, gpuStackOn: func() bool { return r.on }}
@@ -173,7 +234,10 @@ func (r *stackRig) back(step v1alpha1.GPUStackStep) {
 	r.stored = map[string][]v1alpha1.UnmanagedNodeStatus{"pool-a": {{Node: stackTestNode, Phase: v1alpha1.NodePhaseUnmanaged, GPUStack: step}}}
 }
 
-func (r *stackRig) label(k, v string) { r.api.nodes[stackTestNode].Labels[k] = v }
+func (r *stackRig) label(k, v string) {
+	r.api.nodes[stackTestNode].Labels[k] = v
+	r.api.nodes[stackTestNode].changed()
+}
 
 func (r *stackRig) labels() map[string]string { return r.api.nodes[stackTestNode].Labels }
 
@@ -183,7 +247,51 @@ func (r *stackRig) annotate(k, v string) {
 		n.Annotations = map[string]string{}
 	}
 	n.Annotations[k] = v
+	n.changed()
 }
+
+// saved is the node's saved layout, and whether there is one.
+func (r *stackRig) saved() (string, bool) {
+	v, ok := r.api.nodes[stackTestNode].Annotations[v1alpha1.AnnotationSavedMIGConfig]
+	return v, ok
+}
+
+// stackPlugin is a pod of the DRA driver's plugin DaemonSet.
+func stackPlugin(ds string, uid types.UID) *corev1.Pod {
+	return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "dra", Name: ds + "-x", OwnerReferences: []metav1.OwnerReference{
+		{APIVersion: "apps/v1", Kind: "DaemonSet", Name: ds, UID: uid, Controller: new(true)}}},
+		Spec: corev1.PodSpec{NodeName: stackTestNode,
+			Containers: []corev1.Container{{Name: "plugin", Env: []corev1.EnvVar{{Name: "DRIVER_NAME", Value: stackTestDriver}},
+				VolumeMounts: []corev1.VolumeMount{{Name: "plugins"}}}},
+			Volumes: []corev1.Volume{{Name: "plugins", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/p"}}}}}}
+}
+
+// wait runs passes every 30 seconds for d, the last one at its end.
+func (r *stackRig) wait(d time.Duration) (s stackState) {
+	r.t.Helper()
+	for end := r.clock.Add(d); r.clock.Before(end); {
+		r.clock = r.clock.Add(min(30*time.Second, end.Sub(r.clock)))
+		s, _ = r.pass()
+	}
+	return s
+}
+
+// leave takes a node without the switch's label off: the label written, the
+// plugin gone, and the settle time over but for one pass, still to be run.
+func (r *stackRig) leave() {
+	r.t.Helper()
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDRAPluginOff || r.labels()[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
+		r.t.Fatalf("first step: state %+v, labels %v", s, r.labels())
+	}
+	r.plugin = nil
+	r.slices(false)
+	r.pass()
+	r.wait(pluginSettle - 30*time.Second)
+	r.clock = r.clock.Add(30 * time.Second)
+}
+
+// restart forgets what the controller had in memory.
+func (r *stackRig) restart() { r.p.stackFacts, r.p.migWritten, r.p.stackWaits = nil, nil, nil }
 
 // gpus sets the node's allocatable device-plugin resources.
 func (r *stackRig) gpus(names ...string) {
@@ -198,7 +306,7 @@ func (r *stackRig) gpus(names ...string) {
 // slice publishes one device of each type ("gpu", "mig"), none for an empty
 // slice.
 func (r *stackRig) slices(on bool, types ...string) {
-	r.p.passSlices = nil
+	r.p.passSlices, r.api.slices = nil, nil
 	if !on {
 		return
 	}
@@ -208,14 +316,18 @@ func (r *stackRig) slices(on bool, types ...string) {
 		s.Spec.Devices = append(s.Spec.Devices, resourcev1.Device{Name: fmt.Sprintf("dev-%d", i),
 			Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"type": {StringValue: ptr.To(typ)}}})
 	}
-	r.p.passSlices = []resourcev1.ResourceSlice{s}
+	r.api.slices = []resourcev1.ResourceSlice{s}
+	r.p.passSlices = r.api.slices
 }
 
 // pass runs one publication's switch and returns the node's state.
 func (r *stackRig) pass() (stackState, bool) {
 	r.t.Helper()
-	gpuPods := func(node string) ([]string, error) { return r.pods[node], r.podsErr }
-	states := r.p.switchGPUStacks(context.Background(), r.pools, r.stored, r.invs, gpuPods)
+	r.api.pods = slices.Clone(r.gpuPods)
+	if r.plugin != nil {
+		r.api.pods = append(r.api.pods, *r.plugin)
+	}
+	states := r.p.switchGPUStacks(context.Background(), r.pools, r.stored, r.invs)
 	s, ok := states[stackTestNode]
 	return s, ok
 }
@@ -246,9 +358,9 @@ func backRig(t *testing.T) *stackRig {
 	return r
 }
 
-// podsOn sets the node's pods, counted by the rule gpuPodsOn applies
-// (inventory.GPUPods: a terminal pod does not count, a terminating one does).
-func (r *stackRig) podsOn(pods ...corev1.Pod) { r.pods[stackTestNode] = inventory.GPUPods(pods) }
+// podsOn sets the node's pods beside the plugin (inventory.GPUPods: a
+// terminal pod does not count, a terminating one does).
+func (r *stackRig) podsOn(pods ...corev1.Pod) { r.gpuPods = pods }
 
 // gpuPod is a pod of the node with a whole GPU of the device plugin, in
 // phase, being deleted or not.
@@ -285,8 +397,9 @@ func (r *stackRig) warnings() []string {
 // all-disabled, MIG Manager's state still the old success.
 func migOffWritten(t *testing.T) *stackRig {
 	t.Helper()
-	r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole, v1alpha1.LabelMIGConfig: "all-3g.40gb",
+	r := newStackRig(t, map[string]string{v1alpha1.LabelMIGConfig: "all-3g.40gb",
 		v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess, v1alpha1.LabelDevicePlugin: "false"})
+	r.leave()
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
 		t.Fatalf("first pass: state %+v, labels %v", s, r.labels())
 	}
@@ -316,6 +429,7 @@ func TestSwitchGPUStacksMIGUnanswered(t *testing.T) {
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || s.message != "" {
 		t.Errorf("pending: state %+v", s)
 	}
+	r.wait(pluginSettle) // the clock jumped above: a new unbroken watch
 	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDevicePluginOn || r.labels()[v1alpha1.LabelDevicePlugin] != "true" {
 		t.Errorf("MIG Manager answered: state %+v, labels %v", s, r.labels())
@@ -327,9 +441,10 @@ func TestSwitchGPUStacksMIGUnanswered(t *testing.T) {
 // answer; one that removes the label neither (MIG Manager answers no
 // removal).
 func TestSwitchGPUStacksMIGWriteUnchanged(t *testing.T) {
-	r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+	r := newStackRig(t, map[string]string{
 		v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
 		v1alpha1.LabelDevicePlugin: "false"})
+	r.leave()
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || r.api.nodes[stackTestNode].Annotations[v1alpha1.AnnotationSavedMIGConfig] != v1alpha1.MIGConfigAllDisabled {
 		t.Fatalf("first pass: state %+v, node %+v", s, r.api.nodes[stackTestNode].ObjectMeta)
 	}
@@ -448,7 +563,7 @@ func TestSwitchGPUStacksBackWaitsForPods(t *testing.T) {
 	r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
 	r.gpus("nvidia.com/gpu")
 	r.back(v1alpha1.GPUStackWholeCards)
-	r.pods[stackTestNode] = []string{"apps/a", "apps/b"}
+	r.podsOn(gpuPod("a", corev1.PodRunning, false), gpuPod("b", corev1.PodRunning, false))
 	s, ok := r.pass()
 	if !ok || s.step != v1alpha1.GPUStackDevicePluginOff || !strings.Contains(s.message, "uses a device-plugin GPU (nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*; 2 now)") || !s.back {
 		t.Errorf("pods on the node: state %+v, %v", s, ok)
@@ -456,7 +571,7 @@ func TestSwitchGPUStacksBackWaitsForPods(t *testing.T) {
 	if r.writes() != 0 || r.labels()[v1alpha1.LabelDevicePlugin] != "true" {
 		t.Errorf("the switch wrote while pods use nvidia.com/gpu: %v", r.api.bodies)
 	}
-	delete(r.pods, stackTestNode)
+	r.podsOn()
 	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDevicePluginOff || r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
 		t.Errorf("no pod left: state %+v, labels %v", s, r.labels())
 	}
@@ -476,9 +591,11 @@ func TestSwitchGPUStacksBackHeldPolls(t *testing.T) {
 		setup func(*stackRig)
 		arms  bool
 	}{
-		{"held by pods", func(r *stackRig) { r.pods[stackTestNode] = []string{"apps/a", "apps/b"} }, true},
-		{"held by pods, switch off", func(r *stackRig) { r.pods[stackTestNode] = []string{"apps/a"}; r.on = false }, false},
-		{"pods unreadable", func(r *stackRig) { r.podsErr = errors.New("connection refused") }, true},
+		{"held by pods", func(r *stackRig) {
+			r.podsOn(gpuPod("a", corev1.PodRunning, false), gpuPod("b", corev1.PodRunning, false))
+		}, true},
+		{"held by pods, switch off", func(r *stackRig) { r.podsOn(gpuPod("a", corev1.PodRunning, false)); r.on = false }, false},
+		{"pods unreadable", func(r *stackRig) { r.api.podsErr = errors.New("connection refused") }, true},
 		{"node unreadable", func(r *stackRig) { r.api.getErr = errors.New("connection refused") }, true},
 		{"reservations unknown", func(r *stackRig) { r.p.reservationsKnown = false }, true},
 		{"reservations unknown, switch off", func(r *stackRig) { r.p.reservationsKnown = false; r.on = false }, false},
@@ -486,7 +603,7 @@ func TestSwitchGPUStacksBackHeldPolls(t *testing.T) {
 			delete(r.labels(), v1alpha1.LabelGPUStack)
 			delete(r.api.nodes[stackTestNode].Annotations, v1alpha1.AnnotationSavedMIGConfig)
 			r.stored["pool-a"][0].GPUStack = ""
-			r.pods[stackTestNode] = []string{"apps/a"}
+			r.podsOn(gpuPod("a", corev1.PodRunning, false))
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -570,7 +687,7 @@ func TestSwitchGPUStacksBackPodsEnd(t *testing.T) {
 func TestSwitchGPUStacksBackPodListRecovers(t *testing.T) {
 	r := backRig(t)
 	r.podsOn(gpuPod("a", corev1.PodRunning, false))
-	r.podsErr = errors.New("connection refused")
+	r.api.podsErr = errors.New("connection refused")
 	s, ok, armed := r.armedPass()
 	if !ok || s.step != v1alpha1.GPUStackWholeCards || !s.back || r.writes() != 0 {
 		t.Errorf("pods unreadable: state %+v, %v, writes %v; want the published step kept, no write", s, ok, r.api.bodies)
@@ -578,7 +695,7 @@ func TestSwitchGPUStacksBackPodListRecovers(t *testing.T) {
 	if !armed {
 		t.Error("pods unreadable: the re-check is not armed")
 	}
-	r.podsErr = nil
+	r.api.podsErr = nil
 	r.podsOn()
 	if s, _, _ := r.armedPass(); s.step != v1alpha1.GPUStackDevicePluginOff || r.labels()[v1alpha1.LabelDevicePlugin] != "false" {
 		t.Errorf("pods readable, none left: state %+v, labels %v", s, r.labels())
@@ -646,7 +763,7 @@ func TestSwitchGPUStacksUnknownKeepsStep(t *testing.T) {
 	}{
 		{"node unreadable", func(r *stackRig) { r.api.getErr = errors.New("connection refused") }},
 		{"claims unreadable", func(r *stackRig) { r.api.listErr = errors.New("connection refused") }},
-		{"pods unreadable", func(r *stackRig) { r.back(v1alpha1.GPUStackMIGOff); r.podsErr = errors.New("connection refused") }},
+		{"pods unreadable", func(r *stackRig) { r.back(v1alpha1.GPUStackMIGOff); r.api.podsErr = errors.New("connection refused") }},
 		{"reservations unknown", func(r *stackRig) { r.p.reservationsKnown = false }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -733,7 +850,7 @@ func TestSwitchGPUStacksBothFailsTowardOne(t *testing.T) {
 }
 
 // TestPatchNodeStackBody (security review L5): the patch carries the node's
-// uid, so a node made again under the same name is not written with a move
+// uid and version, so a node made again under the same name is not written with a move
 // computed for the old one, and only the move's keys.
 func TestPatchNodeStackBody(t *testing.T) {
 	r := newStackRig(t, map[string]string{v1alpha1.LabelMIGConfig: "all-3g.40gb", v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess})
@@ -745,12 +862,11 @@ func TestPatchNodeStackBody(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.api.bodies[0]), &body); err != nil {
 		t.Fatal(err)
 	}
-	if len(body) != 1 || body["metadata"]["uid"] != "uid-1" || len(body["metadata"]) != 2 {
-		t.Errorf("body %s, want metadata with the uid and the labels only", r.api.bodies[0])
+	if len(body) != 1 || body["metadata"]["uid"] != "uid-1" || body["metadata"]["resourceVersion"] != "1" || len(body["metadata"]) != 3 {
+		t.Errorf("body %s, want metadata with the uid, the version and the labels only", r.api.bodies[0])
 	}
 	// The node made again: the next write is refused, not applied to it.
 	r.api.nodes[stackTestNode].UID = "uid-2"
-	r.p.passSlices = nil
 	obj := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: stackTestNode, UID: "uid-1"}}
 	if err := r.p.patchNodeStack(context.Background(), obj, stackMoveOf(v1alpha1.LabelGPUStack, v1alpha1.GPUStackWhole)); err == nil {
 		t.Error("a patch for the old node's uid went through")
@@ -771,6 +887,8 @@ func TestSwitchGPUStacksBackNeedsPublishedLayout(t *testing.T) {
 		v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess, v1alpha1.LabelDevicePlugin: "false"})
 	r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
 	r.back(v1alpha1.GPUStackDRAPluginOn)
+	r.pass()
+	r.wait(migSettle) // a restarted controller: how old the success is, is not known
 	for _, when := range []string{"after the MIG restore", "after a reboot"} {
 		r.slices(true)
 		s, _ := r.pass()
@@ -788,17 +906,17 @@ func TestSwitchGPUStacksBackNeedsPublishedLayout(t *testing.T) {
 }
 
 // TestSwitchGPUStacksRestartStaleSuccess (owner note of 18 Dec 2026 01:24,
-// item 2; code review L4): after a controller restart the switch takes a
-// MIG success written before it (memory only, owner decision section 10),
-// but neither way completes on it silently: out, the device plugin's MIG
-// devices hold WholeCards; back, devices of another layout keep the saved
-// layout. Both say so in the entry and one Warning event.
+// item 2; code review L4): after a controller restart neither way completes
+// silently on a MIG success written before it: out, the device plugin's MIG
+// devices hold WholeCards; back, the success counts only after migSettle of
+// unbroken looks, and devices of another layout keep the saved layout. Both
+// say so in the entry and one Warning event.
 func TestSwitchGPUStacksRestartStaleSuccess(t *testing.T) {
-	// Out: MIG Manager never applied all-disabled; the restarted controller
-	// turns the device plugin on, which advertises MIG devices.
+	// Out: MIG Manager never applied all-disabled; the controller restarted
+	// after the device plugin came on, which advertises MIG devices.
 	r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
 		v1alpha1.LabelMIGConfig: v1alpha1.MIGConfigAllDisabled, v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
-		v1alpha1.LabelDevicePlugin: "false"})
+		v1alpha1.LabelDevicePlugin: "true"})
 	r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
 	r.pass()
 	r.gpus("nvidia.com/mig-3g.40gb")
@@ -819,7 +937,16 @@ func TestSwitchGPUStacksRestartStaleSuccess(t *testing.T) {
 		v1alpha1.LabelDevicePlugin: "false"})
 	r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
 	r.back(v1alpha1.GPUStackMIGRestore)
-	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDRAPluginOn || r.labels()[v1alpha1.LabelGPUStack] != "" {
+	r.pass()
+	if s := r.wait(migSettle - time.Second); s.step != v1alpha1.GPUStackMIGRestore || r.writes() != 0 {
+		t.Fatalf("back on a success of unknown age: state %+v, writes %v", s, r.api.bodies)
+	}
+	r.clock = r.clock.Add(time.Minute) // a gap: the two minutes start again
+	r.pass()
+	if s := r.wait(migSettle - time.Second); s.step != v1alpha1.GPUStackMIGRestore || r.writes() != 0 {
+		t.Fatalf("back on a success seen with a gap: state %+v, writes %v", s, r.api.bodies)
+	}
+	if s := r.wait(time.Second); s.step != v1alpha1.GPUStackDRAPluginOn || r.labels()[v1alpha1.LabelGPUStack] != "" {
 		t.Fatalf("back on a stale success: state %+v, labels %v", s, r.labels())
 	}
 	r.slices(true, "gpu", "gpu")

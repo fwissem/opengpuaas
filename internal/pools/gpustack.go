@@ -42,8 +42,19 @@ type GPUStackNode struct {
 	// reboot, E59) or are still being published. The way back ends only on
 	// devices of the saved layout (owner note of 18 Dec 2026 01:24).
 	Published inventory.Mode
-	// Claims: a ResourceClaim is allocated on a device of the node.
-	Claims bool
+	// PluginPod: a pod of a pool's driver's kubelet plugin is on the node, in
+	// any phase, also when it publishes no slice.
+	PluginPod bool
+	// Identified: this controller run saw which DaemonSet's plugin the node
+	// had when it took it off, or, before that write, sees it now. Settled:
+	// that plugin has been away (no pod, no slice, no claim) long enough.
+	Identified, Settled bool
+	// Untouched: this controller run took the plugin off and knows that MIG
+	// was not changed since.
+	Untouched bool
+	// Claims are the ResourceClaims allocated on devices of the node;
+	// UnclearClaims those that may be: their allocation does not say where.
+	Claims, UnclearClaims int
 	// StaleMIGState: the controller wrote nvidia.com/mig.config and has not
 	// seen nvidia.com/mig.config.state leave success since, so a success
 	// may be the old layout's.
@@ -57,10 +68,22 @@ type GPUStackMove struct {
 	Labels, Annotations map[string]*string
 	Wait                bool
 	Problem             string
+	// Note says what a wait waits for, when that is no problem yet.
+	Note string
 }
 
 // Writes tells whether the move writes the node.
 func (m GPUStackMove) Writes() bool { return len(m.Labels)+len(m.Annotations) > 0 }
+
+// Guarded tells whether the move may take a GPU from a pod: a write of
+// opengpuaas.io/gpu-stack or nvidia.com/mig.config, or the device plugin on.
+// Only a fresh look at the node allows it.
+func (m GPUStackMove) Guarded() bool {
+	_, stack := m.Labels[v1alpha1.LabelGPUStack]
+	_, mig := m.Labels[v1alpha1.LabelMIGConfig]
+	plugin := m.Labels[v1alpha1.LabelDevicePlugin]
+	return stack || mig || plugin != nil && *plugin == "true"
+}
 
 // Marked tells whether the switch has touched the node: its label or its
 // saved layout. Only such a node is switched back.
@@ -72,9 +95,20 @@ func Marked(n GPUStackNode) bool {
 const (
 	problemClaims = "a ResourceClaim is still allocated on a device of this node; the switch waits until it is released"
 	problemBoth   = "the device plugin and the DRA kubelet plugin both serve this node's GPUs (double allocation possible): " +
-		"the switch turns the device plugin off and waits until no slice of a pool's driver names the node; " +
+		"the switch turns the device plugin off and waits until the DRA plugin's pod and slices are gone; " +
 		"check the node affinity of the DRA driver's kubelet plugin DaemonSet (docs/install.md)"
-	problemMIG = "MIG Manager failed to apply nvidia.com/mig.config (nvidia.com/mig.config.state=failed); " +
+	// problemUnclear, with the number of claims.
+	problemUnclear = "%d ResourceClaims hold a GPU and their allocation does not clearly say on which node; the switch waits until they are released"
+	// problemUnknown: the label is not of this controller run, or its
+	// knowledge ended (another plugin, the node turned round).
+	problemUnknown = "OpenGPUaaS does not know which DRA plugin this node had (the controller restarted, the label " +
+		"opengpuaas.io/gpu-stack was set by hand, the plugin was replaced, or the node had not finished coming back): nothing more is written; " +
+		"bring the node back to OpenGPUaaS, then take it out again"
+	// problemRecovery, with the number of claims and what is known of MIG.
+	problemRecovery = "%d ResourceClaims are allocated on this node and %s. End their reservations or delete their pods. " +
+		"If a pod stays Terminating, the switch cannot go on safely: see the guide."
+	noteNoPlugin = "the switch waits until it finds the DRA driver's kubelet plugin on the node: one DaemonSet's pod for each driver that publishes GPUs there"
+	problemMIG   = "MIG Manager failed to apply nvidia.com/mig.config (nvidia.com/mig.config.state=failed); " +
 		"read the MIG Manager pod's log on this node"
 	problemMIGDevices = "the device plugin advertises MIG devices (nvidia.com/mig-*) on this node although nvidia.com/mig.config=all-disabled: " +
 		"MIG is still on; check MIG Manager on the node"
@@ -92,17 +126,29 @@ func migSingleStrategy(l map[string]string) bool {
 
 // GPUStackOut is the next step of a node outside OpenGPUaaS with no
 // reservation left towards whole cards: DRA plugin off (label), wait until
-// no slice names the node, the layout saved and MIG off, wait for MIG
-// Manager, device plugin on, wait until the node advertises whole GPUs and
-// no MIG device. It never writes while a claim is allocated on the node,
-// but to turn the device plugin off, and turns the device plugin on only
-// once no slice names it (the two must never serve one node).
+// its pod and slices have been away for the settle time, the layout saved and
+// MIG off, wait for MIG Manager, device plugin on, wait until the node
+// advertises whole GPUs and no MIG device. A guarded write (Guarded) needs
+// the plugin identified by this controller run and no claim that is or may
+// be on the node. The device plugin off needs neither: it takes nothing from
+// a claim, and the two plugins must never serve one node.
 func GPUStackOut(n GPUStackNode) GPUStackMove {
 	m := gpuStackOut(n)
-	// A write with a problem turns the device plugin off: it takes nothing
-	// from a claim, so a claim does not hold it.
-	if n.Claims && m.Writes() && m.Problem == "" {
+	marked := n.Labels[v1alpha1.LabelGPUStack] == v1alpha1.GPUStackWhole
+	switch {
+	case m.Problem != "":
+	case !n.Identified && !Marked(n):
+		return GPUStackMove{Step: m.Step, Wait: true, Note: noteNoPlugin}
+	case !n.Identified && (m.Guarded() || n.Labels[v1alpha1.LabelDevicePlugin] != "true"):
+		// Said at once, also while MIG Manager works: a write is still to come.
+		return GPUStackMove{Step: m.Step, Wait: true, Problem: problemUnknown}
+	case !m.Guarded():
+	case marked && !n.Settled:
+		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOff, Wait: true}
+	case n.Claims > 0:
 		return GPUStackMove{Step: m.Step, Wait: true, Problem: problemClaims}
+	case n.UnclearClaims > 0:
+		return GPUStackMove{Step: m.Step, Wait: true, Problem: fmt.Sprintf(problemUnclear, n.UnclearClaims)}
 	}
 	return m
 }
@@ -113,7 +159,7 @@ func gpuStackOut(n GPUStackNode) GPUStackMove {
 	switch {
 	case l[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole:
 		return GPUStackMove{Step: v1alpha1.GPUStackDRAPluginOff, Labels: set(v1alpha1.LabelGPUStack, v1alpha1.GPUStackWhole)}
-	case n.Slices:
+	case n.Slices || n.PluginPod:
 		// Both seen (the DRA plugin stayed or came back): fail toward one
 		// stack, the device plugin off (code review M1 of part 3).
 		both := l[v1alpha1.LabelDevicePlugin] == "true" || n.DevicePluginGPUs
@@ -137,7 +183,7 @@ func gpuStackOut(n GPUStackNode) GPUStackMove {
 	case l[v1alpha1.LabelMIGConfigState] != v1alpha1.MIGConfigStateSuccess || n.StaleMIGState:
 		return GPUStackMove{Step: v1alpha1.GPUStackMIGOff, Wait: true}
 	case l[v1alpha1.LabelDevicePlugin] != "true":
-		// Here the label is whole and no slice names the node.
+		// Here the label is whole and the DRA plugin is gone.
 		return GPUStackMove{Step: v1alpha1.GPUStackDevicePluginOn, Labels: set(v1alpha1.LabelDevicePlugin, "true")}
 	case n.MIGDevices:
 		// Whole cards only with evidence (code review H1 of part 3).
@@ -155,8 +201,28 @@ func gpuStackOut(n GPUStackNode) GPUStackMove {
 // wait until the node advertises no GPU, the saved layout back, wait for MIG
 // Manager, DRA plugin back (label removed), wait for its slices, annotation
 // removed. Step "" with no write: nothing is left. The DRA plugin comes
-// back only once the device plugin is off and the node advertises no GPU.
+// back only once the device plugin is off and the node advertises no GPU. A
+// claim holds the MIG restore and the DRA plugin's return, whatever its pod's
+// state, unless MIG is known not to have changed: then the returning plugin
+// can still release it.
 func GPUStackBack(n GPUStackNode) GPUStackMove {
+	m := gpuStackBack(n)
+	_, hasSaved := n.Annotations[v1alpha1.AnnotationSavedMIGConfig]
+	switch {
+	case !m.Guarded() || n.Untouched && !hasSaved:
+	case n.Claims > 0:
+		mig := "it is not known whether MIG was changed"
+		if hasSaved {
+			mig = "MIG was changed"
+		}
+		return GPUStackMove{Step: m.Step, Wait: true, Problem: fmt.Sprintf(problemRecovery, n.Claims, mig)}
+	case n.UnclearClaims > 0:
+		return GPUStackMove{Step: m.Step, Wait: true, Problem: fmt.Sprintf(problemUnclear, n.UnclearClaims)}
+	}
+	return m
+}
+
+func gpuStackBack(n GPUStackNode) GPUStackMove {
 	l := n.Labels
 	saved, hasSaved := n.Annotations[v1alpha1.AnnotationSavedMIGConfig]
 	current, hasCurrent := l[v1alpha1.LabelMIGConfig]

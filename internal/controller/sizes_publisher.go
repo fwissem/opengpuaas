@@ -192,12 +192,15 @@ type SizesPublisher struct {
 	// off. stackWaits are, by node, the switch's current waits, migWritten
 	// when the switch wrote a node's nvidia.com/mig.config, kept until the
 	// state is seen leaving success or migSettle passes; stopStackPoll stops
-	// the refresh armed while a switch waits (decision 90). Only the publish
-	// loop uses them.
+	// the refresh armed while a switch waits (decision 90). stackFacts is, by
+	// node, what this run knows of a switch, stackPass the number of its
+	// passes. Only the publish loop uses them.
 	gpuStackOn    func() bool
 	stackWaits    map[string]stackWait
 	migWritten    map[string]time.Time
 	stopStackPoll func()
+	stackFacts    map[string]*stackFacts
+	stackPass     int
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// date (wakeAtDates).
 	stopWake func()

@@ -265,6 +265,7 @@ func run(m *testing.M) int {
 	nodeRecheck = 2 * time.Second
 	// Short, so TestGPUStackSwitch's waits take seconds.
 	gpuStackPoll = time.Second
+	pluginSettle = 3 * time.Second
 
 	// The controller acts as its ServiceAccount, as it does in a cluster, so
 	// its ClusterRole and the controller-restrictions policies apply to it.
