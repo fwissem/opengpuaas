@@ -98,7 +98,7 @@ type stackFacts struct {
 	answered bool
 	// blocked is the wait for the claims that started the settle time again.
 	blocked pools.GPUStackMove
-	// seen is the last look's time; away and steady when the unbroken looks
+	// seen is when the first read of the last look ended; away and steady when the unbroken looks
 	// without the plugin, and at the same mig, began.
 	seen, away, steady time.Time
 	// whole: the last pass looked at the node to its end.
@@ -112,23 +112,32 @@ type stackMIG struct {
 	state  string
 }
 
+// watch comes first in every record of a read that ended now: too long after
+// the look before, what needs an unbroken watch starts again or ends. steady
+// starts now: a zero one would count as two minutes.
+func (f *stackFacts) watch(now time.Time) {
+	if now.Sub(f.seen) > stackLookGap {
+		f.away, f.steady, f.untouched = time.Time{}, now, false
+	}
+}
+
 // seeNode records a read of the node. A node that is not Ready is no look at
 // a plugin gone.
 func (f *stackFacts) seeNode(obj *corev1.Node, now time.Time) {
-	near := now.Sub(f.seen) <= stackLookGap
+	f.watch(now)
 	mig := stackMIG{state: obj.Labels[v1alpha1.LabelMIGConfigState]}
 	mig.config, mig.set = obj.Labels[v1alpha1.LabelMIGConfig]
 	sameConfig := mig.config == f.mig.config && mig.set == f.mig.set
 	_, saved := obj.Annotations[v1alpha1.AnnotationSavedMIGConfig]
-	f.untouched = f.untouched && near && mig == f.mig && !saved
+	f.untouched = f.untouched && mig == f.mig && !saved
 	f.answered = sameConfig && (f.answered || mig.state != v1alpha1.MIGConfigStateSuccess)
-	if !near || f.steady.IsZero() || mig != f.mig {
+	if f.steady.IsZero() || mig != f.mig {
 		f.steady = now
 	}
 	if !outside(obj) {
 		f.plugins = nil // turned round: out again needs a new look at the plugin
 	}
-	if !near || !nodeReady(obj) {
+	if !nodeReady(obj) {
 		f.away = time.Time{}
 	}
 	if obj.Labels[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
@@ -140,6 +149,7 @@ func (f *stackFacts) seeNode(obj *corev1.Node, now time.Time) {
 // seeStack records a look at what is on the node obj; slices: they were read
 // as well as the pods.
 func (f *stackFacts) seeStack(obj *corev1.Node, look stackLook, slices bool, drivers []string, now time.Time) {
+	f.watch(now)
 	pod, slice := len(look.plugins) > 0, nodeHasSlices(look.slices, drivers, obj.Name)
 	f.untouched = f.untouched && !(pod && f.left) && !(slice && f.gone)
 	f.left = f.left || !pod
@@ -363,6 +373,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			delete(p.stackFacts, node)
 			continue
 		}
+		first := p.now()
 		look, drivers := stackLook{slices: p.passSlices}, drivers
 		if !known {
 			// A driver without an inventory now is still looked for where its
@@ -387,7 +398,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			}
 		}
 		if on && known {
-			f.seen = p.now()
+			f.seen = first
 		}
 		decide := func() (pools.GPUStackNode, pools.GPUStackMove) {
 			n := p.stackNode(obj, look, f, drivers, back, on, hold != "")

@@ -1326,3 +1326,98 @@ func TestStackProofTurnedNodeNotRead(t *testing.T) {
 		t.Errorf("state %+v, want held", s)
 	}
 }
+
+// slowPass is a pass in which one read takes d; "last node" is the node read
+// after the claims.
+func (r *stackRig) slowPass(read string, d time.Duration) stackState {
+	r.t.Helper()
+	claims, done := false, false
+	r.api.onRead = func(what string) {
+		if what == "node" && claims {
+			what = "last node"
+		}
+		claims = claims || what == "claims"
+		if what == read && !done {
+			r.clock, done = r.clock.Add(d), true
+		}
+	}
+	s, _ := r.pass()
+	r.api.onRead = nil
+	if !done {
+		r.t.Fatalf("%s: not read", read)
+	}
+	return s
+}
+
+// TestStackProofSlowRead: the gap between two looks counts to the end of each
+// read: one that comes too long after the look before starts the settle time
+// and the two minutes of an old success again, and ends "MIG is untouched".
+func TestStackProofSlowRead(t *testing.T) {
+	for _, tc := range []struct {
+		read string
+		slow time.Duration
+	}{
+		// 30 s after the look before, so that the node itself is read in time.
+		{"pods", 16 * time.Second}, {"slices", 16 * time.Second},
+		// Counted from the first node read of the same pass.
+		{"claims", 46 * time.Second}, {"last node", 46 * time.Second},
+	} {
+		t.Run(tc.read+"/settle time", func(t *testing.T) {
+			r := outRig(t)
+			r.leave()
+			r.slowPass(tc.read, tc.slow)
+			r.wait(settleTime - time.Second)
+			r.noMIG("less than the settle time since the slow read")
+			if r.wait(31 * time.Second); r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+				t.Errorf("the settle time over: labels %v", r.labels())
+			}
+		})
+		t.Run(tc.read+"/old success", func(t *testing.T) {
+			r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
+				v1alpha1.LabelMIGConfig: "all-3g.40gb", v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
+				v1alpha1.LabelDevicePlugin: "false"})
+			r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
+			r.back(v1alpha1.GPUStackMIGRestore)
+			r.pass()
+			r.wait(migSettle - 30*time.Second)
+			r.clock = r.clock.Add(30 * time.Second)
+			if tc.read == "pods" || tc.read == "slices" { // held meanwhile: no last look in this pass
+				r.podsOn(gpuPod("user", corev1.PodRunning, false))
+			}
+			r.slowPass(tc.read, tc.slow)
+			r.podsOn()
+			if r.wait(migSettle - time.Second); r.writes() != 0 {
+				t.Errorf("less than two minutes since the slow read: labels %v", r.labels())
+			}
+			if r.wait(31 * time.Second); r.labels()[v1alpha1.LabelGPUStack] != "" {
+				t.Errorf("the two minutes over: labels %v", r.labels())
+			}
+		})
+		t.Run(tc.read+"/untouched", func(t *testing.T) {
+			r := outRig(t)
+			r.pass()
+			r.plugin = nil
+			r.slices(false)
+			r.pass()
+			r.back(v1alpha1.GPUStackDRAPluginOff)
+			r.api.claims = []resourcev1.ResourceClaim{claimOn(stackTestNode, nodeTerm(stackTestNode))}
+			r.clock = r.clock.Add(30 * time.Second)
+			if s := r.slowPass(tc.read, tc.slow); r.labels()[v1alpha1.LabelGPUStack] == "" {
+				t.Errorf("the plugin returned while a claim is allocated: state %+v", s)
+			}
+		})
+	}
+	// The pods were read 20 s before the end of the look, and 50 s before the
+	// next one.
+	t.Run("slow in the look before", func(t *testing.T) {
+		r := outRig(t)
+		r.pass()
+		r.plugin = nil
+		r.slices(false)
+		r.pass()
+		r.clock = r.clock.Add(15 * time.Second)
+		r.slowPass("slices", 20*time.Second)
+		r.wait(30 * time.Second)
+		r.noMIG("50 s between two reads of the pods")
+	})
+}
