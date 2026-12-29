@@ -99,8 +99,8 @@ type stackFacts struct {
 	answered bool
 	// blocked is the wait for the claims that started the settle time again.
 	blocked pools.GPUStackMove
-	// seen is when the first read of the last look ended; away and steady when the unbroken looks
-	// without the plugin, and at the same mig, began.
+	// seen is when the first read of the last look ended; away and steady
+	// when the unbroken looks without the plugin, and at the same mig, began.
 	seen, away, steady time.Time
 	// whole: the last pass looked at the node to its end.
 	whole bool
@@ -423,6 +423,9 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 			// A driver without an inventory now is still looked for where its
 			// plugin was identified.
 			drivers = slices.Concat(drivers, slices.Collect(maps.Keys(f.plugins)))
+			// Not identified (always so on the way back), the plugin could come
+			// back unseen.
+			f.untouched = f.untouched && f.plugins != nil
 		}
 		if on {
 			var err error

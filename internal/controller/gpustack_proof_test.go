@@ -532,6 +532,13 @@ func TestStackProofBackWithClaim(t *testing.T) {
 			r.plugin = nil
 		}, false},
 		{"a slice back for a while", func(r *stackRig) { r.slices(true); r.pass(); r.slices(false) }, false},
+		{"the plugin back while its pool has no inventory", func(r *stackRig) {
+			r.back(v1alpha1.GPUStackDRAPluginOff)
+			inv := r.invs["pool-a"]
+			r.invs["pool-a"], r.plugin = nil, stackPlugin("dra-plugin", "ds-1")
+			r.pass()
+			r.invs["pool-a"], r.plugin = inv, nil
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := outRig(t)
@@ -849,12 +856,20 @@ func TestStackProofReversalAtLastRead(t *testing.T) {
 // TestStackProofNodeMadeAgainAtLastRead (security review L5): a node made
 // again between the two reads is not written on what was seen of the old one.
 func TestStackProofNodeMadeAgainAtLastRead(t *testing.T) {
-	r := outRig(t)
-	r.leave()
-	writes := r.writes()
-	r.api.onClaims = func() { r.api.nodes[stackTestNode].UID = "uid-2" }
-	if r.pass(); r.writes() != writes {
-		t.Errorf("wrote %v", r.api.bodies[writes:])
+	for name, before := range map[string]func(*stackRig){
+		"marked":   (*stackRig).leave,
+		"unmarked": func(*stackRig) {}, // the first write, the label
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := outRig(t)
+			before(r)
+			writes := r.writes()
+			made := false
+			r.api.onClaims = func() { r.api.nodes[stackTestNode].UID, made = "uid-2", true }
+			if r.pass(); !made || r.writes() != writes {
+				t.Errorf("made again %v, wrote %v", made, r.api.bodies[writes:])
+			}
+		})
 	}
 }
 
@@ -1170,6 +1185,15 @@ func TestStackProofUntouchedStays(t *testing.T) {
 			r.pass()
 		}, true},
 		{"published again", func(r *stackRig) { r.slices(false); r.pass(); r.slices(true); r.pass() }, true},
+		{"taken out a second time", func(r *stackRig) {
+			r.plugin = nil
+			r.slices(false)
+			r.pass()
+			r.plugin = stackPlugin("dra-plugin", "ds-1")
+			delete(r.labels(), v1alpha1.LabelGPUStack)
+			r.pass() // the label written again
+			r.pass()
+		}, true},
 		{"a minute without inventory", func(r *stackRig) {
 			r.invs["pool-b"], r.pools["pool-b"] = nil, r.pools["pool-a"]
 			r.wait(time.Minute)
