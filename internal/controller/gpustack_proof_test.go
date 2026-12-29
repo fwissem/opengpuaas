@@ -532,6 +532,13 @@ func TestStackProofBackWithClaim(t *testing.T) {
 			r.plugin = nil
 		}, false},
 		{"a slice back for a while", func(r *stackRig) { r.slices(true); r.pass(); r.slices(false) }, false},
+		{"the plugin back while its pool has no inventory", func(r *stackRig) {
+			r.back(v1alpha1.GPUStackDRAPluginOff)
+			inv := r.invs["pool-a"]
+			r.invs["pool-a"], r.plugin = nil, stackPlugin("dra-plugin", "ds-1")
+			r.pass()
+			r.invs["pool-a"], r.plugin = inv, nil
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := outRig(t)
@@ -1170,6 +1177,15 @@ func TestStackProofUntouchedStays(t *testing.T) {
 			r.pass()
 		}, true},
 		{"published again", func(r *stackRig) { r.slices(false); r.pass(); r.slices(true); r.pass() }, true},
+		{"taken out a second time", func(r *stackRig) {
+			r.plugin = nil
+			r.slices(false)
+			r.pass()
+			r.plugin = stackPlugin("dra-plugin", "ds-1")
+			delete(r.labels(), v1alpha1.LabelGPUStack)
+			r.pass() // the label written again
+			r.pass()
+		}, true},
 		{"a minute without inventory", func(r *stackRig) {
 			r.invs["pool-b"], r.pools["pool-b"] = nil, r.pools["pool-a"]
 			r.wait(time.Minute)
