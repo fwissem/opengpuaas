@@ -173,15 +173,14 @@ func poolNodeLines(c *v1alpha1.GPUPoolClass, to v1alpha1.PoolClassNodes, nodes [
 		}
 	}
 
-	var added, stays, waits, removed []string
+	var added, stays, waits, dropped, removed []string
 	held := false
 	for _, name := range slices.Sorted(maps.Keys(known)) {
 		n := known[name]
-		// Every node is not the node that another pool has.
-		in := func(on v1alpha1.PoolClassNodes) bool {
-			return slices.Contains(on.Nodes, name) || on.AllNodes && n.Pool == ""
-		}
-		wasAsked, wasInForce := in(asked), in(inForce)
+		// Who asks for every node does not get the one that another pool has. One
+		// in force is here, whoever else has cards on it.
+		wasAsked := slices.Contains(asked.Nodes, name) || asked.AllNodes && n.Pool == ""
+		wasInForce := hasNode(inForce, name)
 		withCards := name + " (" + cmp.Or(n.Cards, "its cards are not counted") + ")"
 		switch {
 		case hasNode(to, name) && !wasAsked && !wasInForce:
@@ -195,7 +194,11 @@ func poolNodeLines(c *v1alpha1.GPUPoolClass, to v1alpha1.PoolClassNodes, nodes [
 			if n := len(nodeHolders(name, ofPool)); n > 0 {
 				held, runs = true, plural(n, "reservation")+map[bool]string{true: " runs there", false: " run there"}[n == 1]
 			}
-			removed = append(removed, name+" ("+runs+")")
+			if wasInForce {
+				removed = append(removed, name+" ("+runs+")")
+			} else {
+				dropped = append(dropped, name+" ("+runs+")")
+			}
 		}
 	}
 
@@ -210,7 +213,7 @@ func poolNodeLines(c *v1alpha1.GPUPoolClass, to v1alpha1.PoolClassNodes, nodes [
 	for _, l := range []struct {
 		what  string
 		names []string
-	}{{"Added", added}, {"Stays in the pool", stays}, {"Asked for already, not in the pool yet", waits}, {"Removed", removed}} {
+	}{{"Added", added}, {"Stays in the pool", stays}, {"Asked for already, not in the pool yet", waits}, {"No longer asked for", dropped}, {"Removed", removed}} {
 		if len(l.names) > 0 {
 			lines = append(lines, l.what+": "+strings.Join(l.names, ", ")+".")
 		}
@@ -322,7 +325,7 @@ func (s *Server) handlePoolNodes(w http.ResponseWriter, r *http.Request, id auth
 	if !s.poolWritten(w, r, id, name, err, "verb", "patch", "uid", c.UID) {
 		return
 	}
-	s.auditPool(ctx, id, "patch", name, c.UID, reasonAdminPoolNodes, "Nodes of the pool changed", "nodes", nodesForLog(look.to), "before", nodesForLog(nodesOf(c)))
+	s.auditPool(ctx, id, "patch", name, c.UID, reasonAdminPoolNodes, "Nodes of the pool changed", "nodes", nodesForLog(look.to), "before", nodesForLog(nodesOf(c)), "inForce", nodesForLog(nodesInForce(c)))
 	redirectDone(w, r, poolAddress(name), "pool-nodes-changed")
 }
 
