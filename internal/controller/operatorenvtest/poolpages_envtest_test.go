@@ -218,8 +218,9 @@ func TestNewPoolPageAgainstTheAPIServer(t *testing.T) {
 	}
 }
 
-// TestPoolChangePagesAgainstTheAPIServer: a change of nodes goes on when only
-// the operator reported meanwhile, a deletion that was confirmed for other nodes
+// TestPoolChangePagesAgainstTheAPIServer: a change of nodes is asked again when
+// the operator accepted the pool meanwhile, as a confirmed line says otherwise,
+// and goes on when it only reported. A deletion that was confirmed for other nodes
 // is asked again, and the confirmed one is taken.
 func TestPoolChangePagesAgainstTheAPIServer(t *testing.T) {
 	g, w := portalPools(t)
@@ -257,9 +258,17 @@ func TestPoolChangePagesAgainstTheAPIServer(t *testing.T) {
 		}
 	}
 
-	fields := ask(page+"/nodes", url.Values{"nodes": {"chosen"}, "node": {"judge-node"}})
-	before := classNow(t, name)
+	chosen := url.Values{"nodes": {"chosen"}, "node": {"judge-node"}}
+	fields := ask(page+"/nodes", chosen)
 	judge(t)
+	if classNow(t, name).Status.Accepted == nil {
+		t.Fatal("the operator did not accept the pool")
+	}
+	press(page+"/nodes", fields, http.StatusOK, 0) // asked again
+
+	fields = ask(page+"/nodes", chosen)
+	before := classNow(t, name)
+	moveStatus(t, name, 7)
 	if now := classNow(t, name); now.ResourceVersion == before.ResourceVersion || now.Generation != before.Generation {
 		t.Fatal("the operator did not report between the page and the button")
 	}

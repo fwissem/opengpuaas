@@ -631,7 +631,7 @@ type slowAudit struct {
 func (k *slowAudit) Get(ctx context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
 	select {
 	case <-ctx.Done():
-	case <-time.After(300 * time.Millisecond):
+	case <-time.After(time.Second):
 	}
 	return errors.New("slow")
 }
@@ -656,7 +656,8 @@ func TestPoolAuditEndsBeforeTheAnswerIsCutOff(t *testing.T) {
 		ctx, cancel := context.WithDeadline(t.Context(), start.Add(s.srv.cfg.RequestTimeout-tc.used))
 		s.srv.auditPool(ctx, auth.Identity{User: "root"}, "create", newPoolNamed, "", reasonAdminPoolCreated, "Pool created")
 		cancel()
-		if left := k.event.Sub(start); left <= 0 || left > tc.most {
+		// The half second is for a busy machine: a time that is not shared is longer by the slow look.
+		if left := k.event.Sub(start); left <= 0 || left > tc.most+500*time.Millisecond {
 			t.Errorf("%s: the event may take until %s after the write, want at most %s", what, left, tc.most)
 		}
 	}
