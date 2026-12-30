@@ -494,7 +494,7 @@ func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, 
 	if tw.spec.Enabled {
 		what = "Switched team " + tw.team + " on"
 	}
-	if tw.old.Enabled && !tw.spec.Enabled && !tw.confirm("Switch team "+tw.team+" off?", "Switch off",
+	if tw.old.Enabled && !tw.spec.Enabled && !tw.confirm(r.Context(), "Switch team "+tw.team+" off?", "Switch off",
 		"No new reservation and no renewal for team "+tw.team+" in any pool.",
 		"Running reservations are flagged. They continue until their end dates.") {
 		return
@@ -507,9 +507,9 @@ func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, 
 // confirmation; it returns true when the write may go on. The spec is the one
 // to be saved: a pool that it closes is said too, and asked again when the page
 // did not say so.
-func (tw *teamWrite) confirm(title, verb string, effects ...string) bool {
+func (tw *teamWrite) confirm(ctx context.Context, title, verb string, effects ...string) bool {
 	back, _ := tw.back()
-	closings := tw.closings(tw.r.Context())
+	closings := tw.closings(ctx)
 	return tw.s.confirmChange(tw.w, tw.r, tw.id, change{title: title, verb: verb, effects: append(effects, closings...), undo: undoBySettingBack, back: back,
 		facts: len(closings) > 0})
 }
@@ -637,7 +637,7 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 	}
 	title := plainPoolTitle(s.catalog(r.Context()), pool)
 	tw.setEntry(next)
-	if !tw.confirm("Change pool "+title+" for team "+tw.team+"?", "Save", tw.reductions(r.Context(), pool, poolDefault, old, next)...) {
+	if !tw.confirm(r.Context(), "Change pool "+title+" for team "+tw.team+"?", "Save", tw.reductions(r.Context(), pool, poolDefault, old, next)...) {
 		return
 	}
 	tw.commit(r.Context(), teamPoolChange(tw.team, title, old, next))
@@ -780,7 +780,7 @@ func (s *Server) handleAdminTeamPoolReset(w http.ResponseWriter, r *http.Request
 	}
 	old, next := tw.entry(pool), v1alpha1.TeamPool{Pool: pool}
 	tw.setEntry(next)
-	if !tw.confirm("Use the pool defaults of "+plainPoolTitle(s.catalog(r.Context()), pool)+" for team "+tw.team+"?", "Use the pool defaults",
+	if !tw.confirm(r.Context(), "Use the pool defaults of "+plainPoolTitle(s.catalog(r.Context()), pool)+" for team "+tw.team+"?", "Use the pool defaults",
 		tw.reductions(r.Context(), pool, poolDefault, old, next)...) {
 		return
 	}
@@ -809,7 +809,7 @@ func (s *Server) handleAdminTeamPoolsOff(w http.ResponseWriter, r *http.Request,
 			"Running reservations are flagged and keep running to their end; none is stopped.",
 		}
 	}
-	if !tw.confirm("Switch every pool off for team "+tw.team+"?", "Switch every pool off", effects...) {
+	if !tw.confirm(r.Context(), "Switch every pool off for team "+tw.team+"?", "Switch every pool off", effects...) {
 		return
 	}
 	tw.commit(r.Context(), "Switched every pool off for team "+tw.team)
