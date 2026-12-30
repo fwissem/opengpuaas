@@ -6,6 +6,8 @@ const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const main = (w) => w.page.locator('main');
 const state = (w) => w.page.locator('#state');
 const settings = (w) => w.page.locator(`section[id="pool-${w.fx.poolManaged}"]`);
+// listed is the state of the pool in the list.
+const listed = (w) => w.page.locator('#pool-list tbody tr').filter({ hasText: w.fx.poolTitle }).locator('td').first();
 const openPool = (w, opts) => w.goto(`/admin/pools/${encodeURIComponent(w.fx.poolManaged)}`, { label: 'open the page of the pool', ...opts });
 
 // askToCreate fills the form for the model of the fixtures and opens the page
@@ -36,6 +38,15 @@ async function askNodes(w) {
 const askDelete = (w, opts) => w.destructive('Delete the pool', () => w.page.getByRole('button', { name: 'Delete the pool' }).click(), {
   heading: /^Delete pool .*\?$/, says: /cannot be undone/, button: 'Delete the pool', ...opts,
 });
+
+// askToOpen switches the pool on in its form and opens the page that asks.
+async function askToOpen(w) {
+  await w.goto('/admin/pools', { label: 'open Pools and cards' });
+  await settings(w).getByLabel('Pool enabled').check();
+  return w.destructive('Open the pool', () => settings(w).getByRole('button', { name: `Save ${w.fx.poolTitle}`, exact: true }).click(), {
+    heading: `Open pool ${w.fx.poolTitle}?`, says: /Teams with access: .*It opens at once\./s, button: 'Open the pool',
+  });
+}
 
 export const journeys = [
   {
@@ -134,6 +145,22 @@ export const journeys = [
       await (await askDelete(w)).confirm();
       await toast(w, 'Deletion asked. This page shows how far it is.');
       await w.see(state(w), 'Deletion asked', 'the state of the pool');
+    },
+  },
+  {
+    // The page says who can reserve and at what price before the pool opens.
+    id: 'P-open',
+    persona: 'admin',
+    needs: ['poolManaged', 'poolTitle'],
+    async run(w) {
+      await (await askToOpen(w)).cancel();
+      await w.see(listed(w), 'Ready and closed', 'the state after Cancel');
+      const ask = await askToOpen(w);
+      await w.see(main(w), `Users will see: ${w.fx.poolTitle},`, 'what users will see');
+      await w.see(main(w), /Price now: 1 /, 'the price');
+      await ask.confirm();
+      await toast(w, 'Pool saved.');
+      await w.see(listed(w), 'Open', 'the state in the list');
     },
   },
   {

@@ -192,6 +192,7 @@ No journey of this section runs on a cluster: a created pool uses up its technic
 | P6 | `/admin/pools/POOL` | **Delete the pool** while a reservation holds it. | 409, "cannot be deleted yet"; the reservation with a link to the reservations of its namespace. Nothing is asked. | nothing to confirm | a pool with a reservation |
 | P7 | `/admin/pools/POOL` | **Delete the pool**, **Cancel**; again, **Delete the pool**. | Page "Delete pool P?" says that it cannot be undone; toast; the state is "Deletion asked". | yes | a pool that nothing holds |
 | P8 | `/admin/pools` | Open **Advanced settings: price entries of P**, choose **From now**, set **Cost per GB-hour**, **Add price entry**. | No start is chosen beforehand; toast "Price entry added."; no second start at once is offered, and no **Remove**. | no | a pool that never had a price |
+| P9 | `/admin/pools` | Tick **Pool enabled**, **Save**; **Cancel**; the same again, **Open the pool**. | Page "Open pool P?" says what users will see, the teams with access, the price and "It opens at once."; after Cancel the pool is still closed; toast; the list says Open. | yes | a pool that lacks only the switch |
 
 ## 3. Shared checks
 
@@ -221,7 +222,7 @@ JOURNEYS_BROWSER=/usr/bin/google-chrome make journeys
 
 The target prints the report directory. A missing report, a skipped journey or a failed check fails the run. On failure, GitHub keeps reports and screenshots for seven days in the `journey-failures` artifact. Use the journey ID and failing step to reproduce the problem locally.
 
-**Journeys written** (76; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+**Journeys written** (77; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
@@ -232,7 +233,7 @@ The target prints the report directory. A missing report, a skipped journey or a
 | `team.mjs` | `T-approve-lifetime` (T1, A23), `T-approve-needs-limit` (T2), `T-refuse-lifetime` (T3), `T-team-quota` (T5, T6, T9), `T-team-switches` (T7, T8), `T-namespace-labels` (T10-T12), `B-own-request` (B20), `B-approve-stale` (B21), `B-team-quota-invalid` (B22) |
 | `bad.mjs` | `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14) |
 | `bad2.mjs` | `B-over-quota` (B1), `B-no-access` (B2), `B-no-team-no-level` (B5, B6), `B-stale-forms` (B8), `B-release-twice` (B10), `B-two-tabs` (B11, B12), `B-session-expiry` (B15), `B-csrf` (B16), `B-not-found` (B17), `B-rate-limit` (B18), `B-admin-routes` (T4, B19), `B-reclaim-no-reason` (B23) |
-| `pools.mjs` (CI only) | `P-create` (P1), `P-double-click` (P2), `P-session-ended` (P3), `P-nodes` (P4), `P-two-tabs` (P5), `P-delete-blocked` (P6), `P-delete` (P7), `P-first-price` (P8) |
+| `pools.mjs` (CI only) | `P-create` (P1), `P-double-click` (P2), `P-session-ended` (P3), `P-nodes` (P4), `P-two-tabs` (P5), `P-delete-blocked` (P6), `P-delete` (P7), `P-first-price` (P8), `P-open` (P9) |
 
 **Not automated.** The break-glass path (GAP-6) has no page. Parts of journeys that wait on a decision of the cluster are covered where the page shows it (the status `Ready to use`); the stale-session write of B15 (403 or 401 with a stale session) and the reservation that shows "Maintenance DATE" on a user's page (A15) are not walked.
 

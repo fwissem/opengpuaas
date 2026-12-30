@@ -123,6 +123,13 @@ func poolWorkflows() map[string]poolWorkflow {
 			}
 			return ""
 		}},
+		"P-open": {why: "an open pool gives its GPUs to the teams that have access", site: closedPoolSite,
+			fx: map[string]string{"poolManaged": "pool-a", "poolTitle": "Training"}, problem: func(s testServer) string {
+				if gp := s.kube.gpuPools[0]; !gp.Spec.SwitchedOn(true) || gp.Spec.DisplayName != "Training" || len(s.kube.writes) != 1 {
+					return "want one save, which only switches the pool on"
+				}
+				return ""
+			}},
 		"P-first-price": {why: "a first price stays for ever, and can open the pool", fx: map[string]string{"poolManaged": "pool-a"}, site: func(t *testing.T) testServer {
 			s := newPriceServer(t)
 			s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
