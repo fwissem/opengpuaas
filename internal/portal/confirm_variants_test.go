@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
@@ -388,6 +389,108 @@ func TestModeChangeIsAskedFirst(t *testing.T) {
 				}
 				if strings.Contains(text, "Open") {
 					t.Error("asked as an opening")
+				}
+				if t.Failed() {
+					t.Log(text)
+				}
+				if _, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+					t.Errorf("confirmed: %d, %d writes", code, len(s.kube.writes))
+				}
+			})
+		}
+	}
+}
+
+// TestPriceThatEndsLevelPricesIsAsked: the page gives a price no factors, so the
+// levels that pay another price before it pay the same as all from its day on.
+// That is money, for some the double: it is asked, for a pool of either kind. A
+// price that ends none is written at once.
+func TestPriceThatEndsLevelPricesIsAsked(t *testing.T) {
+	t.Parallel()
+	const formSays = "A price added here is the same for every service level."
+	half := []v1alpha1.LevelFactor{{Level: "gold", Factor: "0.5"}, {Level: "premium", Factor: "2"}, {Level: "default", Factor: "1.0"}, {Level: "gone", Factor: "3"}}
+	inForce := func(s testServer) {
+		gp := &s.kube.gpuPools[0]
+		gp.Spec.Pricing[0].LevelFactors, gp.Status.AppliedPricing[0].LevelFactors = half, half
+	}
+	for _, managed := range []bool{true, false} {
+		for _, tc := range []struct {
+			name   string
+			site   func(s testServer)
+			levels string // that end; "": not asked
+			says   string
+			form   bool // the form says it: a price in force or planned has them
+		}{
+			{"none", func(testServer) {}, "", "", false},
+			{"in force", inForce, "gold, premium", "Price without it on that day: 1 cost units per GB-hour. Some service levels pay another price: ", true},
+			{"in force, a later one without comes first", func(s testServer) { inForce(s); plan(s, midnight(s, 1), "3", "", true) }, "", "", true},
+			{"planned before it", func(s testServer) {
+				plan(s, midnight(s, 1), "3", "", false)
+				s.kube.gpuPools[0].Spec.Pricing[1].LevelFactors = half
+			}, "gold, premium", "Price without it on that day: 3 cost units per GB-hour.", true},
+			{"planned after it", func(s testServer) {
+				plan(s, midnight(s, 5), "3", "", true)
+				s.kube.gpuPools[0].Spec.Pricing[1].LevelFactors = half
+			}, "", "", true},
+			{"past", func(s testServer) { inForce(s); plan(s, s.clk.Now().Add(-time.Minute), "3", "", true) }, "", "", false},
+			{"of levels that the site does not have", func(s testServer) {
+				inForce(s)
+				s.kube.params.Data[teams.ParamLevels] = "silver"
+			}, "", "", true},
+			{"the levels cannot be read", func(s testServer) {
+				inForce(s)
+				s.kube.params.Data[teams.ParamLevels] = "gold,,gold"
+			}, "gold, gone, premium", "the levels cannot be read now", true},
+			{"by the API server's clock only", func(s testServer) {
+				gp := &s.kube.gpuPools[0]
+				by := gp.Status.AppliedPricing[0]
+				by.LevelFactors = half
+				gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{by}}
+			}, "gold, premium", "Two clocks differed", false},
+			{"one that waits for its currency has them", func(s testServer) {
+				plan(s, s.clk.Now().Add(-time.Minute), "3", "", true)
+				gp := &s.kube.gpuPools[0]
+				gp.Spec.Pricing[1].LevelFactors, gp.Status.AppliedPricing[1].LevelFactors = half, half
+				gp.Status.AppliedPricing[1].CurrencyUnread = true
+				s.kube.params.Data[billing.ParamCurrency] = "?"
+			}, "gold, premium", "Price without it on that day: 1 cost units per GB-hour. A newer price, 3 per GB-hour", true},
+			{"the newer one waits for its currency", func(s testServer) {
+				inForce(s)
+				plan(s, s.clk.Now().Add(-time.Minute), "3", "", true)
+				s.kube.gpuPools[0].Status.AppliedPricing[1].CurrencyUnread = true
+				s.kube.params.Data[billing.ParamCurrency] = "?" // so it goes on waiting
+			}, "gold, premium", "Price without it on that day: 1 cost units per GB-hour. Some service levels pay another price: gold 0.5", true},
+		} {
+			t.Run(tc.name+map[bool]string{true: ", managed", false: ", made by hand"}[managed], func(t *testing.T) {
+				t.Parallel()
+				s := scheduleSite(t, v1alpha1.PoolModeSliced)
+				if !managed {
+					s.srv.cfg.ManagedPools = nil
+				}
+				tc.site(s)
+				if says := strings.Contains(textOf(s.do(http.MethodGet, routeAdminPools, "root").Body.String()), formSays); says != tc.form {
+					t.Errorf("the form says it: %t, want %t", says, tc.form)
+				}
+				form := unconfirmed(poolSave("7", formPriceAction, priceAdd, formPriceFrom, midnight(s, 3).Format(time.DateOnly), formCostPerGBHour, "2"))
+				if tc.levels == "" {
+					if text, _, code := askPool(t, s, openedPool, form); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+						t.Errorf("not written at once: %d, %d writes\n%s", code, len(s.kube.writes), text)
+					}
+					return
+				}
+				text, fields := firstRequest(t, s, openedPool, form)
+				for _, want := range []string{
+					"Add the price from " + dayText(midnight(s, 3)) + " to pool SIM-A 80 GB?",
+					"Service levels with a price of their own before it: " + tc.levels + ". This price has none: it is the same for every service level.",
+					"Price from that day on: ", tc.says, "before a team's discount",
+					"It can be undone until that day begins: remove this price. After that, this page cannot give service levels a price of their own.",
+				} {
+					if !strings.Contains(text, want) {
+						t.Errorf("lacks %q", want)
+					}
+				}
+				if _, after, _ := strings.Cut(text, "Price from that day on: "); !strings.Contains(after, "2 cost units per GB-hour") && !strings.Contains(after, "2 per GB-hour, in a currency not known yet") {
+					t.Error("lacks the new price")
 				}
 				if t.Failed() {
 					t.Log(text)

@@ -128,7 +128,7 @@ Usage and billing, Reservations, Pools and cards and Approvals, like Free GPUs a
 ### Put a card in maintenance and warn its teams
 
 1. Open **Pools** in the Administration menu, and go to the pool's **Maintenance** block.
-2. Choose the card, or **Every card of node N in this pool**, and the date and time (UTC, to the minute, in the future) from which it is out of service. Press **Put in maintenance**, and again on the page that opens: it names the cards and the date. The form proposes a time ten minutes ahead. Choose the date one expiry grace (`--expiry-grace`, 72 hours by default) before the work: a reservation that ends at the date may hold the card through its grace.
+2. Choose the card, or **Every card of node N in this pool**, and the date and time (UTC, to the minute, in the future) from which it is out of service. Press **Put in maintenance**, and again on the page that opens: it names the cards and the date. A card that has a date already moves to the new one. If it is out of service now, it takes reservations again until the new date: the page says so for each such card. The form proposes a time ten minutes ahead. Choose the date one expiry grace (`--expiry-grace`, 72 hours by default) before the work: a reservation that ends at the date may hold the card through its grace.
 3. From then on no reservation that would still run at the date lands on the card; reservations that end before it still may. Renewals of reservations on the card end at the date at the latest, and a Lifetime on it is not activated. Nothing running is stopped.
 4. The block lists the reservations on the card, their team and end date, marked "ends after maintenance starts" when they run past it. Press **Copy** under **Teams to warn** and send that text to the teams: the platform sends no mail. With a maintenance webhook set (below) the same warning also goes to your chat or ticket system. The teams also see the chip "Maintenance <date>" (then "In maintenance") on My reservations.
 5. When the work is done, press **Clear** on the card's row and confirm on the page that opens. Waiting requests are placed again; renewals are no longer bounded by the date.
@@ -374,9 +374,18 @@ A pool that never had a price can take its first one **From now**: it starts whe
 
 A pool of whole cards takes a cost per card-hour alone, unless slices reserved before still run in it: they would have no price, and an hour without a price is never billed later. Enter a cost per GB-hour too. Whole cards still pay by the card.
 
+### Add a price where service levels pay their own
+
+A price of the pool can give a service level its own price, for example half (`levelFactors`, set with `oc`). A price that you add on the page is the same for every level. If the price before it gives a level its own, the portal asks first: from the new day on that level can pay more. The page names the levels and the price before and after. To keep their prices, add the entry with `oc` and its `levelFactors`.
+
 ### Remove a planned price
 
 **Remove** beside a price that has not started asks first. The page says the day, the amount, what an hour costs from that day on without it, and whether the pool closes or stays closed by it. The page also says whether the price can be planned again. A price that has started stays: add a later one instead.
+
+While slices run in the pool, the portal looks at their hours too:
+
+- If a planned price without a cost per GB-hour would go on after the removal, it is refused. Remove that price first, then this one.
+- If such a price is in force already, or no price is left, the portal asks, and says from which day the hours of slices have no price. This way a typing error in the price that corrects it can be removed. Plan the right price the same day: hours without a price are never billed later.
 
 ### Open a pool
 
@@ -405,7 +414,7 @@ The mode (**Sliced** or **Whole cards**) decides what a new request must ask for
 
 - A managed pool: the page also says whether the pool opens or closes by it, now and on the day of each planned price (above).
 - A pool made by hand does not close. The page says from which day slices have no price: their hours are not billed.
-- While slices run and a price, in force or planned, has no cost per GB-hour, the change is refused and the page names that price. Correct it first, so that no slice runs without a price.
+- While slices run and a price, in force or planned, has no cost per GB-hour, the change is refused and the page names that price. Correct it first, so that these slices keep a price.
 
 ### Change not confirmed
 

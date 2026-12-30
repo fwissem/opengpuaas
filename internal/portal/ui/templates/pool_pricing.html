@@ -61,6 +61,7 @@
       <input type="text" inputmode="decimal" id="costPerCardHour-{{$p.Name}}" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
       <p class="muted">Whole-card pools use this weight when set. Enter at least one cost.</p>
     </div>{{end}}
+    {{if .OwnLevels}}<p class="muted">A price added here is the same for every service level. Where the price before it gives a level a price of its own, the portal asks first.</p>{{end}}
     <button type="submit" class="btn btn-secondary">Add price entry</button>
   </form>
   </details>

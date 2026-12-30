@@ -186,8 +186,8 @@ func TestFirstPriceStartIsChosen(t *testing.T) {
 	}
 }
 
-// TestPriceThatPricesNothing: a managed pool takes no entry, first or later,
-// that gives the least it holds no price; a pool made by hand is as before.
+// TestPriceThatPricesNothing: no pool takes an entry, first or later, that
+// gives the least it holds no price.
 func TestPriceThatPricesNothing(t *testing.T) {
 	t.Parallel()
 	perCard, perGB := []string{"costPerGBHour", "", "costPerCardHour", "2"}, []string{"costPerGBHour", "2"}
@@ -204,7 +204,8 @@ func TestPriceThatPricesNothing(t *testing.T) {
 		{"slices, 0 per GB-hour", "pool-a", v1alpha1.PoolModeSliced, []string{"costPerGBHour", "0"}, false},
 		{"whole cards, per card-hour", "pool-a", v1alpha1.PoolModeWholeCard, perCard, false},
 		{"whole cards, per GB-hour", "pool-a", v1alpha1.PoolModeWholeCard, perGB, false},
-		{"by hand, per card-hour", "pool-b", v1alpha1.PoolModeSliced, perCard, false},
+		{"by hand, per card-hour", "pool-b", v1alpha1.PoolModeSliced, perCard, true},
+		{"by hand, whole cards, per card-hour", "pool-b", v1alpha1.PoolModeWholeCard, perCard, false},
 	} {
 		for _, start := range []string{"now", "day"} {
 			if tc.pool == "pool-b" && start == "now" {

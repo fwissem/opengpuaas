@@ -246,6 +246,9 @@ func adminForms() map[string]adminForm {
 		routeAdminPool + " " + priceAdd: {carries: append([]string{formPriceAction, formPriceProposed}, version...), sends: []firstSend{
 			{name: "a later price", set: set(formCostPerGBHour, "2"), does: writes, because: "a price takes no GPU away, and the form says what it is and when it starts"},
 			{name: "another day", set: set(formCostPerGBHour, "2", formPriceFrom, "2026-01-20"), does: writes, because: "the same"},
+			{name: "a price where levels pay their own", site: func(s testServer) {
+				s.kube.gpuPools[0].Status.AppliedPricing[0].LevelFactors = []v1alpha1.LevelFactor{{Level: "gold", Factor: "0.5"}}
+			}, set: set(formCostPerGBHour, "2"), does: asks, because: "it ends the price of a service level, and that level can pay more"},
 			{name: "by the card", on: "whole cards", set: set(formCostPerCardHour, "5"), does: writes, because: "no slice runs; with one it is refused (TestNoWayToUnbilledSlices)"},
 			{name: "the first price, from now", on: "no price yet", set: set(formCostPerGBHour, "2", formPriceStart, priceStartNow), does: writes, because: "decision 125: the form says beside it that the pool can open"},
 		}},
@@ -254,6 +257,7 @@ func adminForms() map[string]adminForm {
 		}},
 		routeAdminPool + " " + actionSetMaintenance: {carries: append([]string{formPriceAction}, version...), sends: []firstSend{
 			{name: "Put in maintenance", does: asks, because: "the card refuses what runs past the date"},
+			{name: "a card that has a date", set: set(formMaintenanceTarget, "card:GPU-1", formMaintenanceFrom, "2026-01-21T10:00"), does: asks, because: "it can take reservations again until the new date"},
 			{name: "another card and day", set: set(formMaintenanceTarget, "card:GPU-1", formMaintenanceFrom, "2026-01-20T10:00"), does: asks, because: "the same"},
 		}},
 		routeAdminPool + " " + actionClearMaintenance: {carries: append([]string{formPriceAction, formMaintenanceCard}, version...), sends: []firstSend{

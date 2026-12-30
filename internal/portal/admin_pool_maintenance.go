@@ -184,7 +184,9 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 					"In maintenance from " + dateInWords(from) + ": " + cardWords(names, cards) + ".",
 					"New reservations and renewals cannot run past this date there. Running reservations continue, and their teams receive a notice.",
 				}
-				c.undo = "It can be undone: clear the maintenance."
+				var moved []string
+				moved, c.undo = movedMaintenance(gp.Spec.Maintenance, names, cards, from, s.now())
+				c.effects = append(c.effects, moved...)
 			}
 		}
 	case actionClearMaintenance:
@@ -211,6 +213,41 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", gp.Name, clusterRef(kindGPUPool, next),
 		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
 	redirectDone(w, r, routeAdminPools+"#maintenance-"+gp.Name, flash)
+}
+
+// movedMaintenance has a line for each of names that has a date in entries, which
+// moves to from: one that is out of service takes reservations again until then.
+// undo is how the dates before come back; one that has passed cannot be set again.
+func movedMaintenance(entries []v1alpha1.CardMaintenance, names []string, cards []CardView, from, now time.Time) (lines []string, undo string) {
+	added, planned, begun := slices.Clone(names), []string(nil), []string(nil)
+	for _, e := range entries {
+		if !slices.Contains(names, e.Card) || e.From.Time.Equal(from) {
+			continue
+		}
+		added = slices.DeleteFunc(added, func(card string) bool { return card == e.Card })
+		card, day := cardWords([]string{e.Card}, cards), dateInWords(e.From.Time)
+		if e.From.After(now) {
+			planned = append(planned, e.Card)
+			lines = append(lines, card+" was planned to be in maintenance from "+day+": it moves to the new date.")
+		} else {
+			begun = append(begun, e.Card)
+			lines = append(lines, card+" is in maintenance since "+day+": it takes reservations again until the new date.")
+		}
+	}
+	if len(lines) == 0 {
+		return nil, "It can be undone: clear the maintenance."
+	}
+	var ways []string
+	if len(added) > 0 {
+		ways = append(ways, "clear the maintenance of "+cardWords(added, cards))
+	}
+	if len(planned) > 0 {
+		ways = append(ways, "for "+cardWords(planned, cards)+", choose the old date again before it begins")
+	}
+	if len(begun) > 0 {
+		ways = append(ways, "put "+cardWords(begun, cards)+" in maintenance again, from a few minutes ahead: its old date has passed")
+	}
+	return lines, "It can be undone: " + strings.Join(ways, "; ") + ". Reservations placed until then stay."
 }
 
 // maintenanceRow is a card of spec.maintenance on the Pools page.

@@ -288,6 +288,79 @@ func TestMaintenanceIsAskedFirst(t *testing.T) {
 	}
 }
 
+// TestMaintenanceMovedIsSaid: a card that has a date already moves to the new one.
+// One that is out for work takes reservations again until then, and clearing the
+// entry does not bring the old date back.
+func TestMaintenanceMovedIsSaid(t *testing.T) {
+	t.Parallel()
+	const (
+		one, two  = "Card #1 (GPU-0)", "Card #2 (GPU-1)"
+		out       = one + " is in maintenance since 10 Dec 2026, 08:30 UTC: it takes reservations again until the new date."
+		planned   = " was planned to be in maintenance from 11 Dec 2026, 08:00 UTC: it moves to the new date."
+		putBack   = "put " + one + " in maintenance again, from a few minutes ahead: its old date has passed"
+		setBefore = ", choose the old date again before it begins"
+		stay      = " Reservations placed until then stay."
+	)
+	begun, ahead := maintNow.Add(-time.Hour), time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, target string
+		has          []v1alpha1.CardMaintenance
+		lines        []string
+		undo         string
+	}{
+		{"out for work", "card:GPU-0", maintained("GPU-0", begun), []string{out}, putBack + "." + stay},
+		{"planned", "card:GPU-0", maintained("GPU-0", ahead), []string{one + planned}, "for " + one + setBefore + "." + stay},
+		{"another card is out", "card:GPU-1", maintained("GPU-0", begun), nil, "clear the maintenance."},
+		{"the same date", "card:GPU-0", maintained("GPU-0", time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)), nil, "clear the maintenance."},
+		{"a node, one out for work", "node:node-a", maintained("GPU-0", begun), []string{out}, "clear the maintenance of " + two + "; " + putBack + "." + stay},
+		{"a node, one planned", "node:node-a", maintained("GPU-1", ahead), []string{two + planned}, "clear the maintenance of " + one + "; for " + two + setBefore + "." + stay},
+		{"a node, one of each", "node:node-a", append(maintained("GPU-0", begun), maintained("GPU-1", ahead)...), []string{out, two + planned},
+			"for " + two + setBefore + "; " + putBack + "." + stay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			s.clk.Advance(maintNow.Sub(s.clk.Now()))
+			s.kube.gpuPools[0].Spec.Maintenance = tc.has
+			text, fields := firstRequest(t, s, openedPool, poolSave("7", formPriceAction, actionSetMaintenance, formMaintenanceTarget, tc.target, formMaintenanceFrom, "2026-12-12T10:00"))
+			for _, want := range append(tc.lines, "It can be undone: "+tc.undo) {
+				if !strings.Contains(text, want) {
+					t.Errorf("lacks %q", want)
+				}
+			}
+			if n := strings.Count(text, " the new date"); n != len(tc.lines) {
+				t.Errorf("%d cards move, want %d", n, len(tc.lines))
+			}
+			if t.Failed() {
+				t.Log(text)
+			}
+			if _, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+				t.Errorf("confirmed: %d, %d writes", code, len(s.kube.writes))
+			}
+		})
+	}
+
+	t.Run("it begins while the page is read", func(t *testing.T) {
+		t.Parallel()
+		s := newWriteServer(t)
+		s.clk.Advance(maintNow.Sub(s.clk.Now()))
+		s.kube.gpuPools[0].Spec.Maintenance = maintained("GPU-0", maintNow.Add(time.Hour))
+		before, fields := firstRequest(t, s, openedPool, poolSave("7", formPriceAction, actionSetMaintenance, formMaintenanceTarget, "card:GPU-0", formMaintenanceFrom, "2026-12-12T10:00"))
+		if !strings.Contains(before, one+" was planned to be") {
+			t.Errorf("not planned\n%s", before)
+		}
+		s.clk.Advance(time.Hour)
+		if text, _, code := askPool(t, s, openedPool, fields); code != http.StatusOK || !strings.Contains(text, one+" is in maintenance since") {
+			t.Errorf("%d, not asked again\n%s", code, text)
+		}
+	})
+}
+
+// maintained is one entry of spec.maintenance.
+func maintained(card string, from time.Time) []v1alpha1.CardMaintenance {
+	return []v1alpha1.CardMaintenance{{Card: card, From: metav1.NewTime(from)}}
+}
+
 // TestMaintenanceDateProposedOutlastsTheQuestion: the date that the form proposes
 // is still ahead when the button of the confirmation is pressed minutes later.
 func TestMaintenanceDateProposedOutlastsTheQuestion(t *testing.T) {

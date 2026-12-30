@@ -51,9 +51,18 @@ A pool that never had a price can take its first one **From now**: it starts whe
 
 A pool of whole cards takes a cost per card-hour alone, unless slices reserved before still run in it: they would have no price, and an hour without a price is never billed later. Enter a cost per GB-hour too. Whole cards still pay by the card.
 
+### Add a price where service levels pay their own
+
+A price of the pool can give a service level its own price, for example half (`levelFactors`, set with `oc`). A price that you add on the page is the same for every level. If the price before it gives a level its own, the portal asks first: from the new day on that level can pay more. The page names the levels and the price before and after. To keep their prices, add the entry with `oc` and its `levelFactors`.
+
 ### Remove a planned price
 
 **Remove** beside a price that has not started asks first. The page says the day, the amount, what an hour costs from that day on without it, and whether the pool closes or stays closed by it. The page also says whether the price can be planned again. A price that has started stays: add a later one instead.
+
+While slices run in the pool, the portal looks at their hours too:
+
+- If a planned price without a cost per GB-hour would go on after the removal, it is refused. Remove that price first, then this one.
+- If such a price is in force already, or no price is left, the portal asks, and says from which day the hours of slices have no price. This way a typing error in the price that corrects it can be removed. Plan the right price the same day: hours without a price are never billed later.
 
 ### Open a pool
 
@@ -82,7 +91,7 @@ The mode (**Sliced** or **Whole cards**) decides what a new request must ask for
 
 - A managed pool: the page also says whether the pool opens or closes by it, now and on the day of each planned price (above).
 - A pool made by hand does not close. The page says from which day slices have no price: their hours are not billed.
-- While slices run and a price, in force or planned, has no cost per GB-hour, the change is refused and the page names that price. Correct it first, so that no slice runs without a price.
+- While slices run and a price, in force or planned, has no cost per GB-hour, the change is refused and the page names that price. Correct it first, so that these slices keep a price.
 
 ### Change not confirmed
 
