@@ -1,0 +1,54 @@
+name: Image build benchmark
+on:
+  push:
+    branches: [bench/image-79313937]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        trial: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 793139378efd06ac8c1dd7c530ef1b86cb13f83a
+          persist-credentials: false
+      - name: Verify source and fetch pinned base images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 793139378efd06ac8c1dd7c530ef1b86cb13f83a
+          test "$(git rev-parse HEAD^{tree})" = 09ecc06d76424622b0fe29d1323776a04f1c6381
+          status=$(git status --porcelain --ignored)
+          test -z "$status"
+          sudo -n podman version
+          uname -m
+          nproc
+          free -m
+          df -h /
+          mapfile -t bases < <(awk '/^FROM / {print $2}' Containerfile)
+          test "${#bases[@]}" = 2
+          for base in "${bases[@]}"; do
+            [[ "$base" =~ ^registry\.access\.redhat\.com/[a-z0-9/-]+@sha256:[0-9a-f]{64}$ ]]
+            sudo -n podman pull --quiet "$base"
+          done
+      - name: Time uncached application build
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=localhost/build-bench:79313937
+          start=$(date +%s%3N)
+          sudo -n podman build --no-cache --layers=false --pull=never --network=none \
+            --file Containerfile --build-arg APP_VERSION=v0.2.1-69-g79313937 \
+            --build-arg APP_COMMIT=79313937 --build-arg BUILD_JOBS=2 \
+            --memory=1800m --memory-swap=1800m --tag "$image" .
+          elapsed=$(( $(date +%s%3N) - start ))
+          sudo -n podman image inspect --format '{{.Id}} {{.Size}}' "$image"
+          echo "BUILD_MS=$elapsed" | tee -a "$GITHUB_STEP_SUMMARY"
