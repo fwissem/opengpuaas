@@ -50,12 +50,12 @@
 
 ### Mark pools default, open a pool to a team, set quotas
 
-1. Open **Pools** in the Administration menu. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**; a cluster administrator adds the pool (see "Pools and sizes" below).
+1. Open **Pools** in the Administration menu. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**. A cluster administrator makes its pool: with **Create a pool** where the operator installed the application, else by hand (see "Pools and sizes" below).
 2. For a pool, set its **Display name**, its **Service level** (**Default pool (every level)**, which every team may use; **Level X and above**; or **Grant only**, for the teams it is granted to), its **Quota per team** and its **Lifetime limit per team**, then press **Save**. While that limit is 0, the pool says "Lifetime requests can be made but none can become active: limit 0", or names the teams whose own override lets them activate one.
 3. To change one team only, open **Teams** and choose the team.
 4. Under **Pools for this team**, switch a pool on or off for the team, or give it a non-default pool, and set a **Quota override** or a **Lifetime limit override**; press **Save**. **Use the pool defaults** removes the overrides.
 5. **GPU for team** switches the whole team on or off. A team switched off keeps its running reservations to their end; new requests and extensions are refused.
-6. A change that takes something away asks you to confirm first: switching a team or a pool off (also **Switch every pool off**), removing a grant, disabling a pool, lowering a quota, a lifetime limit or a namespace cap, whatever is held (a limit set where there was none asks only when it lands below what is held; clearing a lifetime limit lowers it to 0), or **Use the pool defaults** when the pool's values are lower. The page says what will happen and that nothing running is stopped; press the button again there, or **Cancel**. A change that only raises or opens goes through at once.
+6. A change that takes something away asks you to confirm first: switching a team or a pool off (also **Switch every pool off**), removing a grant, disabling a pool, lowering a quota, a lifetime limit or a namespace cap, whatever is held (a limit set where there was none asks only when it lands below what is held; clearing a lifetime limit lowers it to 0), or **Use the pool defaults** when the pool's values are lower. The page says what will happen and that nothing running is stopped; press the button again there, or **Cancel**. A change that only raises or opens goes through at once, except switching on a pool that was made with **Create a pool**: that asks first, and says who can use it and at what price.
 
 ### Approve, refuse or switch a Lifetime request
 
