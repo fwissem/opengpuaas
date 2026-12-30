@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -239,17 +238,7 @@ func TestPoolsPageOnKustomize(t *testing.T) {
 // confirmation that asks again, with its file for Git.
 func managedPoolPages(t *testing.T) map[string]string {
 	t.Helper()
-	s, _ := newPoolServer(t, "pool-a")
-	now := s.clk.Now()
-	s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
-	s.kube.poolClasses["new.example.com"] = poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "This pool is being prepared. This takes about five minutes.")
-	going := poolClass("old.example.com", metav1.ConditionFalse, pools.ReasonPoolBeingRemoved, "1 reservation is left.")
-	going.DeletionTimestamp = &metav1.Time{Time: now}
-	s.kube.poolClasses[going.Name] = going
-	last := reservedAssignment("team-b", "last", now.Add(-time.Hour), now.Add(time.Hour))
-	last.Spec.Pool = going.Name
-	s.kube.put(last)
-	s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings("pool-a", now), poolObject("pool-b")}
+	s := managedPoolSite(t)
 	pages := map[string]string{"root pool changed confirm": changedConfirmation(t, s)}
 	for name, path := range map[string]string{
 		"root managed /admin/pools": routeAdminPools, "root pool open": "/admin/pools/pool-a", "root pool prepared": "/admin/pools/new.example.com", "root pool going": "/admin/pools/old.example.com",

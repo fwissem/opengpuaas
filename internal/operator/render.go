@@ -80,6 +80,7 @@ const (
 	ProxyDeployment       = "opengpuaas-proxy"
 	ControllerSA          = "opengpuaas-controller"
 	PortalSA              = "opengpuaas-portal"
+	PortalRole            = "opengpuaas-portal"
 	PolicyParamsConfigMap = "opengpuaas-policy-params"
 	PublicURLConfigMap    = "opengpuaas-portal-config"
 	OAuthClientName       = "opengpuaas"
@@ -346,6 +347,10 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 			u.SetAnnotations(map[string]string{MonitoringAnnotation: "user-workload"})
 		}
 		u.SetLabels(labels)
+	case "ClusterRole":
+		if u.GetName() == PortalRole {
+			return addPoolGuardRead(u)
+		}
 	case "RoleBinding", "ClusterRoleBinding":
 		if userWorkload && kind == "ClusterRoleBinding" && u.GetName() == metricsReaderBinding {
 			return unstructured.SetNestedSlice(u.Object, []any{map[string]any{
@@ -386,6 +391,23 @@ func transform(u *unstructured.Unstructured, s Settings) error {
 		return setDeployment(u, s)
 	}
 	return nil
+}
+
+// addPoolGuardRead lets the portal read, by name, the policy that protects the
+// GPUPoolClasses and its binding: they hold the names that were used before, and
+// tell whether the protection is in place. An installation with Kustomize has
+// neither, so deploy/base does not give the right.
+func addPoolGuardRead(role *unstructured.Unstructured) error {
+	rules, _, err := unstructured.NestedSlice(role.Object, "rules")
+	if err != nil {
+		return err
+	}
+	return unstructured.SetNestedSlice(role.Object, append(rules, map[string]any{
+		"apiGroups":     []any{"admissionregistration.k8s.io"},
+		"resources":     []any{"validatingadmissionpolicies", "validatingadmissionpolicybindings"},
+		"resourceNames": []any{PoolClassProtectionPolicy},
+		"verbs":         []any{"get"},
+	}), "rules")
 }
 
 func setSubjects(u *unstructured.Unstructured, ns string) error {

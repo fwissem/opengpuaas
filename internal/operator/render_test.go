@@ -117,6 +117,12 @@ func TestRenderBaseSettingsReproducesBase(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		// deploy/base has no managed pools, so its portal reads no used names.
+		if want.GetKind() == "ClusterRole" && want.GetName() == PortalRole {
+			if err := addPoolGuardRead(want); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if want.GetName() == PortalDeployment && want.GetKind() == "Deployment" {
 			containers, _, _ := unstructured.NestedSlice(got.Object, "spec", "template", "spec", "containers")
 			c := containers[0].(map[string]any)
