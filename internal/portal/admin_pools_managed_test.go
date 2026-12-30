@@ -11,6 +11,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // poolLines are the rows of the table of the pools, as text, and poolModels the
@@ -286,4 +287,74 @@ func managedPoolPages(t *testing.T) map[string]string {
 		pages[name] = rec.Body.String()
 	}
 	return pages
+}
+
+// TestPoolsPageModelsNeedEveryPool: a pool of the running portal whose class
+// cannot be read can have any card, so none is said to be without a pool.
+func TestPoolsPageModelsNeedEveryPool(t *testing.T) {
+	t.Parallel()
+	s := newPoolServerWith(t, []string{"pool-a"}, "pool-a")
+	s.kube.poolClassErr = errNotComplete // not in the list, and the read of it fails
+	_, models, body := poolLines(t, s)
+	if text := textOf(body); len(models) != 0 || !strings.Contains(text, "The cards without a pool cannot be told now. Load this page again.") {
+		t.Errorf("models %q\n%s", models, text)
+	}
+}
+
+// TestPoolLevelsUnreadOnBothPages: the service levels say nothing about a pool
+// without one, on its line as on its page.
+func TestPoolLevelsUnreadOnBothPages(t *testing.T) {
+	t.Parallel()
+	for level, want := range map[string]string{"": "Open", "gold": "Accepted"} {
+		s, _ := newPoolServer(t, "pool-a")
+		s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
+		gp := openSettings("pool-a", s.clk.Now())
+		gp.Spec.Level = level
+		s.kube.gpuPools = []v1alpha1.GPUPool{*gp}
+		s.kube.params.Data[teams.ParamLevels] = "{"
+		rows, _, _ := poolLines(t, s)
+		if text := poolPageText(t, s, "pool-a"); len(rows) != 2 || strings.Contains(rows[0], "Accepted") != (want == "Accepted") || !strings.Contains(text, "State "+want) {
+			t.Errorf("level %q: want %s on both, row %q\n%s", level, want, rows, text)
+		}
+	}
+}
+
+// TestPoolsPageLineOfABrokenPoolMadeByHand: without its DeviceClass it is not
+// open, whatever its switch says.
+func TestPoolsPageLineOfABrokenPoolMadeByHand(t *testing.T) {
+	t.Parallel()
+	s := newPoolServerWith(t, []string{"pool-b", "gone.example.com"})
+	s.kube.gpuPools = []v1alpha1.GPUPool{poolObject("pool-b"), poolObject("gone.example.com")}
+	rows, _, _ := poolLines(t, s)
+	for _, row := range rows {
+		want := "Open (made by hand)"
+		if strings.Contains(row, "gone.example.com") {
+			want = "Not known now (made by hand)"
+		}
+		if !strings.Contains(row, want) {
+			t.Errorf("no %q in %q", want, row)
+		}
+	}
+	if len(rows) != 2 {
+		t.Errorf("rows %q", rows)
+	}
+}
+
+// TestPoolsPageTellsTwinsApart: two pools of a model that the running portal
+// does not know have the same title; the model and the technical name are on the
+// line itself.
+func TestPoolsPageTellsTwinsApart(t *testing.T) {
+	t.Parallel()
+	s := newPoolServerWith(t, nil)
+	for _, name := range []string{"one.example.com", "two.example.com"} {
+		s.kube.poolClasses[name] = poolClass(name, metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
+	}
+	rows, _, body := poolLines(t, s)
+	if len(rows) != 2 || !strings.Contains(body, `<br><code>one.example.com</code>`) || !strings.Contains(body, `<br><code>two.example.com</code>`) ||
+		!strings.Contains(body, `<span class="muted">NVIDIA A100-SXM4-80GB</span>`) {
+		t.Errorf("rows %q", rows)
+	}
+	if text := textOf(body); !strings.Contains(text, "This is a setting of the installation: see the Settings page. A pool created in the portal starts closed.") {
+		t.Errorf("the start of a new pool reads as a setting:\n%s", text)
+	}
 }

@@ -175,6 +175,9 @@ func TestPortalAdminPages(t *testing.T) {
 		for _, m := range regexp.MustCompile(`<h2>([^<]*)</h2>`).FindAllStringSubmatch(p, -1) {
 			t.Logf("/admin/pools lists model %q without a pool", html.UnescapeString(m[1]))
 		}
+	// An installation by the operator, which can have managed pools.
+	case strings.Contains(p, `id="free-models"`), strings.Contains(p, "Every card that names its model is in a pool, or on a node outside OpenGPUaaS."):
+		t.Log("/admin/pools: the card models without a pool are listed, or there is none")
 	default:
 		t.Errorf("/admin/pools lists neither models without a pool nor says that every model has one")
 	}

@@ -1,4 +1,6 @@
 {{define "title"}}Pool {{.AdminPool.Title}} - OpenGPUaaS{{end}}
+{{define "allnodes"}}{{with .}}
+      <details><summary>All {{len .}} nodes</summary><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></details>{{end}}{{end}}
 {{define "content"}}
 {{with .AdminPool}}
 <div class="page-header">
@@ -12,8 +14,7 @@
     <dt>State</dt><dd><strong>{{.State.Word}}</strong>{{with .State.Text}}<br>{{withLocalTimes .}}{{end}}</dd>
     {{if .Model}}<dt>Cards</dt><dd>{{.Model}} <span class="muted">(fixed)</span></dd>{{end}}
     <dt>Technical name</dt><dd><code>{{.Name}}</code> <span class="muted">(fixed)</span></dd>
-    {{if .Wanted}}<dt>Nodes</dt><dd>{{if .InForce}}Wanted: {{end}}{{.Wanted}}{{with .Nodes}}
-      <details><summary>All {{len .}} nodes</summary><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></details>{{end}}{{with .InForce}}<br>In force: {{.}}{{end}}</dd>{{end}}
+    {{if .Wanted}}<dt>Nodes</dt><dd>{{if .InForce}}Wanted: {{end}}{{.Wanted}}{{template "allnodes" .WantedNodes}}{{with .InForce}}<br>In force: {{.}}{{end}}{{template "allnodes" .InForceNodes}}</dd>{{end}}
   </dl>
   {{with .RightsWhy}}<p class="muted" id="pool-rights">{{.}}</p>{{end}}
 </section>

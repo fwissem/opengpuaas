@@ -47,8 +47,13 @@ type poolObjects struct {
 	// there is no class.
 	used pools.UsedPoolNames
 	// What could not be read. settingsUnread is about the settings, the teams
-	// and the levels.
+	// and the levels, of which only a pool with one asks (needsLevels).
 	classUnread, settingsUnread, usedUnread bool
+}
+
+// needsLevels tells whether the service levels say anything about the pool.
+func needsLevels(settings *v1alpha1.GPUPool) bool {
+	return settings != nil && settings.Spec.Level != ""
 }
 
 // poolStage is where a managed pool is in its life.
@@ -250,10 +255,11 @@ type poolPage struct {
 	State              poolStateView
 	ReadAt             time.Time
 	// Wanted are the nodes asked for, in words, InForce those accepted when
-	// they are others. Nodes are all those asked for when Wanted leaves some out.
-	Wanted, InForce string
-	Nodes           []string
-	YAML            string
+	// they are others. WantedNodes and InForceNodes are all of them when the
+	// words leave some out.
+	Wanted, InForce           string
+	WantedNodes, InForceNodes []string
+	YAML                      string
 	// Steps to an open pool; StepsWhy says why they have no links yet, StepsEnd
 	// what comes when one is left, or none.
 	Steps              []poolStep
@@ -326,7 +332,7 @@ func (s *Server) readPool(ctx context.Context, name string) poolObjects {
 	if err == nil {
 		o.levels, err = teams.ParseLevels(params[teams.ParamLevels])
 	}
-	if err != nil && o.settings != nil && o.settings.Spec.Level != "" {
+	if err != nil && needsLevels(o.settings) {
 		o.settingsUnread = unread("the service levels", err)
 	}
 	return o
@@ -404,15 +410,12 @@ func (s *Server) poolNames(ctx context.Context, o poolObjects) (model, title str
 
 // fillPoolClass fills what the class says: the nodes, and the file for Git.
 func (s *Server) fillPoolClass(page *poolPage, c *v1alpha1.GPUPoolClass) {
-	page.Wanted = nodesInWords(nodesOf(c))
-	if len(c.Spec.Nodes) > maxNodesInLine {
-		page.Nodes = c.Spec.Nodes
-	}
+	page.Wanted, page.WantedNodes = nodesInWords(nodesOf(c))
 	switch a := c.Status.Accepted; {
 	case a == nil || !a.AllNodes && len(a.Nodes) == 0:
 		page.InForce = "none"
 	case !pools.SameNodes(*a, nodesOf(c)):
-		page.InForce = nodesInWords(*a)
+		page.InForce, page.InForceNodes = nodesInWords(*a)
 	}
 	text, err := pools.PoolClassYAML(c)
 	if err != nil {
@@ -422,12 +425,19 @@ func (s *Server) fillPoolClass(page *poolPage, c *v1alpha1.GPUPoolClass) {
 	page.YAML = text
 }
 
-// nodesInWords is a choice of nodes in a line; a long one ends with a number.
-func nodesInWords(on v1alpha1.PoolClassNodes) string {
+// everyNode is the choice of all nodes in words.
+const everyNode = "every node with this card, also nodes added later"
+
+// nodesInWords is a choice of nodes in a line; a long one ends with a number,
+// and all has every name.
+func nodesInWords(on v1alpha1.PoolClassNodes) (line string, all []string) {
 	if on.AllNodes {
-		return "every node with this card, also nodes added later"
+		return everyNode, nil
 	}
-	return listInWords(on.Nodes, maxNodesInLine)
+	if len(on.Nodes) > maxNodesInLine {
+		all = on.Nodes
+	}
+	return listInWords(on.Nodes, maxNodesInLine), all
 }
 
 // listInWords names at most limit of names.
@@ -452,7 +462,7 @@ func (s *Server) fillPoolSteps(page *poolPage, o poolObjects) {
 	settings, teamPages := routeAdminPools+"#pool-"+o.name, routeAdminTeamsNamespaces+"#teams"
 	if !s.managed(o.name) || o.settings == nil {
 		settings, teamPages = "", ""
-		page.StepsWhy = "These steps come after the preparation. Load this page again after the preparation."
+		page.StepsWhy = "The portal does not have the forms of this pool yet. Load this page again in a moment."
 	}
 	word := func(reason, no, yes string) string {
 		if slices.Contains(missing, reason) {
@@ -460,18 +470,20 @@ func (s *Server) fillPoolSteps(page *poolPage, o poolObjects) {
 		}
 		return yes
 	}
-	price := poolStep{"Price", word(v1alpha1.ReasonNoPriceInForce, "No price is in force yet.", "A price is in force."), settings, "Set a price"}
+	price := poolStep{"Price", word(v1alpha1.ReasonNoPriceInForce, "Needed; 0 = free. No price is in force yet.", "A price is in force."), settings, "Set a price"}
 	if slices.Contains(missing, v1alpha1.ReasonCurrencyUnread) {
 		price = poolStep{What: price.What, Now: "The currency of its price is not known yet."}
 	}
 	page.Steps = []poolStep{
 		price,
-		{"Access", word(v1alpha1.PoolReasonNobodyHasAccess, "No team can use it yet.", "A team can use it."), teamPages, "Teams"},
+		{"Access", word(v1alpha1.PoolReasonNobodyHasAccess, "Needed. No team can use it yet.", "A team can use it.") + " A team can have a limit of its own.", teamPages, "Teams"},
 		{"Name, quota, level", "Optional.", settings, "Settings"},
 		{"Opening", word(v1alpha1.ReasonPoolDisabled, "Closed until you open it.", "Switched on."), settings, "Settings"},
 	}
 	switch {
 	case page.State.Stage == poolIsOpen:
+	case len(missing) > 0 && !slices.Contains(missing, v1alpha1.ReasonPoolDisabled):
+		page.StepsEnd = "It is switched on: it opens by itself when nothing is missing any more."
 	case len(missing) > 0:
 		page.StepsEnd = "You can stop here and go on another day: nobody can reserve until the pool is open."
 	default:

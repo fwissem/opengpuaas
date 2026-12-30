@@ -47,8 +47,9 @@ type poolLine struct {
 type freeModel struct{ Model, Where string }
 
 // addManagedPools fills page.Managed, and the state of the rows of the managed
-// pools. settings says what is known of all of them.
-func (s *Server) addManagedPools(r *http.Request, id auth.Identity, page *adminPoolsPage, settings []v1alpha1.GPUPool, known poolObjects) {
+// pools. known says what is known of all of them, levelsUnread that the service
+// levels are not.
+func (s *Server) addManagedPools(r *http.Request, id auth.Identity, page *adminPoolsPage, settings []v1alpha1.GPUPool, known poolObjects, levelsUnread bool) {
 	ctx, now := r.Context(), s.now()
 	m := &managedPools{RightsWhy: s.poolRightsWhy(ctx, id, "list")}
 	page.Managed = m
@@ -66,6 +67,7 @@ func (s *Server) addManagedPools(r *http.Request, id auth.Identity, page *adminP
 		if i := slices.IndexFunc(settings, func(gp v1alpha1.GPUPool) bool { return gp.Name == name }); i >= 0 {
 			o.settings = &settings[i]
 		}
+		o.settingsUnread = o.settingsUnread || levelsUnread && needsLevels(o.settings)
 		return o
 	}
 	unread := false

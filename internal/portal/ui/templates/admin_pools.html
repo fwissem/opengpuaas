@@ -7,7 +7,7 @@
 </div>
 {{with .AdminP}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
-<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}}{{if .Managed}} A pool created in the portal starts closed.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.</div>
+<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.{{if .Managed}} A pool created in the portal starts closed.{{end}}</div>
 {{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{end}}
 {{range .Rows}}{{if and (not .Enabled) (not .State)}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
 {{end}}{{end}}
@@ -22,9 +22,9 @@
     <tbody>
     {{range .Rows}}
       <tr>
-        <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
+        <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>{{if .State}}{{with .Model}}<br><span class="muted">{{.}}</span>{{end}}{{end}}
           <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
-        {{if $managed}}<td>{{with .State}}{{.Word}}{{else}}{{if .Enabled}}Open{{else}}Disabled{{end}} <span class="muted">(made by hand)</span>{{end}}</td>{{end}}
+        {{if $managed}}<td>{{with .State}}{{.Word}}{{else}}{{if not .Enabled}}Disabled{{else if .Problem}}Not known now{{else}}Open{{end}} <span class="muted">(made by hand)</span>{{end}}</td>{{end}}
         <td>{{if .Default}}<span class="label">Default</span> <span class="muted">Open at every access level.</span>{{else if .Level}}<span class="label">Level {{.Level}}</span> <span class="muted">This level and above.</span>{{else}}<span class="label">Grant only</span> <span class="muted">Granted teams only.</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
         <td class="nowrap">{{.QuotaText}}</td>
@@ -35,8 +35,7 @@
     {{end}}
     {{with $managed}}{{range .Early}}
       <tr>
-        <th scope="row">{{.Title}}
-          <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>Technical name</dt><dd><code>{{.Name}}</code></dd><dt>Model</dt><dd><code>{{.Model}}</code></dd></dl></details></th>
+        <th scope="row">{{.Title}}<br><span class="muted">{{.Model}}</span><br><code>{{.Name}}</code></th>
         <td>{{.State.Word}}</td>
         <td>-</td><td>-</td><td>-</td><td>-</td><td class="num">-</td>
         <td><a href="/admin/pools/{{.Name}}" aria-label="Pool page of {{.Title}}">Pool page</a></td>

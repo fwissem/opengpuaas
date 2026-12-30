@@ -439,7 +439,7 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if s.cfg.ManagedPoolsSet {
-		s.addManagedPools(r, id, page, objs.Items, poolObjects{teams: teamObjs, levels: levels, settingsUnread: err != nil || page.LevelsProblem != ""})
+		s.addManagedPools(r, id, page, objs.Items, poolObjects{teams: teamObjs, levels: levels, settingsUnread: err != nil}, page.LevelsProblem != "")
 	}
 	if pool, size, ok := limitPrefill(r, inv.catalog); ok {
 		for i := range page.Rows {

@@ -449,7 +449,7 @@ func TestPoolPageOfAPoolThePortalDoesNotKnowYet(t *testing.T) {
 	s.kube.poolClasses["new.example.com"] = poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "This takes about five minutes.")
 	body := mainContent(s.do("GET", "/admin/pools/new.example.com", "root").Body.String())
 	text := textOf(body)
-	for _, want := range []string{"NVIDIA A100-SXM4-80GB", "Being prepared", "This takes about five minutes.", "new.example.com", "Load this page again after the preparation"} {
+	for _, want := range []string{"NVIDIA A100-SXM4-80GB", "Being prepared", "This takes about five minutes.", "new.example.com", "The portal does not have the forms of this pool yet. Load this page again in a moment."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
@@ -485,7 +485,7 @@ func TestPoolPageSteps(t *testing.T) {
 	s.kube.gpuPools = []v1alpha1.GPUPool{*gp}
 	body = mainContent(s.do("GET", "/admin/pools/pool-a", "root").Body.String())
 	text := textOf(body)
-	for _, want := range []string{"Training <b>", "Ready and closed", "No price is in force yet.", "No team can use it yet.", "Closed until you open it."} {
+	for _, want := range []string{"Training <b>", "Ready and closed", "Needed; 0 = free. No price is in force yet.", "Needed. No team can use it yet.", "A team can have a limit of its own.", "Closed until you open it.", "You can stop here"} {
 		if !strings.Contains(html.UnescapeString(text), want) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
@@ -502,6 +502,12 @@ func TestPoolPageSteps(t *testing.T) {
 			t.Errorf("no %q in\n%s", want, text)
 		}
 	}
+	// Switched on before it has a price: it needs nobody to open it.
+	s.kube.gpuPools[0].Status.AppliedPricing = nil
+	if text = poolPageText(t, s, "pool-a"); !strings.Contains(text, "It is switched on: it opens by itself when nothing is missing any more.") || strings.Contains(text, "You can stop here") {
+		t.Errorf("switched on without a price:\n%s", text)
+	}
+	s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings("pool-a", s.clk.Now())}
 	// What cannot be read is said, never shown as missing.
 	s.kube.listErrs = map[string]error{"*v1alpha1.GPUTeamList": errors.New("no")}
 	text = poolPageText(t, s, "pool-a")
@@ -533,7 +539,7 @@ func TestPoolPageStepsOfSettingsMadeFirst(t *testing.T) {
 				t.Errorf("%s: no %q in\n%s", state, want, text)
 			}
 		}
-		for _, wrong := range []string{"No price is in force yet.", "No team can use it yet.", "Closed until you open it.", "You can stop here"} {
+		for _, wrong := range []string{"No price is in force yet.", "No team can use it yet.", "Closed until you open it.", "You can stop here", "come after the preparation"} {
 			if strings.Contains(text, wrong) {
 				t.Errorf("%s: the page says %q", state, wrong)
 			}
@@ -591,6 +597,15 @@ func TestPoolPageShowsWantedAndInForce(t *testing.T) {
 	refused.Status.Accepted = nil
 	if text := poolPageText(t, s, "pool-a"); !strings.Contains(text, "In force: none") {
 		t.Errorf("nothing accepted yet:\n%s", text)
+	}
+	// Both lists are there in full, so the difference can be found.
+	refused.Spec.AllNodes, refused.Spec.Nodes = false, nil
+	for i := range 30 {
+		refused.Spec.Nodes = append(refused.Spec.Nodes, fmt.Sprintf("node-%02d", i))
+	}
+	refused.Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: refused.Spec.Nodes[:20]}
+	if text := poolPageText(t, s, "pool-a"); !strings.Contains(text, "All 30 nodes") || !strings.Contains(text, "All 20 nodes") {
+		t.Errorf("a long list in force:\n%s", text)
 	}
 }
 
