@@ -261,7 +261,7 @@ func (p *SizesPublisher) pluginHold(ctx context.Context, plugins map[string]inve
 		case err != nil && !apierrors.IsNotFound(err):
 			return "", "", fmt.Errorf("get the DaemonSet %s: %w", name, err)
 		case err != nil || ds.UID != o.UID || !ds.DeletionTimestamp.IsZero():
-			return fmt.Sprintf(problemPluginGone, name), "", nil
+			return fmt.Sprintf(problemPluginGone, name), "", nil //nolint:nilerr // not found is the node's reason to wait, not a failure of this call
 		case !inventory.StaysOff(&ds):
 			return fmt.Sprintf(problemNoRule, name), "", nil
 		case ds.Status.ObservedGeneration < ds.Generation:

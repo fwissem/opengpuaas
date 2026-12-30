@@ -459,7 +459,7 @@ func TestGrantRightsProtected(t *testing.T) {
 // names it and changes nothing; nothing moves by itself. An object that is
 // proven to serve somebody else stops nothing.
 func TestGrantRightsFound(t *testing.T) {
-	change := func(c *fakeCluster, t *testing.T, kind string, f func(jsonObj)) {
+	change := func(t *testing.T, c *fakeCluster, kind string, f func(jsonObj)) {
 		f(c.get(t, kind, "nvidia-dra", rightName))
 	}
 	for _, tc := range []struct {
@@ -482,23 +482,23 @@ func TestGrantRightsFound(t *testing.T) {
 		{"two", func(t *testing.T, c *fakeCluster) { c.grant(t, rightTarget); c.grant(t, "old-dra/dra-gpu") }, "old-dra", false},
 		{"another verb", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
-			change(c, t, "Role", func(o jsonObj) { o["rules"].([]any)[0].(jsonObj)["verbs"] = []any{"get", "patch"} })
+			change(t, c, "Role", func(o jsonObj) { o["rules"].([]any)[0].(jsonObj)["verbs"] = []any{"get", "patch"} })
 		}, "nvidia-dra", false},
 		{"every DaemonSet", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
-			change(c, t, "Role", func(o jsonObj) { delete(o["rules"].([]any)[0].(jsonObj), "resourceNames") })
+			change(t, c, "Role", func(o jsonObj) { delete(o["rules"].([]any)[0].(jsonObj), "resourceNames") })
 		}, "nvidia-dra", false},
 		{"another subject too", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
-			change(c, t, "RoleBinding", func(o jsonObj) { o["subjects"] = append(o["subjects"].([]any), jsonObj{"kind": "User", "name": "u"}) })
+			change(t, c, "RoleBinding", func(o jsonObj) { o["subjects"] = append(o["subjects"].([]any), jsonObj{"kind": "User", "name": "u"}) })
 		}, "nvidia-dra", false},
 		{"another role", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
-			change(c, t, "RoleBinding", func(o jsonObj) { o["roleRef"].(jsonObj)["name"] = "admin" })
+			change(t, c, "RoleBinding", func(o jsonObj) { o["roleRef"].(jsonObj)["name"] = "admin" })
 		}, "nvidia-dra", false},
 		{"a lost label", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
-			change(c, t, "Role", func(o jsonObj) { delete(at(o, "metadata", "labels").(jsonObj), "opengpuaas.io/plugin-reader") })
+			change(t, c, "Role", func(o jsonObj) { delete(at(o, "metadata", "labels").(jsonObj), "opengpuaas.io/plugin-reader") })
 		}, "nvidia-dra", false},
 		{"a second binding of another name to our Role", func(t *testing.T, c *fakeCluster) {
 			_, b := c.grant(t, rightTarget)

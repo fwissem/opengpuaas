@@ -38,8 +38,6 @@ const (
 	onlyBLabel = "dra-sim-driver/only-b"
 	// stackFixtureLabel marks the objects the scenario makes.
 	stackFixtureLabel = "opengpuaas.io/test-gpu-stack"
-	// pluginReader is the Role and RoleBinding of scripts/grant-rights.sh.
-	pluginReader = "opengpuaas-plugin-reader"
 )
 
 // stackKeys are the node labels of the scenario: what it writes itself, as

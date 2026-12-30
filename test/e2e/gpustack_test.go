@@ -172,6 +172,9 @@ func waitSimulatedPoolsFree(t *testing.T) {
 	})
 }
 
+// pluginReader is the Role and RoleBinding of scripts/grant-rights.sh.
+const pluginReader = "opengpuaas-plugin-reader"
+
 // givePluginRight creates the Role and RoleBinding of scripts/grant-rights.sh
 // for driver b's DaemonSet, with the scenario's label: the script itself only
 // gives the right on NVIDIA's.
