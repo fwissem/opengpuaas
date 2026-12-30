@@ -20,7 +20,7 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	code := run(ctx, os.Args[1:], os.Getenv, os.Stdout, os.Stderr, execRun)
 	cancel()
-	os.Exit(code)
+	os.Exit( code )
 }
 
 // execRun runs a command and returns its output; a failure carries its stderr.
