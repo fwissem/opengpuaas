@@ -105,28 +105,34 @@ func installedForScript(t *testing.T) {
 	}
 }
 
-// TestGrantRightsScript runs the script on a real API server: what it
-// suggests, creates and takes away, that its question to the API counts the
+// TestGrantRightsScript runs the script on a real API server: what it finds,
+// what it wants proven, what it creates and takes away, that its question to the API counts the
 // groups of the controller's account, and that it deletes nothing but what it
 // read.
 func TestGrantRightsScript(t *testing.T) {
 	installedForScript(t)
 	// The scripts' runs together take longer than testCtx's 30 seconds.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	t.Cleanup(cancel)
 	ns := newNamespaceWithoutPools(t, false)
 	ds := stackDaemonSet("dra-gpu", "")
 	labels := map[string]string{"app": "dra-gpu"}
 	ds.Namespace, ds.Generation = ns, 0
 	ds.Spec.Selector, ds.Spec.Template.Labels = &metav1.LabelSelector{MatchLabels: labels}, labels
-	ds.Spec.Template.Spec.Containers = []corev1.Container{{Name: "gpus", Image: testImage, Command: []string{"bash", "-c"}, Args: []string{"set -e\nexec gpu-kubelet-plugin -v 4"},
+	ds.Spec.Template.Spec.ServiceAccountName = "dra"
+	ds.Spec.Template.Spec.Containers = []corev1.Container{{Name: "gpus", Image: testImage, SecurityContext: &corev1.SecurityContext{Privileged: new(true)}, Command: []string{"bash", "-c"}, Args: []string{"set -e\nexec gpu-kubelet-plugin -v 4"},
 		VolumeMounts: []corev1.VolumeMount{{Name: "plugins", MountPath: "/plugins"}}}}
 	ds.Spec.Template.Spec.Volumes = []corev1.Volume{{Name: "plugins", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/var/lib/kubelet/plugins"}}}}
 	if err := adminClient.Create(ctx, ds); err != nil {
 		t.Fatal(err)
 	}
-	createPod(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{GenerateName: "dra-gpu-", Namespace: ns,
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ds, appsv1.SchemeGroupVersion.WithKind("DaemonSet"))}}, Spec: ds.Spec.Template.Spec})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{GenerateName: "dra-gpu-", Namespace: ns,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(ds, appsv1.SchemeGroupVersion.WithKind("DaemonSet"))}}, Spec: ds.Spec.Template.Spec}
+	createPod(t, pod)
+	pod.Status.Phase = corev1.PodRunning
+	if err := adminClient.Status().Update(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
 	key := client.ObjectKey{Namespace: ns, Name: "opengpuaas-plugin-reader"}
 	there := func() (role, binding bool) {
 		t.Helper()
@@ -145,14 +151,57 @@ func TestGrantRightsScript(t *testing.T) {
 		return out
 	}
 
-	out := expect("search", "", 3, false, false, "opengpuaas")
+	// Found by its pod, but not proven: the command names it.
+	out := expect("no policy for its account", "", 3, false, false, "opengpuaas")
 	named := regexp.MustCompile(`scripts/grant-rights\.sh (--daemonset ` + ns + `/dra-gpu@\S+ opengpuaas)`).FindStringSubmatch(out)
-	if named == nil {
-		t.Fatalf("no command for the plugin:\n%s", out)
+	if named == nil || !strings.Contains(out, "no admission policy on ResourceSlices") {
+		t.Fatalf("no command for the plugin, or not the reason:\n%s", out)
 	}
 	create := strings.Fields(named[1])
-	expect("print", "", 0, false, false, append([]string{"--print"}, create...)...)
-	expect("create", "", 0, true, true, create...)
+	account := "system:serviceaccount:" + ns + ":dra"
+	admin := func(o client.Object) {
+		t.Helper()
+		if err := adminClient.Create(testCtx(t), o); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = client.IgnoreNotFound(adminClient.Delete(context.Background(), o)) })
+	}
+	fail := admissionregistrationv1.Fail
+	admin(&admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: ns}, Spec: admissionregistrationv1.ValidatingAdmissionPolicySpec{
+		FailurePolicy: &fail,
+		MatchConstraints: &admissionregistrationv1.MatchResources{ResourceRules: []admissionregistrationv1.NamedRuleWithOperations{{RuleWithOperations: admissionregistrationv1.RuleWithOperations{
+			Operations: []admissionregistrationv1.OperationType{"CREATE", "UPDATE", "DELETE"},
+			Rule:       admissionregistrationv1.Rule{APIGroups: []string{"resource.k8s.io"}, APIVersions: []string{"v1", "v1beta1", "v1beta2"}, Resources: []string{"resourceslices"}}}}}},
+		MatchConditions: []admissionregistrationv1.MatchCondition{{Name: "isRestrictedUser", Expression: `request.userInfo.username == "` + account + `"`}},
+		Validations:     []admissionregistrationv1.Validation{{Expression: "true"}}}})
+	admin(&admissionregistrationv1.ValidatingAdmissionPolicyBinding{ObjectMeta: metav1.ObjectMeta{Name: ns},
+		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: ns, ValidationActions: []admissionregistrationv1.ValidationAction{admissionregistrationv1.Deny}}})
+	// Nobody has this right by default.
+	if out := expect("no right on ResourceSlices", "", 3, false, false, "opengpuaas"); !strings.Contains(out, "may not create ResourceSlices") {
+		t.Fatalf("an account without a right:\n%s", out)
+	}
+	admin(&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: ns}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"resource.k8s.io"}, Resources: []string{"resourceslices"}, Verbs: []string{"create"}}}})
+	// Through a group of the account: the API counts it.
+	admin(&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: ns}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: ns},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts:" + ns}}})
+	expect("print", "", 0, false, false, "--print", "opengpuaas")
+	for _, group := range []string{"system:serviceaccounts:" + ns, "system:serviceaccounts", "system:authenticated"} {
+		editors := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "editors"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "pods-of-all"},
+			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: group}}}
+		if group == "system:serviceaccounts:"+ns {
+			admin(&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "pods-of-all"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"create"}}}})
+		}
+		if err := adminClient.Create(testCtx(t), editors); err != nil {
+			t.Fatal(err)
+		}
+		if out := expect("a namespace open to "+group, "", 3, false, false, "opengpuaas"); !strings.Contains(out, "may create pods in "+ns) {
+			t.Errorf("not the reason:\n%s", out)
+		}
+		if err := adminClient.Delete(testCtx(t), editors); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expect("create", "", 0, true, true, "opengpuaas")
 	// As the controller itself, not as the script asks.
 	if err := clientAs(t, controllerIdentity).Get(ctx, client.ObjectKeyFromObject(ds), &appsv1.DaemonSet{}); err != nil {
 		t.Errorf("the controller with the right: %v", err)

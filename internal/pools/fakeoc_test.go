@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -91,19 +90,24 @@ func kindOf(resource string) string {
 	return strings.TrimSuffix(r, "s")
 }
 
-// allowed is RBAC for RoleBindings: may user get the DaemonSet name in ns.
-func (c *fakeCluster) allowed(user, ns, name string) bool {
+// allowed is RBAC: may user do verb on the resource, of that name, in ns;
+// ns is empty for a resource of the cluster.
+func (c *fakeCluster) allowed(user, verb, resource, ns, name string) bool {
 	groups := []string{"system:authenticated"}
 	if p := strings.Split(user, ":"); len(p) == 4 && p[1] == "serviceaccount" {
 		groups = append(groups, "system:serviceaccounts", "system:serviceaccounts:"+p[2])
 	}
 	has := func(list any, want string) bool { l, _ := list.([]any); return slices.Contains(l, any(want)) }
 	for _, b := range c.Objects {
-		if str(b, "kind") != "RoleBinding" || str(b, "metadata", "namespace") != ns {
+		if kind := str(b, "kind"); kind != "ClusterRoleBinding" && (kind != "RoleBinding" || str(b, "metadata", "namespace") != ns) {
 			continue
 		}
 		subjects, _ := b["subjects"].([]any)
-		role := c.index("Role", ns, str(b, "roleRef", "name"))
+		roleNS := ns
+		if str(b, "roleRef", "kind") == "ClusterRole" {
+			roleNS = ""
+		}
+		role := c.index(str(b, "roleRef", "kind"), roleNS, str(b, "roleRef", "name"))
 		if role < 0 || !slices.ContainsFunc(subjects, func(s any) bool {
 			switch str(s, "kind") {
 			case "User":
@@ -117,7 +121,7 @@ func (c *fakeCluster) allowed(user, ns, name string) bool {
 		}
 		rules, _ := c.Objects[role]["rules"].([]any)
 		if slices.ContainsFunc(rules, func(r any) bool {
-			return has(at(r, "verbs"), "get") && has(at(r, "resources"), "daemonsets") && (at(r, "resourceNames") == nil || has(at(r, "resourceNames"), name))
+			return has(at(r, "verbs"), verb) && has(at(r, "resources"), resource) && (at(r, "resourceNames") == nil || has(at(r, "resourceNames"), name))
 		}) {
 			return true
 		}
@@ -249,8 +253,10 @@ func fakeOC(file string, args []string) int {
 			return refuse("(Conflict): Precondition failed: %s", line)
 		}
 		c.Objects = slices.Delete(c.Objects, i, i+1)
-	case "auth": // can-i get daemonsets.apps/NAME -n NS --as=USER
-		if c.allowed(flags["--as"], flags["-n"], path.Base(words[3])) {
+	case "auth": // can-i VERB RESOURCE[.GROUP][/NAME] [-n NS] --as=USER
+		resource, name, _ := strings.Cut(words[3], "/")
+		resource, _, _ = strings.Cut(resource, ".")
+		if c.allowed(flags["--as"], words[2], resource, flags["-n"], name) {
 			fmt.Println("yes")
 		} else {
 			fmt.Println("no")
