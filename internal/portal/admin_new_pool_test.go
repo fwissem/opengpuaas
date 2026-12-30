@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -35,6 +36,8 @@ import (
 type fakePoolWrites struct {
 	kube  *fakeKube
 	calls []string
+	// patches are the bodies of the patches.
+	patches []patchCall
 	// before runs before a write is looked at, after when it was made; err is
 	// the answer, after the write when lands is set.
 	before func()
@@ -68,14 +71,65 @@ func (w *fakePoolWrites) Create(_ context.Context, token string, pc *v1alpha1.GP
 	return w.err
 }
 
-func (w *fakePoolWrites) Patch(context.Context, string, string, []byte) error {
-	w.calls = append(w.calls, "patch")
-	return errors.New("no patch here")
+// change runs do on the pool name with its lock held, when uid and version are
+// those of the pool now, as the API server looks at them.
+func (w *fakePoolWrites) change(verb, token, name string, uid types.UID, version string, do func(*v1alpha1.GPUPoolClass)) error {
+	w.calls = append(w.calls, verb+" "+name)
+	if token != tokenRoot {
+		return apierrors.NewUnauthorized("token")
+	}
+	if w.before != nil {
+		w.before()
+	}
+	if w.err != nil && !w.lands {
+		return w.err
+	}
+	w.kube.mu.Lock()
+	defer w.kube.mu.Unlock()
+	pc := w.kube.poolClasses[name]
+	switch {
+	case pc == nil:
+		return apierrors.NewNotFound(classGR, name)
+	case pc.UID != uid || pc.ResourceVersion != version:
+		return apierrors.NewConflict(classGR, name, errors.New("precondition"))
+	}
+	pc = pc.DeepCopy()
+	pc.Generation++
+	pc.ResourceVersion += "1"
+	w.kube.poolClasses[name] = pc
+	do(pc)
+	if w.after != nil {
+		w.after(pc)
+	}
+	return w.err
 }
 
-func (w *fakePoolWrites) Delete(context.Context, string, string, metav1.Preconditions) error {
-	w.calls = append(w.calls, "delete")
-	return errors.New("no delete here")
+func (w *fakePoolWrites) Patch(_ context.Context, token, name string, patch []byte) error {
+	w.patches = append(w.patches, patchCall{token: token, name: name, body: string(patch)})
+	var p struct {
+		Metadata metav1.ObjectMeta `json:"metadata"`
+		Spec     struct {
+			AllNodes *bool    `json:"allNodes"`
+			Nodes    []string `json:"nodes"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal(patch, &p); err != nil {
+		return err
+	}
+	return w.change("patch", token, name, p.Metadata.UID, p.Metadata.ResourceVersion, func(pc *v1alpha1.GPUPoolClass) {
+		pc.Annotations = p.Metadata.Annotations
+		pc.Spec.AllNodes, pc.Spec.Nodes = p.Spec.AllNodes != nil && *p.Spec.AllNodes, p.Spec.Nodes
+	})
+}
+
+// Delete keeps the pool, being deleted, as long as it has a finalizer.
+func (w *fakePoolWrites) Delete(_ context.Context, token, name string, pre metav1.Preconditions) error {
+	return w.change("delete", token, name, *pre.UID, *pre.ResourceVersion, func(pc *v1alpha1.GPUPoolClass) {
+		pc.DeletionTimestamp = &metav1.Time{Time: time.Unix(1, 0)}
+		if len(pc.Finalizers) == 0 {
+			delete(w.kube.poolClasses, name)
+		}
+	})
 }
 
 // fakePoolInstall is the OpenGPUaaS with an administrator's token.
@@ -146,7 +200,12 @@ func newPoolForm(kv ...string) url.Values {
 // button posts when it is a confirmation, and the status.
 func askNewPool(t *testing.T, s testServer, form url.Values) (text string, confirm url.Values, code int) {
 	t.Helper()
-	rec := s.adminPost(t, routeAdminNewPool, "root", form, true)
+	return askPool(t, s, routeAdminNewPool, form)
+}
+
+func askPool(t *testing.T, s testServer, path string, form url.Values) (text string, confirm url.Values, code int) {
+	t.Helper()
+	rec := s.adminPost(t, path, "root", form, true)
 	body := mainContent(rec.Body.String())
 	return textOf(body), hiddenFields(body), rec.Code
 }

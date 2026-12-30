@@ -386,7 +386,7 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	t.Parallel()
 	s := newPoolSite(t) // with the routes of the managed pools too
 	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew, "POST " + routeExtend, "POST " + routeLifetime,
-		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminNewPool} {
+		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminNewPool, "POST " + routeAdminPoolNodes} {
 		if _, ok := s.srv.writes[want]; !ok {
 			t.Errorf("write route %q is missing", want)
 		}

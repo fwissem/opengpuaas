@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -270,6 +271,18 @@ type poolPage struct {
 	BlockersUnread bool
 	// RightsWhy says why the administrator is offered no change.
 	RightsWhy string
+	// Nodes is the form to change the nodes; nil: it is not offered.
+	Nodes *poolNodesForm
+	// Problem says why a change that was sent was not made.
+	Problem string
+}
+
+// poolAnswer is what the page of a pool answers a change that was not made with:
+// why, and the form as it was sent.
+type poolAnswer struct {
+	code    int
+	problem string
+	form    url.Values
 }
 
 func (s *Server) handleAdminPoolPage(w http.ResponseWriter, r *http.Request) {
@@ -279,9 +292,17 @@ func (s *Server) handleAdminPoolPage(w http.ResponseWriter, r *http.Request) {
 		s.refuseNotFound(w, r)
 		return
 	}
+	s.renderPool(w, r, id, name, poolAnswer{code: http.StatusOK})
+}
+
+// renderPool is the page of the pool name, as it is now.
+func (s *Server) renderPool(w http.ResponseWriter, r *http.Request, id auth.Identity, name string, answer poolAnswer) {
 	ctx, now := r.Context(), s.now()
 	o := s.readPool(ctx, name)
 	page := &poolPage{Name: name, State: poolStateOf(o, now), ReadAt: now}
+	if page.Problem = answer.problem; page.Problem != "" && !strings.Contains(page.Problem, "Nothing was ") {
+		page.Problem += " Nothing was changed."
+	}
 	if page.State.Stage == poolIsUnknown {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to Pools and cards", http.StatusNotFound, "No such pool", "There is no managed pool of this name.")
 		return
@@ -291,6 +312,11 @@ func (s *Server) handleAdminPoolPage(w http.ResponseWriter, r *http.Request) {
 		s.fillPoolClass(page, o.class)
 		page.RightsWhy = s.poolRightsWhy(ctx, id, "list")
 		if page.State.Stage != poolGoes {
+			if page.RightsWhy == "" {
+				if page.RightsWhy = s.poolRightsWhy(ctx, id, "patch"); page.RightsWhy == "" {
+					page.Nodes = s.poolNodesFold(r, id, o.class, answer.form)
+				}
+			}
 			s.fillPoolSteps(page, o)
 		}
 	}
@@ -308,7 +334,7 @@ func (s *Server) handleAdminPoolPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pd.AdminPool = page
-	s.render(w, r, "admin_pool", pd)
+	s.renderStatus(w, r, answer.code, "admin_pool", pd)
 }
 
 // readPool reads the objects of the managed pool name with the portal's own

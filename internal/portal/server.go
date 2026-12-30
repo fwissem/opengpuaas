@@ -351,6 +351,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	// A managed pool, written with the administrator's own token.
 	if cfg.ManagedPoolsSet {
 		s.writes[http.MethodPost+" "+routeAdminNewPool] = s.mutatingAdmin(s.handleNewPool)
+		s.writes[http.MethodPost+" "+routeAdminPoolNodes] = s.mutatingAdmin(s.handlePoolNodes)
 	}
 	return s, nil
 }

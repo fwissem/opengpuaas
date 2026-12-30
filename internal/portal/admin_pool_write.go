@@ -113,6 +113,25 @@ func (s *Server) poolProtection(ctx context.Context, op admissionregistrationv1.
 	return s.policyGuards(ctx, poolguard.Policy, v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, poolClassResource.Resource, op)
 }
 
+const poolUnguarded = "The protection of the pools is missing or cannot be read."
+
+// poolGuarded is poolProtection before op on the pool name; it answers when the
+// protection is not there.
+func (s *Server) poolGuarded(w http.ResponseWriter, r *http.Request, id auth.Identity, name string, op admissionregistrationv1.OperationType) bool {
+	err := s.poolProtection(r.Context(), op)
+	if err != nil {
+		s.log.Error("a pool was not changed: the write protection of the pools cannot be read, or does not guard this write", "user", id.User, "pool", name, "operation", op, "error", err)
+		s.refusePool(w, r, id, name, http.StatusServiceUnavailable, "Not changed", poolUnguarded+" Nothing was changed. Try again.")
+	}
+	return err == nil
+}
+
+// The right to a write, asked again just before it.
+var (
+	errPoolRightGone   = errors.New("the administrator may not write the pool any more")
+	errPoolRightUnread = errors.New("the rights of the administrator cannot be checked")
+)
+
 // poolWriteWords says how a write ended that was not made, for each end that the
 // writer knows. Two of them leave nothing to say: the page of the pool shows it.
 var poolWriteWords = []struct {
@@ -124,6 +143,8 @@ var poolWriteWords = []struct {
 	{ErrPoolMoving, http.StatusConflict, "Not changed", "The pool is changing. Nothing was changed. Try again."},
 	{ErrPoolChanged, http.StatusConflict, "Changed meanwhile", "This is not the pool, or not the version of it, that you confirmed. Nothing was changed. Look at it again."},
 	{ErrPoolUnreadable, http.StatusServiceUnavailable, "Not changed", "The pool cannot be read now. Nothing was changed. Try again."},
+	{errPoolRightGone, http.StatusForbidden, "Not allowed", "You may not do this any more. Nothing was changed."},
+	{errPoolRightUnread, http.StatusServiceUnavailable, "Not changed", "Your rights cannot be checked now. Nothing was changed. Try again."},
 	{ErrPoolGone, http.StatusNotFound, "No such pool", "There is no pool of this name any more. Nothing was changed."},
 	{ErrPoolExists, http.StatusConflict, "Not created", "A pool with this technical name exists already. Nothing was changed."},
 }

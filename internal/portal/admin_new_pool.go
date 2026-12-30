@@ -83,6 +83,8 @@ type newPoolModel struct {
 type newPoolNode struct {
 	Name, Cards, Pool string
 	Ticked            bool
+	// Unseen: it is a node of the pool, and publishes no such card now.
+	Unseen bool
 }
 
 // handleNewPoolPage is the form.
@@ -262,28 +264,8 @@ func newPoolChoice(form url.Values, models []newPoolModel) (c pools.PoolCandidat
 	if why := models[i].Why; why != "" {
 		return c, why
 	}
-	ticked := form[formPoolNode]
-	switch form.Get(formPoolNodes) {
-	case poolNodesAll:
-		if len(ticked) > 0 {
-			return c, "You ticked nodes and chose every node. Choose one of the two."
-		}
-		c.Nodes.AllNodes = true
-	case poolNodesChosen:
-		c.Nodes.Nodes = slices.Compact(slices.Sorted(slices.Values(ticked)))
-		if len(c.Nodes.Nodes) == 0 {
-			return c, "Tick at least one node."
-		}
-		if len(c.Nodes.Nodes) > maxPoolNodes {
-			return c, "A pool names " + strconv.Itoa(maxPoolNodes) + " nodes at most."
-		}
-		for _, name := range c.Nodes.Nodes {
-			if !slices.ContainsFunc(models[i].Nodes, func(n newPoolNode) bool { return n.Name == name }) {
-				return c, "Node " + shorten(name, 64) + " has no card of this model now, or is outside OpenGPUaaS."
-			}
-		}
-	default:
-		return c, "Choose every node, or only some."
+	if c.Nodes, problem = poolNodesChoice(form, models[i].Nodes, nil); problem != "" {
+		return c, problem
 	}
 	c.Name = cmp.Or(strings.TrimSpace(form.Get(formPoolName)), models[i].Proposed)
 	switch {
@@ -293,6 +275,34 @@ func newPoolChoice(form url.Values, models []newPoolModel) (c pools.PoolCandidat
 		return c, "The technical name holds lower case letters, digits, hyphens and dots only, and starts and ends with a letter or a digit. It has 253 characters at most."
 	}
 	return c, ""
+}
+
+// poolNodesChoice reads the nodes of form, which are to be among nodes; problem
+// says what is wrong. ticked are those that the page had ticked by itself.
+func poolNodesChoice(form url.Values, nodes []newPoolNode, ticked []string) (on v1alpha1.PoolClassNodes, problem string) {
+	names := slices.Compact(slices.Sorted(slices.Values(form[formPoolNode])))
+	switch form.Get(formPoolNodes) {
+	case poolNodesAll:
+		if len(names) > 0 && !slices.Equal(names, slices.Sorted(slices.Values(ticked))) {
+			return on, "You ticked nodes and chose every node. Choose one of the two."
+		}
+		return v1alpha1.PoolClassNodes{AllNodes: true}, ""
+	case poolNodesChosen:
+	default:
+		return on, "Choose every node, or only some."
+	}
+	switch {
+	case len(names) == 0:
+		return on, "Tick at least one node."
+	case len(names) > maxPoolNodes:
+		return on, "A pool names " + strconv.Itoa(maxPoolNodes) + " nodes at most."
+	}
+	for _, name := range names {
+		if !slices.ContainsFunc(nodes, func(n newPoolNode) bool { return n.Name == name }) {
+			return on, "Node " + shorten(name, 64) + " has no card of this model now, or is outside OpenGPUaaS."
+		}
+	}
+	return v1alpha1.PoolClassNodes{Nodes: names}, ""
 }
 
 // handleNewPool checks the form, asks for the confirmation, and creates the
@@ -372,17 +382,13 @@ func (s *Server) handleNewPool(w http.ResponseWriter, r *http.Request, id auth.I
 	// Without its protection the operator trusts no pool: nothing is sent then.
 	if err := s.poolProtection(ctx, admissionregistrationv1.Create); err != nil {
 		s.log.Error("a pool was not created: the write protection of the pools cannot be read, or does not guard a creation", "user", id.User, "error", err)
-		again(http.StatusServiceUnavailable, "The protection of the pools is missing or cannot be read. Nothing was written. Try again.")
+		again(http.StatusServiceUnavailable, poolUnguarded+" Nothing was written. Try again.")
 		return
 	}
 	if !s.poolWritten(w, r, id, c.Name, s.poolWriter.Create(ctx, token, pc, PoolNote{By: id.User, What: "Pool created"})) {
 		return
 	}
-	nodes := poolNodesAll
-	if !c.Nodes.AllNodes {
-		nodes = strings.Join(c.Nodes.Nodes, ",")
-	}
-	s.auditPool(ctx, id, "create", c.Name, "", reasonAdminPoolCreated, "Pool created", "model", c.Model, "nodes", nodes)
+	s.auditPool(ctx, id, "create", c.Name, "", reasonAdminPoolCreated, "Pool created", "model", c.Model, "nodes", nodesForLog(c.Nodes))
 	redirectDone(w, r, poolAddress(c.Name), "pool-created")
 }
 

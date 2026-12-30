@@ -60,6 +60,8 @@ var poolManagerRules = []rule{
 	{"group:portal-admins", "list", auth.APIGroup, "gpupoolclasses", "", ""},
 	{"group:portal-admins", "create", auth.APIGroup, "gpupoolclasses", "", ""},
 	{"group:portal-admins", "administer", auth.APIGroup, "gpupoolclasses", "admin", ""},
+	{"group:portal-admins", "patch", auth.APIGroup, "gpupoolclasses", "", ""},
+	{"group:portal-admins", "delete", auth.APIGroup, "gpupoolclasses", "", ""},
 }
 
 // newPoolServer is a server of an installation with managed pools, of which

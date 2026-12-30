@@ -205,8 +205,8 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				checkSecurityHeaders(t, rec.Header())
 				n++
 			}
-			if n != 24 {
-				t.Errorf("%d write routes checked, want 24", n)
+			if n != 25 {
+				t.Errorf("%d write routes checked, want 25", n)
 			}
 			if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.created) != 0 || len(s.kube.patches) != 0 ||
 				len(s.kube.recorded) != 0 || len(s.kube.namespacePatches()) != 0 {

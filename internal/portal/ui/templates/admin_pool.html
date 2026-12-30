@@ -7,6 +7,7 @@
   <h1>{{.Title}}</h1>
   <p class="muted">Read at {{localTime .ReadAt}}. <a href="/admin/pools/{{.Name}}">Refresh</a></p>
 </div>
+{{with .Problem}}<div class="alert alert-danger" role="alert" id="pool-problem">{{withLocalTimes .}}</div>{{end}}
 {{with .State.Warning}}<div class="alert alert-warning" role="status">Warning: {{withLocalTimes .}}</div>{{end}}
 <section class="card" id="state">
   <div class="card-title"><h2>The pool</h2></div>
@@ -17,6 +18,36 @@
     {{if .Wanted}}<dt>Nodes</dt><dd>{{if .InForce}}Wanted: {{end}}{{.Wanted}}{{template "allnodes" .WantedNodes}}{{with .InForce}}<br>In force: {{.}}{{end}}{{template "allnodes" .InForceNodes}}</dd>{{end}}
   </dl>
   {{with .RightsWhy}}<p class="muted" id="pool-rights">{{.}}</p>{{end}}
+  {{with .Nodes}}
+  <details class="advanced" id="nodes"{{if .Open}} open{{end}}><summary>Change the nodes</summary>
+  {{if .Why}}<p class="muted">{{.Why}}</p>{{else}}
+  <form method="post" action="/admin/pools/{{$.AdminPool.Name}}/nodes" class="form">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <fieldset class="field">
+      <legend>Nodes</legend>
+      <div class="choice">
+        <input type="radio" id="nodes-all" name="nodes" value="all"{{if .All}} checked{{end}}>
+        <label for="nodes-all">Every node with this card, also nodes added later</label>
+      </div>
+      <div class="choice">
+        <input type="radio" id="nodes-chosen" name="nodes" value="chosen"{{if not .All}} checked{{end}}>
+        <label for="nodes-chosen">Only these</label>
+      </div>
+    </fieldset>
+    <fieldset class="field">
+      <legend>Only these nodes</legend>
+      {{range $i, $n := .Nodes}}
+      <div class="choice">
+        <input type="checkbox" id="node-{{$i}}" name="node" value="{{.Name}}"{{if .Ticked}} checked{{else if .Pool}} disabled{{end}}>
+        <label for="node-{{$i}}">{{.Name}}{{if .Pool}}, already in pool {{.Pool}}{{else if .Unseen}}, not seen now{{else if .Cards}}, {{.Cards}}{{end}}</label>
+      </div>
+      {{end}}
+    </fieldset>
+    <button type="submit" class="btn btn-secondary">Check</button>
+  </form>
+  {{end}}
+  </details>
+  {{end}}
 </section>
 {{if or .Steps .StepsWhy}}
 <section class="card" id="next">

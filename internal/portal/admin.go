@@ -57,6 +57,8 @@ const (
 	// reasonAdminPoolCreated records the creation of a managed pool on its
 	// GPUPoolClass.
 	reasonAdminPoolCreated = "AdminPoolCreated"
+	// reasonAdminPoolNodes records a change of its nodes there.
+	reasonAdminPoolNodes = "AdminPoolNodesChanged"
 	// kindGPUReservation is the involvedObject.kind of an assignment's events;
 	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes,
 	// kindOpenGPUaaS that of the MIG switches (labelled Install, round 7).

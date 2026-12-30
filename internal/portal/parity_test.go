@@ -248,6 +248,9 @@ func parityEntries() map[string][]parityEntry {
 		routeAdminNewPool: {{Action: "Create a pool", Object: "GPUPoolClass", Create: true, Fields: []string{"spec.model", "spec.allNodes", "spec.nodes"},
 			Gap:   "It takes a cluster administrator, in the portal too. The portal looks first whether the operator would accept the pool; a file is written all the same, and the condition `Accepted` then says why not. Only where the operator installs the application.",
 			posts: []parityPost{newPoolPost(newPoolForm()), newPoolPost(newPoolForm(formPoolNodes, poolNodesChosen, formPoolNode, "node-a"))}}},
+		routeAdminPoolNodes: {{Action: "Change the nodes of a pool", Object: "GPUPoolClass", Fields: []string{"spec.allNodes", "spec.nodes"},
+			Gap:   "It takes a cluster administrator, in the portal too. The portal says what runs on a node that is taken out; a file does not.",
+			posts: []parityPost{poolNodesPost(nil, "node-b"), poolNodesPost([]string{"node-a"}, "node-b"), poolNodesPost([]string{"node-a"})}}},
 		routeAdminNode: {{Action: "Take a node out of OpenGPUaaS, or bring it back", Object: "Node", Fields: []string{"metadata.labels[" + v1alpha1.LabelManaged + "]"},
 			Gap: "The portal does not bring a node back while pods use its GPUs, or when it cannot read them. No policy checks that: look for such pods first. A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that.",
 			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
@@ -771,6 +774,17 @@ func TestGuideShowsTheEntries(t *testing.T) {
 		if !strings.Contains(section, "`"+name+"`") {
 			t.Errorf("the guide does not say that the portal adds %s", name)
 		}
+	}
+}
+
+// poolNodesPost changes the nodes of a pool from from to to; every node: none
+// given.
+func poolNodesPost(from []string, to ...string) parityPost {
+	return func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
+		s := poolNodesSite(t, from...)
+		_, confirm, _ := askPool(t, s, nodesPath, nodesForm(to...))
+		rec, writes := s.parity(t, nodesPath, "root", confirm)
+		return rec, append(writes, patchesOf(t, "GPUPoolClass", poolWrites(s).patches)...)
 	}
 }
 

@@ -282,6 +282,10 @@ func managedPoolPages(t *testing.T) map[string]string {
 		"root pool new models":  site.do("GET", routeAdminNewPool, "root").Body.String(),
 		"root pool new confirm": site.adminPost(t, routeAdminNewPool, "root", confirm, true).Body.String(),
 		"root pool new refused": site.adminPost(t, routeAdminNewPool, "root", refused, true).Body.String()}
+	nodes := poolNodesSite(t, "node-a", "node-gone")
+	pages["root pool nodes"] = nodes.do("GET", "/admin/pools/"+nodesPool, "root").Body.String()
+	pages["root pool nodes confirm"] = nodes.adminPost(t, nodesPath, "root", nodesForm("node-b"), true).Body.String()
+	pages["root pool nodes refused"] = nodes.adminPost(t, nodesPath, "root", nodesForm("node-c"), true).Body.String()
 	for name, path := range map[string]string{
 		"root managed /admin/pools": routeAdminPools, "root pool new": routeAdminNewPool, "root pool open": "/admin/pools/pool-a", "root pool prepared": "/admin/pools/new.example.com", "root pool going": "/admin/pools/old.example.com",
 	} {

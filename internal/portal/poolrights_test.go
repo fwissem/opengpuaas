@@ -165,7 +165,18 @@ func TestPortalRoleAllowsEveryReadOfThePoolPages(t *testing.T) {
 	if text, _, code := askNewPool(t, site, form); code != http.StatusSeeOther {
 		t.Errorf("a new pool: %d\n%s", code, text)
 	}
-	if refused := slices.Concat(p.refused, q.refused); len(refused) > 0 {
+	// The form to change its nodes, and the change.
+	site = poolNodesSite(t, "node-a", "node-b")
+	n := withPortalRights(t, site)
+	if rec := site.do("GET", "/admin/pools/"+nodesPool, "root"); !strings.Contains(rec.Body.String(), nodesPath) {
+		t.Errorf("no form to change the nodes:\n%s", textOf(mainContent(rec.Body.String())))
+	}
+	_, form, _ = askPool(t, site, nodesPath, nodesForm("node-b"))
+	poolWrites(site).err, poolWrites(site).lands = context.DeadlineExceeded, true
+	if text, _, code := askPool(t, site, nodesPath, form); code != http.StatusSeeOther {
+		t.Errorf("a change of nodes: %d\n%s", code, text)
+	}
+	if refused := slices.Concat(p.refused, q.refused, n.refused); len(refused) > 0 {
 		t.Errorf("the portal's account may not: %q", slices.Compact(slices.Sorted(slices.Values(refused))))
 	}
 	if !slices.Contains(q.asked, "get gpupoolclasses /"+newPoolNamed) || !slices.Contains(q.asked, "list deviceclasses /") {

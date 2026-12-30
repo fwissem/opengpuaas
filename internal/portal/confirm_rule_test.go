@@ -69,6 +69,11 @@ var confirmedByField = map[string]fieldProbe{
 		rec := s.adminPost(t, routeAdminNewPool, "root", newPoolForm(), true)
 		return rec, len(poolWrites(s).calls) != 0
 	}},
+	routeAdminPoolNodes: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := poolNodesSite(t, "node-a", "node-b")
+		rec := s.adminPost(t, nodesPath, "root", nodesForm("node-b"), true)
+		return rec, len(poolWrites(s).calls) != 0
+	}},
 	noticeApply: {field: fieldConfirm, code: 422, mark: "Confirm the notification changes", post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
 		s, f := noticeSettingsServer(t, true)
 		rec := s.adminPost(t, noticeApply, "root", noticeSelection(), true)
