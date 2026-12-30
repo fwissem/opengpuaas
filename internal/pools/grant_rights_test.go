@@ -368,7 +368,8 @@ func TestGrantRightsSearch(t *testing.T) {
 		{"only another container is privileged", func(t *testing.T, c *fakeCluster) {
 			s := at(c.get(t, "Pod", ns, pod), "spec").(jsonObj)
 			delete(s["containers"].([]any)[0].(jsonObj), "securityContext")
-			s["containers"] = append(s["containers"].([]any), jsonObj{"name": "side", "securityContext": jsonObj{"privileged": true}})
+			side := jsonObj{"name": "side", "securityContext": jsonObj{"privileged": true}}
+			s["containers"] = append([]any{side}, append(s["containers"].([]any), side)...)
 		}, 3, []string{unproven, "privileged"}},
 		{"a pending pod beside a running one", func(t *testing.T, c *fakeCluster) {
 			_, p := nvidiaPlugin(rightTarget, true)
@@ -413,15 +414,18 @@ func TestGrantRightsSearch(t *testing.T) {
 		{"a stranger's binding waits for our Role", func(t *testing.T, c *fakeCluster) {
 			c.Objects = append(c.Objects, yamlObj(t, `{kind: RoleBinding, metadata: {name: early, namespace: nvidia-dra},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: opengpuaas-plugin-reader}, subjects: [{kind: User, name: u}]}`))
-		}, 1, []string{"early"}},
+		}, 1, []string{"early", "Nothing was changed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := installedCluster(t, false)
 			tc.spoil(t, c)
 			before := c.rights()
-			out, code, _ := c.run(t, "grant-rights.sh", "opengpuaas")
+			out, code, writes := c.run(t, "grant-rights.sh", "opengpuaas")
 			wantRun(t, out, code, tc.code, tc.want...)
+			if tc.code != 0 && len(writes) != 0 && !strings.Contains(out, "taken back") {
+				t.Errorf("written: %q", writes)
+			}
 			if tc.code == 0 {
 				before = []string{"Role nvidia-dra", "RoleBinding nvidia-dra"}
 			}
@@ -683,7 +687,7 @@ func TestGrantRightsCopy(t *testing.T) {
 func TestGrantRightsQuotes(t *testing.T) {
 	c := installedCluster(t, false)
 	c.Objects = append(c.Objects, yamlObj(t, `{kind: Pod, metadata: {name: p, namespace: opengpuaas, uid: u,
-  ownerReferences: [{apiVersion: v1, kind: "K\nPod \u001b[2Jforged x opengpuaas-controller", name: n, uid: z, controller: true}]}, spec: {serviceAccountName: other, containers: []}}`))
+  ownerReferences: [{apiVersion: v1, kind: "K\nPod \u001b[2Jforged x opengpuaas-controller y", name: n, uid: z, controller: true}]}, spec: {serviceAccountName: other, containers: []}}`))
 	out, code, _ := c.run(t, "grant-rights.sh", "--print", "opengpuaas")
 	if wantRun(t, out, code, 0); strings.Contains(out, "\x1b") || strings.Contains(out, "Not to be given yet") {
 		t.Errorf("a pod's owner forged a line:\n%q", out)
