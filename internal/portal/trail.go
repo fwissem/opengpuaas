@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -143,7 +146,11 @@ const (
 	changedTitle     = "Changed since you looked"
 	changedAdminText = "The object was changed since you opened the page (in the portal, or with oc). " +
 		"Nothing was done; reload the page, look at the new values and try again."
-	invalidTitle      = "The values were refused"
+	invalidTitle = "The values were refused"
+	// The end of a write that nobody knows. The page to look at is opened, not
+	// reloaded: a reload would send the write again.
+	notConfirmedTitle = "Change not confirmed"
+	notConfirmedText  = "Change not confirmed. Open the page in a minute before you try again."
 	maxInvalidMessage = 300
 
 	// formStrictOrderShown marks a form that shows the strict order box
@@ -152,9 +159,10 @@ const (
 	formStrictOrder      = "strictOrder"
 )
 
-// newTrailEntry is the entry of a write by id that leaves the object at generation.
+// newTrailEntry is the entry of a write by id that leaves the object at
+// generation. Its time is exact: commitAdmin knows its own write by it.
 func (s *Server) newTrailEntry(id auth.Identity, what string, generation int64) trailEntry {
-	return trailEntry{At: s.now().UTC().Format(time.RFC3339), By: id.User, What: what, Generation: generation}
+	return trailEntry{At: s.now().UTC().Format(time.RFC3339Nano), By: id.User, What: what, Generation: generation}
 }
 
 // adminRefuse shows the message page of a refused write of the Admin view,
@@ -170,7 +178,7 @@ func (s *Server) adminRefuse(
 // (round 6: the refused page keeps its section current).
 func adminSection(back string) string {
 	for route, section := range map[string]string{
-		routeAdminNamespaces: "teams", routeAdminPools: "pools", routeAdminTeams: "teams",
+		routeAdminNamespaces: "teams", routeAdminPools: "pools", routeAdminNewPool: "pools", routeAdminTeams: "teams",
 		routeAdminApprovals: "home", routeAdminSettings: "settings",
 	} {
 		if strings.HasPrefix(back, route) {
@@ -181,17 +189,63 @@ func adminSection(back string) string {
 }
 
 // commitAdmin writes obj, a Create when create is set, else an Update, and
-// answers as adminWritten does.
+// answers as adminWritten does. obj carries the trail entry of this write: after
+// an answer that leaves open whether it was made, commitAdmin looks for it, and
+// without that proof says that the change is not confirmed.
 func (s *Server) commitAdmin(
 	w http.ResponseWriter, r *http.Request, id auth.Identity, obj client.Object, create bool, back, backText string,
 ) bool {
+	sent := obj.DeepCopyObject().(client.Object)
 	var err error
 	if create {
 		err = s.kube.Create(r.Context(), obj)
 	} else {
 		err = s.kube.Update(r.Context(), obj)
 	}
-	return s.adminWritten(w, r, id, err, obj, false, back, backText)
+	if !answerLost(err) {
+		return s.adminWritten(w, r, id, err, obj, false, back, backText)
+	}
+	uid, readErr := s.readBackAdmin(r.Context(), sent)
+	if readErr != nil {
+		s.log.Error("an admin write failed", "path", r.URL.Path, "user", id.User, "error", err, "readBack", readFailure(readErr))
+		s.adminRefuse(w, r, id, back, backText, http.StatusBadGateway, notConfirmedTitle, notConfirmedText)
+		return false
+	}
+	obj.SetUID(uid)
+	return true
+}
+
+// readBackAdmin returns the UID of the stored object when it holds the write of
+// sent: the same object, not being deleted, with the same spec and the trail
+// entry of this write. It reads in its own time: the request's may be what ran
+// out.
+func (s *Server) readBackAdmin(ctx context.Context, sent client.Object) (types.UID, error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poolReadBackTimeout)
+	defer cancel()
+	var got client.Object
+	var same func() bool
+	switch o := sent.(type) {
+	case *v1alpha1.GPUPool:
+		have := &v1alpha1.GPUPool{}
+		got, same = have, func() bool { return equality.Semantic.DeepEqual(have.Spec, o.Spec) }
+	case *v1alpha1.GPUTeam:
+		have := &v1alpha1.GPUTeam{}
+		got, same = have, func() bool { return equality.Semantic.DeepEqual(have.Spec, o.Spec) }
+	case *v1alpha1.GPUReservation:
+		have := &v1alpha1.GPUReservation{}
+		got, same = have, func() bool { return equality.Semantic.DeepEqual(have.Spec, o.Spec) }
+	default:
+		return "", errNotProven
+	}
+	if err := s.kube.Get(ctx, client.ObjectKeyFromObject(sent), got); err != nil {
+		return "", err
+	}
+	entries := trailOf(sent)
+	sameObject := got.GetUID() != "" && (sent.GetUID() == "" || got.GetUID() == sent.GetUID()) && got.GetDeletionTimestamp() == nil
+	if !sameObject || len(entries) == 0 || !slices.Contains(trailOf(got), entries[len(entries)-1]) || !same() {
+		return "", errNotProven
+	}
+	return got.GetUID(), nil
 }
 
 // adminWritten tells whether an administrator's write, which returned err,
