@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -75,6 +76,9 @@ func TestVerifyJobNeedsEveryJobToSucceed(t *testing.T) {
 		t.Fatalf("verify must be one unconditional step that reads the result of every job: %+v", final.Steps)
 	}
 
+	if runtime.GOOS == "windows" && os.Getenv("MSYSTEM") == "" {
+		t.Skip("outside Git Bash, bash can be the one of WSL, which does not receive RESULTS; CI runs this part")
+	}
 	passes := func(results []string) bool {
 		cmd := exec.CommandContext(t.Context(), "bash", "-e", "-c", final.Steps[0].Run) //nolint:gosec // the repository's own workflow step
 		cmd.Env = append(os.Environ(), "RESULTS="+strings.Join(results, " "))
@@ -98,7 +102,8 @@ func TestVerifyJobNeedsEveryJobToSucceed(t *testing.T) {
 	}
 }
 
-// The jobs share the checks of make verify: each one runs in exactly one job.
+// The jobs share the checks of make verify: each one runs in exactly one job,
+// by a whole known command, and no condition can skip it in a green job.
 func TestVerifyJobsRunEveryCheckOnce(t *testing.T) {
 	t.Parallel()
 	makefile, err := os.ReadFile(filepath.Join("..", "..", "Makefile"))
@@ -111,19 +116,32 @@ func TestVerifyJobsRunEveryCheckOnce(t *testing.T) {
 	}
 	want := append(strings.Fields(full[1]), "fast", "journeys", "gitleaks")
 
-	target := regexp.MustCompile(`(?m)^\s*make (fast|journeys|verify-after-fast FULL_CHECKS="([^"]*)")`)
+	target := regexp.MustCompile(`^make (?:fast|verify-after-fast FULL_CHECKS="([^"]+)") TIMINGS_FILE="\$GITHUB_STEP_SUMMARY"$`)
+	exit := regexp.MustCompile(`(?m)\bexit( 0)?\s*$`)
 	var got []string
-	for _, job := range readVerifyJobs(t) {
+	for name, job := range readVerifyJobs(t) {
 		for _, step := range job.Steps {
-			if strings.HasPrefix(step.Uses, "gitleaks/gitleaks-action@") {
+			action, _, _ := strings.Cut(step.Uses, "@")
+			wantIf := ""
+			switch action {
+			case "gitleaks/gitleaks-action":
 				got = append(got, "gitleaks")
+				wantIf = "${{ !cancelled() }}"
+			case "actions/upload-artifact":
+				wantIf = "failure() && steps.journeys.outcome == 'failure'"
 			}
-			for _, m := range target.FindAllStringSubmatch(step.Run, -1) {
-				if m[2] != "" {
-					got = append(got, strings.Fields(m[2])...)
-				} else {
-					got = append(got, m[1])
-				}
+			if step.If != wantIf {
+				t.Errorf("job %s, step %q: if is %q, want %q", name, step.Uses+step.Run, step.If, wantIf)
+			}
+			command := strings.TrimSpace(step.Run)
+			if m := target.FindStringSubmatch(command); m != nil && m[1] != "" {
+				got = append(got, strings.Fields(m[1])...)
+			} else if m != nil {
+				got = append(got, "fast")
+			}
+			// The one early green end is the empty diff of a pull request.
+			if strings.HasSuffix(command, "\nmake journeys") && len(exit.FindAllString(command, -1)) == 1 {
+				got = append(got, "journeys")
 			}
 		}
 	}
