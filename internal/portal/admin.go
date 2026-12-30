@@ -151,8 +151,16 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, id auth.Id
 // event on that object. A failed event is logged; the write stands.
 func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string, attrs ...any) {
 	// The write stands whatever happens to the request: the event is recorded
-	// even when the browser went away, within its own bound.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+	// even when the browser went away, within its own bound, and before the
+	// listener stops writing: the page must still say so.
+	end := time.Now().Add(eventTimeout)
+	if limit, ok := ctx.Deadline(); ok {
+		// The request began RequestTimeout before its limit.
+		if last := limit.Add(WriteTimeout - s.cfg.RequestTimeout - time.Second); last.Before(end) {
+			end = last
+		}
+	}
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
 	defer cancel()
 	s.auditWithin(ctx, id, verb, resource, ns, name, ref, reason, msg, attrs...)
 }

@@ -22,9 +22,13 @@ type poolAccess struct {
 }
 
 // closesBySave is the line of a confirmation when the save closes a managed
-// pool that is open now, else nothing. class and levels are what it leaves as
-// they are.
+// pool, else nothing: one that is open now, or that would open once the operator
+// has judged its nodes. class and levels are what it leaves as they are.
 func closesBySave(title string, now, next poolAccess, class pools.ClassState, levels teams.Levels, at time.Time) []string {
+	verb := " closes: "
+	if !class.Ready {
+		class.Ready, verb = true, " stays closed: "
+	}
 	if why, _ := pools.PoolClosed(now.settings, now.teams, class, levels, at); len(why) > 0 {
 		return nil
 	}
@@ -32,7 +36,7 @@ func closesBySave(title string, now, next poolAccess, class pools.ClassState, le
 	if len(why) == 0 {
 		return nil
 	}
-	return []string{"Pool " + title + " closes: " + pools.ClosedText(why, price) + " What runs goes on."}
+	return []string{"Pool " + title + verb + pools.ClosedText(why, price) + " What runs goes on."}
 }
 
 // closings are the managed pools that the change of the team's settings

@@ -79,23 +79,32 @@ func closingServer(t *testing.T) testServer {
 // access to an open managed pool, its confirmation says that the pool closes.
 func TestTeamSaveThatTakesTheLastAccess(t *testing.T) {
 	t.Parallel()
-	const closes = "closes: No team has access. What runs goes on."
+	const (
+		closes = "closes: No team has access. What runs goes on."
+		stays  = "stays closed: No team has access. What runs goes on."
+	)
 	for _, tc := range []struct {
 		name   string
 		change func(s testServer)
-		says   bool
+		says   string
 	}{
-		{"the last team", func(testServer) {}, true},
+		{"the last team", func(testServer) {}, closes},
 		{"the other team is switched off", func(s testServer) {
 			s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }))
-		}, true},
-		{"another team has access", func(s testServer) { s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b")) }, false},
-		{"closed already", func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing = nil }, false},
-		{"switched off already", func(s testServer) { s.kube.gpuPools[0].Spec.Enabled = new(false) }, false},
+		}, closes},
+		{"another team has access", func(s testServer) { s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b")) }, ""},
+		{"closed already", func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing = nil }, ""},
+		{"switched off already", func(s testServer) { s.kube.gpuPools[0].Spec.Enabled = new(false) }, ""},
 		{"not accepted yet", func(s testServer) {
 			s.kube.poolClasses["pool-a"] = poolClass("pool-a", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
-		}, false},
-		{"made by hand", func(s testServer) { s.srv.cfg.ManagedPools = nil }, false},
+		}, stays},
+		{"its new nodes are being judged", func(s testServer) { s.kube.poolClasses["pool-a"].Generation++ }, stays},
+		{"being judged, another team has access", func(s testServer) {
+			s.kube.poolClasses["pool-a"].Generation++
+			s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b"))
+		}, ""},
+		{"being removed", func(s testServer) { s.kube.poolClasses["pool-a"].DeletionTimestamp = new(metav1.Now()) }, ""},
+		{"made by hand", func(s testServer) { s.srv.cfg.ManagedPools = nil }, ""},
 	} {
 		for door, d := range teamDoors {
 			t.Run(tc.name+", "+door, func(t *testing.T) {
@@ -104,8 +113,8 @@ func TestTeamSaveThatTakesTheLastAccess(t *testing.T) {
 				tc.change(s)
 				rec := s.adminPost(t, d.path, "root", unconfirmed(d.form()), true)
 				body := textOf(mainContent(rec.Body.String()))
-				if rec.Code != http.StatusOK || strings.Contains(body, closes) != tc.says {
-					t.Fatalf("%d, says that the pool closes: want %v\n%s", rec.Code, tc.says, body)
+				if rec.Code != http.StatusOK || !strings.Contains(body, tc.says) || tc.says == "" && strings.Contains(body, "What runs goes on.") {
+					t.Fatalf("%d, want a page that says of the pool %q\n%s", rec.Code, tc.says, body)
 				}
 				form := hiddenFields(rec.Body.String())
 				if rec := s.adminPost(t, d.path, "root", form, true); rec.Code != http.StatusSeeOther {

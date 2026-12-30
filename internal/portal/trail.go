@@ -207,12 +207,32 @@ func (s *Server) commitAdmin(
 	}
 	uid, readErr := s.readBackAdmin(r.Context(), sent)
 	if readErr != nil {
-		s.log.Error("an admin write failed", "path", r.URL.Path, "user", id.User, "error", err, "readBack", readFailure(readErr))
+		s.logUnknownEnd(r, id, sent, create, err, readErr)
 		s.adminRefuse(w, r, id, back, backText, http.StatusBadGateway, notConfirmedTitle, notConfirmedText)
 		return false
 	}
 	obj.SetUID(uid)
 	return true
+}
+
+// logUnknownEnd logs a write of sent that may have been made, in the words of
+// the line of one that was (auditWithin).
+func (s *Server) logUnknownEnd(r *http.Request, id auth.Identity, sent client.Object, create bool, err, readErr error) {
+	verb, resource, what := verbUpdate, resourceGPUPools, ""
+	if create {
+		verb = verbCreate
+	}
+	switch sent.(type) {
+	case *v1alpha1.GPUTeam:
+		resource = resourceGPUTeams
+	case *v1alpha1.GPUReservation:
+		resource = resourceAssignments
+	}
+	if entries := trailOf(sent); len(entries) > 0 {
+		what = entries[len(entries)-1].What
+	}
+	s.log.Warn("admin write not confirmed: it may have been made", "admin", id.User, "verb", verb, "resource", resource,
+		"object", sent.GetName(), "namespace", sent.GetNamespace(), "what", what, "path", r.URL.Path, "error", err, "readBack", readFailure(readErr))
 }
 
 // readBackAdmin returns the UID of the stored object when it holds the write of

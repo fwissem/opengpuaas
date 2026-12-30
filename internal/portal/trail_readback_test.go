@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -219,8 +220,16 @@ func TestCommitAdminReadsBackALostAnswer(t *testing.T) {
 						t.Errorf("the page says %q: %s", not, body)
 					}
 				}
-				if n := strings.Count(s.logs.String(), `"msg":"an admin write failed"`); n != 1 {
-					t.Errorf("%d log lines, want 1", n)
+				var line map[string]any
+				if err := json.Unmarshal(s.logs.Bytes(), &line); err != nil {
+					t.Fatalf("want one line in the log: %v\n%s", err, s.logs.String())
+				}
+				verb, kind, _ := strings.Cut(o.name, " ")
+				for key, want := range map[string]string{"msg": "admin write not confirmed: it may have been made", "admin": "root", "verb": verb,
+					"resource": strings.ToLower(kind) + "s", "object": obj.GetName(), "what": "a change", "path": "/admin/pools/pool-a", "error": k.err.Error()} {
+					if line[key] != want {
+						t.Errorf("the log says %s %v, want %s", key, line[key], want)
+					}
 				}
 			})
 		}
@@ -290,6 +299,30 @@ func TestALostAnswerThroughThePages(t *testing.T) {
 				t.Errorf("events %+v, want one on the stored %s", s.kube.recorded, tc.kind)
 			}
 		})
+	}
+}
+
+// TestAdminAuditEndsBeforeTheAnswerIsCutOff: the event after a write ends before
+// the listener stops writing, also when the write and the look for it took all
+// their time, so that the browser gets its answer.
+func TestAdminAuditEndsBeforeTheAnswerIsCutOff(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	limit := s.srv.cfg.RequestTimeout
+	for what, tc := range map[string]struct{ used, most time.Duration }{
+		"early":             {0, eventTimeout},
+		"after both limits": {limit + poolReadBackTimeout, WriteTimeout - limit - poolReadBackTimeout - time.Second},
+		"nearly at the end": {WriteTimeout - 2*time.Second, time.Second},
+	} {
+		k := &slowAudit{Kube: s.kube}
+		s.srv.kube = k
+		start := time.Now()
+		ctx, cancel := context.WithDeadline(t.Context(), start.Add(limit-tc.used))
+		s.srv.adminAudit(ctx, auth.Identity{User: "root"}, verbUpdate, resourceGPUPools, "", "pool-a", clusterRef(kindGPUPool, s.kube.pool("pool-a")), reasonAdminPoolSaved, "saved")
+		cancel()
+		if left := k.event.Sub(start); left <= tc.most-500*time.Millisecond || left > tc.most+500*time.Millisecond {
+			t.Errorf("%s: the event may take until %s after the write, want %s", what, left, tc.most)
+		}
 	}
 }
 
