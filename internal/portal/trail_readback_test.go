@@ -19,8 +19,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
-const notConfirmedText = "Reload this page in a minute before you try again."
-
 // lostKube is an API server whose answer to a write of the portal's account is
 // err: the write was made when stored is set, and then somebody else did
 // after. A read after the write that is out of its time, or readErr, fails.
@@ -213,7 +211,7 @@ func TestCommitAdminReadsBackALostAnswer(t *testing.T) {
 					}
 					return
 				}
-				if rec.Code != http.StatusBadGateway || !strings.Contains(body, "Change not confirmed") || !strings.Contains(body, notConfirmedText) {
+				if rec.Code != http.StatusBadGateway || !strings.Contains(body, "Change not confirmed. Open the page in a minute before you try again.") {
 					t.Errorf("%d %s, want 502 that says the change is not confirmed", rec.Code, body)
 				}
 				for _, not := range []string{"10.1.2.3", "serviceaccount", "could not be made", "Nothing was"} {
@@ -301,5 +299,24 @@ func TestAdminSectionOfTheNewPoolPage(t *testing.T) {
 	t.Parallel()
 	if got := adminSection("/admin/new-pool?model=A"); got != "pools" {
 		t.Errorf("section %q, want pools", got)
+	}
+}
+
+// TestTwoWritesInOneSecondAreTwoEntries: the read back must not take the same
+// change from another tab for its own.
+func TestTwoWritesInOneSecondAreTwoEntries(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	entry := func(at time.Time) trailEntry {
+		s.srv.now = func() time.Time { return at }
+		return s.srv.newTrailEntry(auth.Identity{User: "root"}, "a change", 2)
+	}
+	first, second := entry(now), entry(now.Add(time.Millisecond))
+	if first == second {
+		t.Errorf("both entries are %+v", first)
+	}
+	if got := trailTime(second.At); got != "2026-12-30T10:00:00Z" {
+		t.Errorf("the pages show %q, want whole seconds", got)
 	}
 }
