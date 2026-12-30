@@ -64,7 +64,7 @@ fast: ## Run the quick checks (L0) before anything expensive.
 	@$(MAKE) --no-print-directory run-timed CHECKS="$(FAST_CHECKS)"
 
 .PHONY: verify-after-fast
-verify-after-fast: ## Run the expensive checks of make verify, once make fast passed on the same tree (CI).
+verify-after-fast: ## Run the expensive checks of make verify (CI splits them over its jobs with FULL_CHECKS="...").
 	@$(MAKE) --no-print-directory run-timed CHECKS="$(FULL_CHECKS)" KEEP_GOING=1
 
 .PHONY: run-timed
@@ -180,7 +180,7 @@ FAST_TESTS_OPERATOR := \
 	TestOperatorHoldsEveryGrantedRight TestGrantedRulesAreGranted TestOperatorRulesAreNarrow TestOwnRulesGolden \
 	TestGPUPoolRights TestGPUTeamRights TestResourceQuotaRights TestRenderHasNoPortalQuotaProtection \
 	TestInstallScriptDeletesTheObsoletePolicies
-FAST_TESTS_RELEASECHECK := TestRepositoryFollowUpsParse
+FAST_TESTS_RELEASECHECK := TestRepositoryFollowUpsParse TestVerifyJobNeedsEveryJobToSucceed TestVerifyJobsRunEveryCheckOnce
 
 .PHONY: fast-tests
 fast-tests: ## Run the consistency tests that need no cluster (metrics, policies, cache, events, guides, manifests, rights).
