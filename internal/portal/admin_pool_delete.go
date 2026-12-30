@@ -110,7 +110,7 @@ func (s *Server) handlePoolDelete(w http.ResponseWriter, r *http.Request, id aut
 		ended(err)
 		return
 	}
-	s.auditPool(ctx, id, "delete", name, c.UID, reasonAdminPoolDeleted, "Deletion of the pool asked", "model", c.Spec.Model, "nodes", nodesForLog(nodesOf(c)))
+	s.auditPool(ctx, id, "delete", name, c.UID, reasonAdminPoolDeleted, "Deletion of the pool asked", "model", c.Spec.Model, "nodes", nodesForLog(nodesOf(c)), "inForce", nodesForLog(nodesInForce(c)))
 	// A pool that the operator never took is gone at once, and leaves no page.
 	after := poolObjects{name: name}
 	if s.readPoolClass(ctx, &after); poolStateOf(after, s.now()).Stage == poolIsUnknown {

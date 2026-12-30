@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -129,15 +130,15 @@ func TestPoolNodesAgainstWhatIsInForce(t *testing.T) {
 		want, not          []string
 	}{
 		"one in force goes": {[]string{"node-a", "node-b"}, []string{"node-b", "node-e"}, []string{"node-b"},
-			[]string{"Removed: node-a (1 reservation runs there), node-e (no reservation runs there).", nodesKeep}, []string{"Added", "Stays"}},
+			[]string{"Removed: node-a (1 reservation runs there).", "No longer asked for: node-e (no reservation runs there).", nodesKeep}, []string{"Added", "Stays"}},
 		"back to those in force": {[]string{"node-a", "node-b"}, []string{"node-b", "node-e"}, []string{"node-a", "node-b"},
-			[]string{"Stays in the pool: node-a.", "Removed: node-e (no reservation runs there)."}, []string{"Added", nodesKeep}},
+			[]string{"Stays in the pool: node-a.", "No longer asked for: node-e (no reservation runs there)."}, []string{"Added", "Removed", nodesKeep}},
 		"both": {[]string{"node-a", "node-b"}, []string{"node-b", "node-e"}, []string{"node-a", "node-b", "node-e"},
 			[]string{"Stays in the pool: node-a.", "Asked for already, not in the pool yet: node-e (2 cards)."}, []string{"Added", "Removed"}},
 		"every node in force": {nil, []string{"node-a"}, []string{"node-b"},
 			[]string{"From now on these nodes only: node-b. A node added later is not in the pool.", "Stays in the pool: node-b.", "Removed: node-a (1 reservation runs there), node-e (no reservation runs there).", nodesKeep}, []string{"Added"}},
 		"every node asked": {[]string{"node-a"}, nil, []string{"node-b"},
-			[]string{"From now on these nodes only: node-b.", "Asked for already, not in the pool yet: node-b (1 card).", "Removed: node-a (1 reservation runs there), node-e (no reservation runs there).", nodesKeep}, []string{"Added", "Stays"}},
+			[]string{"From now on these nodes only: node-b.", "Asked for already, not in the pool yet: node-b (1 card).", "Removed: node-a (1 reservation runs there).", "No longer asked for: node-e (no reservation runs there).", nodesKeep}, []string{"Added", "Stays"}},
 		"to every node": {[]string{"node-a"}, []string{"node-b"}, nil,
 			[]string{"Added now: node-e (2 cards).", "Stays in the pool: node-a.", "Asked for already, not in the pool yet: node-b (1 card)."}, []string{"Removed", nodesKeep}},
 		"one in force that is not seen now": {[]string{"node-a", "node-gone"}, []string{"node-a"}, []string{"node-a", "node-gone"},
@@ -171,8 +172,32 @@ func TestPoolNodesAgainstWhatIsInForce(t *testing.T) {
 	other := acceptedPool("other.example.com")
 	other.Spec.Model, other.Spec.Nodes, other.Status.Accepted.Nodes = newPoolCard, []string{"node-e"}, []string{"node-e"}
 	s.kube.poolClasses[other.Name] = other
-	if text, _, code := askPool(t, s, nodesPath, nodesForm("node-b")); code != http.StatusOK || !strings.Contains(text, "Removed: node-a (1 reservation runs there).") {
+	if text, _, code := askPool(t, s, nodesPath, nodesForm("node-b")); code != http.StatusOK || !strings.Contains(text, "Removed: node-a (1 reservation runs there).") || strings.Contains(text, "No longer asked for") {
 		t.Errorf("the node of another pool: %d\n%s", code, text)
+	}
+	// Every node is in force, and a pool made by hand selects the cards of one
+	// too: that one leaves, with what runs on it.
+	s = poolNodesSite(t)
+	for _, sl := range s.invr.slices {
+		for _, d := range sl.Spec.Devices {
+			if sl.Spec.Pool.Name == "node-a" {
+				d.Attributes["parentUUID"] = resourcev1.DeviceAttribute{StringValue: new(*d.Attributes["parentUUID"].StringValue + "-by-hand")}
+			}
+		}
+	}
+	hand := class("by-hand", driverA)
+	hand.Spec.Selectors[0].CEL.Expression = fmt.Sprintf(`device.driver == %q && device.attributes[%q].parentUUID.endsWith("-by-hand")`, driverA, driverA)
+	s.invr.classes[hand.Name] = hand
+	setNested(poolInstall(s).obj, []any{hand.Name}, "spec", "pools")
+	setNested(poolInstall(s).obj, []any{hand.Name}, "status", "appliedSpec", "pools")
+	if body := mainContent(s.do("GET", "/admin/pools/"+nodesPool, "root").Body.String()); !strings.Contains(body, "node-a, already in pool") || strings.Contains(body, "node-e, already in pool") {
+		t.Fatalf("the pool made by hand has other cards:\n%s", body)
+	}
+	text, _, code := askPool(t, s, nodesPath, nodesForm("node-b"))
+	for _, want := range []string{"Removed: node-a (1 reservation runs there), node-e (no reservation runs there).", nodesKeep} {
+		if code != http.StatusOK || !strings.Contains(text, want) {
+			t.Errorf("a node in force with cards of a pool made by hand: %d, no %q in\n%s", code, want, text)
+		}
 	}
 	// What is in force changed after the look: asked again.
 	s = poolNodesSite(t, "node-b", "node-e")
@@ -180,6 +205,20 @@ func TestPoolNodesAgainstWhatIsInForce(t *testing.T) {
 	s.kube.poolClasses[nodesPool].Status.Accepted.Nodes = []string{"node-a", "node-b"}
 	if text, _, code := askPool(t, s, nodesPath, form); code != http.StatusOK || !strings.Contains(text, changedSinceMark) || len(poolWrites(s).calls) != 0 {
 		t.Errorf("other nodes in force: %d, writes %v\n%s", code, poolWrites(s).calls, text)
+	}
+}
+
+// TestPoolAuditSaysWhatIsInForce: while a change waits, the nodes asked for do
+// not say which ones the pool really had.
+func TestPoolAuditSaysWhatIsInForce(t *testing.T) {
+	t.Parallel()
+	for path, ask := range map[string]url.Values{nodesPath: nodesForm("node-e"), deletePath: {}} {
+		s := poolDeleteSite(t)
+		s.kube.poolClasses[nodesPool].Status.Accepted.Nodes = []string{"node-a", "node-b"}
+		_, form, _ := askPool(t, s, path, ask)
+		if _, _, code := askPool(t, s, path, form); code != http.StatusSeeOther || !strings.Contains(s.logs.String(), `"inForce":"node-a,node-b"`) {
+			t.Errorf("%s: %d, the nodes in force are not in the log", path, code)
+		}
 	}
 }
 
