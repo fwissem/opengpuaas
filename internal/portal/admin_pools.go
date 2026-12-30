@@ -844,6 +844,9 @@ func poolRows(inv *InventoryView, objs []v1alpha1.GPUPool, reservations []v1alph
 			o := &objs[i]
 			row.Exists, row.DisplayName, row.Version = true, o.Spec.DisplayName, o.ResourceVersion
 			row.Generation = strconv.FormatInt(o.Generation, 10)
+			if short := shortModelName(pv); cp.Managed && row.DisplayName == "" && pv.Model != "" && validDisplayName(short) == nil {
+				row.DisplayName = short // a proposal: only a save stores it
+			}
 			row.Enabled, row.Default, row.WholeCard = o.Spec.SwitchedOn(cp.Managed), o.Spec.OpenToEveryTeam(cp.Managed), o.Spec.IsWholeCard()
 			row.StrictOrder = o.Spec.StrictOrder
 			row.QuotaField, row.QuotaText = gbField(o.Spec.TeamQuota), gbText(o.Spec.TeamQuota)
@@ -1113,12 +1116,10 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 		redirectDone(w, r, done, "no-change")
 		return
 	}
-	title := plainPoolTitle(s.catalog(r.Context()), name)
-	if !s.confirmChange(w, r, id, change{title: "Change pool " + title + "?", verb: "Save", undo: undoBySettingBack,
-		back: routeAdminPools + "#pool-" + name, effects: s.poolReductions(r.Context(), name, title, gp.Spec, next.Spec)}) {
+	if !s.confirmPoolSave(w, r, id, &gp, next) {
 		return
 	}
-	what := poolChange(title, gp.Spec, next.Spec, managed)
+	what := poolChange(plainPoolTitle(s.catalog(r.Context()), name), gp.Spec, next.Spec, managed)
 	addTrail(next, s.newTrailEntry(id, what, gp.Generation+1))
 	if !s.commitAdmin(w, r, id, next, false, routeAdminPools, "Back to the pools") {
 		return

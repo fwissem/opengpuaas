@@ -322,10 +322,11 @@ func (s *Server) handlePoolNodes(w http.ResponseWriter, r *http.Request, id auth
 		}
 		return err
 	})
-	if !s.poolWritten(w, r, id, name, err, "verb", "patch", "uid", c.UID) {
+	about := []any{"nodes", nodesForLog(look.to), "before", nodesForLog(nodesOf(c)), "inForce", nodesForLog(nodesInForce(c))}
+	if !s.poolWritten(w, r, id, name, err, append([]any{"verb", "patch", "uid", c.UID}, about...)...) {
 		return
 	}
-	s.auditPool(ctx, id, "patch", name, c.UID, reasonAdminPoolNodes, "Nodes of the pool changed", "nodes", nodesForLog(look.to), "before", nodesForLog(nodesOf(c)), "inForce", nodesForLog(nodesInForce(c)))
+	s.auditPool(ctx, id, "patch", name, c.UID, reasonAdminPoolNodes, "Nodes of the pool changed", about...)
 	redirectDone(w, r, poolAddress(name), "pool-nodes-changed")
 }
 
