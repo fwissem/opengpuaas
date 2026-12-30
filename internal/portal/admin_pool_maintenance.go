@@ -221,10 +221,13 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 func movedMaintenance(entries []v1alpha1.CardMaintenance, names []string, cards []CardView, from, now time.Time) (lines []string, undo string) {
 	added, planned, begun := slices.Clone(names), []string(nil), []string(nil)
 	for _, e := range entries {
-		if !slices.Contains(names, e.Card) || e.From.Time.Equal(from) {
+		if !slices.Contains(names, e.Card) {
 			continue
 		}
 		added = slices.DeleteFunc(added, func(card string) bool { return card == e.Card })
+		if e.From.Time.Equal(from) {
+			continue
+		}
 		card, day := cardWords([]string{e.Card}, cards), dateInWords(e.From.Time)
 		if e.From.After(now) {
 			planned = append(planned, e.Card)
@@ -234,8 +237,13 @@ func movedMaintenance(entries []v1alpha1.CardMaintenance, names []string, cards 
 			lines = append(lines, card+" is in maintenance since "+day+": it takes reservations again until the new date.")
 		}
 	}
-	if len(lines) == 0 {
+	switch {
+	case len(added) == len(names):
 		return nil, "It can be undone: clear the maintenance."
+	case len(lines) == 0 && len(added) == 0:
+		return nil, "Nothing changes: this date is set already."
+	case len(lines) == 0:
+		return nil, "It can be undone: clear the maintenance of " + cardWords(added, cards) + "."
 	}
 	var ways []string
 	if len(added) > 0 {

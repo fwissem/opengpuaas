@@ -301,21 +301,24 @@ func TestMaintenanceMovedIsSaid(t *testing.T) {
 		setBefore = ", choose the old date again before it begins"
 		stay      = " Reservations placed until then stay."
 	)
-	begun, ahead := maintNow.Add(-time.Hour), time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)
+	begun, ahead, same := maintNow.Add(-time.Hour), time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name, target string
 		has          []v1alpha1.CardMaintenance
 		lines        []string
-		undo         string
+		undo         string // "": nothing changes
 	}{
 		{"out for work", "card:GPU-0", maintained("GPU-0", begun), []string{out}, putBack + "." + stay},
 		{"planned", "card:GPU-0", maintained("GPU-0", ahead), []string{one + planned}, "for " + one + setBefore + "." + stay},
 		{"another card is out", "card:GPU-1", maintained("GPU-0", begun), nil, "clear the maintenance."},
-		{"the same date", "card:GPU-0", maintained("GPU-0", time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)), nil, "clear the maintenance."},
+		{"the same date", "card:GPU-0", maintained("GPU-0", same), nil, ""},
 		{"a node, one out for work", "node:node-a", maintained("GPU-0", begun), []string{out}, "clear the maintenance of " + two + "; " + putBack + "." + stay},
 		{"a node, one planned", "node:node-a", maintained("GPU-1", ahead), []string{two + planned}, "clear the maintenance of " + one + "; for " + two + setBefore + "." + stay},
 		{"a node, one of each", "node:node-a", append(maintained("GPU-0", begun), maintained("GPU-1", ahead)...), []string{out, two + planned},
 			"for " + two + setBefore + "; " + putBack + "." + stay},
+		{"a node, one has the date and one is new", "node:node-a", maintained("GPU-0", same), nil, "clear the maintenance of " + two + "."},
+		{"a node, one has the date and one moves", "node:node-a", append(maintained("GPU-0", same), maintained("GPU-1", ahead)...), []string{two + planned},
+			"for " + two + setBefore + "." + stay},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -323,7 +326,11 @@ func TestMaintenanceMovedIsSaid(t *testing.T) {
 			s.clk.Advance(maintNow.Sub(s.clk.Now()))
 			s.kube.gpuPools[0].Spec.Maintenance = tc.has
 			text, fields := firstRequest(t, s, openedPool, poolSave("7", formPriceAction, actionSetMaintenance, formMaintenanceTarget, tc.target, formMaintenanceFrom, "2026-12-12T10:00"))
-			for _, want := range append(tc.lines, "It can be undone: "+tc.undo) {
+			undo := "It can be undone: " + tc.undo
+			if tc.undo == "" {
+				undo = "Nothing changes: this date is set already."
+			}
+			for _, want := range append(tc.lines, undo) {
 				if !strings.Contains(text, want) {
 					t.Errorf("lacks %q", want)
 				}
