@@ -100,7 +100,7 @@ type pageData struct {
 }
 
 // pageFuncs are the functions the page templates call.
-var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "eventWords": eventWords, "gb": inGB, "days": inDays}
+var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "eventWords": eventWords, "gb": inGB, "days": inDays, "priceBlock": newPriceBlock}
 
 // tile is one tile of the base layout's "tiles" partial (decision 34): its
 // label, its figure, one line under it and, for a share, a meter of Percent.
@@ -208,7 +208,8 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 	// The partials a page uses besides base.html: the table of the Lifetime
 	// requests is Approvals' and the strip's on Reservations (F9 Q5).
 	partials := map[string][]string{"help": {"guide_nav.html"}, "admin_guide": {"guide_nav.html"}, "admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"},
-		"observe": {"observe_parts.html"}, "observe_cards": {"observe_parts.html"}, "observe_card": {"observe_parts.html", "time_parts.html"},
+		"admin_pools": {"pool_pricing.html"},
+		"observe":     {"observe_parts.html"}, "observe_cards": {"observe_parts.html"}, "observe_card": {"observe_parts.html", "time_parts.html"},
 		// The charts over time, of Usage and billing and of Observe.
 		"observe_problems": {"observe_parts.html"}, "admin_usage": {"time_parts.html"}, "observe_time": {"observe_parts.html", "time_parts.html"}}
 	for _, name := range names {
