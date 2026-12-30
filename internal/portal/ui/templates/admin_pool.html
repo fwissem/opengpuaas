@@ -39,7 +39,7 @@
       {{range $i, $n := .Nodes}}
       <div class="choice">
         <input type="checkbox" id="node-{{$i}}" name="node" value="{{.Name}}"{{if .Ticked}} checked{{else if .Pool}} disabled{{end}}>
-        <label for="node-{{$i}}">{{.Name}}{{if .Pool}}, already in pool {{.Pool}}{{else if .Unseen}}, not seen now{{else if .Cards}}, {{.Cards}}{{end}}</label>
+        <label for="node-{{$i}}">{{.Name}}{{if .Pool}}, already in pool {{.Pool}}{{else if .Unseen}}, not seen now, or outside OpenGPUaaS{{else if .Cards}}, {{.Cards}}{{end}}</label>
       </div>
       {{end}}
     </fieldset>

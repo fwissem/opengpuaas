@@ -34,9 +34,15 @@ type fakePoolList struct {
 	kube  *fakeKube
 	err   error
 	calls int
+	// slow: no answer before the time of the read is over.
+	slow bool
 }
 
-func (l *fakePoolList) List(_ context.Context, token string) ([]v1alpha1.GPUPoolClass, error) {
+func (l *fakePoolList) List(ctx context.Context, token string) ([]v1alpha1.GPUPoolClass, error) {
+	if l.slow {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	l.kube.mu.Lock()
 	defer l.kube.mu.Unlock()
 	l.calls++

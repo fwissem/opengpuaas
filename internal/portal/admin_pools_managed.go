@@ -244,11 +244,8 @@ func cardsOfModel(ctx context.Context, opts inventory.Options, p pools.ManagedPo
 	return built.Cards, nil
 }
 
-// givesCards tells whether the pool asks for the cards of m, or has them.
+// givesCards tells whether the pool has the cards of m in force. As for the
+// operator, a pool that only asks for them takes them from nobody.
 func givesCards(c *v1alpha1.GPUPoolClass, m inventory.NodeModel) bool {
-	if c.Spec.Model != m.Model {
-		return false
-	}
-	a := c.Status.Accepted
-	return c.Spec.AllNodes || slices.Contains(c.Spec.Nodes, m.Node) || a != nil && (a.AllNodes || slices.Contains(a.Nodes, m.Node))
+	return c.Spec.Model == m.Model && hasNode(nodesInForce(c), m.Node)
 }

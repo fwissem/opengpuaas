@@ -314,14 +314,7 @@ func (s *Server) renderPool(w http.ResponseWriter, r *http.Request, id auth.Iden
 		return
 	}
 	page.Model, page.Title = s.poolNames(ctx, o)
-	if o.class != nil {
-		s.fillPoolClass(page, o.class)
-		page.RightsWhy = s.poolRightsWhy(ctx, id, "list")
-		if page.State.Stage != poolGoes {
-			s.fillPoolActions(page, r, id, o, answer)
-			s.fillPoolSteps(page, o)
-		}
-	}
+	// Before the form of the nodes, whose look at the cluster can use up the time.
 	switchedOff := o.settings != nil && !o.settingsUnread && !o.settings.Spec.SwitchedOn(true)
 	if page.State.Stage == poolGoes || o.class != nil && (switchedOff || answer.held) {
 		var all v1alpha1.GPUReservationList
@@ -330,6 +323,14 @@ func (s *Server) renderPool(w http.ResponseWriter, r *http.Request, id auth.Iden
 			page.BlockersUnread = true
 		}
 		page.Blockers, page.MoreBlockers = poolBlockers(all.Items, name)
+	}
+	if o.class != nil {
+		s.fillPoolClass(page, o.class)
+		page.RightsWhy = s.poolRightsWhy(ctx, id, "list")
+		if page.State.Stage != poolGoes {
+			s.fillPoolActions(page, r, id, o, answer)
+			s.fillPoolSteps(page, o)
+		}
 	}
 	if answer.held {
 		page.Problem = "Pool " + page.Title + " cannot be deleted yet. Nothing was changed."

@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
@@ -61,13 +62,14 @@ func (s *Server) handlePoolDelete(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	ctx := r.Context()
+	var uid types.UID
 	// ended answers with err, how the deletion ended when it was not asked.
 	ended := func(err error) {
 		if errors.Is(err, errPoolHeld) {
 			s.renderPool(w, r, id, name, poolAnswer{code: http.StatusConflict, held: true})
 			return
 		}
-		s.poolWritten(w, r, id, name, err)
+		s.poolWritten(w, r, id, name, err, "verb", "delete", "uid", uid)
 	}
 	o := poolObjects{name: name}
 	s.readPoolClass(ctx, &o)
@@ -87,7 +89,8 @@ func (s *Server) handlePoolDelete(w http.ResponseWriter, r *http.Request, id aut
 		ended(err)
 		return
 	}
-	seen := ConfirmedPool{Name: name, UID: c.UID, Generation: c.Generation}
+	uid = c.UID
+	seen := ConfirmedPool{Name: name, UID: uid, Generation: c.Generation}
 	if !s.confirmChange(w, r, id, change{
 		title: "Delete pool " + s.poolTitles(ctx, []v1alpha1.GPUPoolClass{*c})(name) + "?", verb: "Delete the pool", back: poolAddress(name),
 		effects: poolDeleteLines(name), facts: true, seen: seen,
