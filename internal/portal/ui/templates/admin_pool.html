@@ -75,6 +75,28 @@
   {{with .MoreBlockers}}<p>And {{.}} more: <a href="/admin">all reservations</a>.</p>{{end}}
 </section>
 {{end}}
+{{if or .Close .MayDelete}}
+<section class="card" id="end">
+  <div class="card-title"><h2>Close or delete</h2></div>
+  {{with .Close}}
+  <form method="post" action="/admin/pools/{{$.AdminPool.Name}}" class="inline-form" id="close">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <input type="hidden" name="generation" value="{{.Generation}}">
+    <input type="hidden" name="displayName" value="{{.DisplayName}}">
+    <input type="hidden" name="teamQuota" value="{{.Quota}}">
+    <button type="submit" class="btn btn-secondary">Close the pool</button>
+  </form>
+  {{end}}
+  {{if .MayDelete}}
+  <form method="post" action="/admin/pools/{{.Name}}/delete" class="inline-form">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <button type="submit" class="btn btn-danger">Delete the pool</button>
+  </form>
+  {{end}}
+  <p class="muted">Closing stops new reservations, and the pool can be opened again. Deleting cannot be undone. Each asks first.</p>
+</section>
+{{end}}
 {{with .YAML}}
 <section class="card">
   <details class="tech"><summary>YAML of the pool</summary>

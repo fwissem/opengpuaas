@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -176,7 +177,14 @@ func TestPortalRoleAllowsEveryReadOfThePoolPages(t *testing.T) {
 	if text, _, code := askPool(t, site, nodesPath, form); code != http.StatusSeeOther {
 		t.Errorf("a change of nodes: %d\n%s", code, text)
 	}
-	if refused := slices.Concat(p.refused, q.refused, n.refused); len(refused) > 0 {
+	// The deletion.
+	site = poolDeleteSite(t)
+	d := withPortalRights(t, site)
+	_, form, _ = askPool(t, site, deletePath, url.Values{})
+	if text, _, code := askPool(t, site, deletePath, form); code != http.StatusSeeOther {
+		t.Errorf("a deletion: %d\n%s", code, text)
+	}
+	if refused := slices.Concat(p.refused, q.refused, n.refused, d.refused); len(refused) > 0 {
 		t.Errorf("the portal's account may not: %q", slices.Compact(slices.Sorted(slices.Values(refused))))
 	}
 	if !slices.Contains(q.asked, "get gpupoolclasses /"+newPoolNamed) || !slices.Contains(q.asked, "list deviceclasses /") {

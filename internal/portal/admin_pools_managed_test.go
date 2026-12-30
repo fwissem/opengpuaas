@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -286,6 +287,9 @@ func managedPoolPages(t *testing.T) map[string]string {
 	pages["root pool nodes"] = nodes.do("GET", "/admin/pools/"+nodesPool, "root").Body.String()
 	pages["root pool nodes confirm"] = nodes.adminPost(t, nodesPath, "root", nodesForm("node-b"), true).Body.String()
 	pages["root pool nodes refused"] = nodes.adminPost(t, nodesPath, "root", nodesForm("node-c"), true).Body.String()
+	gone := poolDeleteSite(t)
+	pages["root pool delete confirm"] = gone.adminPost(t, deletePath, "root", url.Values{}, true).Body.String()
+	pages["root pool held"] = s.adminPost(t, "/admin/pools/pool-a/delete", "root", url.Values{}, true).Body.String()
 	for name, path := range map[string]string{
 		"root managed /admin/pools": routeAdminPools, "root pool new": routeAdminNewPool, "root pool open": "/admin/pools/pool-a", "root pool prepared": "/admin/pools/new.example.com", "root pool going": "/admin/pools/old.example.com",
 	} {

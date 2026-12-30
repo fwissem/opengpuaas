@@ -145,6 +145,7 @@ var poolWriteWords = []struct {
 	{ErrPoolUnreadable, http.StatusServiceUnavailable, "Not changed", "The pool cannot be read now. Nothing was changed. Try again."},
 	{errPoolRightGone, http.StatusForbidden, "Not allowed", "You may not do this any more. Nothing was changed."},
 	{errPoolRightUnread, http.StatusServiceUnavailable, "Not changed", "Your rights cannot be checked now. Nothing was changed. Try again."},
+	{errReservationsUnread, http.StatusServiceUnavailable, "Not changed", "The reservations cannot be read now. Nothing was changed. Try again."},
 	{ErrPoolGone, http.StatusNotFound, "No such pool", "There is no pool of this name any more. Nothing was changed."},
 	{ErrPoolExists, http.StatusConflict, "Not created", "A pool with this technical name exists already. Nothing was changed."},
 }

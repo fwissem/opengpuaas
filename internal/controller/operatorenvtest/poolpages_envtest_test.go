@@ -27,6 +27,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/operator"
+	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal"
 )
 
@@ -214,5 +215,68 @@ func TestNewPoolPageAgainstTheAPIServer(t *testing.T) {
 	}
 	if rec, _ := browse(h, tokenAdmin, jar, "/admin/pools/"+name, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), realModel) {
 		t.Errorf("the page of the pool: %d", rec.Code)
+	}
+}
+
+// TestPoolChangePagesAgainstTheAPIServer: a change of nodes goes on when only
+// the operator reported meanwhile, a deletion that was confirmed for other nodes
+// is asked again, and the confirmed one is taken.
+func TestPoolChangePagesAgainstTheAPIServer(t *testing.T) {
+	g, w := portalPools(t)
+	judgeRig(t)
+	h := poolPages(t, g)
+	const name = "changed.example.com"
+	const page = "/admin/pools/" + name
+	dropPoolAtEnd(t, name)
+	if err := w.Create(ctx, tokenAdmin, pools.NewPoolClass(name, realModel, v1alpha1.PoolClassNodes{AllNodes: true}), portal.PoolNote{By: poolAdminUser, What: "Pool created"}); err != nil {
+		t.Fatal(err)
+	}
+	jar := map[string]*http.Cookie{}
+	// ask posts form and returns what its confirmation would post.
+	ask := func(path string, form url.Values) url.Values {
+		t.Helper()
+		_, fields := browse(h, tokenAdmin, jar, page, nil)
+		form.Set(auth.CSRFFieldName, fields.Get(auth.CSRFFieldName))
+		rec, fields := browse(h, tokenAdmin, jar, path, form)
+		if rec.Code != http.StatusOK || fields.Get("confirm") != "yes" {
+			t.Fatalf("%s is not asked: %d\n%s", path, rec.Code, rec.Body.String())
+		}
+		return fields
+	}
+	// press posts what was confirmed, and counts the writes.
+	press := func(path string, fields url.Values, code, writes int) {
+		t.Helper()
+		sent, _ := g.during(nil, func() error {
+			if rec, _ := browse(h, tokenAdmin, jar, path, fields); rec.Code != code {
+				t.Errorf("%s: %d, want %d\n%s", path, rec.Code, code, rec.Body.String())
+			}
+			return nil
+		})
+		if sent != writes {
+			t.Errorf("%s: %d writes were sent, want %d", path, sent, writes)
+		}
+	}
+
+	fields := ask(page+"/nodes", url.Values{"nodes": {"chosen"}, "node": {"judge-node"}})
+	before := classNow(t, name)
+	judge(t)
+	if now := classNow(t, name); now.ResourceVersion == before.ResourceVersion || now.Generation != before.Generation {
+		t.Fatal("the operator did not report between the page and the button")
+	}
+	press(page+"/nodes", fields, http.StatusSeeOther, 1)
+	if c := classNow(t, name); c.Spec.AllNodes || len(c.Spec.Nodes) != 1 || c.Spec.Nodes[0] != "judge-node" {
+		t.Errorf("the nodes: %+v", c.Spec)
+	}
+
+	old := ask(page+"/delete", url.Values{})
+	press(page+"/nodes", ask(page+"/nodes", url.Values{"nodes": {"all"}}), http.StatusSeeOther, 1)
+	press(page+"/delete", old, http.StatusOK, 0) // asked again
+	if c := classNow(t, name); !c.DeletionTimestamp.IsZero() || !c.Spec.AllNodes {
+		t.Errorf("deleted, or not on every node: %+v", c.Spec)
+	}
+	press(page+"/delete", ask(page+"/delete", url.Values{}), http.StatusSeeOther, 1)
+	var c v1alpha1.GPUPoolClass
+	if err := admin.Get(ctx, client.ObjectKey{Name: name}, &c); client.IgnoreNotFound(err) != nil || err == nil && c.DeletionTimestamp.IsZero() {
+		t.Errorf("the pool stands: %v", err)
 	}
 }

@@ -352,6 +352,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	if cfg.ManagedPoolsSet {
 		s.writes[http.MethodPost+" "+routeAdminNewPool] = s.mutatingAdmin(s.handleNewPool)
 		s.writes[http.MethodPost+" "+routeAdminPoolNodes] = s.mutatingAdmin(s.handlePoolNodes)
+		s.writes[http.MethodPost+" "+routeAdminPoolDelete] = s.mutatingAdmin(s.handlePoolDelete)
 	}
 	return s, nil
 }

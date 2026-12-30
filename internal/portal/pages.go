@@ -485,11 +485,13 @@ var flashTexts = map[string]string{
 	"namespace-saved": "Namespace updated.",
 	"pool-saved":      "Pool saved.",
 	// The writes of a managed pool.
-	"pool-created":       "Pool created. It is being prepared.",
-	"pool-nodes-changed": "Nodes changed. The operator looks at them now.",
-	"pool-as-wanted":     "Nothing was changed: the pool is already like this.",
-	"price-added":        "Price entry added.",
-	"price-removed":      "Entry removed.",
+	"pool-created":        "Pool created. It is being prepared.",
+	"pool-nodes-changed":  "Nodes changed. The operator looks at them now.",
+	"pool-deletion-asked": "Deletion asked. This page shows how far it is.",
+	"pool-deleted":        "Pool deleted.",
+	"pool-as-wanted":      "Nothing was changed: the pool is already like this.",
+	"price-added":         "Price entry added.",
+	"price-removed":       "Entry removed.",
 	// The maintenance editor (decision 42: each action its own words).
 	"maintenance-set":     "Card put in maintenance.",
 	"maintenance-cleared": "Maintenance cleared.",

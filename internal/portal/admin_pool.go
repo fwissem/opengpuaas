@@ -273,6 +273,10 @@ type poolPage struct {
 	RightsWhy string
 	// Nodes is the form to change the nodes; nil: it is not offered.
 	Nodes *poolNodesForm
+	// MayDelete: the deletion is offered. Close closes the pool; nil: it is
+	// closed, or its settings have no form here.
+	MayDelete bool
+	Close     *poolCloseForm
 	// Problem says why a change that was sent was not made.
 	Problem string
 }
@@ -283,6 +287,8 @@ type poolAnswer struct {
 	code    int
 	problem string
 	form    url.Values
+	// held: the pool was to be deleted, and reservations hold it.
+	held bool
 }
 
 func (s *Server) handleAdminPoolPage(w http.ResponseWriter, r *http.Request) {
@@ -312,22 +318,24 @@ func (s *Server) renderPool(w http.ResponseWriter, r *http.Request, id auth.Iden
 		s.fillPoolClass(page, o.class)
 		page.RightsWhy = s.poolRightsWhy(ctx, id, "list")
 		if page.State.Stage != poolGoes {
-			if page.RightsWhy == "" {
-				if page.RightsWhy = s.poolRightsWhy(ctx, id, "patch"); page.RightsWhy == "" {
-					page.Nodes = s.poolNodesFold(r, id, o.class, answer.form)
-				}
-			}
+			s.fillPoolActions(page, r, id, o, answer)
 			s.fillPoolSteps(page, o)
 		}
 	}
 	switchedOff := o.settings != nil && !o.settingsUnread && !o.settings.Spec.SwitchedOn(true)
-	if page.State.Stage == poolGoes || o.class != nil && switchedOff {
+	if page.State.Stage == poolGoes || o.class != nil && (switchedOff || answer.held) {
 		var all v1alpha1.GPUReservationList
 		if err := s.kube.List(ctx, &all); err != nil {
 			s.log.Error("listing the reservations failed", "error", err)
 			page.BlockersUnread = true
 		}
 		page.Blockers, page.MoreBlockers = poolBlockers(all.Items, name)
+	}
+	if answer.held {
+		page.Problem = "Pool " + page.Title + " cannot be deleted yet. Nothing was changed."
+		if page.Close != nil {
+			page.Problem += " Close the pool first: nothing new comes in. Closing does not end what stands below."
+		}
 	}
 	pd, ok := s.adminPage(w, r, id, "pools")
 	if !ok {

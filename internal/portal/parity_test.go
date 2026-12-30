@@ -251,6 +251,17 @@ func parityEntries() map[string][]parityEntry {
 		routeAdminPoolNodes: {{Action: "Change the nodes of a pool", Object: "GPUPoolClass", Fields: []string{"spec.allNodes", "spec.nodes"},
 			Gap:   "It takes a cluster administrator, in the portal too. The portal says what runs on a node that is taken out; a file does not.",
 			posts: []parityPost{poolNodesPost(nil, "node-b"), poolNodesPost([]string{"node-a"}, "node-b"), poolNodesPost([]string{"node-a"})}}},
+		routeAdminPoolDelete: {{Action: "Delete a pool", Object: "GPUPoolClass", Delete: true,
+			Gap: "It takes a cluster administrator, in the portal too. The portal deletes nothing while a reservation holds the pool; with `oc`, or from Git, the deletion is taken and waits. It cannot be undone.",
+			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
+				s := poolDeleteSite(t)
+				_, confirm, _ := askPool(t, s, deletePath, url.Values{})
+				rec, writes := s.parity(t, deletePath, "root", confirm)
+				for range poolWrites(s).calls {
+					writes = append(writes, parityWrite{verb: "delete", target: "GPUPoolClass/" + nodesPool})
+				}
+				return rec, writes
+			}}}},
 		routeAdminNode: {{Action: "Take a node out of OpenGPUaaS, or bring it back", Object: "Node", Fields: []string{"metadata.labels[" + v1alpha1.LabelManaged + "]"},
 			Gap: "The portal does not bring a node back while pods use its GPUs, or when it cannot read them. No policy checks that: look for such pods first. A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that.",
 			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
