@@ -121,9 +121,11 @@ func TestRenderBaseSettingsReproducesBase(t *testing.T) {
 			containers, _, _ := unstructured.NestedSlice(got.Object, "spec", "template", "spec", "containers")
 			c := containers[0].(map[string]any)
 			args := c["args"].([]any)
-			c["args"] = slices.DeleteFunc(args, func(a any) bool { return a == "--also-accepted-token-scopes="+auth.PoolScopes })
-			if len(c["args"].([]any)) != len(args)-1 {
-				t.Error("the portal is not told the second set of scopes")
+			c["args"] = slices.DeleteFunc(args, func(a any) bool {
+				return a == "--also-accepted-token-scopes="+auth.PoolScopes || a == "--managed-pools="
+			})
+			if len(c["args"].([]any)) != len(args)-2 {
+				t.Error("the portal is not told the second set of scopes, or that there can be managed pools")
 			}
 			if err := unstructured.SetNestedSlice(got.Object, containers, "spec", "template", "spec", "containers"); err != nil {
 				t.Fatal(err)

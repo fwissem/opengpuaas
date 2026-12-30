@@ -734,7 +734,9 @@ func setDeployment(u *unstructured.Unstructured, s Settings) error {
 		flag, value, _ := strings.Cut(alsoAcceptedArg, "=")
 		setArg(flag, value)
 	}
-	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && len(s.ManagedPools) > 0 {
+	// The portal gets it also empty: so it knows that this installation can have
+	// managed pools before there is one.
+	if u.GetName() == PortalDeployment || u.GetName() == ControllerDeployment && len(s.ManagedPools) > 0 {
 		setArg("--managed-pools", managedPoolsArg(s.ManagedPools))
 	}
 	if (u.GetName() == ControllerDeployment || u.GetName() == PortalDeployment) && s.ExpiryGrace != nil {
