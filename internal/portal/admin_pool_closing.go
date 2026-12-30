@@ -39,7 +39,7 @@ func openedOrClosedBySave(title string, now, next poolAccess, class pools.ClassS
 			return !slices.Contains(why, r) && (!unpriced(r) || !slices.ContainsFunc(why, unpriced))
 		}
 	}
-	come := slices.DeleteFunc(after, func(r string) bool { return !notIn(before)(r) })
+	come := slices.DeleteFunc(slices.Clone(after), func(r string) bool { return !notIn(before)(r) })
 	if len(come) == 0 {
 		return slices.ContainsFunc(before, notIn(after)), nil
 	}

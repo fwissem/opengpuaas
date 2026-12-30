@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -73,6 +74,55 @@ func closingServer(t *testing.T) testServer {
 	s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
 	s.kube.gpuTeams = []v1alpha1.GPUTeam{grantedTo("team-a")}
 	return s
+}
+
+// TestOpenedOrClosedBySave: every mix of switch, access, mode and price, before
+// and after a save. A save opens when it takes a reason away and adds none.
+func TestOpenedOrClosedBySave(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	type mix struct{ on, every, team, card bool }
+	for i := range 4 * 5 * 16 * 16 {
+		class := pools.ClassState{Ready: i&1 != 0, Removed: i&2 != 0}
+		price := []string{"", "gb", "card", "both", "unread"}[i/4%5]
+		state := func(n int) (mix, poolAccess, bool, bool) {
+			x := mix{n&1 != 0, n&2 != 0, n&4 != 0, n&8 != 0}
+			gp := poolObject("pool-a")
+			gp.Spec.Enabled, gp.Spec.Default, gp.Spec.Mode = new(x.on), new(x.every), v1alpha1.PoolModeSliced
+			if x.card {
+				gp.Spec.Mode = v1alpha1.PoolModeWholeCard
+			}
+			if price != "" {
+				gp.Status.AppliedPricing = openSettings("pool-a", at).Status.AppliedPricing
+				p := &gp.Status.AppliedPricing[0]
+				p.CostPerGBHour, p.CostPerCardHour, p.CurrencyUnread = "1", "5", price == "unread"
+				if price == "gb" {
+					p.CostPerCardHour = ""
+				} else if price == "card" {
+					p.CostPerGBHour = ""
+				}
+			}
+			var gts []v1alpha1.GPUTeam
+			if x.team {
+				gts = append(gts, grantedTo("team-a"))
+			}
+			return x, poolAccess{&gp, gts}, x.every || x.team, price == "gb" || price == "both" || price == "card" && x.card
+		}
+		a, before, accessA, pricedA := state(i / 20 % 16)
+		b, after, accessB, pricedB := state(i / 320)
+		if !a.on { // the switch is asked by itself
+			continue
+		}
+		judged := b.on && !class.Removed
+		adds, takes := accessA && !accessB || pricedA && !pricedB, !accessA && accessB || !pricedA && pricedB
+		opens, closes := openedOrClosedBySave("X", before, after, class, teams.Levels{}, at)
+		if want := judged && takes && !adds; opens != want {
+			t.Errorf("price %q, %+v, %+v to %+v: opens %v, want %v", price, class, a, b, opens, want)
+		}
+		if want := judged && adds; (len(closes) > 0) != want || want && strings.Contains(closes[0], " stays closed: ") == (accessA && pricedA && class.Ready) {
+			t.Errorf("price %q, %+v, %+v to %+v: %q", price, class, a, b, closes)
+		}
+	}
 }
 
 // TestTeamSaveThatTakesTheLastAccess: when a save of a team page takes the last

@@ -241,7 +241,8 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 		p.Spec.Mode = v1alpha1.PoolModeWholeCard
 		p.Status.AppliedPricing[0].CostPerGBHour, p.Status.AppliedPricing[0].CostPerCardHour = "", "5"
 	}
-	everyTeam := func(s testServer) { noTeam(s); s.kube.gpuPools[0].Spec.Default = new(true) }
+	forAll := func(s testServer) { s.kube.gpuPools[0].Spec.Default = new(true) }
+	everyTeam := func(s testServer) { noTeam(s); forAll(s) }
 	for _, tc := range []struct {
 		name   string
 		change func(testServer)
@@ -251,7 +252,9 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 		{"no longer for every team", everyTeam, []string{formServiceLevel, "pool:grant"}, "Pool SIM-A 80 GB closes: No team has access. What runs goes on."},
 		{"no longer at a level", func(s testServer) { noTeam(s); s.kube.gpuPools[0].Spec.Level = "gold" }, []string{formServiceLevel, "pool:grant"}, "Pool SIM-A 80 GB closes: No team has access."},
 		{"to a mode without a price", byCard, []string{formMode, "Sliced"}, "Pool SIM-A 80 GB closes: " + noPriceText + " What runs goes on."},
-		{"a team keeps it", func(s testServer) { s.kube.gpuPools[0].Spec.Default = new(true) }, []string{formServiceLevel, "pool:grant"}, ""},
+		{"a team keeps it", forAll, []string{formServiceLevel, "pool:grant"}, ""},
+		{"a team keeps it, without a price", func(s testServer) { forAll(s); s.kube.gpuPools[0].Status.AppliedPricing = nil }, []string{formServiceLevel, "pool:grant"}, ""},
+		{"a team keeps it, its cards being prepared", func(s testServer) { forAll(s); preparing(s) }, []string{formServiceLevel, "pool:grant"}, ""},
 		{"no longer for every team, its cards being prepared", func(s testServer) { everyTeam(s); preparing(s) }, []string{formServiceLevel, "pool:grant"}, "Pool GPU pool 1 stays closed: No team has access. What runs goes on."},
 		{"to a mode without a price, its cards being prepared", func(s testServer) { byCard(s); preparing(s) }, []string{formMode, "Sliced"}, "Pool GPU pool 1 stays closed: " + noPriceText + " What runs goes on."},
 		{"no longer for every team, without a price", func(s testServer) { everyTeam(s); s.kube.gpuPools[0].Status.AppliedPricing = nil }, []string{formServiceLevel, "pool:grant"}, "Pool SIM-A 80 GB stays closed: No team has access. What runs goes on."},
@@ -274,6 +277,9 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 			}
 			if rec.Code == http.StatusSeeOther {
 				return
+			}
+			if text := textOf(body); strings.Contains(text, "Open pool") || strings.Contains(text, "Open the pool") {
+				t.Errorf("asked as an opening\n%s", text)
 			}
 			if tc.says != "" { // confirm=yes alone closes nothing
 				form := openForm(tc.form...)
@@ -312,6 +318,7 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 func TestPoolSaveThatOpensAPool(t *testing.T) {
 	t.Parallel()
 	noTeam := func(s testServer) { s.kube.gpuTeams = nil }
+	noPrice := func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing = nil }
 	cardPriceOnly := func(s testServer) {
 		p := &s.kube.gpuPools[0].Status.AppliedPricing[0]
 		p.CostPerGBHour, p.CostPerCardHour = "", "5"
@@ -337,6 +344,10 @@ func TestPoolSaveThatOpensAPool(t *testing.T) {
 			s.kube.poolClasses["pool-a"].DeletionTimestamp = new(metav1.Now())
 		}, []string{formServiceLevel, "pool:default"}, nil},
 		{"open already", func(testServer) {}, []string{formServiceLevel, "pool:default"}, nil},
+		// The same reason before and after: the save takes none away.
+		{"to every team, a team had access, without a price", noPrice, []string{formServiceLevel, "pool:default"}, nil},
+		{"to every team, a team had access, its cards being prepared", preparing, []string{formServiceLevel, "pool:default"}, nil},
+		{"to whole cards, without a price", noPrice, []string{formMode, "WholeCard"}, nil},
 		{"made by hand", func(s testServer) { noTeam(s); s.srv.cfg.ManagedPools = nil }, []string{formServiceLevel, "pool:default"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
