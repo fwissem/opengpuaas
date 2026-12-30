@@ -53,6 +53,8 @@ type problemsPage struct {
 type problemRow struct {
 	problem
 	CardPath string
+	// PoolPath is the page of a managed pool that says more (managedPoolAdvice).
+	PoolPath string
 }
 
 // Counted is the row's number of errors, requests or billing records in words,
@@ -131,8 +133,10 @@ func (s *Server) problems(ctx context.Context, f *fleet, cards []fleetCard, filt
 		c := &f.cards[i]
 		paths[[2]string{c.Pool, "card " + strconv.Itoa(c.Number)}] = c.Path()
 	}
-	for _, row := range list.Rows {
-		p.Rows = append(p.Rows, problemRow{problem: row, CardPath: paths[[2]string{row.poolName, row.Card}]})
+	for i := range list.Rows {
+		row := &list.Rows[i]
+		page := s.managedPoolAdvice(row)
+		p.Rows = append(p.Rows, problemRow{problem: *row, CardPath: paths[[2]string{row.poolName, row.Card}], PoolPath: page})
 	}
 	return p
 }

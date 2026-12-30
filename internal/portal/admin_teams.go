@@ -504,10 +504,14 @@ func (s *Server) handleAdminTeamEnabled(w http.ResponseWriter, r *http.Request, 
 
 // confirm asks the administrator to confirm a change that reduces something
 // (the rule of 5 Dec 2026) unless the form already carries the
-// confirmation; it returns true when the write may go on.
+// confirmation; it returns true when the write may go on. The spec is the one
+// to be saved: a pool that it closes is said too, and asked again when the page
+// did not say so.
 func (tw *teamWrite) confirm(title, verb string, effects ...string) bool {
 	back, _ := tw.back()
-	return tw.s.confirmChange(tw.w, tw.r, tw.id, change{title: title, verb: verb, effects: effects, undo: undoBySettingBack, back: back})
+	closings := tw.closings(tw.r.Context())
+	return tw.s.confirmChange(tw.w, tw.r, tw.id, change{title: title, verb: verb, effects: append(effects, closings...), undo: undoBySettingBack, back: back,
+		facts: len(closings) > 0})
 }
 
 // reductions says what a change of the team's settings in pool, from old to
@@ -632,10 +636,10 @@ func (s *Server) handleAdminTeamPoolSave(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	title := plainPoolTitle(s.catalog(r.Context()), pool)
+	tw.setEntry(next)
 	if !tw.confirm("Change pool "+title+" for team "+tw.team+"?", "Save", tw.reductions(r.Context(), pool, poolDefault, old, next)...) {
 		return
 	}
-	tw.setEntry(next)
 	tw.commit(r.Context(), teamPoolChange(tw.team, title, old, next))
 }
 
@@ -774,12 +778,12 @@ func (s *Server) handleAdminTeamPoolReset(w http.ResponseWriter, r *http.Request
 		s.refuseUnavailable(w, r)
 		return
 	}
-	next := v1alpha1.TeamPool{Pool: pool}
+	old, next := tw.entry(pool), v1alpha1.TeamPool{Pool: pool}
+	tw.setEntry(next)
 	if !tw.confirm("Use the pool defaults of "+plainPoolTitle(s.catalog(r.Context()), pool)+" for team "+tw.team+"?", "Use the pool defaults",
-		tw.reductions(r.Context(), pool, poolDefault, tw.entry(pool), next)...) {
+		tw.reductions(r.Context(), pool, poolDefault, old, next)...) {
 		return
 	}
-	tw.setEntry(next)
 	tw.commit(r.Context(), "Pool "+pool+" for team "+tw.team+": back to the pool defaults")
 }
 
