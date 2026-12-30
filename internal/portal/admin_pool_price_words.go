@@ -9,21 +9,47 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
+
+// beforeDiscount ends what is said of a price: the bill of a team takes off its
+// discount too.
+const beforeDiscount = " Prices are before a team's discount."
 
 // poolPriceInWords is what an hour in the pool costs now, once the controller
 // has applied the settings when that is another price, and from each day on
-// which a price starts.
-func poolPriceInWords(gp *v1alpha1.GPUPool, unit siteUnit, now time.Time) string {
-	in, applied := priceAt(gp, now), unit.applied(gp, now)
+// which a price starts. levels are those of the site; nil: not known.
+func poolPriceInWords(gp *v1alpha1.GPUPool, levels teams.Levels, unit siteUnit, now time.Time) string {
+	applied := unit.applied(gp, now)
+	in, later := pricesOf(gp, levels).at(now), pricesOf(applied, levels)
 	line := "Price now: " + in + "."
-	if soon := priceAt(applied, onceApplied(now)); soon != in {
+	if soon := later.at(onceApplied(now)); soon != in {
 		line += " Once the controller has applied the settings: " + soon + "."
 	}
 	for _, day := range priceDays(now, applied) {
-		line += " From " + day.UTC().Format(time.RFC3339) + ": " + priceAt(applied, day) + "."
+		line += " From " + day.UTC().Format(time.RFC3339) + ": " + later.at(day) + "."
 	}
-	return line
+	return line + beforeDiscount
+}
+
+// poolPrices says what an hour in a pool costs at any instant.
+type poolPrices struct {
+	gp     *v1alpha1.GPUPool
+	levels teams.Levels
+	// unread: a price has factors, and which levels the site has is not known.
+	unread bool
+	// least is the least that the pool gives, bill its bill: made once, since
+	// that is the work with long lists.
+	least billing.Holding
+	bill  *billing.Tariff
+}
+
+// pricesOf are the applied prices of gp for the levels of the site.
+func pricesOf(gp *v1alpha1.GPUPool, levels teams.Levels) poolPrices {
+	p := poolPrices{gp: withFactorsOf(gp, levels), levels: levels, least: pools.LeastHolding(gp.Spec.Mode)}
+	p.unread = levels == nil && slices.ContainsFunc(slices.Concat(priceLists(gp)...), func(a v1alpha1.AppliedPriceWeight) bool { return len(a.LevelFactors) > 0 })
+	p.bill = billing.PoolTariff(p.gp).For(p.least, levels...)
+	return p
 }
 
 // priceLists are the applied prices of gp: by the clock of the controller's
@@ -49,23 +75,30 @@ func priceIn(list []v1alpha1.AppliedPriceWeight, at time.Time, known bool) *v1al
 	return in
 }
 
-// priceAt is what the bill charges in gp at the instant at. One price in one
+// at is what the bill charges at the instant at. One price in one
 // list is said as it was entered. With two lists, or a price whose currency is
 // not known, the bill is asked (billedAt), and the prices it chose from are
 // said with it.
-func priceAt(gp *v1alpha1.GPUPool, at time.Time) string {
-	lists, whole := priceLists(gp), gp.Spec.IsWholeCard()
+func (p poolPrices) at(at time.Time) string {
+	line := p.words(at)
+	if p.unread {
+		line += ". Some service levels can pay another price: the levels cannot be read now"
+	}
+	return line
+}
+
+func (p poolPrices) words(at time.Time) string {
+	lists, whole := priceLists(p.gp), p.gp.Spec.IsWholeCard()
 	node := priceIn(lists[0], at, false)
 	if len(lists) == 1 && (node == nil || !node.CurrencyUnread) {
 		return entryInWords(node, whole)
 	}
-	line := billedAt(gp, at)
+	line := p.billedAt(at)
 	if len(lists) == 1 {
-		before := priceIn(lists[0], at, true)
-		if before == nil {
+		if priceIn(lists[0], at, true) == nil {
 			return line + ". The price, " + entryInWords(node, whole) + ", counts once its currency is known"
 		}
-		return line + ". A newer price, " + entryInWords(node, whole) + ", costs an hour only where it is less than the price before, " + entryInWords(before, whole)
+		return line + ". A newer price, " + entryInWords(node, whole) + ", costs an hour only where it is less than the price before"
 	}
 	server := priceIn(lists[1], at, false)
 	by := func(a *v1alpha1.AppliedPriceWeight, clock string) string {
@@ -86,15 +119,16 @@ func priceAt(gp *v1alpha1.GPUPool, at time.Time) string {
 	return line
 }
 
-// billedAt is what the bill charges an hour in gp at the instant at, for each
-// service level that pays something else as well. When some of the prices are by
-// the card and others by the GB, which of them is lower depends on the cards.
-func billedAt(gp *v1alpha1.GPUPool, at time.Time) string {
-	whole, byCard, byGB := gp.Spec.IsWholeCard(), false, false
-	var levels []string
-	for _, list := range priceLists(gp) {
+// billedAt is what the bill charges an hour at the instant at, for each service
+// level that pays something else as well. When some of the prices that it chooses
+// from are by the card and others by the GB, which of them is lower depends on
+// the cards.
+func (p poolPrices) billedAt(at time.Time) string {
+	whole, byCard, byGB := p.gp.Spec.IsWholeCard(), false, false
+	for _, list := range priceLists(p.gp) {
+		known := priceIn(list, at, true) // it ends all before it
 		for _, a := range list {
-			if a.EffectiveFrom.After(at) {
+			if a.EffectiveFrom.After(at) || known != nil && a.EffectiveFrom.Before(&known.EffectiveFrom) {
 				continue
 			}
 			if whole && a.CostPerCardHour != "" {
@@ -102,17 +136,13 @@ func billedAt(gp *v1alpha1.GPUPool, at time.Time) string {
 			} else {
 				byGB = true
 			}
-			for _, f := range a.LevelFactors {
-				levels = append(levels, f.Level)
-			}
 		}
 	}
-	if byCard && byGB {
+	if byCard && byGB && p.bill.Priced(p.least, "", at).Now {
 		return "the lower of two prices, for each reservation"
 	}
-	tariff := billing.PoolTariff(gp)
 	hour := func(level string) string {
-		for currency, day := range tariff.Day(pools.LeastHolding(gp.Spec.Mode), billing.Attrs{Level: level}, at).Amounts {
+		for currency, day := range p.bill.Day(p.least, billing.Attrs{Level: level}, at).Amounts {
 			amount := day.Quo(day, big.NewRat(24, 1))
 			digits, _ := amount.FloatPrec() // exact: a cost and a factor are decimals
 			if byCard {
@@ -124,8 +154,7 @@ func billedAt(gp *v1alpha1.GPUPool, at time.Time) string {
 	}
 	line := hour("")
 	var others []string
-	slices.Sort(levels)
-	for _, level := range slices.Compact(levels) {
+	for _, level := range p.levels {
 		if cost := hour(level); cost != line {
 			others = append(others, level+" "+cost)
 		}

@@ -122,7 +122,11 @@ func parityEntries() map[string][]parityEntry {
 				change(&s.kube.gpuPools[0].Spec)
 			}
 			form.Set(formVersion, s.kube.pool("pool-a").ResourceVersion)
-			return s.parity(t, "/admin/pools/pool-a", "root", form)
+			rec, writes := s.parity(t, "/admin/pools/pool-a", "root", form)
+			if rec.Code == http.StatusOK && len(writes) == 0 { // a page with facts: its button sends them
+				rec, writes = s.parity(t, "/admin/pools/pool-a", "root", hiddenFields(mainContent(rec.Body.String())))
+			}
+			return rec, writes
 		}
 	}
 	onTeam := func(path string, change func(*v1alpha1.GPUTeamSpec), form url.Values) parityPost {

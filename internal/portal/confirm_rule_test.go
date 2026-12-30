@@ -374,7 +374,7 @@ func TestClearingMaintenanceIsConfirmed(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
 	rv := s.kube.pool("pool-a").ResourceVersion
-	if rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(rv, "action", "set-maintenance", "maintenanceTarget", "card:GPU-0", "maintenanceFrom", "2026-12-10T09:00"), true); rec.Code != http.StatusSeeOther {
+	if rec := s.adminTwice(t, "/admin/pools/pool-a", poolSave(rv, "action", "set-maintenance", "maintenanceTarget", "card:GPU-0", "maintenanceFrom", "2026-12-10T09:00")); rec.Code != http.StatusSeeOther {
 		t.Fatalf("set: %d %s", rec.Code, textOf(mainContent(rec.Body.String())))
 	}
 	rv = s.kube.pool("pool-a").ResourceVersion

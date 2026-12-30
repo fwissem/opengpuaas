@@ -49,13 +49,15 @@ This needs an installation with the operator, and a cluster administrator. The p
 
 A pool that never had a price can take its first one **From now**: it starts when you save it, never before, and it stays. Or choose a later day: it then starts at 00:00 UTC of that day, as each later price does. A pool with slices needs a cost per GB-hour; a cost per card-hour alone prices nothing there, and is refused. If the pool is switched on and nothing else is missing, the first price opens it.
 
+A pool of whole cards takes a cost per card-hour alone, unless slices reserved before still run in it: they would have no price, and an hour without a price is never billed later. Enter a cost per GB-hour too. Whole cards still pay by the card.
+
 ### Remove a planned price
 
-**Remove** beside a price that has not started asks first. The page says the day, the amount, what an hour costs from that day on without it, and whether the pool closes or stays closed by it. Until that day begins you can plan the price again. A price that has started stays: add a later one instead.
+**Remove** beside a price that has not started asks first. The page says the day, the amount, what an hour costs from that day on without it, and whether the pool closes or stays closed by it. The page also says whether the price can be planned again. A price that has started stays: add a later one instead.
 
 ### Open a pool
 
-Tick **Pool enabled** on Pools and cards and press **Save**. When the pool was off, the portal asks first. It asks too when the pool is switched on but closed, and access for every team, the level or the mode in the same form takes away a reason why it is closed. The page says what users will see, the teams with access and their limits, the price now and each planned one, whether the pool opens at once, and each day on which a planned price closes it again. If something is missing, it says "The pool stays closed for now" and names it; the pool then opens by itself as soon as nothing is missing any more. The price is the one the bill charges. While two clocks differ, or the currency of a price is not known yet, the page says so and shows the prices it can be. Press **Open the pool**, or **Cancel**. When a team gets access on its own page, a pool that lacks only that opens too; that page does not say so.
+Tick **Pool enabled** on Pools and cards and press **Save**. When the pool was off, the portal asks first. It asks too when the pool is switched on but closed, and access for every team, the level or the mode in the same form takes away a reason why it is closed. The page says what users will see, the teams with access and their limits, the price now and each planned one, whether the pool opens at once, and each day on which a planned price closes it again. If something is missing, it says "The pool stays closed for now" and names it; the pool then opens by itself as soon as nothing is missing any more. The price is the one the bill charges, before a team's discount. While two clocks differ, or the currency of a price is not known yet, the page says so and shows the prices it can be. Press **Open the pool**, or **Cancel**. When a team gets access on its own page, a pool that lacks only that opens too; that page does not say so.
 
 The field for the display name of a pool without one is filled in with the card model in short. Only a save stores it.
 
@@ -70,9 +72,17 @@ Use **Change the nodes** on the page of the pool. The page shows the nodes wante
 
 ### What closes a pool without a switch
 
-A managed pool is open only while it has a price in force, is accepted by the operator, and at least one team has access. So another change can close it: a team that loses its access or is switched off, another service level, or another kind (slices or whole cards) without a price for it. The page that asks before such a change says "Pool X closes" with the reason, or "Pool X stays closed" when something else keeps it closed already. What runs goes on.
+A managed pool is open only while it has a price in force, is accepted by the operator, and at least one team has access. So another change can close it: a team that loses its access or is switched off, another service level, or another mode (slices or whole cards) without a price for it. The page that asks before such a change says "Pool X closes" with the reason, or "Pool X stays closed" when something else keeps it closed already. What runs goes on.
 
 The page looks at the planned prices too. A pool of whole cards with a cost per card-hour planned for tomorrow, changed to slices today, "closes on" that day: from then on there is no new reservation and no renewal, slices that run go on, and their hours are not billed. To avoid it, remove that price first and plan it again with a cost per GB-hour too (0 for free use).
+
+### Change the mode of a pool
+
+The mode (**Sliced** or **Whole cards**) decides what a new request must ask for. Press **Save**: the portal always asks before it changes the mode, for every pool. What runs keeps its devices. A request that waits for the other kind fails; it is tried again only if you change the mode back.
+
+- A managed pool: the page also says whether the pool opens or closes by it, now and on the day of each planned price (above).
+- A pool made by hand does not close. The page says from which day slices have no price: their hours are not billed.
+- While slices run and a price, in force or planned, has no cost per GB-hour, the change is refused and the page names that price. Correct it first, so that no slice runs without a price.
 
 ### Change not confirmed
 
@@ -195,7 +205,7 @@ spec:
   wholeCardOnlyCards: [GPU-B-1, GPU-B-2]   # values of the card attribute, at most 64
 ```
 
-A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Values that match no card are ignored (the page shows them as "not found in the pool" so that they can be unticked).
+A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Values that match no card are ignored (the page shows them as "not found in the pool" so that they can be unticked). The page asks before it marks a card, since smaller requests then have the other cards only; it does not ask when a mark is taken off.
 
 - Portal administrators and cluster administrators write the field; the change is in the pool's trail. The controller and the portal read it. The controller reads it at once (the `GPUPool` change requeues the pool's reservations); no rollout is needed. A pool in whole-card mode holds none. The old `fullCardOnly.<pool>` keys of the policy parameters are no longer read: a controller that finds one logs an error and records the event `OldWholeCardKey` on the pool's `GPUPool`.
 - A claim that is already allocated is never recreated because the marking changed. A claim still waiting for the scheduler that could now land on a newly marked card is deleted and made again with the current exclusion (event `ClaimRecreated`).

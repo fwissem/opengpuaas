@@ -17,6 +17,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // priceBlock is the data of the "poolpricing" partial: a pool, and what its
@@ -179,10 +180,16 @@ func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Ide
 		if err == nil && managed {
 			err = pricesPool(r.PostForm, gp.Spec.Mode)
 		}
+		if err == nil && strings.TrimSpace(r.PostForm.Get(formCostPerGBHour)) == "" {
+			err = s.unbilledSlices(r.Context(), gp.Name, "a cost per card-hour gives them no price: enter a cost per GB-hour too. Whole cards keep the cost per card-hour")
+		}
 		flash = "price-added"
 	case priceRemove:
 		var removed v1alpha1.PriceWeight
-		if removed, err = removePrice(next, r.PostForm.Get(formRemovePriceFrom), now); err == nil && !s.confirmPriceRemoval(w, r, id, gp, next, removed, now) {
+		if removed, err = removePrice(next, r.PostForm.Get(formRemovePriceFrom), now); err == nil {
+			err = s.removalKeepsSlicesBilled(r.Context(), next, removed, now)
+		}
+		if err == nil && !s.confirmPriceRemoval(w, r, id, gp, next, removed, now) {
 			return
 		}
 		what, flash = "entry from "+priceDay(removed.From.Time)+" removed", "price-removed"
@@ -308,13 +315,28 @@ func removePrice(gp *v1alpha1.GPUPool, v string, now time.Time) (removed v1alpha
 	return removed, nil
 }
 
+// removalKeepsSlicesBilled refuses the removal of a price, which leaves next, while
+// slices run and the price before it, which goes on then, gives them none.
+func (s *Server) removalKeepsSlicesBilled(ctx context.Context, next *v1alpha1.GPUPool, removed v1alpha1.PriceWeight, now time.Time) error {
+	if removed.CostPerGBHour == "" {
+		return nil
+	}
+	a := withoutGBPriceAt(siteUnitOf(s.readParams(ctx)).applied(next, now), removed.From.Time)
+	if a == nil {
+		return nil
+	}
+	return s.unbilledSlices(ctx, next.Name, "the price from "+dateInWords(a.EffectiveFrom.Time)+" has no cost per GB-hour, so it gives them none. This price ends that, so it stays")
+}
+
 // confirmPriceRemoval is confirmChange for the removal of a planned price from
 // gp, which leaves next: the entry, what an hour costs from its day on without
 // it, and what that does to a managed pool.
 func (s *Server) confirmPriceRemoval(w http.ResponseWriter, r *http.Request, id auth.Identity, gp, next *v1alpha1.GPUPool, removed v1alpha1.PriceWeight, now time.Time) bool {
 	ctx, from := r.Context(), removed.From.Time
 	title, day := plainPoolTitle(s.catalog(ctx), gp.Name), dateInWords(from)
-	unit := siteUnitOf(s.readParams(ctx))
+	params, err := s.readParams(ctx)
+	unit := siteUnitOf(params, err)
+	levels, _ := teams.ParseLevels(params[teams.ParamLevels]) // nil when they cannot be read: the page says so
 	entry := v1alpha1.AppliedPriceWeight{PriceWeight: removed}
 	for _, a := range unit.applied(gp, now).Status.AppliedPricing {
 		if a.From.Time.Equal(from.Truncate(time.Second)) {
@@ -326,8 +348,14 @@ func (s *Server) confirmPriceRemoval(w http.ResponseWriter, r *http.Request, id 
 		undo: "It can be planned again until its day begins: add a price for the same day.",
 		effects: []string{
 			"This price is removed before it starts on " + day + ": " + allInWords(&entry, removed.CostPerGBHour, removed.CostPerCardHour) + ".",
-			"Price from then on: " + priceAt(unit.applied(next, now), from) + ".",
+			"Price from then on: " + pricesOf(unit.applied(next, now), levels).at(from) + "." + beforeDiscount,
 		}}
+	switch slicesOnly := !next.Spec.IsWholeCard(); {
+	case slicesOnly && removed.CostPerGBHour == "":
+		c.undo = "It cannot be planned again on this page: it gives slices no price."
+	case slicesOnly && removed.CostPerCardHour != "":
+		c.undo += " Its cost per card-hour is not set on this page while the pool gives slices."
+	}
 	if !from.Equal(from.Truncate(24 * time.Hour)) {
 		c.undo = "It cannot be planned again on this page for the same time: a price added here starts at 00:00 UTC of a later day."
 	}

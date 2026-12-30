@@ -77,7 +77,8 @@ func closingServer(t *testing.T) testServer {
 }
 
 // TestOpenedOrClosedBySave: every mix of switch, access, mode and price, before
-// and after a save. A save opens when it takes a reason away and adds none.
+// and after a save. A save opens when it takes a reason away and adds none. A
+// price whose currency is not known yet is between none and one in force.
 func TestOpenedOrClosedBySave(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
@@ -86,7 +87,7 @@ func TestOpenedOrClosedBySave(t *testing.T) {
 	for i := range 4 * len(prices) * 16 * 16 {
 		class := pools.ClassState{Ready: i&1 != 0, Removed: i&2 != 0}
 		price := prices[i/4%len(prices)]
-		state := func(n int) (mix, poolAccess, bool, bool) {
+		state := func(n int) (mix, poolAccess, bool, int) {
 			x := mix{n&1 != 0, n&2 != 0, n&4 != 0, n&8 != 0}
 			gp := poolObject("pool-a")
 			gp.Spec.Enabled, gp.Spec.Default, gp.Spec.Mode = new(x.on), new(x.every), v1alpha1.PoolModeSliced
@@ -107,7 +108,15 @@ func TestOpenedOrClosedBySave(t *testing.T) {
 			if x.team {
 				gts = append(gts, grantedTo("team-a"))
 			}
-			return x, poolAccess{&gp, gts}, x.every || x.team, price == "gb" || price == "both" || price == "card" && x.card
+			priced := 0
+			switch {
+			case price == "" || strings.HasSuffix(price, "card") && !x.card:
+			case strings.HasPrefix(price, "unread"):
+				priced = 1
+			default:
+				priced = 2
+			}
+			return x, poolAccess{&gp, gts}, x.every || x.team, priced
 		}
 		a, before, accessA, pricedA := state(i / (4 * len(prices)) % 16)
 		b, after, accessB, pricedB := state(i / (4 * len(prices) * 16))
@@ -115,12 +124,12 @@ func TestOpenedOrClosedBySave(t *testing.T) {
 			continue
 		}
 		judged := b.on && !class.Removed
-		adds, takes := accessA && !accessB || pricedA && !pricedB, !accessA && accessB || !pricedA && pricedB
+		adds, takes := accessA && !accessB || pricedA > pricedB, !accessA && accessB || pricedA < pricedB
 		opens, closes := openedOrClosedBySave("X", before, after, class, teams.Levels{}, siteUnit{}, at)
 		if want := judged && takes && !adds; opens != want {
 			t.Errorf("price %q, %+v, %+v to %+v: opens %v, want %v", price, class, a, b, opens, want)
 		}
-		if want := judged && adds; (len(closes) > 0) != want || want && strings.Contains(closes[0], " stays closed: ") == (accessA && pricedA && class.Ready) {
+		if want := judged && adds; (len(closes) > 0) != want || want && strings.Contains(closes[0], " stays closed: ") == (accessA && pricedA == 2 && class.Ready) {
 			t.Errorf("price %q, %+v, %+v to %+v: %q", price, class, a, b, closes)
 		}
 	}

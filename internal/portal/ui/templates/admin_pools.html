@@ -238,7 +238,7 @@
     </div>
     <div class="field">
       <label for="maintenanceFrom-{{$p.Name}}">In maintenance from (UTC; it is now {{.Now}} UTC)</label>
-      <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Min}}" step="60" required>
+      <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Proposed}}" step="60" required>
       <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date. The browser shows the date in its own order (month/day/year in most).</p>
     </div>
     <button type="submit" class="btn btn-secondary">Put in maintenance</button>

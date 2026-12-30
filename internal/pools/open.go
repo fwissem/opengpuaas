@@ -133,13 +133,33 @@ func PriceStartText(price billing.Priced) string {
 // PoolClosed is WhyClosed for a managed pool as a whole, with settings gp, and
 // what the least it gives costs.
 func PoolClosed(gp *v1alpha1.GPUPool, gts []v1alpha1.GPUTeam, class ClassState, levels teams.Levels, at time.Time) ([]string, billing.Priced) {
+	c := PoolClosedAt(gp, gts, class, levels, at)[0]
+	return c.Why, c.Price
+}
+
+// Closed is what PoolClosed says of one instant.
+type Closed struct {
+	Why   []string
+	Price billing.Priced
+}
+
+// PoolClosedAt is PoolClosed at each of the instants at: only the price changes
+// by a date, and its list is made once.
+func PoolClosedAt(gp *v1alpha1.GPUPool, gts []v1alpha1.GPUTeam, class ClassState, levels teams.Levels, at ...time.Time) []Closed {
 	p, _ := NewCatalog([]string{gp.Name}, []v1alpha1.GPUPool{*gp}, nil, CatalogOptions{Managed: []string{gp.Name}, Levels: levels}).Pool(gp.Name)
 	if p.noSettings {
 		gp = nil
 	}
-	f := SettingsFacts(gp, LeastHolding(p.Mode), "", at)
-	f.Removed, f.Ready, f.Access = class.Removed, class.Ready, OpenToSomeTeam(p, gts)
-	return WhyClosed(f), f.Price
+	f := OpenFacts{Removed: class.Removed, Ready: class.Ready, Access: OpenToSomeTeam(p, gts)}
+	prices := make([]billing.Priced, len(at))
+	if gp != nil {
+		f.SwitchedOn, prices = gp.Spec.SwitchedOn(true), billing.PoolTariff(gp).PricedAt(LeastHolding(p.Mode), "", at...)
+	}
+	out := make([]Closed, 0, len(at))
+	for _, f.Price = range prices {
+		out = append(out, Closed{WhyClosed(f), f.Price})
+	}
+	return out
 }
 
 // closed is WhyClosed for the pool as a whole, whichever team asks (ForTeam).

@@ -93,7 +93,7 @@ func TestOpeningPreview(t *testing.T) {
 			s.kube.gpuTeams[0].Spec.Pools[0].Quota = quantity("20Gi")
 			s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b"), grantedTo("team-c", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }))
 		}, form: []string{formTeamQuota, "40"}, says: []string{"Teams with access: team-a (limit 20 GB), team-b (limit 40 GB)."}},
-		{name: "whole cards", plain: true, form: []string{formMode, "WholeCard"}, says: []string{"Users will see: Training, 2 whole cards on SIM-A 80 GB."}, lacks: []string{"8 x 20 GB"}},
+		{name: "whole cards", form: []string{formMode, "WholeCard"}, says: []string{"Users will see: Training, 2 whole cards on SIM-A 80 GB.", "must ask for whole cards"}, lacks: []string{"8 x 20 GB"}},
 		{name: "another name", plain: true, form: []string{formDisplayName, "Research"}, says: []string{"Open pool Research?", "Users will see: Research, "}},
 		{name: "without a name", plain: true, form: []string{formDisplayName, ""}, says: []string{"Open pool SIM-A 80 GB?", "Users will see: SIM-A 80 GB, "}},
 		{name: "a limit goes down in the same save", change: func(s testServer) { s.kube.gpuPools[0].Spec.TeamQuota = quantity("80Gi") },
@@ -356,7 +356,6 @@ func TestPoolSaveThatOpensAPool(t *testing.T) {
 		// The same reason before and after: the save takes none away.
 		{"to every team, a team had access, without a price", noPrice, []string{formServiceLevel, "pool:default"}, nil},
 		{"to every team, a team had access, its cards being prepared", preparing, []string{formServiceLevel, "pool:default"}, nil},
-		{"to whole cards, without a price", noPrice, []string{formMode, "WholeCard"}, nil},
 		{"made by hand", func(s testServer) { noTeam(s); s.srv.cfg.ManagedPools = nil }, []string{formServiceLevel, "pool:default"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,7 +391,19 @@ func TestPoolSaveThatOpensAPool(t *testing.T) {
 	}
 }
 
-// TestHandMadePoolOpensAsBefore:a pool made by hand is switched on without a
+// TestModeWithoutAPriceOpensNothing: a change of the mode is asked, and not as an
+// opening when the pool stays closed for the same reason.
+func TestModeWithoutAPriceOpensNothing(t *testing.T) {
+	t.Parallel()
+	s := closedPoolSite(t)
+	s.kube.gpuPools[0].Spec.Enabled = new(true)
+	s.kube.gpuPools[0].Status.AppliedPricing = nil
+	if text, _, code := askPool(t, s, openedPool, openForm(formMode, "WholeCard")); code != http.StatusOK || strings.Contains(text, "Open") || !strings.Contains(text, "must ask for whole cards") {
+		t.Errorf("%d\n%s", code, text)
+	}
+}
+
+// TestHandMadePoolOpensAsBefore: a pool made by hand is switched on without a
 // question.
 func TestHandMadePoolOpensAsBefore(t *testing.T) {
 	t.Parallel()

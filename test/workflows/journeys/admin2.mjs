@@ -199,7 +199,7 @@ export const journeys = [
   },
 
   {
-    // A15 and A16: put a card in maintenance, then clear it through its confirmation.
+    // A15 and A16: put a card in maintenance and clear it, each through its confirmation.
     id: 'A-maintenance',
     persona: 'admin',
     needs: ['poolSecond'],
@@ -216,7 +216,8 @@ export const journeys = [
       await target.selectOption({ index: i });
       const when = new Date(Date.now() + 2 * 3600_000).toISOString().slice(0, 16);
       await card.getByLabel(/^In maintenance from/).fill(when);
-      await w.click(card.getByRole('button', { name: 'Put in maintenance' }), 'Put in maintenance');
+      const put = await w.destructive('Put in maintenance', () => card.getByRole('button', { name: 'Put in maintenance' }).click(), { heading: /^Put Card .* in maintenance\?$/, says: /In maintenance from/, button: 'Put in maintenance' });
+      await put.confirm();
       await toast(w, 'Card put in maintenance.');
       await w.goto('/inventory', { label: 'open the inventory' });
       await w.see(page.locator('main'), /Maintenance from/, 'the maintenance label on the card');

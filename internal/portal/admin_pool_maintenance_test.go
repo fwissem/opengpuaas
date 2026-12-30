@@ -3,6 +3,7 @@ package portal
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -177,7 +178,7 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 	post := func(kv ...string) int {
 		t.Helper()
 		rv := s.kube.pool("pool-a").ResourceVersion
-		return s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(rv, kv...), true).Code
+		return s.adminTwice(t, "/admin/pools/pool-a", poolSave(rv, kv...)).Code
 	}
 	for _, tc := range [][]string{
 		{"action", "set-maintenance", "maintenanceTarget", "card:GPU-1", "maintenanceFrom", "2026-12-10T09:00"},
@@ -194,8 +195,8 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 	}
 	// Decision 42: the trail names the pool and the card as the page does,
 	// and the write has its own confirmation.
-	rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion,
-		"action", "set-maintenance", "maintenanceTarget", "card:GPU-1", "maintenanceFrom", "2026-12-12T10:00"), true)
+	rec := s.adminTwice(t, "/admin/pools/pool-a", poolSave(s.kube.pool("pool-a").ResourceVersion,
+		"action", "set-maintenance", "maintenanceTarget", "card:GPU-1", "maintenanceFrom", "2026-12-12T10:00"))
 	if c := rec.Result().Cookies(); rec.Code != http.StatusSeeOther || len(c) == 0 || c[0].Value != "maintenance-set" || flashTexts["maintenance-set"] != "Card put in maintenance." {
 		t.Fatalf("set: %d, cookies %v", rec.Code, c)
 	}
@@ -251,5 +252,57 @@ func TestAdminPoolsMaintenanceEditor(t *testing.T) {
 	}
 	if tr := trailOf(got); tr[len(tr)-1].What != "Pool SIM-A 80 GB: maintenance cleared on Card #1 (GPU-0)" {
 		t.Errorf("trail %+v", tr)
+	}
+}
+
+// TestMaintenanceIsAskedFirst: from its start a card in maintenance refuses what
+// would run past it, so putting it there is asked, with the cards and the date.
+func TestMaintenanceIsAskedFirst(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, target, title, cards string }{
+		{"a card", "card:GPU-1", "Put Card #2 (GPU-1) in maintenance?", "Card #2 (GPU-1)"},
+		{"a node", "node:node-a", "Put Card #1 (GPU-0), Card #2 (GPU-1) in maintenance?", "Card #1 (GPU-0), Card #2 (GPU-1)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newWriteServer(t)
+			s.clk.Advance(maintNow.Sub(s.clk.Now()))
+			form := func() url.Values {
+				return poolSave("7", formPriceAction, actionSetMaintenance, formMaintenanceTarget, tc.target, formMaintenanceFrom, "2026-12-12T10:00")
+			}
+			if _, fields, code := askPool(t, s, openedPool, form()); code != http.StatusOK || len(s.kube.writes) != 0 || len(fields[fieldSeen]) == 0 {
+				t.Fatalf("confirm=yes alone: %d, %d writes", code, len(s.kube.writes))
+			}
+			text, fields := firstRequest(t, s, openedPool, form())
+			for _, want := range []string{tc.title, "In maintenance from 12 Dec 2026, 10:00 UTC: " + tc.cards + ".",
+				"New reservations and renewals cannot run past this date there. Running reservations continue, and their teams receive a notice.",
+				"It can be undone: clear the maintenance."} {
+				if !strings.Contains(text, want) {
+					t.Errorf("lacks %q\n%s", want, text)
+				}
+			}
+			if _, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+				t.Errorf("confirmed: %d, %d writes", code, len(s.kube.writes))
+			}
+		})
+	}
+}
+
+// TestMaintenanceDateProposedOutlastsTheQuestion: the date that the form proposes
+// is still ahead when the button of the confirmation is pressed minutes later.
+func TestMaintenanceDateProposedOutlastsTheQuestion(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	forms := sentForms(s.do(http.MethodGet, routeAdminPools, "root").Body.String())
+	i := slices.IndexFunc(forms, func(f sentForm) bool {
+		return f.action == openedPool && f.sends.Get(formPriceAction) == actionSetMaintenance
+	})
+	if i < 0 {
+		t.Fatal("no form for a maintenance")
+	}
+	_, fields := firstRequest(t, s, openedPool, forms[i].sends)
+	s.clk.Advance(5 * time.Minute)
+	if text, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther {
+		t.Errorf("pressed after five minutes: %d\n%s", code, text)
 	}
 }

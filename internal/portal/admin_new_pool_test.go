@@ -210,6 +210,16 @@ func askPool(t *testing.T, s testServer, path string, form url.Values) (text str
 	return textOf(body), hiddenFields(body), rec.Code
 }
 
+// adminTwice sends form, and when a confirmation answers, what its button sends.
+func (s testServer) adminTwice(t *testing.T, path string, form url.Values) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := s.adminPost(t, path, "root", form, true)
+	if body := mainContent(rec.Body.String()); rec.Code == http.StatusOK && hiddenFields(body).Get(fieldConfirm) == confirmYes {
+		rec = s.adminPost(t, path, "root", hiddenFields(body), true)
+	}
+	return rec
+}
+
 func TestNewPoolForm(t *testing.T) {
 	t.Parallel()
 	s := newPoolSite(t)
@@ -381,8 +391,8 @@ func TestNewPoolWithSettingsThere(t *testing.T) {
 			s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{{CostPerGBHour: "7", From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC))}}
 		}, "From 2 Jan 00:00 UTC : 7 cost units per GB-hour."},
 		"another factor of a level": {func(s testServer) {
-			s.kube.gpuPools[0].Status.AppliedPricing[0].LevelFactors = []v1alpha1.LevelFactor{{Level: "silver", Factor: "0.5"}, {Level: "gold", Factor: "3"}}
-		}, "Price now: 1 cost units per GB-hour. Some service levels pay another price: gold x 3, silver x 0.5."},
+			s.kube.gpuPools[0].Status.AppliedPricing[0].LevelFactors = []v1alpha1.LevelFactor{{Level: "premium", Factor: "0.5"}, {Level: "gold", Factor: "3"}}
+		}, "Price now: 1 cost units per GB-hour. Some service levels pay another price: gold x 3, premium x 0.5."},
 		"a factor announced": {func(s testServer) {
 			s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{{CostPerGBHour: "7", From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC)), LevelFactors: []v1alpha1.LevelFactor{{Level: "gold", Factor: "3"}}}}
 		}, "7 cost units per GB-hour. Some service levels pay another price: gold x 3."},

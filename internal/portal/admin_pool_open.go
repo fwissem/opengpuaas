@@ -43,7 +43,8 @@ func (s *Server) readOpeningFacts(ctx context.Context, pool string) (openingFact
 }
 
 // confirmPoolSave is confirmChange for the save of a pool's settings, from gp
-// to next: what it takes away, and of a managed pool what it opens or closes.
+// to next: what it takes away, and of a managed pool what it opens or closes. A
+// pool made by hand does not close: of it the days without a price are said.
 // Opening is asked with everything it depends on, whether by the switch or by
 // another setting. The switch is refused while that cannot be read; another
 // setting says that it cannot be read.
@@ -53,6 +54,11 @@ func (s *Server) confirmPoolSave(w http.ResponseWriter, r *http.Request, id auth
 	c := change{title: "Change pool " + title + "?", verb: "Save", undo: undoBySettingBack, back: routeAdminPools + "#pool-" + name,
 		effects: s.poolReductions(ctx, name, title, gp.Spec, next.Spec)}
 	seen := ConfirmedPool{Name: name, UID: gp.UID, Generation: gp.Generation}
+	if !managed && gp.Spec.IsWholeCard() && !next.Spec.IsWholeCard() {
+		if lines := slicesUnpriced(title, next, siteUnitOf(s.readParams(ctx)), s.now()); len(lines) > 0 {
+			c.facts, c.seen, c.effects = true, seen, append(c.effects, lines...)
+		}
+	}
 	was, is := gp.Spec.SwitchedOn(managed), next.Spec.SwitchedOn(managed)
 	switch {
 	case !managed || !is:
@@ -110,7 +116,7 @@ func (f openingFacts) openingLines(shown string, next *v1alpha1.GPUPool, card Po
 	return append([]string{
 		"Users will see: " + shown + ", " + cardsInWords(card, next.Spec.IsWholeCard()),
 		"Teams with access: " + orNone(strings.Join(f.teamsIn(next), ", ")) + ". This can change later on the team pages.",
-		poolPriceInWords(next, f.unit, now),
+		poolPriceInWords(next, f.levels.levels, f.unit, now),
 		state,
 	}, poolAccess{next, f.teams.objs}.closesLater(f.class, f.levels.levels, f.unit, now)...)
 }

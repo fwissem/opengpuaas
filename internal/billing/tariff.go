@@ -266,13 +266,20 @@ func (t *Tariff) forHolding(r Record) *Tariff {
 	if t == nil {
 		return t
 	}
-	byServer := t.byServer
 	levels := map[string]bool{"": true} // one without a factor
 	t.nameLevels(levels)
+	if t.byServer != nil {
+		t.byServer.nameLevels(levels)
+	}
+	return t.forLevels(r, levels)
+}
+
+// forLevels is forHolding at each of levels only.
+func (t *Tariff) forLevels(r Record, levels map[string]bool) *Tariff {
+	byServer := t.byServer
 	if byServer == nil {
 		return t.settled(r, levels, false)
 	}
-	byServer.nameLevels(levels)
 	t, byServer = t.settled(r, levels, true), byServer.settled(r, levels, true)
 	one := &Tariff{discounts: t.discounts}
 	var dates []time.Time
@@ -297,6 +304,16 @@ func (t *Tariff) forHolding(r Record) *Tariff {
 		}
 	}
 	return one
+}
+
+// For is t as the bill of h reads it, for a holder without a level and at each of
+// levels: made once, for one who asks for many instants. It knows no other level.
+func (t *Tariff) For(h Holding, levels ...string) *Tariff {
+	asked := map[string]bool{"": true}
+	for _, level := range levels {
+		asked[level] = true
+	}
+	return t.forLevels(h.record(), asked)
 }
 
 // paysLess tells whether the holding of r pays less at a than at b.

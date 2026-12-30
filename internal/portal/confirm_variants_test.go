@@ -3,6 +3,8 @@ package portal
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -287,5 +289,134 @@ func TestShorteningConfirmationTimesAreLocalised(t *testing.T) {
 		if want := "ends " + string(localTime(end)); !strings.Contains(body, want) && !strings.Contains(body, string(localTime(end))) {
 			t.Errorf("the confirmation lacks the end %s as a <time>:\n%s", want, textOf(mainContent(body)))
 		}
+	}
+}
+
+// firstRequest sends what a browser sends first, checks that nothing is written
+// and returns the page and the form of its button.
+func firstRequest(t *testing.T, s testServer, path string, form url.Values) (text string, fields url.Values) {
+	t.Helper()
+	text, fields, code := askPool(t, s, path, unconfirmed(form))
+	if code != http.StatusOK || fields.Get(fieldConfirm) != confirmYes || len(s.kube.writes) != 0 {
+		t.Fatalf("%d, %d writes at the first request\n%s", code, len(s.kube.writes), text)
+	}
+	return text, fields
+}
+
+// TestModeChangeIsAskedFirst: a change of the mode refuses the requests that wait
+// for the other shape, so it is asked, for a pool of either kind and both ways. A
+// pool made by hand does not close when a planned price gives slices none, so the
+// day from which they have none is said.
+func TestModeChangeIsAskedFirst(t *testing.T) {
+	t.Parallel()
+	toCards := []string{"New requests in pool SIM-A 80 GB must ask for whole cards. A request that waits for a slice fails, unless the mode is changed back. What runs goes on."}
+	toSlices := []string{"New requests in pool SIM-A 80 GB must ask for a slice. A request that waits for whole cards fails, unless the mode is changed back. What runs goes on."}
+	for _, managed := range []bool{true, false} {
+		for _, tc := range []struct {
+			name  string
+			from  v1alpha1.PoolMode
+			to    string
+			plans func(s testServer)
+			says  func(s testServer) []string // of a pool made by hand, beside the line of the mode
+		}{
+			{name: "to whole cards", from: v1alpha1.PoolModeSliced, to: "WholeCard"},
+			{name: "to slices", from: v1alpha1.PoolModeWholeCard, to: "Sliced"},
+			{name: "to whole cards, a price by the card planned", from: v1alpha1.PoolModeSliced, to: "WholeCard",
+				plans: func(s testServer) { plan(s, midnight(s, 1), "", "5", true) }},
+			{name: "to slices, a price by the card planned", from: v1alpha1.PoolModeWholeCard, to: "Sliced",
+				plans: func(s testServer) { plan(s, midnight(s, 1), "", "5", false) },
+				says: func(s testServer) []string {
+					return []string{"Slices in pool SIM-A 80 GB have no price from " + dayText(midnight(s, 1)) + " on: their hours are not billed."}
+				}},
+			{name: "to slices, a price by the card for two days", from: v1alpha1.PoolModeWholeCard, to: "Sliced",
+				plans: func(s testServer) {
+					plan(s, midnight(s, 1), "", "5", true)
+					plan(s, midnight(s, 3), "0", "", false)
+				},
+				says: func(s testServer) []string {
+					return []string{"Slices in pool SIM-A 80 GB have no price from " + dayText(midnight(s, 1)) + " until " + dayText(midnight(s, 3)) + ": their hours are not billed."}
+				}},
+			{name: "to slices, two prices by the card one after the other", from: v1alpha1.PoolModeWholeCard, to: "Sliced",
+				plans: func(s testServer) {
+					plan(s, midnight(s, 1), "", "5", true)
+					plan(s, midnight(s, 2), "", "6", true)
+					plan(s, midnight(s, 3), "0", "", false)
+				},
+				says: func(s testServer) []string {
+					return []string{"Slices in pool SIM-A 80 GB have no price from " + dayText(midnight(s, 1)) + " until " + dayText(midnight(s, 3)) + ": their hours are not billed."}
+				}},
+			{name: "to slices, a price by the card in force", from: v1alpha1.PoolModeWholeCard, to: "Sliced",
+				plans: func(s testServer) {
+					gp := &s.kube.gpuPools[0]
+					gp.Spec.Pricing, gp.Status.AppliedPricing = nil, nil
+					plan(s, s.clk.Now().Add(-time.Hour), "", "5", true)
+				},
+				says: func(testServer) []string {
+					return []string{"Slices in pool SIM-A 80 GB have no price from now on: their hours are not billed."}
+				}},
+		} {
+			t.Run(tc.name+map[bool]string{true: ", managed", false: ", made by hand"}[managed], func(t *testing.T) {
+				t.Parallel()
+				s := scheduleSite(t, tc.from)
+				if !managed {
+					s.srv.cfg.ManagedPools = nil
+				}
+				if tc.plans != nil {
+					tc.plans(s)
+				}
+				text, fields := firstRequest(t, s, openedPool, openForm(formMode, tc.to))
+				want := toCards
+				if tc.to == "Sliced" {
+					want = toSlices
+				}
+				if tc.says != nil && !managed {
+					says := tc.says(s)
+					want = append(slices.Clone(want), says...)
+					if n := strings.Count(text, "Slices in pool"); n != len(says) {
+						t.Errorf("%d lines of days without a price, want %d", n, len(says))
+					}
+					if len(fields[fieldSeen]) == 0 {
+						t.Error("the days are not held to the button")
+					}
+				} else if strings.Contains(text, "Slices in pool") {
+					t.Error("says days of a price that nothing changes")
+				}
+				for _, w := range want {
+					if !strings.Contains(text, w) {
+						t.Errorf("lacks %q", w)
+					}
+				}
+				if strings.Contains(text, "Open") {
+					t.Error("asked as an opening")
+				}
+				if t.Failed() {
+					t.Log(text)
+				}
+				if _, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+					t.Errorf("confirmed: %d, %d writes", code, len(s.kube.writes))
+				}
+			})
+		}
+	}
+}
+
+// TestReservedCardIsAskedFirst: a card kept for whole-card use leaves less for
+// smaller requests: one line for each card added, none for one taken off.
+func TestReservedCardIsAskedFirst(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.kube.gpuPools[0].Spec.WholeCardOnlyCards = []string{"GPU-9"}
+	text, fields := firstRequest(t, s, openedPool, reserveSave("7", "GPU-0", "GPU-1"))
+	line := func(card string) string {
+		return card + " of pool SIM-A 80 GB takes only requests of its full size from now on: smaller requests have the other cards of the pool only. What runs on it goes on."
+	}
+	if !strings.Contains(text, line("Card #1 (GPU-0)")) || !strings.Contains(text, line("Card #2 (GPU-1)")) || strings.Contains(text, "GPU-9") {
+		t.Errorf("want a line for each card added, and no other\n%s", text)
+	}
+	if _, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+		t.Errorf("confirmed: %d, %d writes", code, len(s.kube.writes))
+	}
+	if _, _, code := askPool(t, s, openedPool, unconfirmed(reserveSave(s.kube.pool("pool-a").ResourceVersion, "GPU-0"))); code != http.StatusSeeOther {
+		t.Errorf("a card taken off is asked: %d", code)
 	}
 }

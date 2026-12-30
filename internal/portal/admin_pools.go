@@ -1105,6 +1105,9 @@ func (s *Server) handleAdminPoolSave(w http.ResponseWriter, r *http.Request, id 
 	if err == nil {
 		err = applyReservedCards(next, r.PostForm)
 	}
+	if err == nil && gp.Spec.IsWholeCard() != next.Spec.IsWholeCard() {
+		err = s.modeKeepsSlicesBilled(r.Context(), &gp)
+	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools",
 			http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
@@ -1142,8 +1145,8 @@ func keepLeftOut(stored *bool, is, asked bool) *bool {
 }
 
 // poolReductions says what a save of pool takes away (the rule of 5 Dec
-// 2026): the pool disabled, or its quota or lifetime limit per team lowered
-// below what a team holds in it.
+// 2026): the pool disabled, its mode changed, a card kept for whole-card use, or
+// its quota or lifetime limit per team lowered below what a team holds in it.
 func (s *Server) poolReductions(ctx context.Context, pool, title string, old, next v1alpha1.GPUPoolSpec) []string {
 	var out []string
 	managed := s.managed(pool)
@@ -1159,10 +1162,30 @@ func (s *Server) poolReductions(ctx context.Context, pool, title string, old, ne
 	if s.narrowsAccess(ctx, old, next, managed) {
 		out = append(out, "Pool "+title+" opens at a higher level or by grant only: a team without a grant on it (or below the level) takes no new reservation and no renewal in it; running reservations are flagged and keep running.")
 	}
+	// The controller refuses a waiting request of the other shape
+	// (PoolModeMismatch): what has its devices stays.
+	const back = " fails, unless the mode is changed back. What runs goes on."
+	switch {
+	case !old.IsWholeCard() && next.IsWholeCard():
+		out = append(out, "New requests in pool "+title+" must ask for whole cards. A request that waits for a slice"+back)
+	case old.IsWholeCard() && !next.IsWholeCard():
+		out = append(out, "New requests in pool "+title+" must ask for a slice. A request that waits for whole cards"+back)
+	}
 	// The most a team holds in the pool, and the most by active Lifetime
 	// reservations; unknown when the inventory or the teams cannot be read.
 	var held, heldLifetime *resource.Quantity
 	inv, err := s.inventory.View(ctx, false)
+	var cards []CardView
+	if err == nil {
+		if i := slices.IndexFunc(inv.Pools, func(p PoolView) bool { return p.Name == pool }); i >= 0 {
+			cards = inv.Pools[i].Cards
+		}
+	}
+	for _, card := range next.WholeCardOnlyCards {
+		if !slices.Contains(old.WholeCardOnlyCards, card) {
+			out = append(out, cardWords([]string{card}, cards)+" of pool "+title+" takes only requests of its full size from now on: smaller requests have the other cards of the pool only. What runs on it goes on.")
+		}
+	}
 	td, terr := s.readTeams(ctx)
 	if err == nil && terr == nil {
 		byTeam, lifetimeByTeam := map[string]resource.Quantity{}, map[string]resource.Quantity{}

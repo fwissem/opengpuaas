@@ -347,7 +347,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	m := newWriteServer(t)
 	m.clk.Advance(maintNow.Sub(m.clk.Now()))
 	maintenance := poolSave(m.kube.pool("pool-a").ResourceVersion, "action", "set-maintenance", "maintenanceTarget", "node:node-a", "maintenanceFrom", "2026-12-13T08:15")
-	if rec := m.adminPost(t, "/admin/pools/pool-a", "root", maintenance, true); rec.Code != http.StatusSeeOther {
+	if rec := m.adminTwice(t, "/admin/pools/pool-a", maintenance); rec.Code != http.StatusSeeOther {
 		t.Fatalf("set the maintenance: %d %s", rec.Code, rec.Body.String())
 	}
 	pages["root maintenance /admin/pools"] = m.do(http.MethodGet, routeAdminPools, "root").Body.String()

@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -70,14 +71,15 @@ func slicePriced(t *testing.T, s testServer, day time.Time) (before, after bool)
 // TestPoolSaveJudgesThePlannedPrices: a mode that a planned price does not fit
 // closes the pool on that day, and slices then have no price. The first request
 // asks, with the day, whether the controller applied the entry or it stands only
-// in the settings. A price that fits, 0 included, asks nothing.
+// in the settings. A price that fits, 0 included, closes nothing: the change of
+// the mode is asked alone.
 func TestPoolSaveJudgesThePlannedPrices(t *testing.T) {
 	t.Parallel()
 	for _, applied := range []bool{true, false} {
 		where := map[bool]string{true: "applied, ", false: "only in the settings, "}[applied]
 		for _, tc := range []struct {
 			name, perGB, perCard string
-			asks                 bool
+			closes               bool
 		}{
 			{"by the card only", "", "5", true},
 			{"free by the card only", "", "0", true},
@@ -92,14 +94,15 @@ func TestPoolSaveJudgesThePlannedPrices(t *testing.T) {
 				plan(s, day, tc.perGB, tc.perCard, applied)
 				form := openForm(formMode, "Sliced")
 				text, fields, code := askPool(t, s, openedPool, form)
-				if !tc.asks {
-					if before, after := slicePriced(t, s, day); code != http.StatusSeeOther || !before || !after {
+				if code != http.StatusOK || len(s.kube.writes) != 0 || !strings.Contains(text, "must ask for a slice") {
+					t.Fatalf("%d, %d writes without a question", code, len(s.kube.writes))
+				}
+				if !tc.closes {
+					_, _, code := askPool(t, s, openedPool, fields)
+					if before, after := slicePriced(t, s, day); strings.Contains(text, "closes") || code != http.StatusSeeOther || !before || !after {
 						t.Errorf("%d, open and priced before %v, after %v\n%s", code, before, after, text)
 					}
 					return
-				}
-				if code != http.StatusOK || len(s.kube.writes) != 0 {
-					t.Fatalf("%d, %d writes without a question", code, len(s.kube.writes))
 				}
 				for _, want := range []string{"Pool SIM-A 80 GB closes on " + dayText(day) + ": " + noPriceText, "What runs goes on.",
 					"The hours of slices without a price are not billed.", "No new reservation and no renewal"} {
@@ -184,6 +187,25 @@ func TestPoolSaveJudgesThePlannedPrices(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the way back to whole cards", func(t *testing.T) {
+		t.Parallel()
+		s := scheduleSite(t, v1alpha1.PoolModeSliced) // open now, and closed from tomorrow unless it gives whole cards
+		plan(s, midnight(s, 1), "", "5", true)
+		if text, code := ask(t, s, formMode, "WholeCard"); code != http.StatusOK || strings.Contains(text, "Open") || strings.Contains(text, opensAtOnce) || !strings.Contains(text, "must ask for whole cards") {
+			t.Errorf("%d, an open pool is asked as closed\n%s", code, text)
+		}
+	})
+	t.Run("a currency not known, then no price", func(t *testing.T) {
+		t.Parallel()
+		s := scheduleSite(t, v1alpha1.PoolModeWholeCard)
+		s.kube.gpuPools[0].Status.AppliedPricing, s.kube.gpuPools[0].Spec.Pricing = nil, nil
+		s.kube.params.Data[billing.ParamCurrency] = "no currency"
+		plan(s, midnight(s, 1), "", "5", false)
+		text, code := ask(t, s, formMode, "Sliced")
+		if want := "stays closed on " + dayText(midnight(s, 1)) + ": " + noPriceText; code != http.StatusOK || !strings.Contains(text, want) {
+			t.Errorf("%d, lacks %q\n%s", code, want, text)
+		}
+	})
 	t.Run("the day begins before the button", func(t *testing.T) {
 		t.Parallel()
 		s := scheduleSite(t, v1alpha1.PoolModeWholeCard)
@@ -258,6 +280,13 @@ func TestPriceRemovalIsConfirmed(t *testing.T) {
 		}, func(day time.Time) []string {
 			return []string{"2 cost units per GB-hour", "Price from then on: none.", "Pool SIM-A 80 GB stays closed on " + dayText(day) + ": " + noPriceText}
 		}, "does not close by this"},
+		{"the only price, its currency not known", "pool-a", func(s testServer, day time.Time) {
+			s.kube.gpuPools[0].Status.AppliedPricing, s.kube.gpuPools[0].Spec.Pricing = nil, nil
+			s.kube.params.Data[billing.ParamCurrency] = "no currency"
+			plan(s, day, "2", "", false)
+		}, func(day time.Time) []string {
+			return []string{"2 per GB-hour, in a currency not known yet", "Pool SIM-A 80 GB stays closed on " + dayText(day) + ": " + noPriceText}
+		}, "does not close by this"},
 		{"another price stays", "pool-a", func(s testServer, day time.Time) { plan(s, day, "0", "", false) },
 			func(time.Time) []string {
 				return []string{"0 cost units per GB-hour", "Price from then on: 1 cost units per GB-hour.", "Pool SIM-A 80 GB does not close by this."}
@@ -274,7 +303,7 @@ func TestPriceRemovalIsConfirmed(t *testing.T) {
 			p := v1alpha1.PriceWeight{From: metav1.NewTime(day), CostPerGBHour: "2", CostPerCardHour: "7"}
 			s.kube.gpuPools[1].Spec.Pricing = []v1alpha1.PriceWeight{p}
 		}, func(time.Time) []string {
-			return []string{"2 cost units per GB-hour, 7 cost units per card-hour", "Price from then on: none."}
+			return []string{"2 cost units per GB-hour, 7 cost units per card-hour", "Price from then on: none.", "Its cost per card-hour is not set on this page while the pool gives slices."}
 		}, "close"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -293,7 +322,7 @@ func TestPriceRemovalIsConfirmed(t *testing.T) {
 			if rec.Code != http.StatusOK || len(s.kube.writes) != 0 {
 				t.Fatalf("%d, %d writes at the first click", rec.Code, len(s.kube.writes))
 			}
-			for _, want := range append(tc.says(day), "Remove the price from "+dayText(day), "It can be planned again until its day begins") {
+			for _, want := range append(tc.says(day), "Remove the price from "+dayText(day), "It can be planned again until its day begins", "before a team's discount") {
 				if !strings.Contains(text, want) {
 					t.Errorf("lacks %q\n%s", want, text)
 				}
@@ -372,6 +401,22 @@ func TestPriceRemovalLooksAgain(t *testing.T) {
 			t.Errorf("%d, hidden\n%s", code, text)
 		}
 	})
+	t.Run("by the card only, from a pool of slices", func(t *testing.T) {
+		t.Parallel()
+		s := scheduleSite(t, v1alpha1.PoolModeSliced)
+		plan(s, midnight(s, 1), "", "5", true)
+		_, fields, _ := askPool(t, s, openedPool, removal(t, s, "pool-a", midnight(s, 1)))
+		if text, _, _ := askPool(t, s, openedPool, removal(t, s, "pool-a", midnight(s, 1))); !strings.Contains(text, "It cannot be planned again on this page: it gives slices no price.") || strings.Contains(text, "It can be planned again") {
+			t.Errorf("promises what is refused\n%s", text)
+		}
+		if _, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther {
+			t.Fatalf("not removed: %d", code)
+		}
+		again := poolSave(s.kube.pool("pool-a").ResourceVersion, formPriceAction, priceAdd, formPriceFrom, midnight(s, 1).Format(time.DateOnly), formCostPerCardHour, "5")
+		if _, _, code := askPool(t, s, openedPool, again); code != http.StatusUnprocessableEntity {
+			t.Errorf("planned again: %d", code)
+		}
+	})
 	t.Run("not at midnight", func(t *testing.T) {
 		t.Parallel()
 		s := scheduleSite(t, v1alpha1.PoolModeSliced)
@@ -408,7 +453,7 @@ func TestPriceShownIsThePriceBilled(t *testing.T) {
 		says []string
 		not  string
 	}{
-		{"one list", func(s testServer, gp *v1alpha1.GPUPool) { gp.Status.AppliedPricing = list{eur("8", h(s, -2))} }, "8", []string{"Price now: 8 EUR per GB-hour."}, "clocks"},
+		{"one list", func(s testServer, gp *v1alpha1.GPUPool) { gp.Status.AppliedPricing = list{eur("8", h(s, -2))} }, "8", []string{"Price now: 8 EUR per GB-hour.", "Prices are before a team's discount."}, "clocks"},
 		{"less by the server's clock", func(s testServer, gp *v1alpha1.GPUPool) {
 			gp.Status.AppliedPricing = list{eur("1", h(s, -3)), eur("8", h(s, -2))}
 			gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: list{eur("1", h(s, -3))}}
@@ -423,7 +468,10 @@ func TestPriceShownIsThePriceBilled(t *testing.T) {
 		}, "", []string{"Price now: none.", "5 EUR per GB-hour by the clock of the controller", "none by the clock of the API server"}, "Price now: 5"},
 		{"an unread currency, more than before", func(s testServer, gp *v1alpha1.GPUPool) {
 			gp.Status.AppliedPricing = list{eur("1", h(s, -2)), unread(eur("3", h(s, -1)))}
-		}, "1", []string{"Price now: 1 EUR per GB-hour.", "A newer price, 3 per GB-hour, in a currency not known yet"}, "3 cost units"},
+		}, "1", []string{"Price now: 1 EUR per GB-hour.", "A newer price, 3 per GB-hour, in a currency not known yet, costs an hour only where it is less than the price before."}, "3 cost units"},
+		{"two unread currencies in a row", func(s testServer, gp *v1alpha1.GPUPool) {
+			gp.Status.AppliedPricing = list{eur("5", h(s, -3)), unread(eur("1", h(s, -2))), unread(eur("3", h(s, -1)))}
+		}, "1", []string{"Price now: 1 EUR per GB-hour.", "costs an hour only where it is less than the price before."}, "before, 5"},
 		{"an unread currency, less than before", func(s testServer, gp *v1alpha1.GPUPool) {
 			gp.Status.AppliedPricing = list{eur("4", h(s, -2)), unread(eur("3", h(s, -1)))}
 		}, "3", []string{"Price now: 3 EUR per GB-hour."}, "3 cost units"},
@@ -489,6 +537,34 @@ func TestPriceShownIsThePriceBilled(t *testing.T) {
 		})
 	}
 
+	t.Run("whole cards, by the GB and by the card, neither currency known", func(t *testing.T) {
+		t.Parallel()
+		s := closedPoolSite(t)
+		gp := &s.kube.gpuPools[0]
+		gp.Spec.Mode = v1alpha1.PoolModeWholeCard
+		card := eur("", h(s, -1))
+		card.CostPerCardHour = "5"
+		gp.Status.AppliedPricing = list{unread(eur("8", h(s, -2))), unread(card)}
+		text, _, _ := askPool(t, s, openedPool, openForm())
+		if !strings.Contains(text, "Price now: none. The price, 5 per card-hour, in a currency not known yet, counts once its currency is known.") {
+			t.Errorf("a price that the bill has not\n%s", text)
+		}
+	})
+	t.Run("whole cards, by the card since the price by the GB", func(t *testing.T) {
+		t.Parallel()
+		s := closedPoolSite(t)
+		gp := &s.kube.gpuPools[0]
+		gp.Spec.Mode = v1alpha1.PoolModeWholeCard
+		card := func(cost string, hour int) v1alpha1.AppliedPriceWeight {
+			a := eur("", h(s, hour))
+			a.CostPerCardHour = cost
+			return a
+		}
+		gp.Status.AppliedPricing = list{eur("8", h(s, -3)), card("5", -2), unread(card("3", -1))}
+		if text, _, _ := askPool(t, s, openedPool, openForm()); !strings.Contains(text, "Price now: 3 EUR per card-hour.") {
+			t.Errorf("a price that ended is one of two\n%s", text)
+		}
+	})
 	t.Run("whole cards, by the card and by the GB", func(t *testing.T) {
 		t.Parallel()
 		s := closedPoolSite(t)
@@ -503,6 +579,137 @@ func TestPriceShownIsThePriceBilled(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("lacks %q\n%s", want, text)
 			}
+		}
+	})
+}
+
+// TestNoWayToUnbilledSlices: while a reservation of the pool holds a slice, or
+// that cannot be read, no save leaves it to a price that gives slices none: not
+// a price added, not a change of the mode, not the removal of a price.
+func TestNoWayToUnbilledSlices(t *testing.T) {
+	t.Parallel()
+	const (
+		stillRun = "slices reserved before still run in this pool"
+		unread   = "whether slices still run in this pool cannot be read now"
+	)
+	held := func(change func(*v1alpha1.GPUReservation)) func(testServer) {
+		return func(s testServer) {
+			ga := reservedAssignment("team-b", "old", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(90*time.Hour))
+			if change != nil {
+				change(ga)
+			}
+			s.kube.put(ga)
+		}
+	}
+	slice := held(nil)
+	placed := held(func(ga *v1alpha1.GPUReservation) { ga.Status.Phase, ga.Status.Device = v1alpha1.PhasePending, "" })
+	free := map[string]func(testServer){
+		"nothing runs":    func(testServer) {},
+		"whole cards run": held(func(ga *v1alpha1.GPUReservation) { ga.Spec.Memory, ga.Spec.Cards = nil, new(int32(1)) }),
+		"a slice waits": held(func(ga *v1alpha1.GPUReservation) {
+			ga.Status.Phase, ga.Status.Device, ga.Status.ClaimName = v1alpha1.PhasePending, "", ""
+		}),
+		"a slice of another one": held(func(ga *v1alpha1.GPUReservation) { ga.Spec.Pool = "pool-b" }),
+	}
+	unreadable := func(s testServer) { s.kube.reservationsListErr = errors.New("etcdserver: request timed out") }
+	add := func(kv ...string) func(testServer) url.Values {
+		return func(s testServer) url.Values {
+			return unconfirmed(poolSave("7", append([]string{formPriceAction, priceAdd, formPriceFrom, midnight(s, 1).Format(time.DateOnly)}, kv...)...))
+		}
+	}
+	mode := func(to string) func(testServer) url.Values {
+		return func(testServer) url.Values { return openForm(formMode, to) }
+	}
+	for _, tc := range []struct {
+		name string
+		mode v1alpha1.PoolMode
+		plan func(s testServer)
+		form func(s testServer) url.Values
+		code int // when nothing is in the way
+		says func(s testServer) string
+	}{
+		{"a price by the card only", v1alpha1.PoolModeWholeCard, nil, add(formCostPerCardHour, "5"), http.StatusSeeOther,
+			func(testServer) string {
+				return "a cost per card-hour gives them no price: enter a cost per GB-hour too. Whole cards keep the cost per card-hour."
+			}},
+		{"to whole cards, a price planned", v1alpha1.PoolModeSliced, func(s testServer) { plan(s, midnight(s, 2), "", "5", false) }, mode("WholeCard"), http.StatusOK,
+			func(s testServer) string {
+				return "the price from " + dayText(midnight(s, 2)) + " has no cost per GB-hour, so it gives them none: correct that price first. Remove it, and add it again with a cost per GB-hour too."
+			}},
+		{"to whole cards, a price in force", v1alpha1.PoolModeSliced, func(s testServer) { plan(s, midnight(s, 0), "", "5", true) }, mode("WholeCard"), http.StatusOK,
+			func(s testServer) string {
+				return "the price from " + dayText(midnight(s, 0)) + " has no cost per GB-hour, so it gives them none: correct that price first. It is in force, so add a price with a cost per GB-hour from a later day. The mode can be changed once that one is in force."
+			}},
+		{"to slices, a price planned", v1alpha1.PoolModeWholeCard, func(s testServer) { plan(s, midnight(s, 2), "", "5", true) }, mode("Sliced"), http.StatusOK,
+			func(s testServer) string {
+				return "the price from " + dayText(midnight(s, 2)) + " has no cost per GB-hour"
+			}},
+		{"the price that ends one by the card is removed", v1alpha1.PoolModeWholeCard, func(s testServer) {
+			plan(s, midnight(s, 1), "", "5", true)
+			plan(s, midnight(s, 2), "2", "5", true)
+		}, func(s testServer) url.Values {
+			return unconfirmed(poolSave("7", formPriceAction, priceRemove, formRemovePriceFrom, midnight(s, 2).Format(time.RFC3339)))
+		}, http.StatusOK, func(s testServer) string {
+			return "the price from " + dayText(midnight(s, 1)) + " has no cost per GB-hour, so it gives them none. This price ends that, so it stays."
+		}},
+	} {
+		for _, managed := range []bool{true, false} {
+			ask := func(t *testing.T, change func(testServer), wantCode int, want string) {
+				t.Helper()
+				t.Parallel()
+				s := scheduleSite(t, tc.mode)
+				if !managed {
+					s.srv.cfg.ManagedPools = nil
+				}
+				if tc.plan != nil {
+					tc.plan(s)
+				}
+				change(s)
+				form := tc.form(s)
+				text, _, code := askPool(t, s, openedPool, form)
+				if want != "" {
+					want += ", and " + tc.says(s)
+				}
+				if code != wantCode || !strings.Contains(text, want) || (len(s.kube.writes) != 0) != (code == http.StatusSeeOther) {
+					t.Errorf("%d, %d writes, want %d with %q\n%s", code, len(s.kube.writes), wantCode, want, text)
+				}
+			}
+			of := tc.name + map[bool]string{true: ", managed, ", false: ", made by hand, "}[managed]
+			t.Run(of+"a slice runs", func(t *testing.T) { ask(t, slice, http.StatusUnprocessableEntity, stillRun) })
+			t.Run(of+"a slice is being placed", func(t *testing.T) { ask(t, placed, http.StatusUnprocessableEntity, stillRun) })
+			t.Run(of+"not to be read", func(t *testing.T) { ask(t, unreadable, http.StatusUnprocessableEntity, unread) })
+			for name, change := range free {
+				t.Run(of+name, func(t *testing.T) { ask(t, change, tc.code, "") })
+			}
+		}
+	}
+
+	t.Run("with both costs", func(t *testing.T) {
+		t.Parallel()
+		s := scheduleSite(t, v1alpha1.PoolModeWholeCard)
+		slice(s)
+		day := midnight(s, 1)
+		if text, _, code := askPool(t, s, openedPool, add(formCostPerCardHour, "5", formCostPerGBHour, "2")(s)); code != http.StatusSeeOther {
+			t.Fatalf("%d\n%s", code, text)
+		}
+		gp := siteUnit{known: true}.applied(s.kube.pool("pool-a"), s.clk.Now())
+		for _, h := range []struct {
+			held billing.Holding
+			cost string
+		}{{billing.Holding{Memory: 20 << 30}, "40"}, {billing.Holding{Memory: 80 << 30, Cards: 1}, "5"}} {
+			got := billing.PoolTariff(gp).Estimate(h.held, billing.Attrs{}, day, day.Add(time.Hour))
+			if got.Unpriced != 0 || got.Amounts[""].RatString() != h.cost {
+				t.Errorf("%+v costs %+v, want %s", h.held, got, h.cost)
+			}
+		}
+	})
+	t.Run("slices that never had a price", func(t *testing.T) {
+		t.Parallel()
+		s := scheduleSite(t, v1alpha1.PoolModeSliced)
+		s.kube.gpuPools[0].Spec.Pricing, s.kube.gpuPools[0].Status.AppliedPricing = nil, nil
+		slice(s)
+		if text, _, code := askPool(t, s, openedPool, openForm(formMode, "WholeCard")); code != http.StatusOK {
+			t.Errorf("refused for a price that is not there: %d\n%s", code, text)
 		}
 	})
 }

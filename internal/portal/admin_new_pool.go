@@ -458,7 +458,7 @@ func newPoolOpens(o poolObjects, now time.Time) []string {
 	if o.settings.Spec.DeviceClassName != o.name {
 		return []string{line} // settings of another pool give this one nothing
 	}
-	return append([]string{line, poolPriceInWords(o.settings, o.unit, now), poolAccessInWords(o.settings, o.teams)},
+	return append([]string{line, poolPriceInWords(o.settings, o.levels, o.unit, now), poolAccessInWords(o.settings, o.teams)},
 		poolAccess{o.settings, o.teams}.closesLater(pools.ClassState{Ready: true}, o.levels, o.unit, now)...)
 }
 
