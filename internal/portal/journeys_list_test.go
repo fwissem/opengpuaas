@@ -20,6 +20,8 @@ import (
 )
 
 type journeyCase struct {
+	// server makes the portal of the journey; nil: journeyServer.
+	server func(t *testing.T, publicURL string) testServer
 	seed   func(*testing.T, testServer, map[string]string)
 	verify func(*testing.T, testServer, map[string]string)
 }
@@ -99,7 +101,20 @@ func firstJourneyCases() map[string]journeyCase {
 			t.Errorf("double submit left %d reservations, want one", count)
 		}
 	}}
+	for id, w := range poolWorkflows() {
+		cases[id] = w.journeyCase()
+	}
 	return cases
+}
+
+// ciOnlyJourneys are the journeys that the lab table must not have, each with
+// its reason. A journey is in one of the two, never in none.
+func ciOnlyJourneys() map[string]string {
+	reasons := map[string]string{}
+	for id, w := range poolWorkflows() {
+		reasons[id] = w.why
+	}
+	return reasons
 }
 
 func labJourneyReasons() map[string]string {
@@ -215,21 +230,28 @@ func workflowChecks(t *testing.T) map[string]bool {
 	return checks
 }
 
-func checkJourneyLists(ids []string, checks map[string]bool, ci map[string]journeyCase, lab map[string]string) error {
+func checkJourneyLists(ids []string, checks map[string]bool, ci map[string]journeyCase, lab, ciOnly map[string]string) error {
 	seen := make(map[string]bool)
 	for _, id := range ids {
 		if seen[id] {
 			return fmt.Errorf("duplicate browser journey %s", id)
 		}
 		seen[id] = true
-		verify, known := checks[id]
-		if !known {
-			return fmt.Errorf("%s missing from e2e", id)
+		verify, onLab := checks[id]
+		why, offLab := ciOnly[id]
+		if onLab == offLab {
+			return fmt.Errorf("%s must be in the lab table or in the CI-only list, and not in both", id)
+		}
+		if offLab && strings.TrimSpace(why) == "" {
+			return fmt.Errorf("%s needs a CI-only reason", id)
 		}
 		entry, inCI := ci[id]
 		reason, inLab := lab[id]
 		if inCI == inLab {
 			return fmt.Errorf("%s must be in exactly one journey list", id)
+		}
+		if inLab && offLab {
+			return fmt.Errorf("%s runs nowhere: it is lab-only and CI-only", id)
 		}
 		if inLab && strings.TrimSpace(reason) == "" {
 			return fmt.Errorf("%s needs a lab-only reason", id)
@@ -241,8 +263,8 @@ func checkJourneyLists(ids []string, checks map[string]bool, ci map[string]journ
 	if len(seen) == 0 || len(ci) == 0 {
 		return fmt.Errorf("empty browser or CI journey list")
 	}
-	if len(seen) != len(checks) || len(seen) != len(ci)+len(lab) {
-		return fmt.Errorf("stale journey entries: browser %d, e2e %d, CI %d, lab-only %d", len(seen), len(checks), len(ci), len(lab))
+	if len(seen) != len(checks)+len(ciOnly) || len(seen) != len(ci)+len(lab) {
+		return fmt.Errorf("stale journey entries: browser %d, e2e %d, CI-only %d, CI %d, lab-only %d", len(seen), len(checks), len(ciOnly), len(ci), len(lab))
 	}
 	return nil
 }
@@ -278,26 +300,34 @@ func TestJourneyInventory(t *testing.T) {
 		}
 		ids = append(ids, journeyLiteralIDs(data)...)
 	}
-	if err := checkJourneyLists(ids, workflowChecks(t), ciJourneys, labOnlyJourneys); err != nil {
+	if err := checkJourneyLists(ids, workflowChecks(t), ciJourneys, labOnlyJourneys, ciOnlyJourneys()); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("%d CI, %d lab-only", len(ciJourneys), len(labOnlyJourneys))
+	t.Logf("%d CI, %d lab-only, %d CI-only", len(ciJourneys), len(labOnlyJourneys), len(ciOnlyJourneys()))
 }
 
 func TestJourneyListRejectsDrift(t *testing.T) {
 	ids := []string{"a"}
 	ci := map[string]journeyCase{"a": {}}
 	checks := map[string]bool{"a": false}
-	if err := checkJourneyLists(ids, checks, ci, nil); err != nil {
+	if err := checkJourneyLists(ids, checks, ci, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	withC := map[string]journeyCase{"a": {}, "c": {}}
+	if err := checkJourneyLists([]string{"a", "c"}, checks, withC, nil, map[string]string{"c": "why"}); err != nil {
+		t.Errorf("a CI-only journey with its reason: %v", err)
+	}
 	for label, err := range map[string]error{
-		"extra":        checkJourneyLists([]string{"a", "b"}, checks, ci, nil),
-		"missing":      checkJourneyLists(ids, checks, nil, nil),
-		"both":         checkJourneyLists(ids, checks, ci, map[string]string{"a": "lab"}),
-		"missing twin": checkJourneyLists(ids, map[string]bool{"a": true}, ci, nil),
-		"stale":        checkJourneyLists(ids, checks, ci, map[string]string{"b": "lab"}),
-		"duplicate":    checkJourneyLists([]string{"a", "a"}, checks, ci, nil),
+		"extra":                     checkJourneyLists([]string{"a", "b"}, checks, ci, nil, nil),
+		"missing":                   checkJourneyLists(ids, checks, nil, nil, nil),
+		"both":                      checkJourneyLists(ids, checks, ci, map[string]string{"a": "lab"}, nil),
+		"missing twin":              checkJourneyLists(ids, map[string]bool{"a": true}, ci, nil, nil),
+		"stale":                     checkJourneyLists(ids, checks, ci, map[string]string{"b": "lab"}, nil),
+		"duplicate":                 checkJourneyLists([]string{"a", "a"}, checks, ci, nil, nil),
+		"lab table and CI-only":     checkJourneyLists(ids, checks, ci, nil, map[string]string{"a": "why"}),
+		"CI-only without a reason":  checkJourneyLists([]string{"a", "c"}, checks, withC, nil, map[string]string{"c": " "}),
+		"CI-only and lab-only":      checkJourneyLists([]string{"a", "c"}, checks, ci, map[string]string{"c": "lab"}, map[string]string{"c": "why"}),
+		"CI-only that is not there": checkJourneyLists(ids, checks, withC, nil, map[string]string{"c": "why"}),
 	} {
 		if err == nil {
 			t.Errorf("accepted %s", label)

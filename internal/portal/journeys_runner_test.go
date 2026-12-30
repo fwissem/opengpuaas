@@ -171,7 +171,7 @@ func TestJourneyExports(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &ids) != nil {
 		t.Fatal("cannot read browser journey exports with Node")
 	}
-	if err := checkJourneyLists(ids, workflowChecks(t), ciJourneys, labOnlyJourneys); err != nil {
+	if err := checkJourneyLists(ids, workflowChecks(t), ciJourneys, labOnlyJourneys, ciOnlyJourneys()); err != nil {
 		t.Fatal("exported browser journeys do not match the inventory")
 	}
 }

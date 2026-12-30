@@ -84,7 +84,11 @@ func TestJourneysCI(t *testing.T) {
 			fx := map[string]string{"namespace": "team-b", "otherNamespace": "team-a", "team": "team-b", "poolSlice": "pool-a", "poolWhole": "pool-a", "poolSecond": "pool-b", "reservation": "ci-reservation", "newReservation": "ci-second", "noTeamNamespace": "other"}
 			var s testServer
 			url, password := newJourneyFront(t, func(publicURL string) http.Handler {
-				s = journeyServer(t, publicURL)
+				serve := journeyServer
+				if c.server != nil {
+					serve = c.server
+				}
+				s = serve(t, publicURL)
 				if c.seed != nil {
 					c.seed(t, s, fx)
 				}
