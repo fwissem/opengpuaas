@@ -164,8 +164,18 @@ func TestPoolNodesAgainstWhatIsInForce(t *testing.T) {
 			t.Errorf("%s: the button: %d, writes %v", what, code, poolWrites(s).calls)
 		}
 	}
+	// Asked for every node, refused for the one of another pool: that one was
+	// never here, so it does not go.
+	s := poolNodesSite(t)
+	s.kube.poolClasses[nodesPool].Status.Accepted = &v1alpha1.PoolClassNodes{Nodes: []string{"node-a"}}
+	other := acceptedPool("other.example.com")
+	other.Spec.Model, other.Spec.Nodes, other.Status.Accepted.Nodes = newPoolCard, []string{"node-e"}, []string{"node-e"}
+	s.kube.poolClasses[other.Name] = other
+	if text, _, code := askPool(t, s, nodesPath, nodesForm("node-b")); code != http.StatusOK || !strings.Contains(text, "Removed: node-a (1 reservation runs there).") {
+		t.Errorf("the node of another pool: %d\n%s", code, text)
+	}
 	// What is in force changed after the look: asked again.
-	s := poolNodesSite(t, "node-b", "node-e")
+	s = poolNodesSite(t, "node-b", "node-e")
 	_, form, _ := askPool(t, s, nodesPath, nodesForm("node-b"))
 	s.kube.poolClasses[nodesPool].Status.Accepted.Nodes = []string{"node-a", "node-b"}
 	if text, _, code := askPool(t, s, nodesPath, form); code != http.StatusOK || !strings.Contains(text, changedSinceMark) || len(poolWrites(s).calls) != 0 {

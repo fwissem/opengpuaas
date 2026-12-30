@@ -258,7 +258,7 @@ func TestNewPoolForm(t *testing.T) {
 	if body, text = page(""); !strings.Contains(text, "node-b, already in pool Training") || !strings.Contains(body, `name="node" value="node-b" disabled>`) || !strings.Contains(body, `name="node" value="node-a">`) {
 		t.Errorf("node-b is in a pool:\n%s", body)
 	}
-	c.Spec.Nodes, c.Spec.AllNodes = nil, true
+	c.Spec.Nodes, c.Spec.AllNodes, c.Status.Accepted = nil, true, &v1alpha1.PoolClassNodes{AllNodes: true}
 	if body, text = page(""); !strings.Contains(text, "Every node with this card is in a pool already.") || !strings.Contains(text, "No card model is left for a new pool.") || strings.Contains(body, " checked required>") {
 		t.Errorf("every node is in a pool:\n%s", text)
 	}

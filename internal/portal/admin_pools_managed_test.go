@@ -142,14 +142,15 @@ func TestPoolsPageModels(t *testing.T) {
 	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 3 cards on 2 nodes Create a pool for NVIDIA A100-SXM4-80GB"}) {
 		t.Errorf("no pool: %q", got)
 	}
-	// A pool of chosen nodes leaves the others.
+	// A pool of chosen nodes leaves the others. The operator gives it its nodes
+	// before it prepares it.
 	c := poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
-	c.Spec.Nodes = []string{"node-a"}
+	c.Spec.Nodes, c.Status.Accepted = []string{"node-a"}, &v1alpha1.PoolClassNodes{Nodes: []string{"node-a"}}
 	s.kube.poolClasses[c.Name] = c
 	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 1 card on 1 node Create a pool for NVIDIA A100-SXM4-80GB"}) {
 		t.Errorf("a pool on node-a: %q", got)
 	}
-	c.Spec.Nodes, c.Spec.AllNodes = nil, true
+	c.Spec.Nodes, c.Spec.AllNodes, c.Status.Accepted = nil, true, &v1alpha1.PoolClassNodes{AllNodes: true}
 	if got := models(); len(got) != 0 {
 		t.Errorf("a pool on every node: %q", got)
 	}
