@@ -21,22 +21,33 @@ type poolAccess struct {
 	teams    []v1alpha1.GPUTeam
 }
 
-// closesBySave is the line of a confirmation when the save closes a managed
-// pool, else nothing: one that is open now, or that would open once the operator
-// has judged its nodes. class and levels are what it leaves as they are.
-func closesBySave(title string, now, next poolAccess, class pools.ClassState, levels teams.Levels, at time.Time) []string {
+// openedOrClosedBySave says what the save does to a managed pool that is
+// switched on. It compares the reasons to be closed, not only open and closed:
+// what else keeps the pool closed, as cards being prepared, passes by itself.
+// closes is the line of the confirmation when a reason comes. opens: none
+// comes, and one goes. class and levels are what the save leaves as they are.
+func openedOrClosedBySave(title string, now, next poolAccess, class pools.ClassState, levels teams.Levels, at time.Time) (opens bool, closes []string) {
+	before, _ := pools.PoolClosed(now.settings, now.teams, class, levels, at)
+	after, price := pools.PoolClosed(next.settings, next.teams, class, levels, at)
+	if class.Removed || slices.Contains(after, v1alpha1.ReasonPoolDisabled) {
+		return false, nil
+	}
+	// No price and a price in an unread currency are one reason: no price yet.
+	unpriced := func(r string) bool { return r == v1alpha1.ReasonNoPriceInForce || r == v1alpha1.ReasonCurrencyUnread }
+	notIn := func(why []string) func(string) bool {
+		return func(r string) bool {
+			return !slices.Contains(why, r) && (!unpriced(r) || !slices.ContainsFunc(why, unpriced))
+		}
+	}
+	come := slices.DeleteFunc(after, func(r string) bool { return !notIn(before)(r) })
+	if len(come) == 0 {
+		return slices.ContainsFunc(before, notIn(after)), nil
+	}
 	verb := " closes: "
-	if !class.Ready {
-		class.Ready, verb = true, " stays closed: "
+	if len(before) > 0 {
+		verb = " stays closed: "
 	}
-	if why, _ := pools.PoolClosed(now.settings, now.teams, class, levels, at); len(why) > 0 {
-		return nil
-	}
-	why, price := pools.PoolClosed(next.settings, next.teams, class, levels, at)
-	if len(why) == 0 {
-		return nil
-	}
-	return []string{"Pool " + title + verb + pools.ClosedText(why, price) + " What runs goes on."}
+	return false, []string{"Pool " + title + verb + pools.ClosedText(come, price) + " What runs goes on."}
 }
 
 // closings are the managed pools that the change of the team's settings
@@ -86,7 +97,8 @@ func (tw *teamWrite) closings(ctx context.Context) []string {
 			out = append(out, "Pool "+title+" closes if no other team has access: its settings cannot be read now. What runs goes on.")
 			continue
 		}
-		out = append(out, closesBySave(title, poolAccess{&gp, tw.td.objs}, poolAccess{&gp, after}, class, levels, s.now())...)
+		_, closes := openedOrClosedBySave(title, poolAccess{&gp, tw.td.objs}, poolAccess{&gp, after}, class, levels, s.now())
+		out = append(out, closes...)
 	}
 	return out
 }

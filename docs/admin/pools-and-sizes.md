@@ -51,7 +51,7 @@ A pool that never had a price can take its first one **From now**: it starts whe
 
 ### Open a pool
 
-Tick **Pool enabled** on Pools and cards and press **Save**. When the pool was off, the portal asks first. The page says what users will see, which teams can reserve and their limits, the price, and whether the pool opens at once. If something is missing, it says "The pool stays closed for now" and names it; the pool then opens by itself as soon as nothing is missing any more. Press **Open the pool**, or **Cancel**.
+Tick **Pool enabled** on Pools and cards and press **Save**. When the pool was off, the portal asks first. It asks too when the pool is switched on but closed, and access for every team, the level or the mode in the same form takes away a reason why it is closed. The page says what users will see, the teams with access and their limits, the price, and whether the pool opens at once. If something is missing, it says "The pool stays closed for now" and names it; the pool then opens by itself as soon as nothing is missing any more. Press **Open the pool**, or **Cancel**. When a team gets access on its own page, a pool that lacks only that opens too; that page does not say so.
 
 The field for the display name of a pool without one is filled in with the card model in short. Only a save stores it.
 
@@ -66,7 +66,7 @@ Use **Change the nodes** on the page of the pool. The page shows the nodes wante
 
 ### What closes a pool without a switch
 
-A managed pool is open only while it has a price in force, is accepted by the operator, and at least one team has access. So another change can close it: a team that loses its access or is switched off, another service level, or another kind (slices or whole cards) without a price for it. The page that asks before such a change says "Pool X closes" with the reason, or "Pool X stays closed" when the operator has not accepted the pool yet. What runs goes on.
+A managed pool is open only while it has a price in force, is accepted by the operator, and at least one team has access. So another change can close it: a team that loses its access or is switched off, another service level, or another kind (slices or whole cards) without a price for it. The page that asks before such a change says "Pool X closes" with the reason, or "Pool X stays closed" when something else keeps it closed already. What runs goes on.
 
 ### Change not confirmed
 

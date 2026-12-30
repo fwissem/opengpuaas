@@ -93,7 +93,7 @@ func TestTeamSaveThatTakesTheLastAccess(t *testing.T) {
 			s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }))
 		}, closes},
 		{"another team has access", func(s testServer) { s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b")) }, ""},
-		{"closed already", func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing = nil }, ""},
+		{"closed already, without a price", func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing = nil }, stays},
 		{"switched off already", func(s testServer) { s.kube.gpuPools[0].Spec.Enabled = new(false) }, ""},
 		{"not accepted yet", func(s testServer) {
 			s.kube.poolClasses["pool-a"] = poolClass("pool-a", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")

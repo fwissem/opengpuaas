@@ -224,8 +224,15 @@ func TestOpeningNotToBeRead(t *testing.T) {
 	}
 }
 
-// TestPoolSaveThatClosesAPool: when who may use an open managed pool, or its
-// mode, is changed so that it closes, the confirmation says so.
+// preparing makes the cards of pool-a not accepted yet, as for minutes after its
+// creation: a reason to be closed that passes by itself.
+func preparing(s testServer) {
+	s.kube.poolClasses["pool-a"] = poolClass("pool-a", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
+}
+
+// TestPoolSaveThatClosesAPool: when who may use a managed pool, or its mode, is
+// changed so that it closes, or stays closed for one more reason, the
+// confirmation says so.
 func TestPoolSaveThatClosesAPool(t *testing.T) {
 	t.Parallel()
 	noTeam := func(s testServer) { s.kube.gpuTeams = nil }
@@ -245,7 +252,13 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 		{"no longer at a level", func(s testServer) { noTeam(s); s.kube.gpuPools[0].Spec.Level = "gold" }, []string{formServiceLevel, "pool:grant"}, "Pool SIM-A 80 GB closes: No team has access."},
 		{"to a mode without a price", byCard, []string{formMode, "Sliced"}, "Pool SIM-A 80 GB closes: " + noPriceText + " What runs goes on."},
 		{"a team keeps it", func(s testServer) { s.kube.gpuPools[0].Spec.Default = new(true) }, []string{formServiceLevel, "pool:grant"}, ""},
-		{"closed already", func(s testServer) { everyTeam(s); s.kube.gpuPools[0].Status.AppliedPricing = nil }, []string{formServiceLevel, "pool:grant"}, ""},
+		{"no longer for every team, its cards being prepared", func(s testServer) { everyTeam(s); preparing(s) }, []string{formServiceLevel, "pool:grant"}, "Pool GPU pool 1 stays closed: No team has access. What runs goes on."},
+		{"to a mode without a price, its cards being prepared", func(s testServer) { byCard(s); preparing(s) }, []string{formMode, "Sliced"}, "Pool GPU pool 1 stays closed: " + noPriceText + " What runs goes on."},
+		{"no longer for every team, without a price", func(s testServer) { everyTeam(s); s.kube.gpuPools[0].Status.AppliedPricing = nil }, []string{formServiceLevel, "pool:grant"}, "Pool SIM-A 80 GB stays closed: No team has access. What runs goes on."},
+		{"to a mode without a price, being removed", func(s testServer) {
+			byCard(s)
+			s.kube.poolClasses["pool-a"].DeletionTimestamp = new(metav1.Now())
+		}, []string{formMode, "Sliced"}, ""},
 		{"switched off as well", everyTeam, []string{formServiceLevel, "pool:grant", formEnabled, ""}, ""},
 		{"made by hand", func(s testServer) { everyTeam(s); s.srv.cfg.ManagedPools = nil }, []string{formServiceLevel, "pool:grant"}, ""},
 	} {
@@ -256,7 +269,7 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 			tc.change(s)
 			rec := s.adminPost(t, openedPool, "root", openForm(tc.form...), true)
 			body := mainContent(rec.Body.String())
-			if text := textOf(body); tc.says != "" && (rec.Code != http.StatusOK || !strings.Contains(text, tc.says)) || tc.says == "" && strings.Contains(text, " closes: ") {
+			if text := textOf(body); tc.says != "" && (rec.Code != http.StatusOK || !strings.Contains(text, tc.says)) || tc.says == "" && (strings.Contains(text, " closes: ") || strings.Contains(text, " stays closed: ")) {
 				t.Fatalf("%d, want %q\n%s", rec.Code, tc.says, text)
 			}
 			if rec.Code == http.StatusSeeOther {
@@ -294,7 +307,8 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 }
 
 // TestPoolSaveThatOpensAPool: a pool that is switched on but closed is opened by
-// a change of who may use it, or of its mode, too. That is asked as the switch.
+// a change of who may use it, or of its mode, too, at once or as soon as the
+// rest is there. That is asked as the switch.
 func TestPoolSaveThatOpensAPool(t *testing.T) {
 	t.Parallel()
 	noTeam := func(s testServer) { s.kube.gpuTeams = nil }
@@ -312,8 +326,16 @@ func TestPoolSaveThatOpensAPool(t *testing.T) {
 			[]string{"Users will see: Training, 8 x 20 GB", "Teams with access: team-a (no limit), team-b (no limit), team-c (no limit).", "Price now: 1 "}},
 		{"to a mode with a price", cardPriceOnly, []string{formMode, "WholeCard"},
 			[]string{"Users will see: Training, 2 whole cards on SIM-A 80 GB.", "Teams with access: team-a (no limit).", "Price now: 5 "}},
-		{"still without a price", func(s testServer) { noTeam(s); s.kube.gpuPools[0].Status.AppliedPricing = nil },
-			[]string{formServiceLevel, "pool:default"}, nil},
+		{"to every team, its cards being prepared", func(s testServer) { noTeam(s); preparing(s) }, []string{formServiceLevel, "pool:default"},
+			[]string{"Teams with access: team-a (no limit), team-b (no limit), team-c (no limit).", staysClosed + " Its cards are not accepted yet. " + opensLater}},
+		{"to a mode with a price, its cards being prepared", func(s testServer) { cardPriceOnly(s); preparing(s) }, []string{formMode, "WholeCard"},
+			[]string{"Price now: 5 ", staysClosed + " Its cards are not accepted yet. " + opensLater}},
+		{"to every team, without a price", func(s testServer) { noTeam(s); s.kube.gpuPools[0].Status.AppliedPricing = nil },
+			[]string{formServiceLevel, "pool:default"}, []string{staysClosed + " " + noPriceText + " " + opensLater}},
+		{"to every team, being removed", func(s testServer) {
+			noTeam(s)
+			s.kube.poolClasses["pool-a"].DeletionTimestamp = new(metav1.Now())
+		}, []string{formServiceLevel, "pool:default"}, nil},
 		{"open already", func(testServer) {}, []string{formServiceLevel, "pool:default"}, nil},
 		{"made by hand", func(s testServer) { noTeam(s); s.srv.cfg.ManagedPools = nil }, []string{formServiceLevel, "pool:default"}, nil},
 	} {
@@ -334,7 +356,11 @@ func TestPoolSaveThatOpensAPool(t *testing.T) {
 			if code != http.StatusOK || len(s.kube.writes) != 0 || len(fields[fieldSeen]) == 0 {
 				t.Fatalf("%d, %d writes, form %v\n%s", code, len(s.kube.writes), fields, text)
 			}
-			for _, want := range append(tc.says, "Open pool Training?", opensAtOnce) {
+			state := opensAtOnce
+			if strings.HasPrefix(tc.says[len(tc.says)-1], staysClosed) {
+				state = opensLater
+			}
+			for _, want := range append(tc.says, "Open pool Training?", state) {
 				if !strings.Contains(text, want) {
 					t.Errorf("lacks %q\n%s", want, text)
 				}

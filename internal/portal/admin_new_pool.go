@@ -554,17 +554,9 @@ const (
 )
 
 // auditPool logs a write of a managed pool that was made, and records its event
-// on uid. In its own time, as the write stands, and before the listener stops
-// writing: the page must still say so. The event may be what is lost.
+// on uid, all in the time of auditContext. The event may be what is lost.
 func (s *Server) auditPool(ctx context.Context, id auth.Identity, verb, name string, uid types.UID, reason, what string, attrs ...any) {
-	end := time.Now().Add(poolAuditTimeout)
-	if limit, ok := ctx.Deadline(); ok {
-		// The request began RequestTimeout before its limit.
-		if last := limit.Add(WriteTimeout - s.cfg.RequestTimeout - time.Second); last.Before(end) {
-			end = last
-		}
-	}
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
+	ctx, cancel := s.auditContext(ctx, poolAuditTimeout)
 	defer cancel()
 	if uid == "" { // the event names the pool without it too
 		readCtx, stop := context.WithTimeout(ctx, poolUIDTimeout)

@@ -68,14 +68,10 @@ func (s *Server) confirmPoolSave(w http.ResponseWriter, r *http.Request, id auth
 			c.facts, c.seen, c.effects = true, seen, append(c.effects, "Whether pool "+title+" opens or closes by this cannot be read now.")
 			break
 		}
-		now := s.now()
-		before, _ := pools.PoolClosed(gp, f.teams.objs, f.class, f.levels.levels, now)
-		after, _ := pools.PoolClosed(next, f.teams.objs, f.class, f.levels.levels, now)
-		if len(before) > 0 && len(after) == 0 {
+		opens, closes := openedOrClosedBySave(title, poolAccess{gp, f.teams.objs}, poolAccess{next, f.teams.objs}, f.class, f.levels.levels, s.now())
+		if opens {
 			c = s.opening(ctx, c, seen, next, f)
-			break
-		}
-		if closes := closesBySave(title, poolAccess{gp, f.teams.objs}, poolAccess{next, f.teams.objs}, f.class, f.levels.levels, now); len(closes) > 0 {
+		} else if len(closes) > 0 {
 			c.facts, c.seen, c.effects = true, seen, append(c.effects, closes...)
 		}
 	}
