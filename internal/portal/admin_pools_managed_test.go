@@ -1,0 +1,264 @@
+package portal
+
+import (
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
+)
+
+// poolLines are the rows of the table of the pools, as text, and poolModels the
+// lines of the card models without a pool.
+func poolLines(t *testing.T, s testServer) (rows, models []string, body string) {
+	t.Helper()
+	rec := s.do("GET", "/admin/pools", "root")
+	if rec.Code != 200 {
+		t.Fatalf("%d", rec.Code)
+	}
+	body = mainContent(rec.Body.String())
+	part := func(from, to, sep string) (out []string) {
+		_, rest, _ := strings.Cut(body, from)
+		text, _, _ := strings.Cut(rest, to)
+		pieces := strings.Split(text, sep)
+		for _, p := range pieces[1:] {
+			out = append(out, textOf("<p "+p))
+		}
+		return out
+	}
+	if rows = part(`id="pool-list"`, "</table>", "<tr"); len(rows) > 0 {
+		rows = rows[1:] // the head
+	}
+	return rows, part(`id="free-models"`, "</ul>", "<li"), body
+}
+
+// oldPoolWords are the sentences of an installation whose pools are made by
+// hand.
+var oldPoolWords = []string{"never creates or deletes one", "adds the pools with their DeviceClasses", "The portal creates no DeviceClass", "--pools", "is out of scope here"}
+
+// TestPoolsPageWithoutAnyPool: on a new installation the first page shows the
+// cards there are, whatever driver publishes them.
+func TestPoolsPageWithoutAnyPool(t *testing.T) {
+	t.Parallel()
+	s := newPoolServerWith(t, nil)
+	rows, models, body := poolLines(t, s)
+	if len(rows) != 0 || !slices.Equal(models, []string{"<script>alert(1)</script> , 1 card on 1 node", "SIM-A-80GB , 2 cards on 1 node"}) {
+		t.Errorf("rows %q, models %q", rows, models)
+	}
+	if strings.Contains(body, "<script>") {
+		t.Error("markup came through")
+	}
+	text := textOf(body)
+	if !strings.Contains(text, "No GPU pool yet") {
+		t.Errorf("the page does not say that there is no pool:\n%s", text)
+	}
+	for _, old := range oldPoolWords {
+		if strings.Contains(text, old) {
+			t.Errorf("the page of an installation with managed pools says %q", old)
+		}
+	}
+}
+
+// TestPoolsPageLinesOfManagedPools: a line for each pool with its state and its
+// page: also for one that the running portal does not know, for an
+// administrator who may list the pools.
+func TestPoolsPageLinesOfManagedPools(t *testing.T) {
+	t.Parallel()
+	s, list := newPoolServer(t, "pool-a")
+	s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
+	s.kube.poolClasses["new.example.com"] = poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
+	s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings("pool-a", s.clk.Now()), poolObject("pool-b")}
+	rows, _, body := poolLines(t, s)
+	if len(rows) != 3 || !strings.Contains(rows[0], "Open") || !strings.HasSuffix(rows[0], "Pool page") ||
+		strings.HasSuffix(rows[1], "Pool page") || !strings.Contains(rows[2], "A100") || !strings.Contains(rows[2], "Being prepared") || !strings.HasSuffix(rows[2], "Pool page") {
+		t.Errorf("rows %q", rows)
+	}
+	for _, href := range []string{`href="/admin/pools/pool-a"`, `href="/admin/pools/new.example.com"`} {
+		if !strings.Contains(body, href) {
+			t.Errorf("no %s", href)
+		}
+	}
+	if strings.Contains(body, `href="/admin/pools/pool-b"`) || strings.Contains(textOf(body), "Only a cluster administrator") {
+		t.Error("a pool made by hand has a pool page, or the cluster administrator is told that he is none")
+	}
+	// Without the right nobody lists with his token, and he is told who may.
+	revokeAll(s, poolManagerRules[0])
+	before := list.calls
+	rows, _, body = poolLines(t, s)
+	if len(rows) != 2 || !strings.Contains(rows[0], "Open") || list.calls != before ||
+		!strings.Contains(textOf(body), "Only a cluster administrator creates, changes or deletes a pool.") {
+		t.Errorf("a portal administrator: rows %q, %d lists", rows, list.calls-before)
+	}
+	// Preparing, closed or removed is no fault to warn of at the top.
+	s.kube.gpuPools[0].Spec.Enabled = nil
+	s.clk.Advance(InventoryCacheTTL + 1)
+	if rows, _, body = poolLines(t, s); !strings.Contains(rows[0], "Ready and closed") || strings.Contains(textOf(body), "is disabled. Its running reservations") {
+		t.Errorf("a closed pool: %q", rows)
+	}
+	// Gone from the cluster, still known to the running portal.
+	delete(s.kube.poolClasses, "pool-a")
+	if rows, _, _ = poolLines(t, s); !strings.Contains(rows[0], "Not known") {
+		t.Errorf("a pool without its class whose name nobody noted: %q", rows)
+	}
+	s.kube.poolGuard["ValidatingAdmissionPolicy"].SetAnnotations(map[string]string{pools.AnnotationUsedPoolNames: `[{"name":"pool-a","uid":"uid-pool-a"}]`})
+	if rows, _, _ = poolLines(t, s); !strings.Contains(rows[0], "Removed") {
+		t.Errorf("a removed pool: %q", rows)
+	}
+}
+
+// TestPoolsPageListUnreadable: the pools that the portal knows stay, and one
+// sentence says that others may be missing. No text of the API server is shown.
+func TestPoolsPageListUnreadable(t *testing.T) {
+	t.Parallel()
+	s, list := newPoolServer(t, "pool-a")
+	s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
+	s.kube.poolClasses["new.example.com"] = acceptedPool("new.example.com")
+	s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings("pool-a", s.clk.Now())}
+	list.err = apierrors.NewForbidden(classGR, "", errNotComplete)
+	rows, _, body := poolLines(t, s)
+	text := textOf(body)
+	if len(rows) != 2 || !strings.Contains(rows[0], "Open") || !strings.Contains(text, "The list of the pools cannot be read now, so a pool that was just created can be missing here.") || strings.Contains(text, "forbidden") {
+		t.Errorf("rows %q in\n%s", rows, text)
+	}
+	s.kube.poolClassErr = errNotComplete
+	if rows, _, _ = poolLines(t, s); len(rows) != 2 || !strings.Contains(rows[0], "Not known now") {
+		t.Errorf("the class unread too: %q", rows)
+	}
+}
+
+// TestPoolsPageModels: the cards that no pool gives, node by node.
+func TestPoolsPageModels(t *testing.T) {
+	t.Parallel()
+	s := newPoolServerWith(t, nil)
+	s.invr.slices = append(partitionedCards(driverA, "node-a", "NVIDIA A100-SXM4-80GB", 2), partitionedCards(driverA, "node-c", "NVIDIA A100-SXM4-80GB", 1)...)
+	models := func() []string { _, m, _ := poolLines(t, s); return m }
+	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 3 cards on 2 nodes"}) {
+		t.Errorf("no pool: %q", got)
+	}
+	// A pool of chosen nodes leaves the others.
+	c := poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
+	c.Spec.Nodes = []string{"node-a"}
+	s.kube.poolClasses[c.Name] = c
+	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 1 card on 1 node"}) {
+		t.Errorf("a pool on node-a: %q", got)
+	}
+	c.Spec.Nodes, c.Spec.AllNodes = nil, true
+	if got := models(); len(got) != 0 {
+		t.Errorf("a pool on every node: %q", got)
+	}
+	c.Spec.Model = "NVIDIA L4"
+	// A node outside OpenGPUaaS gives no pool a card.
+	s.invr.unmanaged = []string{"node-c"}
+	s.clk.Advance(InventoryCacheTTL + 1)
+	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 2 cards on 1 node"}) {
+		t.Errorf("node-c is outside: %q", got)
+	}
+	// Half published: no number, and what to do.
+	s.invr.slices = s.invr.slices[1:2]
+	s.clk.Advance(InventoryCacheTTL + 1)
+	_, got, body := poolLines(t, s)
+	if len(got) != 0 || !strings.Contains(textOf(body), "The driver is still publishing the cards of node node-a. Try again in a moment.") {
+		t.Errorf("half published: %q\n%s", got, textOf(body))
+	}
+	s.invr.slices = nil
+	s.clk.Advance(InventoryCacheTTL + 1)
+	if _, _, body = poolLines(t, s); !strings.Contains(textOf(body), "No node publishes GPU cards now. Check the GPU driver, then load this page again.") {
+		t.Errorf("nothing published:\n%s", textOf(body))
+	}
+}
+
+// TestPoolsPageModelsOfHandMadePools: cards that a pool made by hand gives are
+// not without a pool.
+func TestPoolsPageModelsOfHandMadePools(t *testing.T) {
+	t.Parallel()
+	s, _ := newPoolServer(t)
+	s.kube.gpuPools = []v1alpha1.GPUPool{poolObject("pool-a"), poolObject("pool-b")}
+	if _, models, body := poolLines(t, s); len(models) != 0 || !strings.Contains(textOf(body), "Every card model has a pool.") {
+		t.Errorf("%q\n%s", models, textOf(body))
+	}
+}
+
+// kustomizeParts are the parts of Pools and cards that differ between an
+// installation with managed pools and one without: all above the nodes, and the
+// card models without a pool.
+func kustomizeParts(t *testing.T, s testServer) string {
+	t.Helper()
+	body := mainContent(s.do("GET", "/admin/pools", "root").Body.String())
+	top, rest, ok := strings.Cut(body, `<section class="card" id="nodes">`)
+	_, models, ok2 := strings.Cut(rest, `<h2>Card models without a pool</h2>`)
+	if !ok || !ok2 {
+		t.Fatalf("the page has other parts:\n%s", body)
+	}
+	return withoutBlankLines(top + "\n<!-- nodes and settings -->\n" + models)
+}
+
+func withoutBlankLines(text string) string {
+	var out []string
+	for line := range strings.Lines(text) {
+		if strings.TrimSpace(line) != "" {
+			out = append(out, strings.TrimRight(line, "\r\n"))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// TestPoolsPageOnKustomize: an installation without managed pools shows what it
+// showed before there were any, and does not know their pages.
+func TestPoolsPageOnKustomize(t *testing.T) {
+	t.Parallel()
+	s := newWriteServer(t)
+	s.sar.mu.Lock()
+	s.sar.rules = append(s.sar.rules, poolManagerRules...)
+	s.sar.mu.Unlock()
+	want, err := os.ReadFile("testdata/pools_kustomize.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kustomizeParts(t, s); got != withoutBlankLines(string(want)) {
+		t.Errorf("the page changed:\n%s", got)
+	}
+	for _, name := range []string{"not-there", "a.example.com"} {
+		if rec := s.do("GET", "/admin/pools/"+name, "root"); !isNotFoundPage(rec) {
+			t.Errorf("GET %s: %d, want the page of an unknown address", name, rec.Code)
+		}
+	}
+	// A pool's address takes its settings only, as before.
+	if rec := s.do("GET", "/admin/pools/pool-a", "root"); rec.Code != 405 || rec.Header().Get("Allow") != "POST" {
+		t.Errorf("GET pool-a: %d, Allow %q", rec.Code, rec.Header().Get("Allow"))
+	}
+}
+
+// managedPoolPages are the pages of the managed pools: an open pool, one being
+// prepared that the running portal does not know yet, one that goes, and a
+// confirmation that asks again, with its file for Git.
+func managedPoolPages(t *testing.T) map[string]string {
+	t.Helper()
+	s, _ := newPoolServer(t, "pool-a")
+	now := s.clk.Now()
+	s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
+	s.kube.poolClasses["new.example.com"] = poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "This pool is being prepared. This takes about five minutes.")
+	going := poolClass("old.example.com", metav1.ConditionFalse, pools.ReasonPoolBeingRemoved, "1 reservation is left.")
+	going.DeletionTimestamp = &metav1.Time{Time: now}
+	s.kube.poolClasses[going.Name] = going
+	last := reservedAssignment("team-b", "last", now.Add(-time.Hour), now.Add(time.Hour))
+	last.Spec.Pool = going.Name
+	s.kube.put(last)
+	s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings("pool-a", now), poolObject("pool-b")}
+	pages := map[string]string{"root pool changed confirm": changedConfirmation(t, s)}
+	for name, path := range map[string]string{
+		"root managed /admin/pools": routeAdminPools, "root pool open": "/admin/pools/pool-a", "root pool prepared": "/admin/pools/new.example.com", "root pool going": "/admin/pools/old.example.com",
+	} {
+		rec := s.do("GET", path, "root")
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+		pages[name] = rec.Body.String()
+	}
+	return pages
+}

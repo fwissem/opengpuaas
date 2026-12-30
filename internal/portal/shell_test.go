@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -423,6 +424,7 @@ func renderedPages(t *testing.T, s testServer) map[string]string {
 	r.Header.Set(auth.DefaultTokenHeader, "refused-token")
 	r.AddCookie(&http.Cookie{Name: reloginCookie, Value: "1"})
 	pages["sign in again"] = serve(newStrictServer(t), r).Body.String()
+	maps.Copy(pages, managedPoolPages(t))
 	return pages
 }
 

@@ -1,0 +1,58 @@
+{{define "title"}}Pool {{.AdminPool.Title}} - OpenGPUaaS{{end}}
+{{define "content"}}
+{{with .AdminPool}}
+<div class="page-header">
+  <h1>{{.Title}}</h1>
+  <p class="muted">Read at {{localTime .ReadAt}}. <a href="/admin/pools/{{.Name}}">Refresh</a></p>
+</div>
+{{with .State.Warning}}<div class="alert alert-warning" role="status">Warning: {{withLocalTimes .}}</div>{{end}}
+<section class="card" id="state">
+  <div class="card-title"><h2>The pool</h2></div>
+  <dl class="facts">
+    <dt>State</dt><dd><strong>{{.State.Word}}</strong>{{with .State.Text}}<br>{{withLocalTimes .}}{{end}}</dd>
+    {{if .Model}}<dt>Cards</dt><dd>{{.Model}} <span class="muted">(fixed)</span></dd>{{end}}
+    <dt>Technical name</dt><dd><code>{{.Name}}</code> <span class="muted">(fixed)</span></dd>
+    {{if .Wanted}}<dt>Nodes</dt><dd>{{if .InForce}}Wanted: {{end}}{{.Wanted}}{{with .Nodes}}
+      <details><summary>All {{len .}} nodes</summary><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></details>{{end}}{{with .InForce}}<br>In force: {{.}}{{end}}</dd>{{end}}
+  </dl>
+  {{with .RightsWhy}}<p class="muted" id="pool-rights">{{.}}</p>{{end}}
+</section>
+{{if or .Steps .StepsWhy}}
+<section class="card" id="next">
+  <div class="card-title"><h2>Next steps</h2></div>
+  {{with .StepsWhy}}<p class="muted">{{.}}</p>{{end}}
+  {{with .Steps}}<dl class="facts">
+    {{range .}}<dt>{{.What}}</dt><dd>{{.Now}}{{if .Href}} <a href="{{.Href}}">{{.Link}}</a>{{end}}</dd>
+    {{end}}
+  </dl>
+  {{end}}
+  {{if ne .State.Word "Open"}}<p class="muted">You can stop here and go on another day: nobody can reserve until the pool is open.</p>{{end}}
+</section>
+{{end}}
+{{if .BlockersUnread}}<div class="alert alert-warning" role="status">The reservations cannot be read now. Load this page again.</div>{{end}}
+{{if .Blockers}}
+<section class="card" id="held">
+  <div class="card-title"><h2>What still holds it</h2></div>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Reservation</th><th scope="col">Now</th><th scope="col">What to do</th><th scope="col">Page</th></tr></thead>
+    <tbody>
+    {{range .Blockers}}<tr><th scope="row"><code>{{.Namespace}}/{{.Name}}</code></th><td>{{withLocalTimes .Now}}</td><td>{{.Do}}</td><td><a href="/admin?namespace={{.Namespace}}" aria-label="Open the reservations of {{.Namespace}}">Open</a></td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{with .MoreBlockers}}<p>And {{.}} more: <a href="/admin">all reservations</a>.</p>{{end}}
+</section>
+{{end}}
+{{with .YAML}}
+<section class="card">
+  <details class="tech"><summary>YAML of the pool</summary>
+  <div class="code-block">
+  <pre class="snippet" id="yaml" tabindex="0">{{.}}</pre>
+  <button type="button" class="btn btn-link" data-copy="yaml" hidden>Copy</button>
+  </div>
+  </details>
+</section>
+{{end}}
+<p><a href="/admin/pools">Back to Pools and cards</a></p>
+{{end}}
+{{end}}

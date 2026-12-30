@@ -339,3 +339,21 @@ func TestFlagManagedPools(t *testing.T) {
 		t.Errorf("a managed pool that is not among --pools: %v, want an error that names the flag", err)
 	}
 }
+
+// TestManagedPoolsGivenEmptyOrAbsent: the argument without a pool tells that
+// this installation can have managed pools; without the argument it cannot.
+func TestManagedPoolsGivenEmptyOrAbsent(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"absent", nil, false},
+		{"empty", []string{"--managed-pools="}, true},
+		{"with a pool", []string{"--managed-pools", "gpu-pool"}, true},
+	} {
+		if got := parse(t, tt.args...).ManagedPoolsSet; got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

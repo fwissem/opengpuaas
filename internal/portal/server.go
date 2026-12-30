@@ -177,6 +177,9 @@ type Server struct {
 	// nodes reads and labels the GPU nodes with an administrator's own token
 	// (the node switch of Pools and cards); nil writes nothing.
 	nodes NodeClient
+	// poolClasses lists the managed pools with an administrator's own token;
+	// nil lists none.
+	poolClasses PoolClassLister
 	// clusterVersion reads the cluster's Kubernetes version (the MIG switch).
 	clusterVersion ClusterVersion
 	now            func() time.Time
@@ -285,6 +288,11 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		routeBillingOrganisations:     s.handleBillingOrganisations,
 		routeBillingIntervalsCSV:      s.handleBillingIntervals("csv"),
 		routeBillingIntervalsJSON:     s.handleBillingIntervals("json"),
+	}
+	// The page of a managed pool, where there can be one: elsewhere its address
+	// is unknown to everybody.
+	if cfg.ManagedPoolsSet {
+		s.api[routeAdminPool] = s.handleAdminPoolPage
 	}
 	for path := range userTopics() {
 		s.api[path] = s.handleHelpPage

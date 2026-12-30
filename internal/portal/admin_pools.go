@@ -344,17 +344,24 @@ type adminPoolsPage struct {
 	// taking a node out does under the setting switchGPUStack.
 	Nodes                []nodeRow
 	NodesWhy, NodesIntro string
+	// Managed is what an installation that can have managed pools shows more,
+	// and other than Models, PoolsProblem and Pools; nil elsewhere.
+	Managed *managedPools
 }
 
 func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 	id, _ := auth.FromContext(r.Context())
 	data, perr := s.readParams(r.Context())
 	params := s.paramsOrNil(data, perr)
-	models, err := s.inventory.modelsWithoutPool(r.Context(), controller.ParsePools(params[controller.ParamProtectedDeviceClasses]), params != nil)
-	if err != nil {
-		s.log.Error("reading the card models failed", "error", err)
-		s.refuseUnavailable(w, r)
-		return
+	var models []unpooledModel
+	if !s.cfg.ManagedPoolsSet {
+		var err error
+		models, err = s.inventory.modelsWithoutPool(r.Context(), controller.ParsePools(params[controller.ParamProtectedDeviceClasses]), params != nil)
+		if err != nil {
+			s.log.Error("reading the card models failed", "error", err)
+			s.refuseUnavailable(w, r)
+			return
+		}
 	}
 	page := &adminPoolsPage{Pools: s.cfg.Pools}
 	if params == nil {
@@ -421,7 +428,8 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		s.countBelowLevel(r.Context(), inv, page.Rows, keys, levels)
 	}
 	// What a limit of 0 means (decision 41): the teams that override it.
-	if teamObjs, err := s.gpuTeams(r.Context()); err != nil {
+	teamObjs, err := s.gpuTeams(r.Context())
+	if err != nil {
 		s.log.Warn("listing the GPUTeams failed; the pools do not say which teams override the lifetime limit", "error", err)
 	} else {
 		for i := range page.Rows {
@@ -429,6 +437,9 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 				page.Rows[i].LifetimeNote, page.Rows[i].LifetimeOverrides = lifetimeNote(teamObjs, page.Rows[i].Name)
 			}
 		}
+	}
+	if s.cfg.ManagedPoolsSet {
+		s.addManagedPools(r, id, page, objs.Items, poolObjects{teams: teamObjs, levels: levels, settingsUnread: err != nil || page.LevelsProblem != ""})
 	}
 	if pool, size, ok := limitPrefill(r, inv.catalog); ok {
 		for i := range page.Rows {
@@ -505,6 +516,8 @@ func (s *Server) countBelowLevel(ctx context.Context, inv *InventoryView, rows [
 // it, and the settings of its GPUPool.
 type poolAdmin struct {
 	Name, Title, Model, Problem string
+	// State is that of a managed pool; nil for one made by hand.
+	State *poolStateView
 	// Frag is the pool's cards with their free slices and holders (the old
 	// Fragmentation page); nil when the pool cannot be shown.
 	Frag *fragPool

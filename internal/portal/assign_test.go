@@ -23,6 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -89,6 +90,12 @@ type fakeKube struct {
 	// For the Admin view's Pools and Teams writes (admin_write_fake_test.go).
 	gpuPools  []v1alpha1.GPUPool
 	updateErr error
+	// poolClasses are the GPUPoolClasses by name, poolGuard the policy that
+	// guards them and its binding, by kind; poolClassErr and poolGuardErr fail
+	// their reads.
+	poolClasses                map[string]*v1alpha1.GPUPoolClass
+	poolGuard                  map[string]*unstructured.Unstructured
+	poolClassErr, poolGuardErr error
 	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
 	writes []string
 	// fence and fenceBinding are namespace-label-fence as deploy/base ships
@@ -261,7 +268,7 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}
 		*o = *k.params.DeepCopy()
-	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
+	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam, *v1alpha1.GPUPoolClass, *unstructured.Unstructured:
 		return k.getCluster(key, obj)
 	case *admissionregistrationv1.ValidatingAdmissionPolicy:
 		switch {

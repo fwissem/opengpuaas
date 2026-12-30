@@ -530,6 +530,15 @@ func (id Identity) sarExtra() map[string][]string {
 	return out
 }
 
+// MayUseRole tells whether the token of the identity can carry the rights of
+// the ClusterRole role: it has no scopes, or one of them is that role in every
+// namespace. It says nothing of what the user may do (Checker), and the API
+// server decides in any case: it is for what a page offers.
+func (id Identity) MayUseRole(role string) bool {
+	scopes, limited := id.Extra[scopesExtraKey]
+	return !limited || slices.Contains(scopes, "role:"+role+":*")
+}
+
 // ParseScopes splits a comma-separated scope list, trimming each scope and
 // dropping empty ones.
 func ParseScopes(s string) []string {

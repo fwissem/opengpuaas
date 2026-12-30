@@ -1,0 +1,473 @@
+package portal
+
+import (
+	"cmp"
+	"context"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
+)
+
+// The page of one managed pool (GET /admin/pools/{pool}): what its objects say,
+// read at each load. Whoever comes later, another administrator or on another
+// day, goes on from here. The running portal need not know the pool.
+
+const (
+	// poolVerdictWait is how long the operator may take for its first look.
+	poolVerdictWait = 2 * time.Minute
+	// maxPoolBlockers bounds the reservations listed that hold a pool.
+	maxPoolBlockers = 50
+	// maxNodesInLine is how many nodes a line names; a list has them all.
+	maxNodesInLine = 10
+)
+
+// poolObjects is what was read of one managed pool.
+type poolObjects struct {
+	name string
+	// class says which cards the pool has, settings who may use it; nil: there
+	// are none, unless they could not be read.
+	class    *v1alpha1.GPUPoolClass
+	settings *v1alpha1.GPUPool
+	teams    []v1alpha1.GPUTeam
+	levels   teams.Levels
+	// used are the technical names that are never given again. Read only when
+	// there is no class.
+	used pools.UsedPoolNames
+	// What could not be read. settingsUnread is about the settings, the teams
+	// and the levels.
+	classUnread, settingsUnread, usedUnread bool
+}
+
+// poolStage is where a managed pool is in its life.
+type poolStage int
+
+const (
+	// poolIsUnknown: there is no managed pool of the name, and there was none.
+	poolIsUnknown poolStage = iota
+	// poolIsUnread: that cannot be told now.
+	poolIsUnread
+	// poolWaits for a verdict, for its preparation, or for an administrator.
+	poolWaits
+	// poolIsAccepted, and whether it is open cannot be told.
+	poolIsAccepted
+	poolIsClosed
+	poolIsOpen
+	// poolGoes: its deletion was asked.
+	poolGoes
+	poolIsGone
+)
+
+// poolStateView is the state of a managed pool in words.
+type poolStateView struct {
+	Stage      poolStage
+	Word, Text string
+	// Warning is what the operator says of a pool that it accepts all the same.
+	Warning string
+	// Missing are the reasons why a pool with settings is closed
+	// (pools.WhyClosed).
+	Missing []string
+}
+
+// poolReasonWords are the operator's reasons for not accepting a pool. Its own
+// sentence follows, which says what to do.
+var poolReasonWords = map[string]string{
+	pools.ReasonPoolPreparing:            "Being prepared",
+	pools.ReasonPoolCardsBeingPublished:  "Being prepared",
+	pools.ReasonPoolWaitingForInstall:    "Being prepared",
+	pools.ReasonPoolBeingRemoved:         "Being removed",
+	pools.ReasonPoolAccepted:             "Not accepted", // never given with a refusal
+	pools.ReasonPoolUnprotectedWrite:     "Not accepted",
+	pools.ReasonPoolModelChanged:         "Not accepted",
+	pools.ReasonPoolNameTaken:            "Not accepted",
+	pools.ReasonPoolNameUsedBefore:       "Not accepted",
+	pools.ReasonPoolNamesExhausted:       "Not accepted",
+	pools.ReasonPoolNamesLost:            "Not accepted",
+	pools.ReasonPoolTooMany:              "Not accepted",
+	pools.ReasonPoolNodesNotSaid:         "Not accepted",
+	pools.ReasonPoolNodeTaken:            "Not accepted",
+	pools.ReasonPoolCardsInHandMade:      "Not accepted",
+	pools.ReasonPoolInstallUntrusted:     "Not accepted",
+	pools.ReasonPoolModelNotPublished:    "Not accepted",
+	pools.ReasonPoolModelFromTwoDrivers:  "Not accepted",
+	pools.ReasonPoolModelNotSelectable:   "Not accepted",
+	pools.ReasonPoolDriverChanged:        "Not accepted",
+	pools.ReasonUnprotectedDeviceClasses: "Not accepted",
+	"DeviceClassChanged":                 "Not accepted", // the operator's own
+}
+
+// poolStateOf is the state of the pool of o at now. It judges nothing: the
+// operator says whether the cards are accepted, and WhyClosed, with which the
+// controller decides, whether the pool is open.
+func poolStateOf(o poolObjects, now time.Time) poolStateView {
+	c := o.class
+	if o.classUnread {
+		return poolUnreadState
+	}
+	if c == nil {
+		return poolWithoutClass(o)
+	}
+	verdict := meta.FindStatusCondition(c.Status.Conditions, poolguard.ConditionAccepted)
+	switch {
+	case !c.DeletionTimestamp.IsZero() && verdict != nil && verdict.Reason == pools.ReasonPoolBeingRemoved:
+		return poolStateView{Stage: poolGoes, Word: poolReasonWords[verdict.Reason], Text: verdict.Message}
+	case !c.DeletionTimestamp.IsZero():
+		return poolStateView{Stage: poolGoes, Word: "Deletion asked", Text: "A new request can still join the waiting list for a moment. It gets no GPU."}
+	case verdict == nil || verdict.ObservedGeneration != c.Generation || c.Status.ObservedGeneration != c.Generation:
+		st := poolStateView{Stage: poolWaits, Word: "Being checked"}
+		if now.Sub(poolWrittenAt(c)) > poolVerdictWait {
+			st.Text = "OpenGPUaaS has not looked at this pool yet. Check that its operator runs."
+		}
+		return st
+	case !pools.PoolOpen(c):
+		return poolStateView{Stage: poolWaits, Word: cmp.Or(poolReasonWords[verdict.Reason], "Not known"), Text: verdict.Message}
+	}
+	st := acceptedPoolState(o, now)
+	if verdict.Reason != pools.ReasonPoolAccepted {
+		st.Warning = verdict.Message
+	}
+	return st
+}
+
+var poolUnreadState = poolStateView{Stage: poolIsUnread, Word: "Not known now", Text: "The state cannot be read now."}
+
+// poolWithoutClass: a name that a managed pool had is never free again, so it
+// tells that the pool was removed. A list that is not whole proves only what is
+// in it.
+func poolWithoutClass(o poolObjects) poolStateView {
+	switch {
+	case slices.Contains(pools.ManagedNames(o.used.Used), o.name):
+		return poolStateView{Stage: poolIsGone, Word: "Removed", Text: "Prices, bills and history stay. The technical name is retired."}
+	case o.usedUnread || o.used.Garbled:
+		return poolUnreadState
+	}
+	return poolStateView{}
+}
+
+// acceptedPoolState is the state of a pool whose cards are accepted.
+func acceptedPoolState(o poolObjects, now time.Time) poolStateView {
+	closed := poolStateView{Stage: poolIsClosed, Word: "Ready and closed", Text: "Nobody can reserve until you open it."}
+	switch {
+	case o.settingsUnread:
+		return poolStateView{Stage: poolIsAccepted, Word: "Accepted", Text: "Whether it is open cannot be read now. Load this page again."}
+	case o.settings == nil:
+		return closed
+	}
+	reasons, price := pools.PoolClosed(o.settings, o.teams, pools.ClassState{Ready: true}, o.levels, now)
+	switch {
+	case len(reasons) == 0:
+		return poolStateView{Stage: poolIsOpen, Word: "Open"}
+	case !slices.Contains(reasons, v1alpha1.ReasonPoolDisabled):
+		closed.Word, closed.Text = "Switched on, not open yet", pools.ClosedText(reasons, price)
+	}
+	closed.Missing = reasons
+	return closed
+}
+
+// poolWrittenAt is when the class was made, or changed last by anybody but the
+// operator's word on it.
+func poolWrittenAt(c *v1alpha1.GPUPoolClass) time.Time {
+	at := c.CreationTimestamp.Time
+	for _, f := range c.ManagedFields {
+		if f.Subresource == "" && f.Time != nil && f.Time.After(at) {
+			at = f.Time.Time
+		}
+	}
+	return at
+}
+
+// poolHold is how a reservation holds its pool.
+type poolHold int
+
+const (
+	holdEndless poolHold = iota
+	holdRunning
+	holdWaiting
+	holdReleasing
+)
+
+// poolBlocker is a reservation that a pool being removed waits for: what it
+// does now, and what ends it.
+type poolBlocker struct {
+	Namespace, Name, Now, Do string
+
+	kind poolHold
+	end  time.Time
+}
+
+// poolBlockers are the reservations that hold the pool, those without an end
+// first, and how many more there are. They are the ones that the operator
+// counts (pools.CountRemoval), without the claims, which the portal does not
+// see: a reservation that failed holds nothing.
+func poolBlockers(all []v1alpha1.GPUReservation, pool string) (rows []poolBlocker, more int) {
+	for i := range all {
+		ga := &all[i]
+		if ga.Spec.Pool != pool {
+			continue
+		}
+		b := poolBlocker{Namespace: ga.Namespace, Name: ga.Name, kind: holdWaiting, Now: "waiting", Do: "its user or you withdraw it"}
+		switch phase := ga.Status.Phase; {
+		case ga.DeletionTimestamp != nil || phase == v1alpha1.PhaseReleasing:
+			b.kind, b.Now, b.Do = holdReleasing, "being released", "wait"
+		case phase == v1alpha1.PhaseReserved || phase == v1alpha1.PhaseExpired:
+			b.kind, b.Now, b.Do = holdEndless, "running, no end date", "its user or you release it"
+			if end, endless := reservation.End(ga); !endless {
+				b.kind, b.end, b.Now, b.Do = holdRunning, end, "running, ends "+end.UTC().Format(timeFormat), "wait, or release it"
+			}
+		case phase == v1alpha1.PhaseFailed:
+			continue
+		}
+		rows = append(rows, b)
+	}
+	slices.SortFunc(rows, func(a, b poolBlocker) int {
+		return cmp.Or(cmp.Compare(a.kind, b.kind), a.end.Compare(b.end), strings.Compare(a.Namespace, b.Namespace), strings.Compare(a.Name, b.Name))
+	})
+	if len(rows) > maxPoolBlockers {
+		return rows[:maxPoolBlockers], len(rows) - maxPoolBlockers
+	}
+	return rows, 0
+}
+
+// poolStep is a step to an open pool: whether it is done, in words, and where to
+// do it.
+type poolStep struct{ What, Now, Href, Link string }
+
+// poolPage is the data of the page of one managed pool.
+type poolPage struct {
+	Name, Title, Model string
+	State              poolStateView
+	ReadAt             time.Time
+	// Wanted are the nodes asked for, in words, InForce those accepted when
+	// they are others. Nodes are all those asked for when Wanted leaves some out.
+	Wanted, InForce string
+	Nodes           []string
+	YAML            string
+	// Steps to an open pool; StepsWhy says why they have no links yet.
+	Steps    []poolStep
+	StepsWhy string
+	// Blockers hold a pool that is closed or goes.
+	Blockers       []poolBlocker
+	MoreBlockers   int
+	BlockersUnread bool
+	// RightsWhy says why the administrator is offered no change.
+	RightsWhy string
+}
+
+func (s *Server) handleAdminPoolPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	name := r.PathValue("pool")
+	if len(validation.IsDNS1123Subdomain(name)) > 0 {
+		s.refuseNotFound(w, r)
+		return
+	}
+	ctx, now := r.Context(), s.now()
+	o := s.readPool(ctx, name)
+	page := &poolPage{Name: name, State: poolStateOf(o, now), ReadAt: now}
+	if page.State.Stage == poolIsUnknown {
+		s.adminRefuse(w, r, id, routeAdminPools, "Back to Pools and cards", http.StatusNotFound, "No such pool", "There is no managed pool of this name.")
+		return
+	}
+	page.Model, page.Title = s.poolNames(ctx, o)
+	if o.class != nil {
+		s.fillPoolClass(page, o.class)
+		page.RightsWhy = s.poolRightsWhy(ctx, id, "list")
+		if page.State.Stage != poolGoes {
+			page.Steps, page.StepsWhy = s.poolSteps(o, page.State)
+		}
+	}
+	switchedOff := o.settings != nil && !o.settingsUnread && !o.settings.Spec.SwitchedOn(true)
+	if page.State.Stage == poolGoes || o.class != nil && switchedOff {
+		var all v1alpha1.GPUReservationList
+		if err := s.kube.List(ctx, &all); err != nil {
+			s.log.Error("listing the reservations failed", "error", err)
+			page.BlockersUnread = true
+		}
+		page.Blockers, page.MoreBlockers = poolBlockers(all.Items, name)
+	}
+	pd, ok := s.adminPage(w, r, id, "pools")
+	if !ok {
+		return
+	}
+	pd.AdminPool = page
+	s.render(w, r, "admin_pool", pd)
+}
+
+// readPool reads the objects of the managed pool name with the portal's own
+// account, from the API server. What cannot be read is logged, and marked.
+func (s *Server) readPool(ctx context.Context, name string) poolObjects {
+	o := poolObjects{name: name}
+	s.readPoolClass(ctx, &o)
+	unread := func(what string, err error) bool { return s.poolUnread(name, what, err) }
+	var settings v1alpha1.GPUPool
+	switch err := s.kube.Get(ctx, client.ObjectKey{Name: name}, &settings); {
+	case err == nil:
+		o.settings = &settings
+	case !notThere(err, v1alpha1.GroupVersion.WithResource("gpupools").GroupResource(), name):
+		o.settingsUnread = unread("GPUPool", err)
+	}
+	var err error
+	if o.teams, err = s.gpuTeams(ctx); err != nil {
+		o.settingsUnread = unread("the teams", err)
+	}
+	params, err := s.readParams(ctx)
+	if err == nil {
+		o.levels, err = teams.ParseLevels(params[teams.ParamLevels])
+	}
+	if err != nil && o.settings != nil && o.settings.Spec.Level != "" {
+		o.settingsUnread = unread("the service levels", err)
+	}
+	return o
+}
+
+// readPoolClass fills o.class and, when there is none, what tells whether there
+// was one.
+func (s *Server) readPoolClass(ctx context.Context, o *poolObjects) {
+	var class v1alpha1.GPUPoolClass
+	switch err := s.kube.Get(ctx, client.ObjectKey{Name: o.name}, &class); {
+	case err == nil && class.UID != "":
+		o.class = &class
+	case err == nil:
+		o.classUnread = s.poolUnread(o.name, "GPUPoolClass", errNotComplete)
+	case !poolGone(err, o.name):
+		o.classUnread = s.poolUnread(o.name, "GPUPoolClass", err)
+	default:
+		if o.used, err = s.usedPoolNames(ctx); err != nil {
+			o.usedUnread = s.poolUnread(o.name, "the used names", err)
+		}
+	}
+}
+
+// poolUnread logs that an object of the pool could not be read, and is true.
+func (s *Server) poolUnread(pool, what string, err error) bool {
+	s.log.Warn("reading an object of a managed pool failed", "pool", pool, "object", what, "error", err)
+	return true
+}
+
+// usedPoolNames reads the technical names used so far. Without the policy and
+// its binding, which the operator keeps, nothing tells which ones those are.
+func (s *Server) usedPoolNames(ctx context.Context) (pools.UsedPoolNames, error) {
+	policy, err := poolGuard(ctx, s.kube, "ValidatingAdmissionPolicy", "validatingadmissionpolicies")
+	if err != nil {
+		return pools.UsedPoolNames{}, err
+	}
+	binding, err := poolGuard(ctx, s.kube, "ValidatingAdmissionPolicyBinding", "validatingadmissionpolicybindings")
+	if err != nil {
+		return pools.UsedPoolNames{}, err
+	}
+	used := pools.ReadUsedPoolNames(policy, binding)
+	if policy == nil || binding == nil {
+		return used, errNotComplete
+	}
+	return used, nil
+}
+
+// poolNames are the card model of the pool and its name for people, the same as
+// on Pools and cards when the running portal shows it there.
+func (s *Server) poolNames(ctx context.Context, o poolObjects) (model, title string) {
+	if o.class != nil {
+		model = o.class.Spec.Model
+	}
+	for _, u := range o.used.Used {
+		if model == "" && u.Name == o.name && u.UID != "" {
+			model = u.Model
+		}
+	}
+	display := ""
+	if o.settings != nil {
+		display = o.settings.Spec.DisplayName
+	}
+	title = pools.Title(display, o.name, model, nil)
+	if display == "" && s.managed(o.name) {
+		if v, err := s.inventory.View(ctx, false); err == nil {
+			for _, pv := range v.Pools {
+				if pv.Name == o.name && pv.Problem == "" {
+					title = pv.ReadableName
+				}
+			}
+		}
+	}
+	return model, readableName(title)
+}
+
+// fillPoolClass fills what the class says: the nodes, and the file for Git.
+func (s *Server) fillPoolClass(page *poolPage, c *v1alpha1.GPUPoolClass) {
+	page.Wanted = nodesInWords(nodesOf(c))
+	if len(c.Spec.Nodes) > maxNodesInLine {
+		page.Nodes = c.Spec.Nodes
+	}
+	switch a := c.Status.Accepted; {
+	case a == nil || !a.AllNodes && len(a.Nodes) == 0:
+		page.InForce = "none"
+	case !pools.SameNodes(*a, nodesOf(c)):
+		page.InForce = nodesInWords(*a)
+	}
+	text, err := pools.PoolClassYAML(c)
+	if err != nil {
+		s.log.Error("writing the file of a managed pool failed", "pool", c.Name, "error", err)
+		return
+	}
+	page.YAML = text
+}
+
+// nodesInWords is a choice of nodes in a line; a long one ends with a number.
+func nodesInWords(on v1alpha1.PoolClassNodes) string {
+	if on.AllNodes {
+		return "every node with this card, also nodes added later"
+	}
+	return listInWords(on.Nodes, maxNodesInLine)
+}
+
+// listInWords names at most limit of names.
+func listInWords(names []string, limit int) string {
+	if len(names) <= limit {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:limit], ", ") + " and " + strconv.Itoa(len(names)-limit) + " more"
+}
+
+// poolSteps are the steps to an open pool. Until the running portal has the pool
+// and its settings, the pages that they lead to do not know it.
+func (s *Server) poolSteps(o poolObjects, st poolStateView) ([]poolStep, string) {
+	if o.settingsUnread {
+		return nil, "Its settings cannot be read now. Load this page again."
+	}
+	missing := st.Missing
+	known := s.managed(o.name) && o.settings != nil
+	if !known {
+		missing = []string{v1alpha1.ReasonNoPriceInForce, v1alpha1.PoolReasonNobodyHasAccess, v1alpha1.ReasonPoolDisabled}
+	} else if st.Stage != poolIsOpen && st.Stage != poolIsClosed {
+		missing, _ = pools.PoolClosed(o.settings, o.teams, pools.ClassState{Ready: true}, o.levels, s.now())
+	}
+	word := func(yes, no string, reasons ...string) string {
+		if slices.ContainsFunc(reasons, func(r string) bool { return slices.Contains(missing, r) }) {
+			return no
+		}
+		return yes
+	}
+	settings := routeAdminPools + "#pool-" + o.name
+	steps := []poolStep{
+		{"Price", word("A price is in force.", "No price is in force yet.", v1alpha1.ReasonNoPriceInForce, v1alpha1.ReasonCurrencyUnread), settings, "Set a price"},
+		{"Access", word("A team can use it.", "No team can use it yet.", v1alpha1.PoolReasonNobodyHasAccess), routeAdminTeamsNamespaces + "#teams", "Teams"},
+		{"Name, quota, level", "Optional.", settings, "Settings"},
+		{"Opening", word("Switched on.", "Closed until you open it.", v1alpha1.ReasonPoolDisabled), settings, "Settings"},
+	}
+	if known {
+		return steps, ""
+	}
+	for i := range steps {
+		steps[i].Href = ""
+	}
+	return steps, "These steps come after the preparation. Load this page again after the preparation."
+}

@@ -99,7 +99,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	fs.DurationVar(&cfg.ExpiryGrace, "expiry-grace", cfg.ExpiryGrace, "The controller's --expiry-grace. Set it to the controller's value.")
 	fs.DurationVar(&cfg.ReleaseStopDelay, "release-stop-delay", cfg.ReleaseStopDelay, "The controller's --release-stop-delay, so that the Release page says when the controller stops the pods that still use a released reservation. Set it to the controller's value.")
 	pools := fs.String("pools", "", "Comma-separated DeviceClass names of the GPU pools to show, the same as the controller's --pools. Empty: there is no pool.")
-	managedPools := fs.String("managed-pools", "", "Comma-separated <name>=<driver>/<model> of the pools, among --pools, that have a GPUPoolClass, the same as the controller's --managed-pools: their cards are those of the nodes accepted for the pool (needs get on gpupoolclasses). Empty: none.")
+	managedPools := fs.String("managed-pools", "", "Comma-separated <name>=<driver>/<model> of the pools, among --pools, that have a GPUPoolClass, the same as the controller's --managed-pools: their cards are those of the nodes accepted for the pool (needs get on gpupoolclasses). Empty: there is none yet, and administrators see the pages of the managed pools. Without it, this installation has no managed pools.")
 	fs.StringVar(&cfg.ProductAttribute, "product-attribute", cfg.ProductAttribute, "Device attribute holding the product name, as the controller's --product-attribute.")
 	fs.StringVar(&cfg.CardAttribute, "card-attribute", cfg.CardAttribute, "Device attribute identifying the parent card, as the controller's --card-attribute.")
 	fs.StringVar(&cfg.TypeAttribute, "type-attribute", cfg.TypeAttribute, "Device attribute holding a device's type (gpu or mig), as the controller's --type-attribute. Empty: type.")
@@ -115,6 +115,7 @@ func parseFlags(fs *flag.FlagSet, args []string) (portal.Config, error) {
 	cfg.RequiredScopes = auth.ParseScopes(*scopes)
 	cfg.AlsoAcceptedScopes = auth.ParseScopes(*alsoScopes)
 	cfg.Pools = controller.ParsePools(*pools)
+	fs.Visit(func(f *flag.Flag) { cfg.ManagedPoolsSet = cfg.ManagedPoolsSet || f.Name == "managed-pools" })
 	if err == nil {
 		// The portal makes no claim: it needs the names only.
 		if cfg.ManagedPools, _, err = controller.ParseManagedPools(*managedPools); err != nil {
@@ -199,6 +200,8 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	// And the node switch of Pools and cards (decision 91): the node label,
 	// and the reads of a node's whole GPUs and of the pods that use them.
 	srv.SetNodeClient(portal.UserNodeClient(restCfg))
+	// And the managed pools: only an administrator may list them.
+	srv.SetPoolClasses(portal.UserPoolClassLister(restCfg))
 
 	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {

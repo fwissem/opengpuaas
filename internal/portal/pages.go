@@ -59,6 +59,7 @@ type pageData struct {
 	AdminSection string
 	AdminA       *adminAssignmentsPage
 	AdminP       *adminPoolsPage
+	AdminPool    *poolPage
 	AdminTN      *adminTeamsNamespacesPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
@@ -201,6 +202,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
 		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home", "admin_node",
 		"observe", "observe_cards", "observe_card", "observe_problems", "observe_time",
+		"admin_pool",
 	}
 	// The partials a page uses besides base.html: the table of the Lifetime
 	// requests is Approvals' and the strip's on Reservations (F9 Q5).

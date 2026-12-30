@@ -34,6 +34,13 @@ func poolFacts(uid string, generation int64, lines ...string) change {
 // go on.
 func askChange(t *testing.T, s testServer, form url.Values, c change) (string, bool) {
 	t.Helper()
+	page, ok := askChangePage(t, s, form, c)
+	return mainContent(page), ok
+}
+
+// askChangePage is askChange with the whole page.
+func askChangePage(t *testing.T, s testServer, form url.Values, c change) (string, bool) {
+	t.Helper()
 	r := httptest.NewRequest(http.MethodPost, "/admin/pools/training/nodes", strings.NewReader(form.Encode()))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if err := r.ParseForm(); err != nil {
@@ -44,7 +51,18 @@ func askChange(t *testing.T, s testServer, form url.Values, c change) (string, b
 	if ok == (rec.Body.Len() != 0) {
 		t.Fatalf("goes on %v with a page of %d bytes", ok, rec.Body.Len())
 	}
-	return mainContent(rec.Body.String()), ok
+	return rec.Body.String(), ok
+}
+
+// changedConfirmation is the page that asks again because a line is new.
+func changedConfirmation(t *testing.T, s testServer) string {
+	t.Helper()
+	c := poolFacts("uid-1", 4, "Added: node-c (2 cards).")
+	first, _ := askChange(t, s, url.Values{"node": {"node-c"}}, c)
+	c.effects = append(c.effects, "Removed: node-a. 3 reservations run there.")
+	c.plain, c.yaml = true, "apiVersion: opengpuaas.io/v1alpha1\nkind: GPUPoolClass\n"
+	page, _ := askChangePage(t, s, hiddenFields(first), c)
+	return page
 }
 
 // hiddenFields is the form that a confirmation page posts, without its CSRF

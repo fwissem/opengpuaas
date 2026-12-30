@@ -1,0 +1,64 @@
+<section class="pf-v6-c-page__main-section"><div class="pf-v6-c-page__main-body">
+
+
+
+<div class="page-header">
+  <h1>Pools and cards</h1>
+  <p class="muted">The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.</p>
+</div>
+
+
+<div class="alert alert-info" role="status">New pools are default. A pool the controller detects on the cluster starts open to every team. This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.</div>
+
+
+
+<section class="card" id="pools">
+  <div class="card-title"><h2>Pools</h2></div>
+  
+  <table class="table" id="pool-list">
+    <thead><tr><th scope="col">Pool</th><th scope="col">Service level</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th></tr></thead>
+    <tbody>
+    
+      <tr>
+        <th scope="row"><a href="#pool-pool-a">SIM-A 80 GB</a>
+          <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>pool-a</code></dd><dt>Model</dt><dd><code>SIM-A-80GB</code></dd></dl></details></th>
+        <td><span class="label">Default</span> <span class="muted">Open at every access level.</span></td>
+        <td><span class="label label-green">Enabled</span></td>
+        <td class="nowrap">no limit</td>
+        <td><span class="nowrap">20 GB</span>, <span class="nowrap">80 GB</span></td>
+        <td class="num">2</td>
+      </tr>
+    
+      <tr>
+        <th scope="row"><a href="#pool-pool-b">&lt;script&gt;alert(1)&lt;/script&gt; 80 GB</a>
+          <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>pool-b</code></dd><dt>Model</dt><dd><code>&lt;script&gt;alert(1)&lt;/script&gt;</code></dd></dl></details></th>
+        <td><span class="label">Default</span> <span class="muted">Open at every access level.</span></td>
+        <td><span class="label label-green">Enabled</span></td>
+        <td class="nowrap">no limit</td>
+        <td><span class="nowrap">20 GB</span>, <span class="nowrap">80 GB</span></td>
+        <td class="num">1</td>
+      </tr>
+    
+    </tbody>
+  </table>
+  <p class="muted">The namespace needs an access level. Team restrictions still apply.</p>
+  
+</section>
+<!-- nodes and settings -->
+<p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
+<details class="tech"><summary>Technical details</summary><p>Configured pools: <code>pool-a</code>, <code>pool-b</code>.</p></details>
+<p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
+<div class="alert alert-warning" role="status">The portal creates no DeviceClass. A cluster administrator applies the DeviceClass, the --pools of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second.</div>
+
+
+<p class="muted">Every card model has a pool.</p>
+
+
+
+</div></section>
+</main>
+</div>
+<ul class="pf-v6-c-alert-group pf-m-toast" role="list" aria-live="polite" id="toasts"></ul>
+</div>
+</body>
+</html>
