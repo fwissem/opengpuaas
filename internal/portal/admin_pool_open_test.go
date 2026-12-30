@@ -36,7 +36,7 @@ const (
 	staysClosed = "The pool stays closed for now:"
 	opensLater  = "It opens by itself as soon as none of this is left."
 	noPriceText = "No price is in force; for free use, the price is 0."
-	noTeamCan   = "Teams that can reserve now: none."
+	noTeamHas   = "Teams with access: none."
 )
 
 // TestOpeningPreview: before a managed pool is switched on, the page says what
@@ -64,7 +64,7 @@ func TestOpeningPreview(t *testing.T) {
 		plain  bool
 	}{
 		{name: "nothing is missing", plain: true, lacks: []string{staysClosed, "team-b"}, says: []string{"Open pool Training?",
-			"Users will see: Training, 8 x 20 GB, 2 x 80 GB on SIM-A 80 GB.", "Teams that can reserve now: team-a (no limit). This can change later on the team pages.",
+			"Users will see: Training, 8 x 20 GB, 2 x 80 GB on SIM-A 80 GB.", "Teams with access: team-a (no limit). This can change later on the team pages.",
 			"Price now: 1 cost units per GB-hour.", opensAtOnce}},
 		{name: "free use", plain: true, change: func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].CostPerGBHour = "0" },
 			says: []string{"Price now: 0 cost units per GB-hour.", opensAtOnce}, lacks: []string{staysClosed}},
@@ -74,25 +74,25 @@ func TestOpeningPreview(t *testing.T) {
 			s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{p}
 			s.kube.gpuPools[0].Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: p, EffectiveFrom: p.From}}
 		}, says: []string{staysClosed + " " + noPriceText + " The first price starts on ", opensLater}, lacks: []string{opensAtOnce}},
-		{name: "no team", plain: true, change: noTeam, says: []string{noTeamCan, staysClosed + " No team has access. " + opensLater}, lacks: []string{opensAtOnce}},
+		{name: "no team", plain: true, change: noTeam, says: []string{noTeamHas, staysClosed + " No team has access. " + opensLater}, lacks: []string{opensAtOnce}},
 		{name: "not accepted yet", plain: true, change: notReady, says: []string{staysClosed + " Its cards are not accepted yet. " + opensLater}, lacks: []string{opensAtOnce}},
 		{name: "being removed", plain: true, change: going, says: []string{staysClosed + " The pool is being removed."}, lacks: []string{opensAtOnce, opensLater}},
 		{name: "all of it", plain: true, change: func(s testServer) { noPrice(s); noTeam(s); notReady(s) },
 			says: []string{staysClosed + " " + noPriceText + " No team has access. Its cards are not accepted yet. " + opensLater}, lacks: []string{opensAtOnce}},
 		{name: "made open to every team in the same save", plain: true, change: noTeam, form: []string{formServiceLevel, "pool:default"},
-			says: []string{"now: team-a (no limit), team-b (no limit), team-c (no limit).", opensAtOnce}},
+			says: []string{"Teams with access: team-a (no limit), team-b (no limit), team-c (no limit).", opensAtOnce}},
 		{name: "opened at a level in the same save", plain: true, change: func(s testServer) {
 			noTeam(s)
 			s.kube.namespaces["team-b"].Labels[teams.DefaultLevelKey] = "gold"
-		}, form: []string{formServiceLevel, "level:gold"}, says: []string{"now: team-b (no limit).", opensAtOnce}},
+		}, form: []string{formServiceLevel, "level:gold"}, says: []string{"Teams with access: team-b (no limit).", opensAtOnce}},
 		{name: "a team without a namespace that can ask", plain: true, change: func(s testServer) {
 			delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey)
-		}, says: []string{noTeamCan, opensAtOnce}},
+		}, says: []string{noTeamHas, opensAtOnce}},
 		// The new limit is below what team-a holds: a reduction, so the button is red.
 		{name: "own limits", change: func(s testServer) {
 			s.kube.gpuTeams[0].Spec.Pools[0].Quota = quantity("20Gi")
 			s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b"), grantedTo("team-c", func(sp *v1alpha1.GPUTeamSpec) { sp.Enabled = false }))
-		}, form: []string{formTeamQuota, "40"}, says: []string{"now: team-a (limit 20 GB), team-b (limit 40 GB)."}},
+		}, form: []string{formTeamQuota, "40"}, says: []string{"Teams with access: team-a (limit 20 GB), team-b (limit 40 GB)."}},
 		{name: "whole cards", plain: true, form: []string{formMode, "WholeCard"}, says: []string{"Users will see: Training, 2 whole cards on SIM-A 80 GB."}, lacks: []string{"8 x 20 GB"}},
 		{name: "another name", plain: true, form: []string{formDisplayName, "Research"}, says: []string{"Open pool Research?", "Users will see: Research, "}},
 		{name: "without a name", plain: true, form: []string{formDisplayName, ""}, says: []string{"Open pool SIM-A 80 GB?", "Users will see: SIM-A 80 GB, "}},
@@ -164,15 +164,15 @@ func TestOpeningAsksAgain(t *testing.T) {
 		says   string // "": the save is refused
 	}{
 		{name: "another team has access", change: func(s testServer) { s.kube.gpuTeams = append(s.kube.gpuTeams, grantedTo("team-b")) },
-			says: "Changed: Teams that can reserve now: team-a (no limit), team-b (no limit)."},
+			says: "Changed: Teams with access: team-a (no limit), team-b (no limit)."},
 		{name: "the team lost it", change: func(s testServer) { s.kube.gpuTeams = nil }, says: "Changed: " + staysClosed + " No team has access."},
-		{name: "the limit of the team", change: func(s testServer) { s.kube.gpuTeams[0].Spec.Pools[0].Quota = quantity("20Gi") }, says: "Changed: Teams that can reserve now: team-a (limit 20 GB)."},
+		{name: "the limit of the team", change: func(s testServer) { s.kube.gpuTeams[0].Spec.Pools[0].Quota = quantity("20Gi") }, says: "Changed: Teams with access: team-a (limit 20 GB)."},
 		{name: "another price came into force", change: func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].CostPerGBHour = "3" }, says: "Changed: Price now: 3 "},
 		{name: "the price is gone", change: func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing = nil }, says: "Changed: " + staysClosed + " " + noPriceText},
 		{name: "the cards are not accepted any more", change: func(s testServer) {
 			s.kube.poolClasses["pool-a"] = poolClass("pool-a", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
 		}, says: "Changed: " + staysClosed + " Its cards are not accepted yet."},
-		{name: "the level of the namespace", change: func(s testServer) { delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey) }, says: "Changed: " + noTeamCan},
+		{name: "the level of the namespace", change: func(s testServer) { delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey) }, says: "Changed: " + noTeamHas},
 		{name: "made again under the name", change: func(s testServer) { s.kube.gpuPools[0].UID = "another" }, says: changedSinceMark},
 		{name: "default", change: settings(func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(true) })},
 		{name: "quota", change: settings(func(sp *v1alpha1.GPUPoolSpec) { sp.TeamQuota = quantity("20Gi") })},
@@ -262,6 +262,13 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 			if rec.Code == http.StatusSeeOther {
 				return
 			}
+			if tc.says != "" { // confirm=yes alone closes nothing
+				form := openForm(tc.form...)
+				form.Set(fieldConfirm, confirmYes)
+				if text, fields, code := askPool(t, s, openedPool, form); code != http.StatusOK || len(s.kube.writes) != 0 || len(fields[fieldSeen]) == 0 {
+					t.Fatalf("confirm=yes alone: %d, %d writes, form %v\n%s", code, len(s.kube.writes), fields, text)
+				}
+			}
 			if rec := s.adminPost(t, openedPool, "root", hiddenFields(body), true); rec.Code != http.StatusSeeOther {
 				t.Errorf("confirmed: %d\n%s", rec.Code, textOf(mainContent(rec.Body.String())))
 			}
@@ -274,13 +281,72 @@ func TestPoolSaveThatClosesAPool(t *testing.T) {
 		s.kube.gpuPools[0].Spec.Enabled = new(true)
 		everyTeam(s)
 		s.srv.kube = &unreadKube{s.kube, "*v1alpha1.GPUPoolClass"}
-		if text, _, code := askPool(t, s, openedPool, openForm(formServiceLevel, "pool:grant")); code != http.StatusOK || !strings.Contains(text, "Whether pool SIM-A 80 GB closes by this cannot be read now.") {
+		form := openForm(formServiceLevel, "pool:grant")
+		form.Set(fieldConfirm, confirmYes)
+		text, fields, code := askPool(t, s, openedPool, form)
+		if code != http.StatusOK || !strings.Contains(text, "Whether pool SIM-A 80 GB opens or closes by this cannot be read now.") {
 			t.Errorf("%d, hidden\n%s", code, text)
+		}
+		if len(s.kube.writes) != 0 || len(fields[fieldSeen]) == 0 {
+			t.Errorf("confirm=yes alone: %d writes, form %v", len(s.kube.writes), fields)
 		}
 	})
 }
 
-// TestHandMadePoolOpensAsBefore: a pool made by hand is switched on without a
+// TestPoolSaveThatOpensAPool: a pool that is switched on but closed is opened by
+// a change of who may use it, or of its mode, too. That is asked as the switch.
+func TestPoolSaveThatOpensAPool(t *testing.T) {
+	t.Parallel()
+	noTeam := func(s testServer) { s.kube.gpuTeams = nil }
+	cardPriceOnly := func(s testServer) {
+		p := &s.kube.gpuPools[0].Status.AppliedPricing[0]
+		p.CostPerGBHour, p.CostPerCardHour = "", "5"
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(testServer)
+		form   []string
+		says   []string // nil: the save opens nothing, and is not asked
+	}{
+		{"to every team", noTeam, []string{formServiceLevel, "pool:default"},
+			[]string{"Users will see: Training, 8 x 20 GB", "Teams with access: team-a (no limit), team-b (no limit), team-c (no limit).", "Price now: 1 "}},
+		{"to a mode with a price", cardPriceOnly, []string{formMode, "WholeCard"},
+			[]string{"Users will see: Training, 2 whole cards on SIM-A 80 GB.", "Teams with access: team-a (no limit).", "Price now: 5 "}},
+		{"still without a price", func(s testServer) { noTeam(s); s.kube.gpuPools[0].Status.AppliedPricing = nil },
+			[]string{formServiceLevel, "pool:default"}, nil},
+		{"open already", func(testServer) {}, []string{formServiceLevel, "pool:default"}, nil},
+		{"made by hand", func(s testServer) { noTeam(s); s.srv.cfg.ManagedPools = nil }, []string{formServiceLevel, "pool:default"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := closedPoolSite(t)
+			s.kube.gpuPools[0].Spec.Enabled = new(true)
+			tc.change(s)
+			form := openForm(tc.form...)
+			if tc.says == nil {
+				if text, _, code := askPool(t, s, openedPool, form); code != http.StatusSeeOther {
+					t.Errorf("asked: %d\n%s", code, text)
+				}
+				return
+			}
+			form.Set(fieldConfirm, confirmYes)
+			text, fields, code := askPool(t, s, openedPool, form)
+			if code != http.StatusOK || len(s.kube.writes) != 0 || len(fields[fieldSeen]) == 0 {
+				t.Fatalf("%d, %d writes, form %v\n%s", code, len(s.kube.writes), fields, text)
+			}
+			for _, want := range append(tc.says, "Open pool Training?", opensAtOnce) {
+				if !strings.Contains(text, want) {
+					t.Errorf("lacks %q\n%s", want, text)
+				}
+			}
+			if _, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+				t.Errorf("confirmed: %d, %d writes", code, len(s.kube.writes))
+			}
+		})
+	}
+}
+
+// TestHandMadePoolOpensAsBefore:a pool made by hand is switched on without a
 // question.
 func TestHandMadePoolOpensAsBefore(t *testing.T) {
 	t.Parallel()

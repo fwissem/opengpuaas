@@ -41,8 +41,9 @@ func (s *Server) readOpeningFacts(ctx context.Context, pool string) (openingFact
 
 // confirmPoolSave is confirmChange for the save of a pool's settings, from gp
 // to next: what it takes away, and of a managed pool what it opens or closes.
-// Opening is asked with everything it depends on, and refused while that
-// cannot be read.
+// Opening is asked with everything it depends on, whether by the switch or by
+// another setting. The switch is refused while that cannot be read; another
+// setting says that it cannot be read.
 func (s *Server) confirmPoolSave(w http.ResponseWriter, r *http.Request, id auth.Identity, gp, next *v1alpha1.GPUPool) bool {
 	ctx, name, managed := r.Context(), gp.Name, s.managed(gp.Name)
 	title := plainPoolTitle(s.catalog(ctx), name)
@@ -59,31 +60,44 @@ func (s *Server) confirmPoolSave(w http.ResponseWriter, r *http.Request, id auth
 			s.refuseUnavailable(w, r)
 			return false
 		}
-		card := s.poolCards(ctx, name)
-		shown := next.Spec.DisplayName
-		if shown == "" {
-			shown = shortModelName(card)
-		}
-		c.title, c.verb, c.plain = "Open pool "+shown+"?", "Open the pool", len(c.effects) == 0
-		c.facts, c.seen = true, seen
-		c.effects = append(f.openingLines(shown, next, card, s.now()), c.effects...)
+		c = s.opening(ctx, c, seen, next, f)
 	case gp.Spec.OpenToEveryTeam(managed) != next.Spec.OpenToEveryTeam(managed) || gp.Spec.Level != next.Spec.Level || gp.Spec.IsWholeCard() != next.Spec.IsWholeCard():
-		var closes []string
-		if f, err := s.readOpeningFacts(ctx, name); err != nil {
+		f, err := s.readOpeningFacts(ctx, name)
+		if err != nil {
 			s.log.Error("reading what keeps a pool open failed", "pool", name, "error", err)
-			closes = []string{"Whether pool " + title + " closes by this cannot be read now."}
-		} else {
-			closes = closesBySave(title, poolAccess{gp, f.teams.objs}, poolAccess{next, f.teams.objs}, f.class, f.levels.levels, s.now())
+			c.facts, c.seen, c.effects = true, seen, append(c.effects, "Whether pool "+title+" opens or closes by this cannot be read now.")
+			break
 		}
-		if len(closes) > 0 {
+		now := s.now()
+		before, _ := pools.PoolClosed(gp, f.teams.objs, f.class, f.levels.levels, now)
+		after, _ := pools.PoolClosed(next, f.teams.objs, f.class, f.levels.levels, now)
+		if len(before) > 0 && len(after) == 0 {
+			c = s.opening(ctx, c, seen, next, f)
+			break
+		}
+		if closes := closesBySave(title, poolAccess{gp, f.teams.objs}, poolAccess{next, f.teams.objs}, f.class, f.levels.levels, now); len(closes) > 0 {
 			c.facts, c.seen, c.effects = true, seen, append(c.effects, closes...)
 		}
 	}
 	return s.confirmChange(w, r, id, c)
 }
 
+// opening is c as the question whether to open the managed pool, with settings
+// next and what else decides, f, before the reductions that c holds.
+func (s *Server) opening(ctx context.Context, c change, seen ConfirmedPool, next *v1alpha1.GPUPool, f openingFacts) change {
+	card := s.poolCards(ctx, next.Name)
+	shown := next.Spec.DisplayName
+	if shown == "" {
+		shown = shortModelName(card)
+	}
+	c.title, c.verb, c.plain = "Open pool "+shown+"?", "Open the pool", len(c.effects) == 0
+	c.facts, c.seen = true, seen
+	c.effects = append(f.openingLines(shown, next, card, s.now()), c.effects...)
+	return c
+}
+
 // openingLines say what opening a managed pool means: what users will see, who
-// can reserve, the price, and what still keeps it closed (pools.WhyClosed,
+// has access, the price, and what still keeps it closed (pools.WhyClosed,
 // nothing judged here). next is as it will be saved, shown its name.
 func (f openingFacts) openingLines(shown string, next *v1alpha1.GPUPool, card PoolView, now time.Time) []string {
 	why, price := pools.PoolClosed(next, f.teams.objs, f.class, f.levels.levels, now)
@@ -96,14 +110,14 @@ func (f openingFacts) openingLines(shown string, next *v1alpha1.GPUPool, card Po
 	}
 	return []string{
 		"Users will see: " + shown + ", " + cardsInWords(card, next.Spec.IsWholeCard()),
-		"Teams that can reserve now: " + orNone(strings.Join(f.teamsIn(next), ", ")) + ". This can change later on the team pages.",
+		"Teams with access: " + orNone(strings.Join(f.teamsIn(next), ", ")) + ". This can change later on the team pages.",
 		poolPriceInWords(next, now),
 		state,
 	}
 }
 
-// teamsIn are the teams with a namespace that may reserve in the pool, each
-// with its limit.
+// teamsIn are the teams with a namespace that has access to the pool, each with
+// its limit. A limit of 0 is listed: it is access, but gives nothing.
 func (f openingFacts) teamsIn(next *v1alpha1.GPUPool) []string {
 	p, _ := pools.NewCatalog([]string{next.Name}, []v1alpha1.GPUPool{*next}, nil,
 		pools.CatalogOptions{Managed: []string{next.Name}, Levels: f.levels.levels}).Pool(next.Name)
