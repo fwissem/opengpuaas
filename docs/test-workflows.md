@@ -191,7 +191,7 @@ No journey of this section runs on a cluster: a created pool uses up its technic
 | P5 | two tabs | Tab 2 opens the page that asks for the deletion; tab 1 changes the nodes; tab 2 confirms. | Tab 2 is asked again: "This changed since you looked. Nothing was written. Read it again." | yes | a pool that nothing holds |
 | P6 | `/admin/pools/POOL` | **Delete the pool** while a reservation holds it. | 409, "cannot be deleted yet"; the reservation with a link to the reservations of its namespace. Nothing is asked. | nothing to confirm | a pool with a reservation |
 | P7 | `/admin/pools/POOL` | **Delete the pool**, **Cancel**; again, **Delete the pool**. | Page "Delete pool P?" says that it cannot be undone; toast; the state is "Deletion asked". | yes | a pool that nothing holds |
-| P8 | `/admin/pools` | Open **Advanced settings: price entries of P**, keep **From now**, set **Cost per GB-hour**, **Add price entry**. | Toast "Price entry added."; no second start at once is offered, and no **Remove**. | no | a pool that never had a price |
+| P8 | `/admin/pools` | Open **Advanced settings: price entries of P**, choose **From now**, set **Cost per GB-hour**, **Add price entry**. | No start is chosen beforehand; toast "Price entry added."; no second start at once is offered, and no **Remove**. | no | a pool that never had a price |
 
 ## 3. Shared checks
 

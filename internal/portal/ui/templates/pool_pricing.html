@@ -33,15 +33,16 @@
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">
     <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
     <input type="hidden" name="action" value="add-price">
-    {{if .First}}<fieldset class="field">
+    {{if .First}}<input type="hidden" name="priceProposed" value="{{.Tomorrow}}">
+    <fieldset class="field">
       <legend>Starts</legend>
       <div class="choice">
-        <input type="radio" id="priceNow-{{$p.Name}}" name="priceStart" value="now" checked aria-describedby="priceNowHelp-{{$p.Name}}">
+        <input type="radio" id="priceNow-{{$p.Name}}" name="priceStart" value="now" required aria-describedby="priceNowHelp-{{$p.Name}}">
         <label for="priceNow-{{$p.Name}}">From now</label>
         <p class="muted" id="priceNowHelp-{{$p.Name}}">It starts at once and stays: another price starts on a later day.</p>
       </div>
       <div class="choice">
-        <input type="radio" id="priceDay-{{$p.Name}}" name="priceStart" value="day">
+        <input type="radio" id="priceDay-{{$p.Name}}" name="priceStart" value="day" required>
         <label for="priceDay-{{$p.Name}}">On the later day below</label>
       </div>
     </fieldset>{{end}}

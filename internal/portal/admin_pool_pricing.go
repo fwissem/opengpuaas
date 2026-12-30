@@ -15,6 +15,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // priceBlock is the data of the "poolpricing" partial: a pool, and what its
@@ -36,6 +37,7 @@ const (
 	priceAdd            = "add-price"
 	priceRemove         = "remove-price"
 	formPriceFrom       = "priceFrom"
+	formPriceProposed   = "priceProposed"
 	formPriceStart      = "priceStart"
 	priceStartNow       = "now"
 	priceStartDay       = "day"
@@ -153,17 +155,22 @@ func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Ide
 	var err error
 	switch action {
 	case priceAdd:
-		switch r.PostForm.Get(formPriceStart) {
-		case "", priceStartDay:
+		managed := s.managed(gp.Name)
+		first := managed && neverPriced(gp)
+		switch start := r.PostForm.Get(formPriceStart); {
+		case start == "" && first:
+			err = errors.New("choose when the first price starts: from now, or on a later day")
+		case start == "", start == priceStartDay:
 			what, err = addPrice(&next.Spec, r.PostForm, now)
-		case priceStartNow:
-			if !s.managed(gp.Name) || !neverPriced(gp) {
-				err = errors.New("only the first price of a pool that OpenGPUaaS manages starts at once: choose a later day")
-				break
-			}
-			what, err = addFirstPrice(&next.Spec, r.PostForm, now)
-		default:
+		case start != priceStartNow:
 			err = errors.New("a price starts now or on a later day")
+		case !first:
+			err = errors.New("only the first price of a pool that OpenGPUaaS manages starts at once: choose a later day")
+		default:
+			what, err = addFirstPrice(&next.Spec, r.PostForm, now)
+		}
+		if err == nil && managed {
+			err = pricesPool(r.PostForm, gp.Spec.Mode)
 		}
 		flash = "price-added"
 	case priceRemove:
@@ -194,8 +201,12 @@ func neverPriced(gp *v1alpha1.GPUPool) bool {
 }
 
 // addFirstPrice adds the entry of the form to spec, which has none, from the
-// second of now. It returns the change in words.
+// second of now. A day that the form did not propose was chosen, so it is not
+// passed over. It returns the change in words.
 func addFirstPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (string, error) {
+	if day := form.Get(formPriceFrom); day != "" && day != form.Get(formPriceProposed) {
+		return "", errors.New("the price would start now, but the form also has a later day: choose the later day, or leave the day as the page proposes it")
+	}
 	price, costs, err := formCosts(form)
 	if err != nil {
 		return "", err
@@ -203,6 +214,20 @@ func addFirstPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (
 	price.From = metav1.NewTime(now.Truncate(time.Second))
 	spec.Pricing = []v1alpha1.PriceWeight{price}
 	return "from " + priceDay(price.From.Time) + ", " + costs, nil
+}
+
+// pricesPool refuses an entry of the form that gives the least that a pool of
+// the mode holds no price: from its start on the pool would be closed, and what
+// runs in it not billed.
+func pricesPool(form url.Values, mode v1alpha1.PoolMode) error {
+	price, _, err := formCosts(form)
+	if err != nil {
+		return err
+	}
+	if billing.NewTariff([]v1alpha1.AppliedPriceWeight{{PriceWeight: price}}).Priced(pools.LeastHolding(mode), "", time.Now()).Now {
+		return nil
+	}
+	return errors.New("this pool gives slices, which have no price by the card-hour: enter a cost per GB-hour, or 0 for free use")
 }
 
 // formCosts is the entry of the form without its start, with at least one cost

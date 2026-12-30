@@ -145,7 +145,8 @@ export const journeys = [
       await w.goto('/admin/pools', { label: 'open Pools and cards' });
       await w.click(settings(w).locator('summary', { hasText: 'price entries of' }), 'open the price entries');
       const now = settings(w).getByRole('radio', { name: 'From now' });
-      w.must(await now.isChecked(), 'From now is not the choice of a first price');
+      w.must(!(await now.isChecked()), 'a start is chosen beforehand');
+      await now.check();
       await settings(w).getByLabel(/^Cost per GB-hour/).fill('0.55');
       await w.click(settings(w).getByRole('button', { name: 'Add price entry' }), 'Add price entry');
       await toast(w, 'Price entry added.');
