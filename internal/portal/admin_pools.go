@@ -419,6 +419,8 @@ func (s *Server) handleAdminPoolsPage(w http.ResponseWriter, r *http.Request) {
 		if j := slices.IndexFunc(objs.Items, func(o v1alpha1.GPUPool) bool { return o.Name == page.Rows[i].Name }); j >= 0 {
 			page.Rows[i].Pricing = pricingOf(&objs.Items[j], s.now())
 			page.Rows[i].Pricing.NewUnit = newUnit
+			page.Rows[i].Pricing.Managed = s.managed(page.Rows[i].Name)
+			page.Rows[i].Pricing.First = page.Rows[i].Pricing.Managed && neverPriced(&objs.Items[j])
 			page.Rows[i].Maintenance = poolMaintenanceOf(&objs.Items[j], page.Rows[i].Title, page.Rows[i].Cards, reservations.Items, s.now())
 			page.Rows[i].Cards = withMaintenance(page.Rows[i].Cards, objs.Items[j].Spec.Maintenance)
 			page.Rows[i].DemandSince = demandSince(objs.Items[j].Status.Demand, s.now())

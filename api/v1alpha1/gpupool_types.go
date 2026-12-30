@@ -259,8 +259,9 @@ type GPUPoolSpec struct {
 // the GB weight.
 // +kubebuilder:validation:XValidation:rule="has(self.costPerGBHour) || has(self.costPerCardHour)",message="set costPerGBHour, costPerCardHour or both"
 type PriceWeight struct {
-	// From is when the weight applies, RFC 3339 UTC; the portal offers only
-	// midnight UTC of a later day.
+	// From is when the weight applies, RFC 3339 UTC; the portal offers
+	// midnight UTC of a later day, and the time of the save for the first
+	// price of a managed pool.
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:Format=date-time
 	// +kubebuilder:validation:Pattern=`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`

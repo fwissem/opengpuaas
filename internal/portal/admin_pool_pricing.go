@@ -36,6 +36,9 @@ const (
 	priceAdd            = "add-price"
 	priceRemove         = "remove-price"
 	formPriceFrom       = "priceFrom"
+	formPriceStart      = "priceStart"
+	priceStartNow       = "now"
+	priceStartDay       = "day"
 	formCostPerGBHour   = "costPerGBHour"
 	formCostPerCardHour = "costPerCardHour"
 	formRemovePriceFrom = "removePriceFrom"
@@ -67,8 +70,10 @@ type poolPricing struct {
 	// NewUnit is what an entry added now is in; "": the setting cannot be read.
 	NewUnit string
 	Rows    []priceRow
-	// Today and Tomorrow are UTC days: an entry starts on a later day only.
+	// Today and Tomorrow are UTC days: an entry starts on a later day only,
+	// unless it is the First of a pool that is not made by hand (Managed).
 	Today, Tomorrow string
+	Managed, First  bool
 }
 
 // priceDay is the start of an entry as the page writes it: its day when it
@@ -148,7 +153,18 @@ func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Ide
 	var err error
 	switch action {
 	case priceAdd:
-		what, err = addPrice(&next.Spec, r.PostForm, now)
+		switch r.PostForm.Get(formPriceStart) {
+		case "", priceStartDay:
+			what, err = addPrice(&next.Spec, r.PostForm, now)
+		case priceStartNow:
+			if !s.managed(gp.Name) || !neverPriced(gp) {
+				err = errors.New("only the first price of a pool that OpenGPUaaS manages starts at once: choose a later day")
+				break
+			}
+			what, err = addFirstPrice(&next.Spec, r.PostForm, now)
+		default:
+			err = errors.New("a price starts now or on a later day")
+		}
 		flash = "price-added"
 	case priceRemove:
 		what, err = removePrice(next, r.PostForm.Get(formRemovePriceFrom), now)
@@ -170,9 +186,47 @@ func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Ide
 	redirectDone(w, r, routeAdminPools+"#pricing-"+gp.Name, flash)
 }
 
+// neverPriced tells whether the pool never had a price: none in its settings,
+// and none that the controller applied by either clock. No hour of it was ever
+// priced, so a price that starts at once rewrites nothing.
+func neverPriced(gp *v1alpha1.GPUPool) bool {
+	return len(gp.Spec.Pricing) == 0 && len(gp.Status.AppliedPricing) == 0 && gp.Status.PricingByServerClock == nil
+}
+
+// addFirstPrice adds the entry of the form to spec, which has none, from the
+// second of now. It returns the change in words.
+func addFirstPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (string, error) {
+	price, costs, err := formCosts(form)
+	if err != nil {
+		return "", err
+	}
+	price.From = metav1.NewTime(now.Truncate(time.Second))
+	spec.Pricing = []v1alpha1.PriceWeight{price}
+	return "from " + priceDay(price.From.Time) + ", " + costs, nil
+}
+
+// formCosts is the entry of the form without its start, with at least one cost
+// of the CRD's pattern, and its costs in words.
+func formCosts(form url.Values) (v1alpha1.PriceWeight, string, error) {
+	price := v1alpha1.PriceWeight{CostPerGBHour: strings.TrimSpace(form.Get(formCostPerGBHour)), CostPerCardHour: strings.TrimSpace(form.Get(formCostPerCardHour))}
+	if price.CostPerGBHour == "" && price.CostPerCardHour == "" {
+		return price, "", errors.New("an entry needs a cost per GB-hour, a cost per card-hour or both")
+	}
+	var parts []string
+	for _, c := range []struct{ value, unit string }{{price.CostPerGBHour, "GB-hour"}, {price.CostPerCardHour, "card-hour"}} {
+		if c.value == "" {
+			continue
+		}
+		if _, err := billing.ParseWeight(c.value); err != nil {
+			return price, "", errors.New("a cost is a number with at most 9 digits and 6 decimals, without sign, exponent or unit")
+		}
+		parts = append(parts, c.value+" per "+c.unit)
+	}
+	return price, strings.Join(parts, ", "), nil
+}
+
 // addPrice adds the entry of the form to spec: from midnight UTC of a day
-// after now's (O17), with at least one cost of the CRD's pattern. It returns
-// the change in words.
+// after now's (O17). It returns the change in words.
 func addPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (string, error) {
 	day, err := time.Parse(time.DateOnly, form.Get(formPriceFrom))
 	if err != nil {
@@ -182,19 +236,9 @@ func addPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (strin
 		return "", fmt.Errorf("an entry starts at 00:00 UTC of a later day than today (%s UTC), so that hours already counted keep the weight they had",
 			now.Format(time.DateOnly))
 	}
-	gb, card := strings.TrimSpace(form.Get(formCostPerGBHour)), strings.TrimSpace(form.Get(formCostPerCardHour))
-	if gb == "" && card == "" {
-		return "", errors.New("an entry needs a cost per GB-hour, a cost per card-hour or both")
-	}
-	var parts []string
-	for _, c := range []struct{ value, unit string }{{gb, "GB-hour"}, {card, "card-hour"}} {
-		if c.value == "" {
-			continue
-		}
-		if _, err := billing.ParseWeight(c.value); err != nil {
-			return "", errors.New("a cost is a number with at most 9 digits and 6 decimals, without sign, exponent or unit")
-		}
-		parts = append(parts, c.value+" per "+c.unit)
+	price, costs, err := formCosts(form)
+	if err != nil {
+		return "", err
 	}
 	if slices.ContainsFunc(spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Time.Equal(day) }) {
 		return "", errors.New("the pool has an entry from that day already: remove it first, or choose another day")
@@ -202,9 +246,10 @@ func addPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (strin
 	if len(spec.Pricing) >= maxPriceEntries {
 		return "", fmt.Errorf("a pool holds at most %d entries: remove one that is not yet effective first", maxPriceEntries)
 	}
-	spec.Pricing = append(spec.Pricing, v1alpha1.PriceWeight{From: metav1.NewTime(day), CostPerGBHour: gb, CostPerCardHour: card})
+	price.From = metav1.NewTime(day)
+	spec.Pricing = append(spec.Pricing, price)
 	slices.SortStableFunc(spec.Pricing, func(a, b v1alpha1.PriceWeight) int { return a.From.Compare(b.From.Time) })
-	return "from " + day.Format(time.DateOnly) + ", " + strings.Join(parts, ", "), nil
+	return "from " + day.Format(time.DateOnly) + ", " + costs, nil
 }
 
 // removePrice removes the entry dated v (RFC 3339) from gp's spec, only when
