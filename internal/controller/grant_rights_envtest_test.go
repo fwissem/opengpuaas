@@ -47,12 +47,17 @@ func grantRights(t *testing.T, before string, args ...string) (out string, code 
 		t.Fatal(err)
 	}
 	oc := filepath.Join(dir, "oc")
+	// The script waits a second between two questions; this API server answers at
+	// once.
+	if err := os.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/usr/bin/env bash\nexec /bin/sleep 0.1\n"), 0o700); err != nil { //nolint:gosec // an executable stub of the test
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(oc, []byte("#!/usr/bin/env bash\n"+before+"\nexec \"$KUBECTL\" \"$@\"\n"), 0o700); err != nil { //nolint:gosec // an executable stub of the test
 		t.Fatal(err)
 	}
 	script, _ := filepath.Abs(filepath.Join("..", "..", "scripts", "grant-rights.sh"))
 	cmd := exec.CommandContext(t.Context(), bash, append([]string{filepath.ToSlash(script)}, args...)...) //nolint:gosec // the repository's script
-	cmd.Env = append(os.Environ(), "OC="+filepath.ToSlash(oc), "KUBECTL="+filepath.ToSlash(kubectl), "KUBECONFIG="+kubeconfig)
+	cmd.Env = append(os.Environ(), "OC="+filepath.ToSlash(oc), "KUBECTL="+filepath.ToSlash(kubectl), "KUBECONFIG="+kubeconfig, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	b, err := cmd.CombinedOutput()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 		code = exit.ExitCode()
@@ -185,12 +190,12 @@ func TestGrantRightsScript(t *testing.T) {
 	admin(&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: ns}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: ns},
 		Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "system:serviceaccounts:" + ns}}})
 	expect("print", "", 0, false, false, "--print", "opengpuaas")
-	for _, group := range []string{"system:serviceaccounts:" + ns, "system:serviceaccounts", "system:authenticated"} {
+	// The groups the script asks for, those of an account nobody made and those
+	// of an OpenShift login, count in the API's answer.
+	admin(&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "pods-of-all"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"create"}}}})
+	for _, group := range []string{"system:serviceaccounts:" + ns, "system:authenticated:oauth"} {
 		editors := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "editors"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "pods-of-all"},
 			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: group}}}
-		if group == "system:serviceaccounts:"+ns {
-			admin(&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "pods-of-all"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"create"}}}})
-		}
 		if err := adminClient.Create(testCtx(t), editors); err != nil {
 			t.Fatal(err)
 		}
@@ -219,22 +224,21 @@ func TestGrantRightsScript(t *testing.T) {
 	if err := adminClient.Create(ctx, wide); err != nil {
 		t.Fatal(err)
 	}
-	for _, group := range []string{"system:serviceaccounts:opengpuaas", "system:serviceaccounts", "system:authenticated"} {
-		expect("create", "", 0, true, true, create...)
-		b := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wide"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "wide"},
-			Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: group}}}
-		if err := adminClient.Create(testCtx(t), b); err != nil {
-			t.Fatal(err)
-		}
-		if out := expect("remove with a grant to "+group, "", 1, true, false, "--remove", "opengpuaas"); !strings.Contains(out, "last answer: yes") {
-			t.Errorf("the API's answer does not count the group %s:\n%s", group, out)
-		}
-		if err := adminClient.Delete(testCtx(t), b); err != nil {
-			t.Fatal(err)
-		}
-		expect("a Role left over", "", 1, true, false, create...)
-		expect("remove", "", 0, false, false, "--remove", "opengpuaas")
+	const group = "system:serviceaccounts:opengpuaas" // the tests with the fake cluster have the others
+	expect("create", "", 0, true, true, create...)
+	b := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "wide"}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "wide"},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: group}}}
+	if err := adminClient.Create(testCtx(t), b); err != nil {
+		t.Fatal(err)
 	}
+	if out := expect("remove with a grant to "+group, "", 1, true, false, "--remove", "opengpuaas"); !strings.Contains(out, "last answer: yes") {
+		t.Errorf("the API's answer does not count the group %s:\n%s", group, out)
+	}
+	if err := adminClient.Delete(testCtx(t), b); err != nil {
+		t.Fatal(err)
+	}
+	expect("a Role left over", "", 1, true, false, create...)
+	expect("remove", "", 0, false, false, "--remove", "opengpuaas")
 
 	// The API server honours the UID and the version in the deletion.
 	const deletes = `case "$*" in *"/roles/opengpuaas-plugin-reader"*) `

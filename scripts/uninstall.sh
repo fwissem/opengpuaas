@@ -5,7 +5,8 @@
 #
 #   --yes    do not ask for confirmation
 #   --force  continue although GPUReservation objects still exist, or
-#            cannot be counted
+#            cannot be counted, or a user made a RoleBinding for the
+#            controller's account in a namespace of their own (below)
 #   --discard-billing-records
 #            continue although billing records (GPUUsageRecord) exist: the
 #            namespace takes them with it, for good. Export them first.
@@ -30,8 +31,10 @@
 # The controller's right to read NVIDIA's DaemonSet (scripts/grant-rights.sh)
 # is taken away first, before anything else is deleted: its RoleBinding names
 # the ServiceAccount, and whoever made that again would have it. The script
-# stops there, also with --force, while the right is not proven gone or
-# another grant of that name may serve the account.
+# stops there while the right is not proven gone, or another grant of that name
+# may serve the account. --force passes over the latter, and names it, only
+# once the right is proven gone and only in a namespace that is neither the
+# product's nor the driver's.
 #
 # Order (docs/architecture.md, section 9): the webhook configuration of the
 # OpenShift AI option, the policy bindings and the
@@ -161,7 +164,9 @@ del() {
 }
 
 echo; echo "== 0. The controller's right to read the GPU plugin's DaemonSet"
-OC=oc bash "$(dirname "$0")/grant-rights.sh" --remove "$ns" ||
+leave=""
+[ "$force" -ne 1 ] || leave=--leave-others
+OC=oc bash "$(dirname "$0")/grant-rights.sh" --remove ${leave:+"$leave"} "$ns" ||
   { echo "Uninstall stopped. Nothing of OpenGPUaaS was removed. Fix the error above and run it again." >&2; exit 1; }
 
 echo; echo "== 1. Webhook configuration, policy bindings and ClusterRoleBindings"

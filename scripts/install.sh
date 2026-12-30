@@ -1303,7 +1303,7 @@ step "8. The controller's right to read the GPU plugin's DaemonSet"
 if [ "$print_only" -eq 1 ]; then
   show "$grant_rights ${plugin_ds:+--daemonset $plugin_ds }$ns"
 elif ! OC=oc bash "$grant_rights" ${plugin_ds:+--daemonset "$plugin_ds"} "$ns"; then
-  echo "WARNING: everything else is installed, but this step gave no right (see above). While the controller may not read the GPU plugin's DaemonSet, the GPU stack switch takes no node out. Later, run: scripts/grant-rights.sh ${plugin_ds:+--daemonset $plugin_ds }$ns" >&2
+  echo "WARNING: everything else is installed, but this step did not finish. Follow what it says above; when it names a command to take something back, run that first. While the controller may not read the GPU plugin's DaemonSet, the GPU stack switch takes no node out. To try again: scripts/grant-rights.sh ${plugin_ds:+--daemonset $plugin_ds }$ns" >&2
 fi
 
 # ---------------------------------------------------------------- step 9

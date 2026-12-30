@@ -2,29 +2,24 @@
 # grant-rights.sh - let the controller read NVIDIA's one DaemonSet.
 #
 # Usage: scripts/grant-rights.sh [--print] [--daemonset NAMESPACE/NAME[@UID]] <application namespace>
-#        scripts/grant-rights.sh --remove <application namespace>
+#        scripts/grant-rights.sh --remove [--leave-others] <application namespace>
 #
-# The GPU stack switch (docs/install.md) takes a node out only while it can
-# read, on the DaemonSet of NVIDIA's DRA GPU plugin, the node rule that keeps
-# the plugin off that node. This gives the controller get on that DaemonSet,
-# by its name, in its namespace, and nothing else: one Role and one
-# RoleBinding, opengpuaas-plugin-reader, in the plugin's namespace.
+# One Role and one RoleBinding, opengpuaas-plugin-reader, give the controller
+# get on that DaemonSet, for the GPU stack switch (docs/install.md, "Nodes
+# outside OpenGPUaaS"). It creates them once the product is installed and
+# protected, and never changes or moves what it finds of an earlier right.
 #
-# It finds the DaemonSet by itself, shows it and creates the right, when
-# exactly one is proven to be NVIDIA's (unproven, below): anybody who may
-# create DaemonSets can make one that looks like it. When none is, or more than
-# one, it creates nothing and prints the command with --daemonset, which names
-# one: then you answer for it. With @UID, as in that command, a DaemonSet made
-# again since then is refused.
-#
-#   --print   show what would be created and what is still missing for it, and
-#             create nothing
-#   --remove  take the right away: the RoleBinding, then, once the API says
-#             the controller may no longer read the DaemonSet, the Role
-#
-# It creates only once the product is installed and protected (protected,
-# below). What it finds of an earlier right is never changed or moved: it is
-# named, with the command that takes it away.
+#   --print         show what would be created and what is still missing for
+#                   it, and create nothing
+#   --daemonset     this DaemonSet, for which you answer, and not the one that
+#                   is proven to be NVIDIA's; with @UID, only while it is that
+#                   one
+#   --remove        take the right away: the RoleBinding, then, once the API
+#                   says that the controller may not read the DaemonSet, the
+#                   Role
+#   --leave-others  once that is proven, do not fail because of what somebody
+#                   else made for the controller's account in a namespace of
+#                   their own: name it and leave it (uninstall.sh --force)
 #
 # Exit status: 0 done, or already so; 1 failed or refused; 2 usage; 3 nothing
 # created: no plugin found, or not exactly one proven.
@@ -44,11 +39,12 @@ usage() {
 }
 fail() { echo "grant-rights.sh: $*" >&2; exit 1; }
 
-print_only=0 remove=0 target="" target_uid=""
+print_only=0 remove=0 leave=0 target="" target_uid=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --print) print_only=1; shift ;;
     --remove) remove=1; shift ;;
+    --leave-others) leave=1; shift ;;
     --daemonset) [ $# -ge 2 ] || usage; target="$2"; shift 2 ;;
     -*) usage ;;
     *) break ;;
@@ -56,6 +52,7 @@ while [ $# -gt 0 ]; do
 done
 [ $# -eq 1 ] || usage
 [ "$remove" -eq 0 ] || [ "$target$print_only" = 0 ] || usage
+[ "$leave" -eq 0 ] || [ "$remove" -eq 1 ] || usage
 app="$1"
 # Names go into YAML, a URL and awk: only what Kubernetes allows in them.
 dns='[a-z0-9]([-a-z0-9.]*[a-z0-9])?'
@@ -120,13 +117,15 @@ pick() {
 }
 # rights: the DaemonSets the controller may read by a pair of ours.
 rights() { awk '$1 == "role" {ds[$2] = $3} $1 == "binding" {ns[$2]} END {for (n in ns) print n "/" (n in ds ? ds[n] : "?")}' <<<"$found" | sort; }
-# alone: nothing concerns the right but, in the target's namespace, our Role
-# and RoleBinding or neither. changed: this run wrote already.
+# alone: no pair of ours elsewhere, and in the target's namespace nothing that
+# concerns the right but our Role and RoleBinding or neither. A RoleBinding
+# gives rights in its own namespace only, so somebody else's elsewhere does
+# not matter here. changed: this run wrote already.
 changed=0
 alone() {
   local rest
   pick "$t_ns"
-  rest="$(sed -n 's/^other /  /p' <<<"$found"; rights | grep -v "^$t_ns/[^?]" | sed "s/^/  RoleBinding $name for the DaemonSet /")"
+  rest="$(awk -v ns="$t_ns" '$1 == "other" && $NF == ns' <<<"$found" | sed 's/^other /  /'; rights | grep -v "^$t_ns/[^?]" | sed "s/^/  RoleBinding $name for the DaemonSet /")"
   [ -n "$rest" ] || return 0
   echo "these concern the controller's right to read the GPU plugin's DaemonSet, but are not the one Role and RoleBinding $name for $t_ns:" >&2
   echo "$rest" >&2
@@ -183,26 +182,6 @@ take_away() {
 
 look || fail "nothing was done. To take the right away: $remove_cmd"
 grep '^unrelated ' <<<"$found" | sed 's/^unrelated /Somebody else'"'"'s, left alone: /'
-
-if [ "$remove" -eq 1 ]; then
-  # Ours first, what gives a right before a Role alone: nobody else's object
-  # keeps it in force.
-  failed=0 ours="$({ grep '^binding ' <<<"$found"; grep '^role ' <<<"$found"; } | awk '!seen[$2]++ {print $2}')"
-  while read -r ns; do
-    [ -z "$ns" ] || take_away "$ns" || failed=1
-  done <<<"$ours"
-  look || failed=1
-  rest="$(sed -n "s/^other /  /p; s/^binding \([^ ]*\) .*/  RoleBinding $name in \1/p" <<<"$found")"
-  if [ -n "$rest" ]; then
-    failed=1
-    echo "these may still give the controller a right:" >&2
-    echo "$rest" >&2
-    echo "Look at each, delete what is not needed (oc delete role|rolebinding <name> -n <namespace>)." >&2
-  fi
-  [ "$failed" -eq 0 ] || fail "the controller's right is not proven removed; a Role stays until it is. Fix what is named above, then run again: $remove_cmd"
-  [ -n "$ours" ] || echo "The controller has no right to read a GPU plugin's DaemonSet: nothing to remove."
-  exit 0
-fi
 
 # ------------------------------------------------------------- the plugin
 # inventory.DRAPlugins for gpu.nvidia.com and inventory.StaysOff, held to them
@@ -269,7 +248,7 @@ read_target() {
 # shellcheck disable=SC2016 # a template of oc, not the shell's
 slice_policies='{{range .items}}{{if not .metadata.deletionTimestamp}}{{if eq .kind "ValidatingAdmissionPolicy"}}P {{.metadata.name}} {{.spec.failurePolicy}}{{with .spec.matchConstraints}}{{range .resourceRules}} {{printf "%q" .resources}}{{end}}{{end}}{{range .spec.matchConditions}} {{printf "%q" .expression}}{{end}}{{else}}B {{.spec.policyName}}{{range .spec.validationActions}} {{.}}{{end}}{{if .spec.matchResources}} narrowed{{end}}{{end}}{{"\n"}}{{end}}{{end}}'
 unproven() {
-  local ns="$1" user="system:serviceaccount:$1:$2" text kind policy rest verb resource named=0
+  local ns="$1" user="system:serviceaccount:$1:$2" text kind policy rest verb resource who named=0
   [ "$2" != - ] || { echo "it has no running pod whose plugin container is privileged"; return; }
   text="$("$OC" get validatingadmissionpolicies,validatingadmissionpolicybindings -o "go-template=$slice_policies")" ||
     { echo "the admission policies cannot be read" >&2; return 2; }
@@ -277,38 +256,84 @@ unproven() {
     [ "$kind" = P ] && [ "$rest" = "Fail [\"resourceslices\"] \"request.userInfo.username == \\\"$user\\\"\"" ] && grep -qxF "B $policy Deny" <<<"$text" && named=1
   done <<<"$text"
   [ "$named" -eq 1 ] || { echo "no admission policy on ResourceSlices, as NVIDIA's chart and operator write it, is for its account $user"; return; }
-  can create resourceslices.resource.k8s.io "$user" || { [ $? -eq 1 ] || return 2; echo "its account $user may not create ResourceSlices"; return; }
-  # An account that nobody made has the groups every account of the namespace
-  # has, and no other right.
+  can create resourceslices.resource.k8s.io "--as=$user" || { [ $? -eq 1 ] || return 2; echo "its account $user may not create ResourceSlices"; return; }
+  # Somebody nobody made has the rights of the groups and no other: those of
+  # an account of the namespace, and those of a login through OpenShift.
   for resource in pods daemonsets.apps; do
     for verb in create update patch; do
-      if can "$verb" "$resource" "system:serviceaccount:$ns:opengpuaas-nobody" -n "$ns"; then
-        echo "every account of its namespace, or of the cluster, may $verb $resource in $ns"
-        return
-      elif [ $? -ne 1 ]; then return 2; fi
+      for who in "--as=system:serviceaccount:$ns:opengpuaas-nobody" "--as=opengpuaas-nobody --as-group=system:authenticated:oauth --as-group=system:authenticated"; do
+        # shellcheck disable=SC2086 # its words are options
+        if can "$verb" "$resource" -n "$ns" $who; then
+          echo "every login, or every account of its namespace, may $verb $resource in $ns"
+          return
+        elif [ $? -ne 1 ]; then return 2; fi
+      done
     done
   done
 }
-# can VERB RESOURCE USER [-n NS]: 0 yes, 1 no, 2 no clear answer. The API
-# counts the groups of a ServiceAccount.
+# can VERB RESOURCE OPTIONS...: 0 yes, 1 no, 2 no clear answer. The API counts
+# the groups of a ServiceAccount.
 can() {
   local answer
-  answer="$("$OC" auth can-i "$1" "$2" "--as=$3" "${@:4}" 2>/dev/null)"
+  answer="$("$OC" auth can-i "$@" 2>/dev/null)"
   case "${answer%$'\r'}" in yes) return 0 ;; no | "no - "*) return 1 ;; esac
-  echo "the API does not say whether $3 may $1 $2 (last answer: ${answer:-none})" >&2
+  echo "the API does not say whether: $* (last answer: ${answer:-none})" >&2
   return 2
 }
+# find_plugins: the DaemonSets with a pod of NVIDIA's plugin into $plugins, a
+# line "NAMESPACE/NAME@UID ACCOUNT" each, as plugin_awk says.
+find_plugins() {
+  local pods
+  pods="$("$OC" get pods -A -o "go-template={{range .items}}P {{.metadata.namespace}}{{range .metadata.ownerReferences}}{{if .controller}} $(q .kind) $(q .apiVersion) $(q .name) $(q .uid){{end}}{{end}}{{\"\\n\"}}{{if not .metadata.deletionTimestamp}}{{\$sa := .spec.serviceAccountName}}{{with .status}}{{with .phase}}{{if eq . \"Running\"}}R {{\$sa}}{{\"\\n\"}}{{end}}{{end}}{{end}}{{end}}{{with .spec}}$spec{{end}}{{end}}")" ||
+    { echo "the pods of the cluster cannot be read" >&2; return 1; }
+  plugins="$(printf '%s\n' "$pods" | awk "$plugin_awk")"
+}
 
+# ------------------------------------------------------------ the removal
+if [ "$remove" -eq 1 ]; then
+  # Ours first, what gives a right before a Role alone: nobody else's object
+  # keeps it in force.
+  failed=0 ours="$({ grep '^binding ' <<<"$found"; grep '^role ' <<<"$found"; } | awk '!seen[$2]++ {print $2}')"
+  while read -r ns; do
+    [ -z "$ns" ] || take_away "$ns" || failed=1
+  done <<<"$ours"
+  look || failed=1
+  # --leave-others: what lies in no namespace that matters: the application's,
+  # one where this run found a right of ours, one with a pod of the plugin.
+  if [ "$leave" -eq 1 ] && [ "$failed" -eq 0 ] && grep -q '^other ' <<<"$found"; then
+    if find_plugins; then
+      matter=" $app $(awk '{sub("/.*", ""); printf "%s ", $0}' <<<"$ours"$'\n'"$plugins")"
+      others="$(awk -v matter="$matter" '$1 == "other" && !index(matter, " " $NF " ")' <<<"$found")"
+      if [ -n "$others" ]; then
+        echo "WARNING: left as it is, made by somebody else. It gives the account $app/$controller rights in that namespace only, and gives them again to whoever makes the account again:" >&2
+        printf '%s\n' "$others" | sed 's/^other /  /' >&2
+        found="$(grep -vxF "$others" <<<"$found")"
+      fi
+    else
+      failed=1
+    fi
+  fi
+  rest="$(sed -n "s/^other /  /p; s/^binding \([^ ]*\) .*/  RoleBinding $name in \1/p" <<<"$found")"
+  if [ -n "$rest" ]; then
+    failed=1
+    echo "these may still give the controller a right:" >&2
+    echo "$rest" >&2
+    echo "Look at each, delete what is not needed (oc delete role|rolebinding <name> -n <namespace>)." >&2
+  fi
+  [ "$failed" -eq 0 ] || fail "the controller's right is not proven removed; a Role stays until it is. Fix what is named above, then run again: $remove_cmd"
+  [ -n "$ours" ] || echo "The controller has no right to read a GPU plugin's DaemonSet: nothing to remove."
+  exit 0
+fi
+
+# ------------------------------------------------------------- the search
 if [ -z "$target" ]; then
   rights | sed 's/^/The controller already has the right to read the DaemonSet /'
-  pods="$("$OC" get pods -A -o "go-template={{range .items}}P {{.metadata.namespace}}{{range .metadata.ownerReferences}}{{if .controller}} $(q .kind) $(q .apiVersion) $(q .name) $(q .uid){{end}}{{end}}{{\"\\n\"}}{{if not .metadata.deletionTimestamp}}{{\$sa := .spec.serviceAccountName}}{{with .status}}{{with .phase}}{{if eq . \"Running\"}}R {{\$sa}}{{\"\\n\"}}{{end}}{{end}}{{end}}{{end}}{{with .spec}}$spec{{end}}{{end}}")" ||
-    fail "the pods of the cluster cannot be read"
-  plugins="$(printf '%s\n' "$pods" | awk "$plugin_awk")"
+  find_plugins || fail "nothing was created"
   if [ -z "$plugins" ]; then
     echo "No pod of NVIDIA's GPU plugin was found. Nothing was created. Install NVIDIA's DRA driver, then run this again: scripts/grant-rights.sh $app"
     exit 3
   fi
-  commands="" proven="" proofs=0
+  proofs=0
   while read -r p sa; do
     target="${p%@*}" target_uid="${p#*@}" t_ns="${p%%/*}"
     t_name="${target#*/}"
@@ -318,23 +343,12 @@ if [ -z "$target" ]; then
       continue
     fi
     echo "GPU plugin found: $target. Node rule for the GPU stack switch: $node_rule"
-    command="  scripts/grant-rights.sh --daemonset $p $app"$'\n'
     why="$(unproven "$t_ns" "$sa")" || fail "nothing was created"
-    if [ -z "$why" ]; then
-      proofs=$((proofs + 1)) proven="$proven$command" match="$p"
-    else
-      echo "  Not proven to be NVIDIA's, passed over: $why"
-      commands="$commands$command"
-    fi
+    [ -n "$why" ] || proofs=$((proofs + 1)) match="$p"
+    echo "  ${why:+Not }proven to be NVIDIA's${why:+: $why}. To name it: scripts/grant-rights.sh --daemonset $p $app"
   done <<<"$plugins"
   if [ "$proofs" -ne 1 ]; then
-    if [ "$proofs" -gt 1 ]; then
-      echo "Nothing was created: $proofs DaemonSets are proven to be NVIDIA's. Name the one the switch has to do with:"
-      commands="$proven"
-    else
-      echo "Nothing was created: no DaemonSet is proven to be NVIDIA's.${commands:+ If you know that one is, in a namespace only cluster administrators can write to, name it:}"
-    fi
-    printf '%s' "$commands"
+    echo "Nothing was created: $proofs DaemonSets are proven to be NVIDIA's, not one. Name one only when you know that it is NVIDIA's, in a namespace only cluster administrators can write to."
     exit 3
   fi
   target="${match%@*}" target_uid="${match#*@}" t_ns="${match%%/*}"
@@ -343,6 +357,7 @@ if [ -z "$target" ]; then
   look || fail "nothing was created"
 fi
 alone || fail "nothing was created"
+awk -v ns="$t_ns" '$1 == "other" && $NF != ns' <<<"$found" | sed 's/^other /Somebody else'"'"'s, a right in its own namespace only, left alone: /'
 
 [ "$t_ns" != "$app" ] || fail "$target is in the application namespace: NVIDIA's plugin has its own"
 if [ -n "$r_uid" ] && { [ -z "$b_uid" ] || [ "$r_ds" != "$t_name" ]; }; then
@@ -418,9 +433,25 @@ known_bindings() {
   known system:deployers "$(ref ClusterRole system:deployer)" "$(sa deployer "$app")"
   known system:image-builders "$(ref ClusterRole system:image-builder)" "$(sa builder "$app")"
   known system:image-pullers "$(ref ClusterRole system:image-puller)" "[map[$rbac_group \"kind\":\"Group\" \"name\":\"system:serviceaccounts:$app\"]]"
+  # The rules of docs/install.md, in any order: list on these kinds alone.
   s=opengpuaas-operator-adoption
-  ops="$(awk -F '\t' -v ns="$app" -v s="\"$s\"" '$2 == ns && $3 == s {if ($1 == "Role") {r = $7; gsub(/"verbs":\["list"\]/, "", r); listed = r != $7 && !index(r, "\"verbs\"")}
-    else if ($8 ~ /^\[map\["kind":"ServiceAccount" "name":"opengpuaas-operator" "namespace":"[-a-z0-9]+"\]\]$/) subjects = $8} END {if (listed) print subjects}' <<<"$rbac")"
+  ops="$(awk -F '\t' -v ns="$app" -v s="\"$s\"" '
+    function same(got, want,   g, w, n, i, seen) {
+      gsub(/"/, "", got); n = split(got, g, " ")
+      if (n != split(want, w, " ")) return 0
+      for (i = 1; i <= n; i++) seen[g[i]] = 1
+      for (i = 1; i <= n; i++) if (!(w[i] in seen)) return 0
+      return 1 }
+    function kinds(rule, group) { # the resources of a rule that only lists them
+      if (rule !~ ("^\"apiGroups\":\\[\"" group "\"\\] \"resources\":\\[[^]]*\\] \"verbs\":\\[\"list\"\\]\\][] ]*$")) return ""
+      sub(/^.*"resources":\[/, "", rule); sub(/\] "verbs".*$/, "", rule)
+      return rule }
+    $2 == ns && $3 == s && $1 == "Role" {
+      n = split($7, r, /map\[/)
+      for (i = 2; i <= n; i++) { apps = apps kinds(r[i], "apps"); batch = batch kinds(r[i], "batch") }
+      listed = n == 3 && same(apps, "deployments replicasets statefulsets daemonsets") && same(batch, "jobs cronjobs") }
+    $2 == ns && $3 == s && $1 == "RoleBinding" && $8 ~ /^\[map\["kind":"ServiceAccount" "name":"opengpuaas-operator" "namespace":"[-a-z0-9]+"\]\]$/ {subjects = $8}
+    END {if (listed) print subjects}' <<<"$rbac")"
   [ -z "$ops" ] || known "$s" "$(ref Role "$s")" "$ops"
 }
 
@@ -479,7 +510,6 @@ echo "+ oc create role $name -n $t_ns"
 # Again, now that the Role is there: a RoleBinding that waited for it, the
 # product, the account and the DaemonSet as shown.
 { look && alone; } || undo "the RoleBinding was not created"
-[ "$r_uid" = "$role_uid" ] && [ -z "$b_uid" ] || undo "the Role is not the one this run made, or has a RoleBinding already"
 protected
 [ -z "$bad" ] || undo "changed meanwhile:"$'\n'"$bad"
 [ "$ids" = "$first_ids" ] || undo "the namespace $app or the account $controller was made again meanwhile"
@@ -487,7 +517,6 @@ read_target || undo "the RoleBinding was not created"
 manifest RoleBinding | "$OC" create -f - -o 'go-template={{.metadata.uid}}' >/dev/null || undo "the RoleBinding was not created, or its creation was not confirmed"
 echo "+ oc create rolebinding $name -n $t_ns"
 { look && alone; } || undo "the new right is not alone"
-[ "$r_uid" = "$role_uid" ] && [ -n "$b_uid" ] || undo "the Role or the RoleBinding is not there as created"
 for i in $(seq 30); do
   answer="$(may "$t_ns" "$t_name")"
   if [ "${answer%$'\r'}" = yes ]; then

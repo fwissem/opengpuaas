@@ -128,7 +128,7 @@ func installedCluster(t *testing.T, operator bool) *fakeCluster {
 					continue
 				}
 				o["metadata"].(jsonObj)["generation"] = 1
-				c.stamp(o, true)
+				c.Stamp(o, true)
 				c.Objects = append(c.Objects, o)
 			}
 		}
@@ -164,7 +164,7 @@ func installedCluster(t *testing.T, operator bool) *fakeCluster {
 
 func (c *fakeCluster) get(t *testing.T, kind, ns, name string) jsonObj {
 	t.Helper()
-	i := c.index(kind, ns, name)
+	i := c.Index(kind, ns, name)
 	if i < 0 {
 		t.Fatalf("no %s %s/%s", kind, ns, name)
 	}
@@ -184,7 +184,7 @@ func (c *fakeCluster) rights() (out []string) {
 func (c *fakeCluster) drop(t *testing.T, kind, ns, name string) {
 	t.Helper()
 	c.get(t, kind, ns, name)
-	i := c.index(kind, ns, name)
+	i := c.Index(kind, ns, name)
 	c.Objects = slices.Delete(c.Objects, i, i+1)
 }
 
@@ -196,8 +196,8 @@ func (c *fakeCluster) grant(t *testing.T, target string) (role, binding jsonObj)
 	role = yamlObj(t, `{kind: Role, `+meta+`, rules: [{apiGroups: [apps], resources: [daemonsets], verbs: [get], resourceNames: [`+name+`]}]}`)
 	binding = yamlObj(t, `{kind: RoleBinding, `+meta+`, roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: `+rightName+`},
   subjects: [{kind: ServiceAccount, name: opengpuaas-controller, namespace: opengpuaas}]}`)
-	c.stamp(role, true)
-	c.stamp(binding, true)
+	c.Stamp(role, true)
+	c.Stamp(binding, true)
 	c.Objects = append(c.Objects, role, binding)
 	return role, binding
 }
@@ -230,7 +230,9 @@ func TestGrantRights(t *testing.T) {
 			t.Parallel()
 			c := installedCluster(t, tc.operator)
 			if tc.adoption {
-				c.Objects = append(c.Objects, adoption(t)...)
+				a := adoption(t)
+				slices.Reverse(a[0]["rules"].([]any)) // the order does not matter
+				c.Objects = append(c.Objects, a...)
 			}
 			out, code, writes := c.run(t, "grant-rights.sh", "--print", "opengpuaas")
 			wantRun(t, out, code, 0, "Node rule for the GPU stack switch: present", "resourceNames: [\"dra-gpu\"]", "kind: RoleBinding", "Nothing was created")
@@ -286,120 +288,40 @@ func adoption(t *testing.T) []jsonObj {
 
 // TestGrantRightsSearch: without a name, the script gives the right only when
 // exactly one DaemonSet is proven to be NVIDIA's (W30-DAEMONSET-FOUND-
-// AUTOMATICALLY-01). Each part of the proof, missing alone, stops it.
+// AUTOMATICALLY-01).
 func TestGrantRightsSearch(t *testing.T) {
-	const (
-		ns, pod   = "nvidia-dra", "dra-gpu-abcde"
-		vap, vapb = "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"
-		slices    = "slices-nvidia-dra"
-		realCmd   = "scripts/grant-rights.sh --daemonset nvidia-dra/dra-gpu@dra-gpu-uid opengpuaas"
-		unproven  = "no DaemonSet is proven to be NVIDIA's"
-		noPolicy  = "no admission policy on ResourceSlices"
-	)
-	lookalike := func(t *testing.T, c *fakeCluster) { c.addPlugin(t, "team-a/decoy", false) }
-	spec := func(kind, key string, value any) func(*testing.T, *fakeCluster) {
-		return func(t *testing.T, c *fakeCluster) { c.get(t, kind, "", slices)["spec"].(jsonObj)[key] = value }
-	}
-	conditions := func(expressions ...string) func(*testing.T, *fakeCluster) {
-		list := []any{}
-		for _, e := range expressions {
-			list = append(list, jsonObj{"name": "c", "expression": e})
-		}
-		return spec(vap, "matchConditions", list)
-	}
-	const itself = `request.userInfo.username == "system:serviceaccount:nvidia-dra:plugin"`
-	group := func(name, resource, in, verb string) func(*testing.T, *fakeCluster) {
-		return func(t *testing.T, c *fakeCluster) {
-			c.mayCreate(t, "wide", resource, in, "{kind: Group, name: '"+name+"'}")
-			kind := "Role"
-			if in == "" {
-				kind = "ClusterRole"
-			}
-			c.get(t, kind, in, "wide")["rules"].([]any)[0].(jsonObj)["verbs"] = []any{verb}
-		}
-	}
+	const ns, pod = "nvidia-dra", "dra-gpu-abcde"
 	again, _ := nvidiaPlugin(rightTarget, true)
 	again.UID = "again"
 	fail := func(on string) func(*testing.T, *fakeCluster) {
 		return func(_ *testing.T, c *fakeCluster) { c.Rules = []fakeRule{{On: on, Do: "fail"}} }
 	}
+	given := "The controller may read the DaemonSet nvidia-dra/dra-gpu"
 	for _, tc := range []struct {
 		name  string
 		spoil func(*testing.T, *fakeCluster)
 		code  int
 		want  []string
 	}{
-		{"a lookalike alone", func(t *testing.T, c *fakeCluster) {
-			c.drop(t, "Pod", ns, pod)
-			lookalike(t, c)
-		}, 3, []string{unproven, noPolicy, "--daemonset team-a/decoy@decoy-uid opengpuaas"}},
-		{"a lookalike beside the real one", lookalike, 0, []string{"GPU plugin found: team-a/decoy", noPolicy, "The controller may read the DaemonSet nvidia-dra/dra-gpu"}},
-		{"a lookalike whose account may create ResourceSlices", func(t *testing.T, c *fakeCluster) {
-			lookalike(t, c)
-			c.mayCreate(t, "decoy", "resourceslices", "", "{kind: ServiceAccount, name: plugin, namespace: team-a}")
-		}, 0, []string{noPolicy, "The controller may read the DaemonSet nvidia-dra/dra-gpu"}},
 		{"two real ones", func(t *testing.T, c *fakeCluster) { c.addPlugin(t, "second-dra/dra", true) }, 3,
-			[]string{"2 DaemonSets are proven", realCmd, "--daemonset second-dra/dra@dra-uid opengpuaas"}},
-
-		{"no policy", func(t *testing.T, c *fakeCluster) { c.drop(t, vap, "", slices) }, 3, []string{unproven, noPolicy, realCmd}},
-		{"no policy binding", func(t *testing.T, c *fakeCluster) { c.drop(t, vapb, "", slices) }, 3, []string{noPolicy}},
-		{"the policy only audits", spec(vapb, "validationActions", []any{"Audit"}), 3, []string{noPolicy}},
-		{"the policy binding is narrowed", spec(vapb, "matchResources", jsonObj{"namespaceSelector": jsonObj{"matchLabels": jsonObj{"a": "b"}}}), 3, []string{noPolicy}},
-		{"a binding of another policy", spec(vapb, "policyName", "other"), 3, []string{noPolicy}},
-		{"the policy ignores failures", spec(vap, "failurePolicy", "Ignore"), 3, []string{noPolicy}},
-		{"the policy is for another resource", spec(vap, "matchConstraints", jsonObj{"resourceRules": []any{jsonObj{"resources": []any{"pods"}}}}), 3, []string{noPolicy}},
-		{"the policy is being deleted", func(t *testing.T, c *fakeCluster) {
-			c.get(t, vap, "", slices)["metadata"].(jsonObj)["deletionTimestamp"] = "2026-01-01T00:00:00Z"
-		}, 3, []string{noPolicy}},
-		{"the policy is for another account", conditions(`request.userInfo.username == "system:serviceaccount:nvidia-dra:other"`), 3, []string{noPolicy}},
-		{"the policy is for another namespace", conditions(`request.userInfo.username == "system:serviceaccount:team-a:plugin"`), 3, []string{noPolicy}},
-		{"the policy is for two accounts", conditions(itself + ` || request.userInfo.username == "u"`), 3, []string{noPolicy}},
-		{"the policy has two conditions", conditions(itself, "true"), 3, []string{noPolicy}},
-		{"the policy has no condition", conditions(), 3, []string{noPolicy}},
+			[]string{"2 DaemonSets are proven", "--daemonset nvidia-dra/dra-gpu@dra-gpu-uid opengpuaas", "--daemonset second-dra/dra@dra-uid opengpuaas"}},
 		{"policies unreadable", fail("get validatingadmissionpolicies"), 1, []string{"admission policies cannot be read"}},
-
-		{"the pod is pending", func(t *testing.T, c *fakeCluster) { c.get(t, "Pod", ns, pod)["status"].(jsonObj)["phase"] = "Pending" }, 3, []string{unproven, "no running pod"}},
-		{"the pod is being deleted", func(t *testing.T, c *fakeCluster) {
-			c.get(t, "Pod", ns, pod)["metadata"].(jsonObj)["deletionTimestamp"] = "2026-01-01T00:00:00Z"
-		}, 3, []string{unproven, "no running pod"}},
-		{"not privileged", func(t *testing.T, c *fakeCluster) {
-			delete(at(c.get(t, "Pod", ns, pod), "spec", "containers").([]any)[0].(jsonObj), "securityContext")
-		}, 3, []string{unproven, "privileged"}},
-		{"only another container is privileged", func(t *testing.T, c *fakeCluster) {
-			s := at(c.get(t, "Pod", ns, pod), "spec").(jsonObj)
-			delete(s["containers"].([]any)[0].(jsonObj), "securityContext")
-			side := jsonObj{"name": "side", "securityContext": jsonObj{"privileged": true}}
-			s["containers"] = append([]any{side}, append(s["containers"].([]any), side)...)
-		}, 3, []string{unproven, "privileged"}},
-		{"a pending pod beside a running one", func(t *testing.T, c *fakeCluster) {
-			_, p := nvidiaPlugin(rightTarget, true)
-			p.Name, p.Status.Phase = "dra-gpu-0", corev1.PodPending
-			c.Objects = append([]jsonObj{toObj(t, "Pod", p)}, c.Objects...)
-		}, 0, nil},
-		{"the DaemonSet is being deleted", func(t *testing.T, c *fakeCluster) {
-			c.get(t, "DaemonSet", ns, "dra-gpu")["metadata"].(jsonObj)["deletionTimestamp"] = "2026-01-01T00:00:00Z"
-		}, 3, []string{"being deleted", "Passed over: nvidia-dra/dra-gpu", unproven}},
-		{"the pod is of an earlier DaemonSet", func(t *testing.T, c *fakeCluster) {
-			c.get(t, "DaemonSet", ns, "dra-gpu")["metadata"].(jsonObj)["uid"] = "again"
-		}, 3, []string{"made again", unproven}},
 		{"the DaemonSet is unreadable", fail("get daemonsets.apps"), 1, []string{"cannot be read"}},
-
-		{"the account may not create ResourceSlices", func(t *testing.T, c *fakeCluster) { c.drop(t, "ClusterRoleBinding", "", slices) }, 3, []string{unproven, "may not create ResourceSlices"}},
-		{"the account may by its group", func(t *testing.T, c *fakeCluster) {
-			c.get(t, "ClusterRoleBinding", "", slices)["subjects"] = []any{jsonObj{"kind": "Group", "name": "system:serviceaccounts:nvidia-dra"}}
-		}, 0, nil},
-		{"that review is unreadable", fail("can-i create resourceslices"), 1, []string{"does not say whether"}},
-
-		{"every login may create pods there", group("system:authenticated", "pods", ns, "create"), 3, []string{unproven, "may create pods in nvidia-dra"}},
-		{"every login may create pods everywhere", group("system:authenticated", "pods", "", "create"), 3, []string{unproven}},
-		{"every ServiceAccount may create DaemonSets there", group("system:serviceaccounts", "daemonsets", ns, "create"), 3, []string{unproven, "may create daemonsets.apps"}},
-		{"every account there may patch pods", group("system:serviceaccounts:nvidia-dra", "pods", ns, "patch"), 3, []string{unproven, "may patch pods"}},
-		{"every account there may update DaemonSets", group("system:serviceaccounts:nvidia-dra", "daemonsets", ns, "update"), 3, []string{unproven, "may update daemonsets.apps"}},
-		{"every account elsewhere may create pods there", group("system:serviceaccounts:team-a", "pods", ns, "create"), 0, nil},
-		{"the plugin's own account may create DaemonSets", func(t *testing.T, c *fakeCluster) {
+		{"the review of ResourceSlices is unreadable", fail("can-i create resourceslices"), 1, []string{"does not say whether"}},
+		{"a review of the namespace is unreadable", fail("daemonsets.apps -n nvidia-dra --as=system"), 1, []string{"does not say whether"}},
+		{"a review of the logins is unreadable", fail("system:authenticated:oauth"), 1, []string{"does not say whether"}},
+		{"every login may create pods everywhere", func(t *testing.T, c *fakeCluster) {
+			c.mayCreate(t, "wide", "pods", "", "{kind: Group, name: 'system:authenticated'}")
+		}, 3, []string{"0 DaemonSets are proven", "may create pods in nvidia-dra"}},
+		// What does not stand against the proof.
+		{"groups that do not matter", func(t *testing.T, c *fakeCluster) {
+			c.get(t, "ClusterRoleBinding", "", "slices-nvidia-dra")["subjects"] = []any{jsonObj{"kind": "Group", "name": "system:serviceaccounts:nvidia-dra"}}
+			c.mayCreate(t, "elsewhere", "pods", ns, "{kind: Group, name: 'system:serviceaccounts:team-a'}")
 			c.mayCreate(t, "own", "daemonsets", ns, "{kind: ServiceAccount, name: plugin, namespace: nvidia-dra}")
-		}, 0, nil},
-		{"the namespace's reviews are unreadable", fail("daemonsets.apps --as"), 1, []string{"does not say whether"}},
+			_, p := nvidiaPlugin(rightTarget, true)
+			p.Name, p.Status.Phase = "dra-gpu-0", corev1.PodPending // beside the running one
+			c.Objects = append([]jsonObj{toObj(t, "Pod", p)}, c.Objects...)
+		}, 0, []string{given}},
 
 		{"made again after it was shown", func(t *testing.T, c *fakeCluster) {
 			c.Rules = []fakeRule{{On: "create -f", Do: "swap", Object: toObj(t, "DaemonSet", again)}}
@@ -415,6 +337,8 @@ func TestGrantRightsSearch(t *testing.T) {
 			c.Objects = append(c.Objects, yamlObj(t, `{kind: RoleBinding, metadata: {name: early, namespace: nvidia-dra},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: opengpuaas-plugin-reader}, subjects: [{kind: User, name: u}]}`))
 		}, 1, []string{"early", "Nothing was changed"}},
+		{"a user's binding for our account in his namespace", func(t *testing.T, c *fakeCluster) { c.userBinding(t, "team-a") }, 0,
+			[]string{"left alone: RoleBinding \"zz\" in team-a", given}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -432,8 +356,149 @@ func TestGrantRightsSearch(t *testing.T) {
 			if got := c.rights(); strings.Join(got, ",") != strings.Join(before, ",") {
 				t.Errorf("rights %q, want %q\n%s", got, before, out)
 			}
-			if tc.code == 3 && !strings.Contains(out, "Nothing was created") {
-				t.Errorf("does not say that nothing was created:\n%s", out)
+		})
+	}
+}
+
+// userBinding is a RoleBinding that a user makes for the controller's account
+// in a namespace of his own.
+func (c *fakeCluster) userBinding(t *testing.T, ns string) {
+	t.Helper()
+	c.Objects = append(c.Objects, yamlObj(t, `{kind: RoleBinding, metadata: {name: zz, namespace: `+ns+`},
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: opengpuaas-plugin-reader}, subjects: [{kind: ServiceAccount, name: opengpuaas-controller, namespace: opengpuaas}]}`))
+}
+
+// TestGrantRightsUnproven: DaemonSets like NVIDIA's, each in its own
+// namespace and each without one part of the proof. None is proven, and each
+// is named with its reason; beside them the real one alone gets the right.
+func TestGrantRightsUnproven(t *testing.T) {
+	const (
+		vap, vapb = "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"
+		noPolicy  = "no admission policy on ResourceSlices"
+		noPod     = "no running pod whose plugin container is privileged"
+		passed    = "Passed over: "
+	)
+	type spoiler = func(t *testing.T, c *fakeCluster, ns string)
+	spec := func(kind, key string, value any) spoiler {
+		return func(t *testing.T, c *fakeCluster, ns string) {
+			c.get(t, kind, "", "slices-"+ns)["spec"].(jsonObj)[key] = value
+		}
+	}
+	// conditions replaces the policy's; ITSELF is the one the chart writes,
+	// NS the namespace.
+	conditions := func(expressions ...string) spoiler {
+		return func(t *testing.T, c *fakeCluster, ns string) {
+			list := []any{}
+			for _, e := range expressions {
+				list = append(list, jsonObj{"name": "c", "expression": strings.NewReplacer("ITSELF", `request.userInfo.username == "system:serviceaccount:`+ns+`:plugin"`, "NS", ns).Replace(e)})
+			}
+			spec(vap, "matchConditions", list)(t, c, ns)
+		}
+	}
+	group := func(name, resource, verb string) spoiler {
+		return func(t *testing.T, c *fakeCluster, ns string) {
+			c.mayCreate(t, "wide", resource, ns, "{kind: Group, name: '"+strings.ReplaceAll(name, "NS", ns)+"'}")
+			c.get(t, "Role", ns, "wide")["rules"].([]any)[0].(jsonObj)["verbs"] = []any{verb}
+		}
+	}
+	meta := func(kind, name, key string, value any) spoiler {
+		return func(t *testing.T, c *fakeCluster, ns string) {
+			c.get(t, kind, ns, name)["metadata"].(jsonObj)[key] = value
+		}
+	}
+	containers := func(t *testing.T, c *fakeCluster, ns string) (podSpec jsonObj, list []any) {
+		podSpec = at(c.get(t, "Pod", ns, "dra-abcde"), "spec").(jsonObj)
+		list = podSpec["containers"].([]any)
+		delete(list[0].(jsonObj), "securityContext")
+		return podSpec, list
+	}
+	rows := []struct {
+		name  string
+		spoil spoiler
+		want  string
+	}{
+		{"no policy", func(t *testing.T, c *fakeCluster, ns string) { c.drop(t, vap, "", "slices-"+ns) }, noPolicy},
+		{"no policy binding", func(t *testing.T, c *fakeCluster, ns string) { c.drop(t, vapb, "", "slices-"+ns) }, noPolicy},
+		{"the policy only audits", spec(vapb, "validationActions", []any{"Audit"}), noPolicy},
+		{"the policy binding is narrowed", spec(vapb, "matchResources", jsonObj{"namespaceSelector": jsonObj{"matchLabels": jsonObj{"a": "b"}}}), noPolicy},
+		{"a binding of another policy", spec(vapb, "policyName", "other"), noPolicy},
+		{"the policy ignores failures", spec(vap, "failurePolicy", "Ignore"), noPolicy},
+		{"the policy is for another resource", spec(vap, "matchConstraints", jsonObj{"resourceRules": []any{jsonObj{"resources": []any{"pods"}}}}), noPolicy},
+		{"the policy is being deleted", func(t *testing.T, c *fakeCluster, ns string) {
+			c.get(t, vap, "", "slices-"+ns)["metadata"].(jsonObj)["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+		}, noPolicy},
+		{"another account", conditions(`request.userInfo.username == "system:serviceaccount:NS:other"`), noPolicy},
+		{"another namespace", conditions(`request.userInfo.username == "system:serviceaccount:team-a:plugin"`), noPolicy},
+		{"two accounts", conditions(`ITSELF || request.userInfo.username == "u"`), noPolicy},
+		{"two conditions", conditions("ITSELF", "true"), noPolicy},
+		{"no condition", conditions(), noPolicy},
+		{"negated", conditions("!(ITSELF)"), noPolicy},
+		{"a trailing newline", conditions("ITSELF\n"), noPolicy},
+		{"a forged line", conditions("x\nP a Fail [\"resourceslices\"] \"ITSELF\"\nB a Deny"), noPolicy},
+
+		// Just before it in the list, a running pod with the same account.
+		{"the pod is pending", func(t *testing.T, c *fakeCluster, ns string) {
+			c.get(t, "Pod", ns, "dra-abcde")["status"].(jsonObj)["phase"] = "Pending"
+			other := yamlObj(t, `{kind: Pod, metadata: {name: other, namespace: `+ns+`}, spec: {serviceAccountName: plugin, containers: []}, status: {phase: Running}}`)
+			c.Objects = slices.Insert(c.Objects, c.Index("Pod", ns, "dra-abcde"), other)
+		}, noPod},
+		{"the pod is being deleted", meta("Pod", "dra-abcde", "deletionTimestamp", "2026-01-01T00:00:00Z"), noPod},
+		{"not privileged", func(t *testing.T, c *fakeCluster, ns string) { containers(t, c, ns) }, noPod},
+		{"only another container is privileged", func(t *testing.T, c *fakeCluster, ns string) {
+			s, list := containers(t, c, ns)
+			side := jsonObj{"name": "side", "securityContext": jsonObj{"privileged": true}}
+			s["containers"] = append([]any{side}, append(list, side)...)
+		}, noPod},
+		{"the DaemonSet is being deleted", meta("DaemonSet", "dra", "deletionTimestamp", "2026-01-01T00:00:00Z"), passed},
+		{"the pod is of an earlier DaemonSet", meta("DaemonSet", "dra", "uid", "again"), passed},
+
+		{"the account may not create ResourceSlices", func(t *testing.T, c *fakeCluster, ns string) { c.drop(t, "ClusterRoleBinding", "", "slices-"+ns) }, "may not create ResourceSlices"},
+		{"every login may create pods", group("system:authenticated", "pods", "create"), "may create pods in"},
+		{"every OpenShift login may create DaemonSets", group("system:authenticated:oauth", "daemonsets", "create"), "may create daemonsets.apps in"},
+		{"every ServiceAccount may create DaemonSets", group("system:serviceaccounts", "daemonsets", "create"), "may create daemonsets.apps in"},
+		{"every account there may patch pods", group("system:serviceaccounts:NS", "pods", "patch"), "may patch pods in"},
+		{"every account there may update DaemonSets", group("system:serviceaccounts:NS", "daemonsets", "update"), "may update daemonsets.apps in"},
+		// A user's own, without a policy; its account may create ResourceSlices.
+		{"a lookalike", func(t *testing.T, c *fakeCluster, ns string) {
+			c.drop(t, vap, "", "slices-"+ns)
+			c.drop(t, vapb, "", "slices-"+ns)
+		}, noPolicy},
+	}
+	for name, real := range map[string]bool{"alone": false, "beside the real one": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := installedCluster(t, false)
+			if !real {
+				c.drop(t, "Pod", "nvidia-dra", "dra-gpu-abcde")
+			}
+			for i, row := range rows {
+				ns := fmt.Sprintf("row-%d", i)
+				c.addPlugin(t, ns+"/dra", true)
+				row.spoil(t, c, ns)
+			}
+			out, code, writes := c.run(t, "grant-rights.sh", "opengpuaas")
+			if real {
+				wantRun(t, out, code, 0, "The controller may read the DaemonSet nvidia-dra/dra-gpu")
+				if got := c.rights(); !slices.Equal(got, []string{"Role nvidia-dra", "RoleBinding nvidia-dra"}) {
+					t.Errorf("rights %q", got)
+				}
+			} else if wantRun(t, out, code, 3, "Nothing was created: 0 DaemonSets are proven"); len(writes) != 0 {
+				t.Errorf("written: %q", writes)
+			}
+			for i, row := range rows {
+				ds := fmt.Sprintf("row-%d/dra", i)
+				if row.want == passed {
+					if !strings.Contains(out, passed+ds+"\n") {
+						t.Errorf("%s: not passed over", row.name)
+					}
+					continue
+				}
+				_, reason, _ := strings.Cut(out, "GPU plugin found: "+ds+". ")
+				_, reason, _ = strings.Cut(reason, "\n")
+				reason, _, _ = strings.Cut(reason, "\n")
+				if !strings.HasPrefix(reason, "  Not proven to be NVIDIA's: ") || !strings.Contains(reason, row.want) || !strings.Contains(reason, "--daemonset "+ds+"@dra-uid opengpuaas") {
+					t.Errorf("%s: %q, want %q and the command", row.name, reason, row.want)
+				}
 			}
 		})
 	}
@@ -501,8 +566,10 @@ func TestGrantRightsTarget(t *testing.T) {
 }
 
 // TestGrantRightsProtected: each field the script requires of the installed
-// product, broken alone, before the first write and again between the Role
-// and the RoleBinding: named, and no right stays.
+// product, broken before the first write or between the Role and the
+// RoleBinding: named, and no right stays. The script names every fault, so
+// one run holds a fault of each column; the number of lines it prints shows
+// that each was seen, and nothing else.
 func TestGrantRightsProtected(t *testing.T) {
 	const ns, controller = "opengpuaas", "opengpuaas-controller"
 	set := func(kind, in, name string, value any, keys ...string) func(*testing.T, *fakeCluster) {
@@ -524,90 +591,143 @@ func TestGrantRightsProtected(t *testing.T) {
 	add := func(text string) func(*testing.T, *fakeCluster) {
 		return func(t *testing.T, c *fakeCluster) { c.Objects = append(c.Objects, yamlObj(t, text)) }
 	}
-	condition := func(i int, key string, value any) func(*testing.T, *fakeCluster) {
+	conditions := func(key string, value any) func(*testing.T, *fakeCluster) {
 		return func(t *testing.T, c *fakeCluster) {
-			at(c.get(t, "OpenGPUaaS", "", "cluster"), "status", "conditions").([]any)[i].(jsonObj)[key] = value
+			for _, o := range at(c.get(t, "OpenGPUaaS", "", "cluster"), "status", "conditions").([]any) {
+				o.(jsonObj)[key] = value
+			}
 		}
 	}
 	fail := func(on string) func(*testing.T, *fakeCluster) {
 		return func(_ *testing.T, c *fakeCluster) { c.Rules = append(c.Rules, fakeRule{On: on, Do: "fail"}) }
 	}
-	const policy, vap, vapb = "controller-restrictions-claims", "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"
-	tests := []struct {
-		name     string
-		operator bool
-		spoil    func(*testing.T, *fakeCluster)
-		want     string
-	}{
-		{"P1 namespace gone", false, gone("Namespace", "", ns), "not installed yet"},
-		{"P1 namespace being deleted", false, set("Namespace", "", ns, "now", "metadata", "deletionTimestamp"), "the namespace opengpuaas is being deleted"},
-		{"P1 namespace unreadable", false, fail("get namespace"), "namespace"},
-		{"P1 account gone", false, gone("ServiceAccount", ns, controller), "ServiceAccount"},
-		{"P1 account being deleted", false, set("ServiceAccount", ns, controller, "now", "metadata", "deletionTimestamp"), "ServiceAccount"},
-		{"P2 policy gone", false, gone(vap, "", policy), policy},
-		{"P2 policy ignores failures", false, set(vap, "", policy, "Ignore", "spec", "failurePolicy"), policy},
-		{"P2 policy not type-checked", false, set(vap, "", policy, nil, "status", "typeChecking"), policy},
-		{"P2 type check of an older version", false, set(vap, "", policy, 2, "metadata", "generation"), policy},
-		{"P2 type check warns", false, set(vap, "", policy, jsonObj{"expressionWarnings": []any{jsonObj{"warning": "x"}}}, "status", "typeChecking"), policy},
-		{"P2 policy for another account", false, set(vap, "", policy, []any{jsonObj{"name": "controllerServiceAccount",
-			"expression": `"system:serviceaccount:other:opengpuaas-controller"`}}, "spec", "variables"), policy},
-		{"P2 binding gone", false, gone(vapb, "", policy), policy},
-		{"P2 binding only audits", false, set(vapb, "", policy, []any{"Audit"}, "spec", "validationActions"), policy},
-		{"P2 binding of another policy", false, set(vapb, "", policy, "other", "spec", "policyName"), policy},
-		{"P2 binding narrowed", false, set(vapb, "", policy, jsonObj{"namespaceSelector": jsonObj{"matchLabels": jsonObj{"a": "b"}}}, "spec", "matchResources"), policy},
-		{"P2 unreadable", false, fail("get validatingadmissionpolicies"), "policies"},
-		{"P3 another subject", false, func(t *testing.T, c *fakeCluster) {
+	adoptionBut := func(change func(role, binding jsonObj)) func(*testing.T, *fakeCluster) {
+		return func(t *testing.T, c *fakeCluster) {
+			a := adoption(t)
+			change(a[0], a[1])
+			c.Objects = append(c.Objects, a...)
+		}
+	}
+	const vap, vapb = "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"
+	const pods, claims, assignments, quotas = "controller-restrictions-pods", "controller-restrictions-claims", "controller-restrictions-assignments", "controller-restrictions-quotas"
+	type fault struct {
+		name  string
+		spoil func(*testing.T, *fakeCluster)
+		want  []string // one per line the script prints
+	}
+	policy := func(name string) []string {
+		return []string{"the ValidatingAdmissionPolicy " + name + " is not in force"}
+	}
+	binding := func(name string) []string {
+		return []string{"the ValidatingAdmissionPolicyBinding " + name + " does not bind"}
+	}
+	foreign := func(name string) []string {
+		return []string{"a RoleBinding of opengpuaas that is not the product's: \"" + name + "\""}
+	}
+	intruder := []string{"is not of the Deployment opengpuaas-controller: intruder"}
+	account, theRole := []string{"the ServiceAccount opengpuaas-controller of opengpuaas does not exist, or is being deleted"}, []string{"the ClusterRoleBinding opengpuaas-controller does not bind"}
+	another := []string{"the OpenGPUaaS cluster is being deleted, or is not the one"}
+	none := []string{"the OpenGPUaaS cluster does not exist or cannot be read"}
+	allConditions := []string{"is not NamespaceReady for", "is not PoliciesReady for", "is not RBACReady for", "is not WriteProtectionReady for", "is not Ready for"}
+	columns := [][]fault{
+		{{"P1 namespace being deleted", set("Namespace", "", ns, "now", "metadata", "deletionTimestamp"), []string{"the namespace opengpuaas is being deleted"}}},
+		{{"P1 account gone", gone("ServiceAccount", ns, controller), account},
+			{"P1 account being deleted", set("ServiceAccount", ns, controller, "now", "metadata", "deletionTimestamp"), account}},
+		{{"P2 policy gone", gone(vap, "", pods), policy(pods)},
+			{"P2 policy for another account", set(vap, "", pods, []any{jsonObj{"name": "controllerServiceAccount",
+				"expression": `"system:serviceaccount:other:opengpuaas-controller"`}}, "spec", "variables"), policy(pods)}},
+		{{"P2 policy ignores failures", set(vap, "", claims, "Ignore", "spec", "failurePolicy"), policy(claims)},
+			{"P2 type check warns", set(vap, "", claims, jsonObj{"expressionWarnings": []any{jsonObj{"warning": "x"}}}, "status", "typeChecking"), policy(claims)}},
+		{{"P2 policy not type-checked", set(vap, "", assignments, nil, "status", "typeChecking"), policy(assignments)}},
+		{{"P2 type check of an older version", set(vap, "", quotas, 2, "metadata", "generation"), policy(quotas)}},
+		{{"P2 binding gone", gone(vapb, "", pods), binding(pods)}},
+		{{"P2 binding only audits", set(vapb, "", claims, []any{"Audit"}, "spec", "validationActions"), binding(claims)}},
+		{{"P2 binding of another policy", set(vapb, "", assignments, "other", "spec", "policyName"), binding(assignments)}},
+		{{"P2 binding narrowed", set(vapb, "", quotas, jsonObj{"namespaceSelector": jsonObj{"matchLabels": jsonObj{"a": "b"}}}, "spec", "matchResources"), binding(quotas)}},
+		{{"P3 another subject", func(t *testing.T, c *fakeCluster) {
 			b := c.get(t, "ClusterRoleBinding", "", controller)
 			b["subjects"] = append(b["subjects"].([]any), jsonObj{"kind": "Group", "name": "x"})
-		}, "ClusterRoleBinding"},
-		{"P3 another role", false, set("ClusterRoleBinding", "", controller, "view", "roleRef", "name"), "ClusterRoleBinding"},
-		{"P3 gone", false, gone("ClusterRoleBinding", "", controller), "ClusterRoleBinding"},
-		{"P4 foreign RoleBinding", false, add(`{kind: RoleBinding, metadata: {name: team-edit, namespace: opengpuaas},
-  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: edit}, subjects: [{kind: User, name: u}]}`), "team-edit"},
-		{"P4 product binding with another subject", false, set("RoleBinding", ns, "opengpuaas-controller-billing",
-			[]any{jsonObj{"kind": "User", "name": "u"}}, "subjects"), "opengpuaas-controller-billing"},
-		{"P4 adoption binding that does more", true, func(t *testing.T, c *fakeCluster) {
-			a := adoption(t)
-			a[0]["rules"].([]any)[0].(jsonObj)["verbs"] = []any{"list", "delete"}
-			c.Objects = append(c.Objects, a...)
-		}, "opengpuaas-operator-adoption"},
-		{"P4 adoption binding for another account", true, func(t *testing.T, c *fakeCluster) {
-			a := adoption(t)
-			a[1]["subjects"].([]any)[0].(jsonObj)["name"] = "somebody"
-			c.Objects = append(c.Objects, a...)
-		}, "opengpuaas-operator-adoption"},
-		{"P4 RoleBindings unreadable", false, fail("rolebindings.rbac"), ""},
-		{"P4 pod by hand", false, add(`{kind: Pod, metadata: {name: intruder, namespace: opengpuaas, uid: pod-3}, spec: {serviceAccountName: opengpuaas-controller, containers: []}}`), "intruder"},
-		{"P4 pod of another ReplicaSet", false, add(`{kind: Pod, metadata: {name: intruder, namespace: opengpuaas, uid: pod-3,
-  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: controller-1, uid: rs-2, controller: true}]}, spec: {serviceAccountName: opengpuaas-controller, containers: []}}`), "intruder"},
-		{"P4 workloads unreadable", false, fail("get deployments"), "pods"},
-		{"P5 no OpenGPUaaS", true, gone("OpenGPUaaS", "", "cluster"), "OpenGPUaaS"},
-		{"P5 unreadable", true, fail("get opengpuaas"), "OpenGPUaaS"},
-		{"P5 being deleted", true, set("OpenGPUaaS", "", "cluster", "now", "metadata", "deletionTimestamp"), "OpenGPUaaS"},
-		{"P5 another namespace", true, set("OpenGPUaaS", "", "cluster", "other", "status", "namespace"), "OpenGPUaaS"},
-		{"P5 not its marker", true, set("OpenGPUaaS", "", "cluster", "again", "metadata", "uid"), "OpenGPUaaS"},
-		{"P5 no marker", true, set("Namespace", "", ns, nil, "metadata", "annotations"), "OpenGPUaaS"},
-		{"P5 the marker alone means the operator", true, func(t *testing.T, c *fakeCluster) {
-			set("Namespace", "", ns, nil, "metadata", "labels")(t, c)
-			c.drop(t, "OpenGPUaaS", "", "cluster")
-		}, "OpenGPUaaS"},
+		}, theRole},
+			{"P3 another role", set("ClusterRoleBinding", "", controller, "view", "roleRef", "name"), theRole},
+			{"P3 gone", gone("ClusterRoleBinding", "", controller), theRole}},
+		{{"P4 foreign RoleBinding", add(`{kind: RoleBinding, metadata: {name: team-edit, namespace: opengpuaas},
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: edit}, subjects: [{kind: User, name: u}]}`), foreign("team-edit")}},
+		{{"P4 product binding with another subject", set("RoleBinding", ns, "opengpuaas-controller-billing",
+			[]any{jsonObj{"kind": "User", "name": "u"}}, "subjects"), foreign("opengpuaas-controller-billing")}},
+		{{"P4 adoption binding that does more", adoptionBut(func(role, _ jsonObj) {
+			role["rules"].([]any)[0].(jsonObj)["verbs"] = []any{"list", "delete"}
+		}), foreign("opengpuaas-operator-adoption")},
+			{"P4 adoption binding for another account", adoptionBut(func(_, binding jsonObj) {
+				binding["subjects"].([]any)[0].(jsonObj)["name"] = "somebody"
+			}), foreign("opengpuaas-operator-adoption")},
+			{"P4 adoption Role that lists Secrets", adoptionBut(func(role, _ jsonObj) {
+				role["rules"].([]any)[0] = jsonObj{"apiGroups": []any{""}, "resources": []any{"secrets"}, "verbs": []any{"list"}}
+			}), foreign("opengpuaas-operator-adoption")},
+			{"P4 adoption Role with one more kind", adoptionBut(func(role, _ jsonObj) {
+				o := role["rules"].([]any)[0].(jsonObj)
+				o["resources"] = append(o["resources"].([]any), "controllerrevisions")
+			}), foreign("opengpuaas-operator-adoption")},
+			{"P4 adoption Role with one kind twice", adoptionBut(func(role, _ jsonObj) {
+				role["rules"].([]any)[1].(jsonObj)["resources"] = []any{"jobs", "jobs"}
+			}), foreign("opengpuaas-operator-adoption")},
+			{"P4 adoption Role with a third rule", adoptionBut(func(role, _ jsonObj) {
+				role["rules"] = append(role["rules"].([]any), jsonObj{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"list"}})
+			}), foreign("opengpuaas-operator-adoption")},
+			{"P4 adoption Role for one name", adoptionBut(func(role, _ jsonObj) {
+				role["rules"].([]any)[1].(jsonObj)["resourceNames"] = []any{"x"}
+			}), foreign("opengpuaas-operator-adoption")}},
+		{{"P4 pod by hand", add(`{kind: Pod, metadata: {name: intruder, namespace: opengpuaas, uid: pod-3}, spec: {serviceAccountName: opengpuaas-controller, containers: []}}`), intruder},
+			{"P4 pod of another ReplicaSet", add(`{kind: Pod, metadata: {name: intruder, namespace: opengpuaas, uid: pod-3,
+  ownerReferences: [{apiVersion: apps/v1, kind: ReplicaSet, name: controller-1, uid: rs-2, controller: true}]}, spec: {serviceAccountName: opengpuaas-controller, containers: []}}`), intruder},
+			{"P4 workloads unreadable", fail("get deployments"), []string{"the pods and Deployments of opengpuaas cannot be read"}}},
+		{{"P5 no OpenGPUaaS", gone("OpenGPUaaS", "", "cluster"), none},
+			{"P5 unreadable", fail("get opengpuaas"), none},
+			{"P5 being deleted", set("OpenGPUaaS", "", "cluster", "now", "metadata", "deletionTimestamp"), another},
+			{"P5 another namespace", set("OpenGPUaaS", "", "cluster", "other", "status", "namespace"), another},
+			{"P5 not its marker", set("OpenGPUaaS", "", "cluster", "again", "metadata", "uid"), another},
+			{"P5 no marker", set("Namespace", "", ns, nil, "metadata", "annotations"), another},
+			{"P5 the marker alone means the operator", func(t *testing.T, c *fakeCluster) {
+				set("Namespace", "", ns, nil, "metadata", "labels")(t, c)
+				c.drop(t, "OpenGPUaaS", "", "cluster")
+			}, none},
+			{"P5 no condition", conditions("status", "False"), allConditions},
+			{"P5 old conditions", conditions("observedGeneration", 2), allConditions}},
 	}
-	for i, name := range []string{"NamespaceReady", "PoliciesReady", "RBACReady", "WriteProtectionReady", "Ready"} {
-		tests = append(tests, []struct {
-			name     string
-			operator bool
-			spoil    func(*testing.T, *fakeCluster)
-			want     string
-		}{{"P5 not " + name, true, condition(i, "status", "False"), name}, {"P5 old " + name, true, condition(i, "observedGeneration", 2), name}}...)
+	// What ends the check early, or hides others, runs alone.
+	runs := [][]fault{
+		{{"P1 namespace gone", gone("Namespace", "", ns), []string{"OpenGPUaaS is not installed yet"}}},
+		{{"P1 namespace unreadable", fail("get namespace"), []string{"the namespace opengpuaas cannot be read"}}},
+		{{"P2 unreadable", fail("get validatingadmissionpolicies"), slices.Concat([]string{"the admission policies cannot be read"}, policy(pods), policy(claims), policy(assignments), policy(quotas),
+			binding(pods), binding(claims), binding(assignments), binding(quotas))}},
 	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
+	for row, more := 0, true; more; row++ {
+		var run []fault
+		for _, column := range columns {
+			if row < len(column) {
+				run = append(run, column[row])
+			}
+		}
+		if more = len(run) > 0; more {
+			runs = append(runs, run)
+		}
+	}
+	for _, run := range runs {
+		t.Run(run[len(run)-1].name, func(t *testing.T) {
 			t.Parallel()
-			c := installedCluster(t, tc.operator)
-			tc.spoil(t, c)
+			c := installedCluster(t, true)
+			var want []string
+			for _, f := range run {
+				t.Log(f.name)
+				f.spoil(t, c)
+				want = append(want, f.want...)
+			}
 			out, code, writes := c.run(t, "grant-rights.sh", "--daemonset", rightTarget, "opengpuaas")
-			if wantRun(t, out, code, 1, tc.want); len(writes) != 0 {
+			if wantRun(t, out, code, 1, want...); len(writes) != 0 {
 				t.Errorf("written: %q", writes)
+			}
+			_, bad, _ := strings.Cut(out, "Not to be given yet:\n")
+			if n := strings.Count("\n"+bad, "\n  "); n != len(want) {
+				t.Errorf("%d faults named, want %d:\n%s", n, len(want), bad)
 			}
 		})
 	}
@@ -669,7 +789,7 @@ func TestGrantRightsCopy(t *testing.T) {
 			}
 			out, code, _ := c.run(t, "grant-rights.sh", "opengpuaas")
 			wantRun(t, out, code, 1, want...)
-			if c.index("RoleBinding", "nvidia-dra", rightName) >= 0 || c.index("Role", "nvidia-dra", rightName) >= 0 {
+			if c.Index("RoleBinding", "nvidia-dra", rightName) >= 0 || c.Index("Role", "nvidia-dra", rightName) >= 0 {
 				t.Errorf("exit 1 and %q", c.rights())
 			}
 			c.Rules = nil
@@ -680,6 +800,64 @@ func TestGrantRightsCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestGrantRightsLeaveOthers: --remove --leave-others passes over what a user
+// made for the controller's account, names it and keeps it, but only once our
+// own right is proven gone, and only outside the namespaces that matter.
+// Without the option it always refuses.
+func TestGrantRightsLeaveOthers(t *testing.T) {
+	wide := func(t *testing.T, c *fakeCluster) { // the controller keeps the right on our DaemonSet
+		c.Objects = append(c.Objects, yamlObj(t, `{kind: Role, metadata: {name: wide, namespace: nvidia-dra}, rules: [{apiGroups: [apps], resources: [daemonsets], verbs: [get]}]}`),
+			yamlObj(t, `{kind: RoleBinding, metadata: {name: wide, namespace: nvidia-dra},
+  roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: wide}, subjects: [{kind: Group, name: 'system:serviceaccounts'}]}`))
+	}
+	for _, tc := range []struct {
+		name  string
+		where string // the namespace of the user's binding
+		spoil func(*testing.T, *fakeCluster)
+		code  int
+	}{
+		{"a user's own namespace", "team-a", nil, 0},
+		{"no right of ours was there", "team-a", func(t *testing.T, c *fakeCluster) {
+			c.drop(t, "Role", "nvidia-dra", rightName)
+			c.drop(t, "RoleBinding", "nvidia-dra", rightName)
+		}, 0},
+		{"the driver's namespace", "nvidia-dra", nil, 1},
+		{"the driver's namespace, the right gone before", "nvidia-dra", func(t *testing.T, c *fakeCluster) {
+			c.drop(t, "Role", "nvidia-dra", rightName)
+			c.drop(t, "RoleBinding", "nvidia-dra", rightName)
+		}, 1},
+		{"the application namespace", "opengpuaas", nil, 1},
+		{"ours is not proven gone", "team-a", wide, 1},
+		{"no answer about ours", "team-a", func(_ *testing.T, c *fakeCluster) { c.Rules = []fakeRule{{On: "auth can-i", Do: "fail"}} }, 1},
+		{"the pods are unreadable", "team-a", func(_ *testing.T, c *fakeCluster) { c.Rules = []fakeRule{{On: "get pods -A", Do: "fail"}} }, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := installedCluster(t, false)
+			c.grant(t, rightTarget)
+			c.userBinding(t, tc.where)
+			if tc.spoil != nil {
+				tc.spoil(t, c)
+			}
+			out, code, _ := c.run(t, "grant-rights.sh", "--remove", "--leave-others", "opengpuaas")
+			wantRun(t, out, code, tc.code, "RoleBinding \"zz\" in "+tc.where)
+			c.get(t, "RoleBinding", tc.where, "zz")
+			if tc.code == 0 {
+				wantRun(t, out, code, 0, "WARNING: left as it is", "whoever makes the account again")
+				if len(c.rights()) != 0 {
+					t.Errorf("ours is left: %q", c.rights())
+				}
+				out, code, _ = c.run(t, "grant-rights.sh", "--remove", "opengpuaas")
+				wantRun(t, out, code, 1, "RoleBinding \"zz\" in "+tc.where)
+			} else if strings.Contains(out, "WARNING: left as it is") {
+				t.Errorf("passed over:\n%s", out)
+			}
+		})
+	}
+	out, code, _ := (&fakeCluster{}).run(t, "grant-rights.sh", "--leave-others", "opengpuaas")
+	wantRun(t, out, code, 2)
 }
 
 // TestGrantRightsQuotes: free text of the cluster, an owner's kind, makes no
@@ -711,73 +889,74 @@ func TestGrantRightsFound(t *testing.T) {
 		// names something that stays: then it exits 1.
 		left  int
 		names bool
+		// elsewhere: a stranger's, in a namespace where it does not stop the grant.
+		elsewhere bool
 	}{
-		{"for another DaemonSet", func(t *testing.T, c *fakeCluster) { c.grant(t, "nvidia-dra/old") }, "nvidia-dra/old", 0, false},
-		{"in another namespace", func(t *testing.T, c *fakeCluster) { c.grant(t, "old-dra/dra-gpu") }, "old-dra/dra-gpu", 0, false},
+		{"for another DaemonSet", func(t *testing.T, c *fakeCluster) { c.grant(t, "nvidia-dra/old") }, "nvidia-dra/old", 0, false, false},
+		{"in another namespace", func(t *testing.T, c *fakeCluster) { c.grant(t, "old-dra/dra-gpu") }, "old-dra/dra-gpu", 0, false, false},
 		{"a Role without its RoleBinding", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
 			c.drop(t, "RoleBinding", "nvidia-dra", rightName)
-		}, "without", 0, false},
+		}, "without", 0, false, false},
 		{"a RoleBinding without its Role", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
 			c.drop(t, "Role", "nvidia-dra", rightName)
-		}, "RoleBinding", 0, false},
-		{"two", func(t *testing.T, c *fakeCluster) { c.grant(t, rightTarget); c.grant(t, "old-dra/dra-gpu") }, "old-dra", 0, false},
+		}, "RoleBinding", 0, false, false},
+		{"two", func(t *testing.T, c *fakeCluster) { c.grant(t, rightTarget); c.grant(t, "old-dra/dra-gpu") }, "old-dra", 0, false, false},
 		{"another verb", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
 			change(t, c, "Role", func(o jsonObj) { o["rules"].([]any)[0].(jsonObj)["verbs"] = []any{"get", "patch"} })
-		}, "nvidia-dra", 1, true},
+		}, "nvidia-dra", 1, true, false},
 		{"every DaemonSet", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
 			change(t, c, "Role", func(o jsonObj) { delete(o["rules"].([]any)[0].(jsonObj), "resourceNames") })
-		}, "nvidia-dra", 1, true},
+		}, "nvidia-dra", 1, true, false},
 		{"another subject too", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
 			change(t, c, "RoleBinding", func(o jsonObj) { o["subjects"] = append(o["subjects"].([]any), jsonObj{"kind": "User", "name": "u"}) })
-		}, "nvidia-dra", 2, true},
+		}, "nvidia-dra", 2, true, false},
 		{"another role", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
 			change(t, c, "RoleBinding", func(o jsonObj) { o["roleRef"].(jsonObj)["name"] = "admin" })
-		}, "nvidia-dra", 1, true},
+		}, "nvidia-dra", 1, true, false},
 		{"a lost label", func(t *testing.T, c *fakeCluster) {
 			c.grant(t, rightTarget)
 			change(t, c, "Role", func(o jsonObj) { delete(at(o, "metadata", "labels").(jsonObj), "opengpuaas.io/plugin-reader") })
-		}, "nvidia-dra", 1, true},
+		}, "nvidia-dra", 1, true, false},
 		{"a second binding of another name to our Role", func(t *testing.T, c *fakeCluster) {
 			_, b := c.grant(t, rightTarget)
 			c.Objects = append(c.Objects, jsonObj{"kind": "RoleBinding", "metadata": jsonObj{"namespace": "nvidia-dra", "name": "second"}, "roleRef": b["roleRef"],
 				"subjects": []any{jsonObj{"kind": "User", "name": "u"}}})
-		}, "second", 0, false},
+		}, "second", 0, false, false},
 		{"waiting for our Role, for our account by its group", func(t *testing.T, c *fakeCluster) {
 			c.Objects = append(c.Objects, yamlObj(t, `{kind: RoleBinding, metadata: {name: early, namespace: other},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: opengpuaas-plugin-reader}, subjects: [{kind: Group, name: 'system:serviceaccounts:opengpuaas'}]}`))
-		}, "early", 0, true},
+		}, "early", 0, true, true},
 		{"for our account by its user name", func(t *testing.T, c *fakeCluster) {
 			c.Objects = append(c.Objects, yamlObj(t, `{kind: RoleBinding, metadata: {name: early, namespace: other},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: opengpuaas-plugin-reader}, subjects: [{kind: User, name: 'system:serviceaccount:opengpuaas:opengpuaas-controller'}]}`))
-		}, "early", 0, true},
+		}, "early", 0, true, true},
 		{"for every signed-in account", func(t *testing.T, c *fakeCluster) {
 			c.Objects = append(c.Objects, yamlObj(t, `{kind: RoleBinding, metadata: {name: early, namespace: other},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: opengpuaas-plugin-reader}, subjects: [{kind: Group, name: 'system:authenticated'}]}`))
-		}, "early", 0, true},
+		}, "early", 0, true, true},
 		{"for every ServiceAccount", func(t *testing.T, c *fakeCluster) {
 			c.Objects = append(c.Objects, yamlObj(t, `{kind: RoleBinding, metadata: {name: early, namespace: other},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: opengpuaas-plugin-reader}, subjects: [{kind: Group, name: 'system:serviceaccounts'}]}`))
-		}, "early", 0, true},
-		{"unreadable", func(_ *testing.T, c *fakeCluster) { c.Rules = []fakeRule{{On: "rolebindings.rbac", Do: "fail"}} }, "", 0, true},
+		}, "early", 0, true, true},
+		{"unreadable", func(_ *testing.T, c *fakeCluster) { c.Rules = []fakeRule{{On: "rolebindings.rbac", Do: "fail"}} }, "", 0, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c := installedCluster(t, false)
 			tc.spoil(t, c)
-			out, code, writes := c.run(t, "grant-rights.sh", "--daemonset", rightTarget, "opengpuaas")
-			if wantRun(t, out, code, 1, tc.want); len(writes) != 0 {
-				t.Errorf("written: %q", writes)
+			if !tc.elsewhere {
+				out, code, writes := c.run(t, "grant-rights.sh", "--daemonset", rightTarget, "opengpuaas")
+				if wantRun(t, out, code, 1, tc.want, removeCmd); len(writes) != 0 {
+					t.Errorf("written: %q", writes)
+				}
 			}
-			if !strings.Contains(out, removeCmd) {
-				t.Errorf("the output lacks %q:\n%s", removeCmd, out)
-			}
-			out, code, _ = c.run(t, "grant-rights.sh", "--remove", "opengpuaas")
+			out, code, _ := c.run(t, "grant-rights.sh", "--remove", "opengpuaas")
 			if len(c.rights()) != tc.left {
 				t.Errorf("--remove left %q, want %d", c.rights(), tc.left)
 			}
@@ -785,11 +964,6 @@ func TestGrantRightsFound(t *testing.T) {
 				wantRun(t, out, code, 1, tc.want)
 				return
 			}
-			wantRun(t, out, code, 0)
-			if i := c.index("RoleBinding", "nvidia-dra", "second"); i >= 0 { // waits for our Role still
-				c.Objects = slices.Delete(c.Objects, i, i+1)
-			}
-			out, code, _ = c.run(t, "grant-rights.sh", "--daemonset", rightTarget, "opengpuaas")
 			wantRun(t, out, code, 0)
 		})
 	}
