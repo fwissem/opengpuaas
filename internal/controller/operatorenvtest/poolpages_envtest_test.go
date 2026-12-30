@@ -3,6 +3,7 @@ package operatorenvtest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html"
 	"log/slog"
 	"net/http"
@@ -15,7 +16,9 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -26,6 +29,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/operator"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal"
@@ -216,6 +220,107 @@ func TestNewPoolPageAgainstTheAPIServer(t *testing.T) {
 	if rec, _ := browse(h, tokenAdmin, jar, "/admin/pools/"+name, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), realModel) {
 		t.Errorf("the page of the pool: %d", rec.Code)
 	}
+}
+
+// cardsOn is a slice in which node publishes cards of model as the static mode
+// of the driver does: each of devices is a card and a size, a slice of that card,
+// or without a card, a whole one.
+func cardsOn(node, model string, devices ...[2]string) *resourcev1.ResourceSlice {
+	slice := &resourcev1.ResourceSlice{ObjectMeta: metav1.ObjectMeta{Name: node + "-slice"}}
+	slice.Spec = resourcev1.ResourceSliceSpec{Driver: "cards.example.com", NodeName: &node,
+		Pool: resourcev1.ResourcePool{Name: node, Generation: 1, ResourceSliceCount: 1}}
+	for i, d := range devices {
+		id, kind, card := fmt.Sprintf("%s-%d", node, i), "gpu", node+"-"+d[0]
+		attributes := map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+			operator.DefaultProductAttribute: {StringValue: &model}, "uuid": {StringValue: &id}, inventory.DefaultTypeAttribute: {StringValue: &kind}}
+		if d[0] != "" {
+			kind = "mig"
+			attributes[inventory.DefaultParentAttribute] = resourcev1.DeviceAttribute{StringValue: &card}
+		}
+		slice.Spec.Devices = append(slice.Spec.Devices, resourcev1.Device{Name: fmt.Sprintf("gpu-%d", i), Attributes: attributes,
+			Capacity: map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: resource.MustParse(d[1])}}})
+	}
+	return slice
+}
+
+// TestPoolSizesBeforeAndAfter: the cards and sizes that the confirmation shows
+// are those that the pool has with the nodes the operator accepted.
+func TestPoolSizesBeforeAndAfter(t *testing.T) {
+	g, _ := portalPools(t)
+	judgeRig(t)
+	h := poolPages(t, g)
+	const sliced, whole = "Sliced card", "Whole card"
+	installObjects(t,
+		cardsOn("sizes-a", sliced, [2]string{"0", "40Gi"}, [2]string{"0", "20Gi"}, [2]string{"0", "20Gi"}, [2]string{"1", "20Gi"}),
+		cardsOn("sizes-b", sliced, [2]string{"0", "20Gi"}),
+		cardsOn("sizes-c", sliced, [2]string{"0", "10Gi"}), // not chosen
+		cardsOn("sizes-d", whole, [2]string{"", "80Gi"}, [2]string{"", "80Gi"}),
+		cardsOn("sizes-e", whole, [2]string{"", "80Gi"}))
+	for _, tt := range []struct {
+		name, model string
+		nodes       url.Values
+		want        string
+	}{
+		{"mig-sizes.example.com", sliced, url.Values{"nodes": {"chosen"}, "node": {"sizes-a", "sizes-b"}}, "Cards now: 3 on 2 nodes. Sizes now: 4 x 20 GB, 1 x 40 GB."},
+		{"whole-sizes.example.com", whole, url.Values{"nodes": {"all"}}, "Cards now: 3 on 2 nodes. Sizes now: 3 x 80 GB."},
+	} {
+		t.Run(tt.model, func(t *testing.T) {
+			dropPoolAtEnd(t, tt.name)
+			jar := map[string]*http.Cookie{}
+			_, fields := browse(h, tokenAdmin, jar, "/admin/new-pool", nil)
+			form := url.Values{auth.CSRFFieldName: {fields.Get(auth.CSRFFieldName)}, "model": {tt.model}, "name": {tt.name}, "nodes": tt.nodes["nodes"], "node": tt.nodes["node"]}
+			rec, fields := browse(h, tokenAdmin, jar, "/admin/new-pool", form)
+			if rec.Code != http.StatusOK || !strings.Contains(html.UnescapeString(rec.Body.String()), tt.want) {
+				t.Fatalf("the confirmation: %d, want %q\n%s", rec.Code, tt.want, rec.Body.String())
+			}
+			if rec, _ = browse(h, tokenAdmin, jar, "/admin/new-pool", fields); rec.Code != http.StatusSeeOther {
+				t.Fatalf("the button: %d\n%s", rec.Code, rec.Body.String())
+			}
+			judge(t)
+			wantVerdict(t, "after the button", tt.name, metav1.ConditionTrue, operator.ReasonPoolAccepted)
+			if got := sizesInForce(t, classNow(t, tt.name)); got != tt.want {
+				t.Errorf("the pool has %q, the page said %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// sizesInForce counts the cards and sizes of an accepted pool from the stored
+// slices, with the DeviceClass the operator makes for it (it waits minutes
+// before it does), in the words of the page.
+func sizesInForce(t *testing.T, pc *v1alpha1.GPUPoolClass) string {
+	t.Helper()
+	class, err := pools.ManagedPool{Name: pc.Name, UID: pc.UID, Driver: "cards.example.com", Attribute: operator.DefaultProductAttribute, Model: pc.Spec.Model}.DeviceClass()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slices resourcev1.ResourceSliceList
+	if err := admin.List(ctx, &slices); err != nil {
+		t.Fatal(err)
+	}
+	if pc.Status.Accepted == nil {
+		t.Fatal("no node is in force")
+	}
+	opts := portal.InventoryOptions(portal.DefaultConfig())
+	if !pc.Status.Accepted.AllNodes {
+		opts.Nodes = map[string]bool{}
+		for _, n := range pc.Status.Accepted.Nodes {
+			opts.Nodes[n] = true
+		}
+	}
+	pool, err := inventory.Build(ctx, class, "cards.example.com", slices.Items, nil, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	on := map[string]bool{}
+	for i := range pool.Cards {
+		on[pool.Cards[i].Node] = true
+	}
+	var sizes []string
+	for i := range pool.Sizes {
+		sizes = append(sizes, fmt.Sprintf("%d x %s", pool.Sizes[i].Total, pools.MemoryLabel(pool.Sizes[i].Memory)))
+	}
+	return fmt.Sprintf("Cards now: %d on %d nodes. Sizes now: %s.", len(pool.Cards), len(on), strings.Join(sizes, ", "))
 }
 
 // TestPoolChangePagesAgainstTheAPIServer: a change of nodes is asked again when
