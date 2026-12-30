@@ -2,6 +2,7 @@ package portal
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -323,6 +324,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["root nodes /admin/pools"] = nd.do(http.MethodGet, routeAdminPools, "root").Body.String()
 	pages["root node off confirm"] = nd.do(http.MethodGet, "/admin/nodes/node-a/managed?managed=false", "root").Body.String()
 	pages["root node back refused"] = nd.do(http.MethodGet, "/admin/nodes/node-b/managed?managed=true", "root").Body.String()
+
+	maps.Copy(pages, managedPoolPages(t))
 
 	// The rest of the pages, for the accessibility check (decision 43): the
 	// approvals queue with a request to approve and one held, the Lifetime

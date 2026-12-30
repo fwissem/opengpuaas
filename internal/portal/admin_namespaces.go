@@ -338,14 +338,14 @@ func (s *Server) WatchFence(ctx context.Context, every time.Duration) {
 // errPolicyUnfit is a policy that exists but does not guard: its binding
 // names another policy or does not deny, or the policy no longer matches the
 // updates it guards.
-var errPolicyUnfit = errors.New("does not guard the updates it should")
+var errPolicyUnfit = errors.New("does not guard the writes it should")
 
 // fencePresent reads namespace-label-fence and its binding by name and
 // checks that they still fence (policyGuards). Without that a labeler token
 // is not fenced, so the portal sends none. It sets fenceGauge: 0 when one is
 // missing or unfit, 1 when both fence; a failed read leaves it as it was.
 func (s *Server) fencePresent(ctx context.Context) error {
-	err := s.policyGuards(ctx, fencePolicy, "", "v1", resourceNamespaces)
+	err := s.policyGuards(ctx, fencePolicy, "", "v1", resourceNamespaces, admissionregistrationv1.Update)
 	switch {
 	case err == nil:
 		fenceGauge.Set(1)
@@ -357,8 +357,8 @@ func (s *Server) fencePresent(ctx context.Context) error {
 
 // policyGuards reads the ValidatingAdmissionPolicy name and its binding of
 // the same name and checks that they still guard: the binding names the
-// policy and denies, and the policy matches UPDATE of group/version/resource.
-func (s *Server) policyGuards(ctx context.Context, name, group, version, resource string) error {
+// policy and denies, and the policy matches op on group/version/resource.
+func (s *Server) policyGuards(ctx context.Context, name, group, version, resource string, op admissionregistrationv1.OperationType) error {
 	var p admissionregistrationv1.ValidatingAdmissionPolicy
 	var b admissionregistrationv1.ValidatingAdmissionPolicyBinding
 	for _, obj := range []client.Object{&p, &b} {
@@ -367,21 +367,21 @@ func (s *Server) policyGuards(ctx context.Context, name, group, version, resourc
 		}
 	}
 	if b.Spec.PolicyName != name || !slices.Contains(b.Spec.ValidationActions, admissionregistrationv1.Deny) ||
-		!matchesUpdates(p.Spec.MatchConstraints, group, version, resource) {
+		!matchesWrites(p.Spec.MatchConstraints, group, version, resource, op) {
 		return fmt.Errorf("%s %w", name, errPolicyUnfit)
 	}
 	return nil
 }
 
-// matchesUpdates tells whether m matches UPDATE of group/version/resource.
-func matchesUpdates(m *admissionregistrationv1.MatchResources, group, version, resource string) bool {
+// matchesWrites tells whether m matches op on group/version/resource.
+func matchesWrites(m *admissionregistrationv1.MatchResources, group, version, resource string, op admissionregistrationv1.OperationType) bool {
 	if m == nil {
 		return false
 	}
 	has := func(list []string, v string) bool { return slices.Contains(list, v) || slices.Contains(list, "*") }
 	for _, r := range m.ResourceRules {
 		ops := slices.ContainsFunc(r.Operations, func(o admissionregistrationv1.OperationType) bool {
-			return o == admissionregistrationv1.Update || o == admissionregistrationv1.OperationAll
+			return o == op || o == admissionregistrationv1.OperationAll
 		})
 		if ops && has(r.APIGroups, group) && has(r.APIVersions, version) && has(r.Resources, resource) {
 			return true

@@ -363,6 +363,11 @@ func TestPortalDeployment(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Errorf("portal args: %v", err)
 	}
+	// The operator starts the same portal for managed pools.
+	cfg.ManagedPoolsSet = true
+	if err := cfg.Validate(); err != nil {
+		t.Errorf("portal args with managed pools: %v", err)
+	}
 	// The metrics listener is never the user listener: its own port, and
 	// TLS with its own certificate.
 	if samePort(cfg.MetricsAddr, cfg.Listen) || cfg.MetricsTLSCertFile == cfg.TLSCertFile || cfg.MetricsTLSKeyFile == cfg.TLSKeyFile {

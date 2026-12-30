@@ -178,7 +178,7 @@ func (g *passRig) wantArgs(when, pools, managed string) {
 		if got, _ := g.arg(d, "--pools"); got != pools {
 			g.t.Errorf("%s: %s has --pools=%s, want %s", when, d, got, pools)
 		}
-		if got, there := g.arg(d, "--managed-pools"); got != managed || there != (managed != "") {
+		if got, there := g.arg(d, "--managed-pools"); got != managed || there != (managed != "" || d == PortalDeployment) {
 			g.t.Errorf("%s: %s has --managed-pools=%q (%v), want %q", when, d, got, there, managed)
 		}
 	}
@@ -578,7 +578,8 @@ func TestUninstallPutsManagedPoolsBack(t *testing.T) {
 }
 
 // TestNoManagedPoolNothingChanges: without a GPUPoolClass every object is as it
-// was rendered from the spec alone.
+// was rendered from the spec alone. The portal alone is told that there is no
+// managed pool, so that it can offer to create the first one.
 func TestNoManagedPoolNothingChanges(t *testing.T) {
 	t.Parallel()
 	s, want := renderCustom(t)
@@ -589,8 +590,13 @@ func TestNoManagedPoolNothingChanges(t *testing.T) {
 	}
 	for part, objects := range want {
 		for _, u := range objects {
-			if text, err := u.MarshalJSON(); err != nil || strings.Contains(string(text), "--managed-pools") {
-				t.Errorf("%s %s: %v, or it has the argument", part, u.GetName(), err)
+			text, err := u.MarshalJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			told := u.GetKind() == "Deployment" && u.GetName() == PortalDeployment
+			if strings.Contains(string(text), `"--managed-pools="`) != told || strings.Count(string(text), "--managed-pools") > 1 {
+				t.Errorf("%s %s %s: the empty argument must be there: %v", part, u.GetKind(), u.GetName(), told)
 			}
 		}
 	}

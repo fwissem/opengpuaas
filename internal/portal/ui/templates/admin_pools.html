@@ -3,36 +3,51 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Pools and cards</h1>
-  <p class="muted">The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.</p>
+  <p class="muted">The GPU pools of the cluster: who may use them, and how much. {{if .AdminP.Managed}}A pool gives the cards of one model; its sizes always come from the driver.{{else}}A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.{{end}}</p>
 </div>
 {{with .AdminP}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
-<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.</div>
+<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.{{if .Managed}} A pool created in the portal starts closed, unless it has settings already.{{end}}</div>
 {{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{end}}
-{{range .Rows}}{{if not .Enabled}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
+{{range .Rows}}{{if and (not .Enabled) (not .State)}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
 {{end}}{{end}}
 {{range .Rows}}{{if .SharingAlert}}<div class="alert alert-danger" role="status">Sharing is not safe in pool {{.Title}}: {{.SharingAlert}}. Slices shared between teams must be MIG slices only; see the preflight check 17 and the sharing policy in the architecture document.</div>
 {{end}}{{end}}
 <section class="card" id="pools">
-  <div class="card-title"><h2>Pools</h2></div>
-  {{if .Rows}}
+  <div class="card-title"><h2>Pools</h2>{{with .Managed}}{{if not .RightsWhy}} <a class="btn btn-primary" href="/admin/new-pool">Create a pool</a>{{end}}{{end}}</div>
+  {{$managed := .Managed}}{{with $managed}}{{with .RightsWhy}}<p class="muted" id="pools-rights">{{.}}</p>{{end}}{{with .ListProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}{{end}}
+  {{if or .Rows (and $managed $managed.Early)}}
   <table class="table" id="pool-list">
-    <thead><tr><th scope="col">Pool</th><th scope="col">Service level</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th></tr></thead>
+    <thead><tr><th scope="col">Pool</th>{{if $managed}}<th scope="col">State</th>{{end}}<th scope="col">Service level</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th>{{if $managed}}<th scope="col">Page</th>{{end}}</tr></thead>
     <tbody>
     {{range .Rows}}
       <tr>
-        <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
+        <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>{{if .State}}{{with .Model}}<br><span class="muted">{{.}}</span>{{end}}{{end}}
           <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
+        {{if $managed}}<td>{{with .State}}{{.Word}}{{else}}{{if not .Enabled}}Disabled{{else if .Problem}}Not known now{{else}}Open{{end}} <span class="muted">(made by hand)</span>{{end}}</td>{{end}}
         <td>{{if .Default}}<span class="label">Default</span> <span class="muted">Open at every access level.</span>{{else if .Level}}<span class="label">Level {{.Level}}</span> <span class="muted">This level and above.</span>{{else}}<span class="label">Grant only</span> <span class="muted">Granted teams only.</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
         <td class="nowrap">{{.QuotaText}}</td>
         <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}<span class="nowrap">{{gb $s.Memory}}</span>{{else}}<span class="muted">none published</span>{{end}}</td>
         <td class="num">{{len .Cards}}</td>
+        {{if $managed}}<td>{{if .State}}<a href="/admin/pools/{{.Name}}" aria-label="Pool page of {{.Title}}">Pool page</a>{{end}}</td>{{end}}
       </tr>
     {{end}}
+    {{with $managed}}{{range .Early}}
+      <tr>
+        <th scope="row">{{.Title}}<br><span class="muted">{{.Model}}</span><br><code>{{.Name}}</code></th>
+        <td>{{.State.Word}}</td>
+        <td>-</td><td>-</td><td>-</td><td>-</td><td class="num">-</td>
+        <td><a href="/admin/pools/{{.Name}}" aria-label="Pool page of {{.Title}}">Pool page</a></td>
+      </tr>
+    {{end}}{{end}}
     </tbody>
   </table>
   <p class="muted">The namespace needs an access level. Team restrictions still apply.</p>
+  {{else if and $managed (not $managed.Listed)}}
+  <p class="muted">The portal knows no pool yet. A pool that was just created can be missing here.</p>
+  {{else if .Managed}}
+  {{template "emptystate" (emptyState 3 "No GPU pool yet" "The card models of the cluster are at the end of this page." "/admin/guide" "Open the guide")}}
   {{else}}
   {{template "emptystate" (emptyState 3 "No GPU pool yet" "A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards." "/admin/guide" "Open the guide")}}
   {{end}}
@@ -298,6 +313,10 @@
 </section>
 {{end}}
 <h2>Card models without a pool</h2>
+{{with .Managed}}
+{{with .ModelsWhy}}<p class="muted">{{.}}</p>{{end}}
+{{with .Models}}<ul id="free-models">{{range .}}<li><strong>{{.Model}}</strong>, {{.Where}}{{if .Fits}} <a href="/admin/new-pool?model={{.Model}}">Create a pool for {{.Model}}</a>{{end}}</li>{{end}}</ul>{{end}}
+{{else}}
 <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
 <details class="tech"><summary>Technical details</summary><p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{else}}none{{end}}.</p></details>
 <p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
@@ -329,6 +348,7 @@
 </section>
 {{else}}
 <p class="muted">Every card model has a pool.</p>
+{{end}}
 {{end}}
 {{end}}
 {{end}}

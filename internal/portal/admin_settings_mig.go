@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -529,7 +530,7 @@ func (s *Server) handleAdminSettingsMIG(w http.ResponseWriter, r *http.Request, 
 	}
 	// Without its write protection, the operator would mark a spec written on
 	// RBAC alone untrusted: the portal sends nothing then.
-	if err := s.policyGuards(ctx, writeProtectionPolicy, v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, resourceOpenGPUaaS); err != nil {
+	if err := s.policyGuards(ctx, writeProtectionPolicy, v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, resourceOpenGPUaaS, admissionregistrationv1.Update); err != nil {
 		s.log.Error("MIG switch refused: the write protection of the OpenGPUaaS cannot be read or does not guard", "user", id.User, "error", err)
 		s.refuseUnavailable(w, r)
 		return

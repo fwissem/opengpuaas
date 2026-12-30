@@ -1,0 +1,112 @@
+{{define "title"}}Pool {{.AdminPool.Title}} - OpenGPUaaS{{end}}
+{{define "allnodes"}}{{with .}}
+      <details><summary>All {{len .}} nodes</summary><ul>{{range .}}<li>{{.}}</li>{{end}}</ul></details>{{end}}{{end}}
+{{define "content"}}
+{{with .AdminPool}}
+<div class="page-header">
+  <h1>{{.Title}}</h1>
+  <p class="muted">Read at {{localTime .ReadAt}}. <a href="/admin/pools/{{.Name}}">Refresh</a></p>
+</div>
+{{with .Problem}}<div class="alert alert-danger" role="alert" id="pool-problem">{{withLocalTimes .}}</div>{{end}}
+{{with .State.Warning}}<div class="alert alert-warning" role="status">Warning: {{withLocalTimes .}}</div>{{end}}
+<section class="card" id="state">
+  <div class="card-title"><h2>The pool</h2></div>
+  <dl class="facts">
+    <dt>State</dt><dd><strong>{{.State.Word}}</strong>{{with .State.Text}}<br>{{withLocalTimes .}}{{end}}</dd>
+    {{if .Model}}<dt>Cards</dt><dd>{{.Model}} <span class="muted">(fixed)</span></dd>{{end}}
+    <dt>Technical name</dt><dd><code>{{.Name}}</code> <span class="muted">(fixed)</span></dd>
+    {{if .Wanted}}<dt>Nodes</dt><dd>{{if .InForce}}Wanted: {{end}}{{.Wanted}}{{template "allnodes" .WantedNodes}}{{with .InForce}}<br>In force: {{.}}{{end}}{{template "allnodes" .InForceNodes}}</dd>{{end}}
+  </dl>
+  {{with .RightsWhy}}<p class="muted" id="pool-rights">{{.}}</p>{{end}}
+  {{with .Nodes}}
+  <details class="advanced" id="nodes"{{if .Open}} open{{end}}><summary>Change the nodes</summary>
+  {{if .Why}}<p class="muted">{{.Why}}</p>{{else}}
+  <form method="post" action="/admin/pools/{{$.AdminPool.Name}}/nodes" class="form">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <fieldset class="field">
+      <legend>Nodes</legend>
+      <div class="choice">
+        <input type="radio" id="nodes-all" name="nodes" value="all"{{if .All}} checked{{end}}>
+        <label for="nodes-all">Every node with this card, also nodes added later</label>
+      </div>
+      <div class="choice">
+        <input type="radio" id="nodes-chosen" name="nodes" value="chosen"{{if not .All}} checked{{end}}>
+        <label for="nodes-chosen">Only these</label>
+      </div>
+    </fieldset>
+    <fieldset class="field">
+      <legend>Only these nodes</legend>
+      {{range $i, $n := .Nodes}}
+      <div class="choice">
+        <input type="checkbox" id="node-{{$i}}" name="node" value="{{.Name}}"{{if .Ticked}} checked{{else if .Pool}} disabled{{end}}>
+        <label for="node-{{$i}}">{{.Name}}{{if .Pool}}, already in pool {{.Pool}}{{else if .Unseen}}, not seen now{{else if .Cards}}, {{.Cards}}{{end}}</label>
+      </div>
+      {{end}}
+    </fieldset>
+    <button type="submit" class="btn btn-secondary">Check</button>
+  </form>
+  {{end}}
+  </details>
+  {{end}}
+</section>
+{{if or .Steps .StepsWhy}}
+<section class="card" id="next">
+  <div class="card-title"><h2>Next steps</h2></div>
+  {{with .StepsWhy}}<p class="muted">{{.}}</p>{{end}}
+  {{with .Steps}}<dl class="facts">
+    {{range .}}<dt>{{.What}}</dt><dd>{{.Now}}{{if .Href}} <a href="{{.Href}}">{{.Link}}</a>{{end}}</dd>
+    {{end}}
+  </dl>
+  {{end}}
+  {{with .StepsEnd}}<p class="muted">{{.}}</p>{{end}}
+</section>
+{{end}}
+{{if .BlockersUnread}}<div class="alert alert-warning" role="status">The reservations cannot be read now. Load this page again.</div>{{end}}
+{{if .Blockers}}
+<section class="card" id="held">
+  <div class="card-title"><h2>What still holds it</h2></div>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">Reservation</th><th scope="col">Now</th><th scope="col">What to do</th><th scope="col">Page</th></tr></thead>
+    <tbody>
+    {{range .Blockers}}<tr><th scope="row"><code>{{.Namespace}}/{{.Name}}</code></th><td>{{withLocalTimes .Now}}</td><td>{{.Do}}</td><td><a href="/admin?namespace={{.Namespace}}" aria-label="Open the reservations of {{.Namespace}}">Open</a></td></tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{with .MoreBlockers}}<p>And {{.}} more: <a href="/admin">all reservations</a>.</p>{{end}}
+</section>
+{{end}}
+{{if or .Close .MayDelete}}
+<section class="card" id="end">
+  <div class="card-title"><h2>Close or delete</h2></div>
+  {{with .Close}}
+  <form method="post" action="/admin/pools/{{$.AdminPool.Name}}" class="inline-form" id="close">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <input type="hidden" name="generation" value="{{.Generation}}">
+    <input type="hidden" name="displayName" value="{{.DisplayName}}">
+    <input type="hidden" name="teamQuota" value="{{.Quota}}">
+    <button type="submit" class="btn btn-secondary">Close the pool</button>
+  </form>
+  {{end}}
+  {{if .MayDelete}}
+  <form method="post" action="/admin/pools/{{.Name}}/delete" class="inline-form">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <button type="submit" class="btn btn-danger">Delete the pool</button>
+  </form>
+  {{end}}
+  <p class="muted">Closing stops new reservations, and the pool can be opened again. Deleting cannot be undone. Each asks first.</p>
+</section>
+{{end}}
+{{with .YAML}}
+<section class="card">
+  <details class="tech"><summary>YAML of the pool</summary>
+  <div class="code-block">
+  <pre class="snippet" id="yaml" tabindex="0">{{.}}</pre>
+  <button type="button" class="btn btn-link" data-copy="yaml" hidden>Copy</button>
+  </div>
+  </details>
+</section>
+{{end}}
+<p><a href="/admin/pools">Back to Pools and cards</a></p>
+{{end}}
+{{end}}

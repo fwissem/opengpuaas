@@ -566,3 +566,35 @@ func TestMiddlewareUnavailable(t *testing.T) {
 		t.Fatalf("code %d body %q reached %v; want 503", rec.Code, rec.Body.String(), reached)
 	}
 }
+
+// TestMayUseRole: a token without scopes has all of its user's rights. One with
+// scopes has a role's only when it names that role, for every namespace, and
+// nothing else: an empty list is a limit too, not the absence of one.
+func TestMayUseRole(t *testing.T) {
+	t.Parallel()
+	const role = "role:" + PoolEditorRole + ":*"
+	for _, tt := range []struct {
+		name  string
+		extra map[string][]string
+		want  bool
+	}{
+		{"no extra: a full token", nil, true},
+		{"other extra only: a full token", map[string][]string{"other": {"x"}}, true},
+		{"the role", map[string][]string{scopesExtraKey: ParseScopes(PoolScopes)}, true},
+		{"today's scopes", map[string][]string{scopesExtraKey: ParseScopes(DefaultRequiredScopes)}, false},
+		{"empty list", map[string][]string{scopesExtraKey: {}}, false},
+		{"nil list", map[string][]string{scopesExtraKey: nil}, false},
+		{"empty scope", map[string][]string{scopesExtraKey: {""}}, false},
+		{"one namespace", map[string][]string{scopesExtraKey: {"role:" + PoolEditorRole + ":default"}}, false},
+		{"with escalation", map[string][]string{scopesExtraKey: {role + ":!"}}, false},
+		{"longer name", map[string][]string{scopesExtraKey: {"role:" + PoolEditorRole + "s:*"}}, false},
+		{"longer name in front", map[string][]string{scopesExtraKey: {"role:x" + PoolEditorRole + ":*"}}, false},
+		{"other case", map[string][]string{scopesExtraKey: {strings.ToUpper(role)}}, false},
+		{"all in one text", map[string][]string{scopesExtraKey: {PoolScopes}}, false},
+		{"without the kind", map[string][]string{scopesExtraKey: {PoolEditorRole}}, false},
+	} {
+		if got := (Identity{User: "root", Extra: tt.extra}).MayUseRole(PoolEditorRole); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

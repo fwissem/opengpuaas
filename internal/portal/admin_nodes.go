@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -790,7 +791,7 @@ func (s *Server) handleAdminNodeSwitch(w http.ResponseWriter, r *http.Request, i
 	}
 	// Without its fence a portal token could change any field of the node:
 	// the portal sends nothing then.
-	if err := s.policyGuards(r.Context(), fencePolicy, "", "v1", resourceNodes); err != nil {
+	if err := s.policyGuards(r.Context(), fencePolicy, "", "v1", resourceNodes, admissionregistrationv1.Update); err != nil {
 		s.log.Error("node switch refused: namespace-label-fence cannot be read or does not guard nodes", "user", id.User, "error", err)
 		s.refuseUnavailable(w, r)
 		return

@@ -1,0 +1,67 @@
+{{define "title"}}Create a pool - OpenGPUaaS{{end}}
+{{define "content"}}
+{{with .NewPool}}
+<div class="narrow">
+<div class="page-header">
+  <h1>Create a pool</h1>
+  <p class="muted">A pool gives the cards of one model. Its sizes come from the driver. Name, price and teams come after it.</p>
+</div>
+{{with .Problem}}<div class="alert alert-danger" role="alert" id="new-pool-problem">{{.}}</div>{{end}}
+{{with .Why}}<div class="alert alert-info" role="status">{{.}}</div>{{end}}
+{{if .Models}}
+<section class="card">
+  <form method="post" action="/admin/new-pool" class="form">
+    <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
+    <fieldset class="field">
+      <legend>Card model</legend>
+      {{range $i, $m := .Models}}
+      <div class="choice">
+        <input type="radio" id="model-{{$i}}" name="model" value="{{.Model}}"{{if .Why}} disabled aria-describedby="model-why-{{$i}}"{{else}}{{if .Chosen}} checked{{end}} required{{end}}>
+        <label for="model-{{$i}}">{{.Model}}, {{.Where}}</label>
+        {{if .Why}}<p class="muted" id="model-why-{{$i}}">{{.Why}}</p>{{end}}
+      </div>
+      {{end}}
+    </fieldset>
+    <details class="advanced"{{if or .Some .Name}} open{{end}}>
+    <summary>Advanced</summary>
+    <fieldset class="field">
+      <legend>Nodes</legend>
+      <div class="choice">
+        <input type="radio" id="nodes-all" name="nodes" value="all"{{if not .Some}} checked{{end}}>
+        <label for="nodes-all">Every node with this card, also nodes added later</label>
+      </div>
+      <div class="choice">
+        <input type="radio" id="nodes-chosen" name="nodes" value="chosen"{{if .Some}} checked{{end}}>
+        <label for="nodes-chosen">Only these</label>
+      </div>
+    </fieldset>
+    {{range $i, $m := .Models}}{{if and .Nodes (not .Why)}}
+    <fieldset class="field">
+      <legend>Nodes with {{.Model}}</legend>
+      {{range $j, $n := .Nodes}}
+      <div class="choice">
+        <input type="checkbox" id="node-{{$i}}-{{$j}}" name="node" value="{{.Name}}"{{if .Pool}} disabled{{else if .Ticked}} checked{{end}}>
+        <label for="node-{{$i}}-{{$j}}">{{.Name}}{{if .Pool}}, already in pool {{.Pool}}{{else if .Cards}}, {{.Cards}}{{end}}</label>
+      </div>
+      {{end}}
+    </fieldset>
+    {{end}}{{end}}
+    <div class="field">
+      <label for="pool-name">Technical name</label>
+      <input type="text" id="pool-name" name="name" value="{{.Name}}" size="48" maxlength="253" autocapitalize="none" spellcheck="false" aria-describedby="pool-name-help">
+      <div class="muted" id="pool-name-help">
+        <p>Fixed, and never used again. Users see the display name.</p>
+        {{range .Models}}{{if and .Proposed (not .Why)}}<p>Empty: <code>{{.Proposed}}</code> for {{.Model}}</p>{{end}}{{end}}
+      </div>
+    </div>
+    </details>
+    <button type="submit" class="btn btn-primary">Check</button>
+    <a href="/admin/pools">Cancel</a>
+  </form>
+</section>
+{{else}}
+<p><a href="/admin/pools">Back to Pools and cards</a></p>
+{{end}}
+</div>
+{{end}}
+{{end}}

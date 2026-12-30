@@ -117,6 +117,10 @@ type Config struct {
 	// controller's --managed-pools: their cards are those of the nodes the
 	// operator accepted. Needs get on gpupoolclasses.
 	ManagedPools []string
+	// ManagedPoolsSet tells that --managed-pools was given, also empty, as the
+	// operator does: this installation can have managed pools. The portal then
+	// has their pages.
+	ManagedPoolsSet bool
 	// ProductAttribute is the device attribute that holds the product name.
 	// Empty means controller.DefaultProductAttribute.
 	ProductAttribute string
@@ -281,6 +285,11 @@ func (c *Config) Validate() error {
 	}
 	if c.RequestTimeout <= 0 || c.RequestTimeout >= WriteTimeout {
 		errs = append(errs, fmt.Errorf("request timeout must be positive and shorter than the write timeout (%s), got %s", WriteTimeout, c.RequestTimeout))
+	}
+	// A pool write whose answer was lost is read back on top of the request's
+	// time, and the page must still go out.
+	if limit := WriteTimeout - poolReadBackTimeout; c.ManagedPoolsSet && c.RequestTimeout > limit {
+		errs = append(errs, fmt.Errorf("request timeout must be at most %s where there can be managed pools (--managed-pools), got %s", limit, c.RequestTimeout))
 	}
 	if err := controller.ValidateExpiryGrace(c.ExpiryGrace); err != nil {
 		errs = append(errs, err)

@@ -20,6 +20,7 @@ func newTestServerPublicURL(t *testing.T, publicURL string) testServer {
 	s := newAdminServer(t)
 	cfg := s.srv.cfg
 	cfg.PublicURL = publicURL
+	cfg.ManagedPoolsSet = true // with every write route there is
 	srv, err := NewServer(cfg, s.srv.authn, s.srv.checker, s.srv.namespaces, s.srv.csrf, s.srv.inventory, s.kube, s.srv.log)
 	if err != nil {
 		t.Fatal(err)
@@ -204,8 +205,8 @@ func TestWritesDisabledWithoutPublicURL(t *testing.T) {
 				checkSecurityHeaders(t, rec.Header())
 				n++
 			}
-			if n != 23 {
-				t.Errorf("%d write routes checked, want 23", n)
+			if n != 26 {
+				t.Errorf("%d write routes checked, want 26", n)
 			}
 			if s.kube.get("team-b", "gpu-x") == nil || len(s.kube.created) != 0 || len(s.kube.patches) != 0 ||
 				len(s.kube.recorded) != 0 || len(s.kube.namespacePatches()) != 0 {

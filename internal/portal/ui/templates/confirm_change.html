@@ -5,20 +5,30 @@
 <div class="page-header">
   <h1>{{.Title}}</h1>
 </div>
-{{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before a change that reduces something. */}}
+{{if .Changed}}<div class="alert alert-info" role="status">This changed since you looked. Nothing was written. Read it again.</div>
+{{end}}{{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before a change that reduces something. */}}
 <div class="alert alert-warning" role="alert">
   {{range .Effects}}<p>{{withLocalTimes .}}</p>{{end}}
-  <p>{{withLocalTimes .Undo}}</p>
+  {{with .Undo}}<p>{{withLocalTimes .}}</p>{{end}}
 </div>
 <section class="card">
   <form method="post" action="{{.Action}}" class="inline-form confirm-actions">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     {{range $name, $values := .Fields}}{{range $values}}<input type="hidden" name="{{$name}}" value="{{.}}">{{end}}{{end}}
     <input type="hidden" name="confirm" value="yes">
-    <button type="submit" class="btn btn-danger">{{.Verb}}</button>
+    <button type="submit" class="btn {{if .Plain}}btn-primary{{else}}btn-danger{{end}}">{{.Verb}}</button>
     <a href="{{.Back}}">Cancel</a>
   </form>
 </section>
+{{- if .YAML}}
+<section class="card">
+  <p>Or put this file in Git instead, not both:</p>
+  <div class="code-block">
+  <pre class="snippet" id="yaml" tabindex="0">{{.YAML}}</pre>
+  <button type="button" class="btn btn-link" data-copy="yaml" hidden>Copy</button>
+  </div>
+</section>
+{{- end}}
 </div>
 {{end}}
 {{end}}

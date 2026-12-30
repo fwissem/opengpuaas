@@ -207,7 +207,7 @@ func TestAdminWritesNeedCSRFAndOrigin(t *testing.T) {
 
 func TestEveryAdminWriteIsAdminGated(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newPoolSite(t) // with the routes of the managed pools too
 	for key, h := range s.srv.writes {
 		_, p, _ := strings.Cut(key, " ")
 		m, ok := h.(*mutatingHandler)

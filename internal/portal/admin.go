@@ -54,6 +54,13 @@ const (
 	// event lives in the application's namespace).
 	reasonAdminPoolSaved = "AdminPoolSaved"
 	reasonAdminTeamSaved = "AdminTeamSaved"
+	// reasonAdminPoolCreated records the creation of a managed pool on its
+	// GPUPoolClass.
+	reasonAdminPoolCreated = "AdminPoolCreated"
+	// reasonAdminPoolNodes records a change of the nodes of a managed pool.
+	reasonAdminPoolNodes = "AdminPoolNodesChanged"
+	// reasonAdminPoolDeleted records that its deletion was asked.
+	reasonAdminPoolDeleted = "AdminPoolDeleted"
 	// kindGPUReservation is the involvedObject.kind of an assignment's events;
 	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes,
 	// kindOpenGPUaaS that of the MIG switches (labelled Install, round 7).
@@ -143,14 +150,19 @@ func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request, id auth.Id
 // value pairs) after the fixed ones, and, when ref is set, records a Normal
 // event on that object. A failed event is logged; the write stands.
 func (s *Server) adminAudit(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string, attrs ...any) {
-	s.log.Info("admin write", append([]any{"admin", id.User, "verb", verb, "resource", resource, "object", name, "namespace", ns}, attrs...)...)
-	if ref == nil {
-		return
-	}
 	// The write stands whatever happens to the request: the event is recorded
 	// even when the browser went away, within its own bound.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
 	defer cancel()
+	s.auditWithin(ctx, id, verb, resource, ns, name, ref, reason, msg, attrs...)
+}
+
+// auditWithin is adminAudit in the time of ctx.
+func (s *Server) auditWithin(ctx context.Context, id auth.Identity, verb, resource, ns, name string, ref *corev1.ObjectReference, reason, msg string, attrs ...any) {
+	s.log.Info("admin write", append([]any{"admin", id.User, "verb", verb, "resource", resource, "object", name, "namespace", ns}, attrs...)...)
+	if ref == nil {
+		return
+	}
 	if err := s.recordEvent(ctx, ref, reason, msg); err != nil {
 		s.log.Warn("recording an event failed", "namespace", ref.Namespace, "object", ref.Name, "reason", reason, "error", err)
 	}
