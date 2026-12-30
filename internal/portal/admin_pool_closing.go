@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -64,6 +65,9 @@ func (tw *teamWrite) closings(ctx context.Context) []string {
 		var levels teams.Levels
 		var class pools.ClassState
 		err := s.kube.Get(ctx, client.ObjectKey{Name: pool}, &gp)
+		if apierrors.IsNotFound(err) {
+			continue // without settings it is closed already
+		}
 		if err == nil {
 			_, class, err = controller.PoolState(ctx, s.kube, pool)
 		}
@@ -73,13 +77,10 @@ func (tw *teamWrite) closings(ctx context.Context) []string {
 				levels, err = teams.ParseLevels(params[teams.ParamLevels])
 			}
 		}
-		if client.IgnoreNotFound(err) != nil {
+		if err != nil {
 			s.log.Error("reading what opens a pool failed", "pool", pool, "error", err)
 			out = append(out, "Pool "+title+" closes if no other team has access: its settings cannot be read now. What runs goes on.")
 			continue
-		}
-		if err != nil {
-			continue // without settings it is closed already
 		}
 		out = append(out, closesBySave(title, poolAccess{&gp, tw.td.objs}, poolAccess{&gp, after}, class, levels, s.now())...)
 	}

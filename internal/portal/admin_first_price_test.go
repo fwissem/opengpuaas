@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -43,6 +44,14 @@ func priceBlockOf(t *testing.T, s testServer, pool string) string {
 
 const offersNow = `name="priceStart" value="now"`
 
+// asksDay is a field for the day that the browser does not let empty.
+var asksDay = regexp.MustCompile(`<input type="date"[^>]* required`)
+
+// dayAfter is the UTC day n days after the clock of s.
+func dayAfter(s testServer, n int) string {
+	return s.clk.Now().UTC().AddDate(0, 0, n).Format(time.DateOnly)
+}
+
 // applyPrice is what the controller does with the only entry of the pool, seen
 // at.
 func applyPrice(s testServer, pool string, at time.Time) {
@@ -64,7 +73,8 @@ func TestFirstPriceAtOnce(t *testing.T) {
 			t.Parallel()
 			s := newPriceServer(t)
 			block := priceBlockOf(t, s, "pool-a")
-			for _, want := range []string{offersNow + " checked", `name="priceStart" value="day"`} {
+			tomorrow := dayAfter(s, 1)
+			for _, want := range []string{offersNow + " required", `name="priceStart" value="day" required`, `name="priceProposed" value="` + tomorrow + `"`} {
 				if !strings.Contains(block, want) {
 					t.Fatalf("the form lacks %s:\n%s", want, block)
 				}
@@ -75,12 +85,15 @@ func TestFirstPriceAtOnce(t *testing.T) {
 					t.Errorf("the form does not say %q:\n%s", want, textOf(block))
 				}
 			}
-			if strings.Contains(block, " required") {
+			if strings.Contains(block, " checked") {
+				t.Error("a start is chosen beforehand")
+			}
+			if asksDay.MatchString(block) {
 				t.Error("a browser asks for a day that the first choice does not need")
 			}
 
-			// The date field is sent too: it does not count.
-			rec := s.adminPost(t, "/admin/pools/pool-a", "root", firstPrice("7", "priceFrom", "2031-01-01", "costPerGBHour", cost), true)
+			// The date field is sent too, as the page proposed it.
+			rec := s.adminPost(t, "/admin/pools/pool-a", "root", firstPrice("7", "priceFrom", tomorrow, "priceProposed", tomorrow, "costPerGBHour", cost), true)
 			if rec.Code != http.StatusSeeOther {
 				t.Fatalf("%d %s, want 303", rec.Code, textOf(mainContent(rec.Body.String())))
 			}
@@ -104,7 +117,7 @@ func TestFirstPriceAtOnce(t *testing.T) {
 			if !strings.Contains(block, "<dt>In force since</dt><dd>"+string(withLocalTimes(seen.UTC().Format(time.RFC3339)))) || strings.Contains(block, "effectiveFrom") {
 				t.Errorf("not in force since the time of the controller:\n%s", block)
 			}
-			if strings.Contains(block, offersNow) || !strings.Contains(block, " required") {
+			if strings.Contains(block, offersNow) || !asksDay.MatchString(block) {
 				t.Error("a second price is offered at once")
 			}
 		})
@@ -134,6 +147,88 @@ func TestFirstPriceAtOnce(t *testing.T) {
 		t.Parallel()
 		wantPriceRefused(t, newPriceServer(t), "pool-a", firstPrice("7", "costPerGBHour", ""), http.StatusUnprocessableEntity, "needs a cost")
 	})
+}
+
+// TestFirstPriceStartIsChosen: a first price never starts at once for somebody
+// who chose nothing, or who set another day than the page proposed.
+func TestFirstPriceStartIsChosen(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		form func(proposed, later string) []string
+		// night: the page stays open until the next day.
+		night bool
+		code  int
+		text  string
+	}{
+		{"nothing chosen", func(p, _ string) []string { return []string{"priceStart", "", "priceFrom", p, "priceProposed", p} }, false, http.StatusUnprocessableEntity, "choose when the first price starts"},
+		{"now, with a later day", func(p, later string) []string { return []string{"priceFrom", later, "priceProposed", p} }, false, http.StatusUnprocessableEntity, "the price would start now"},
+		{"now, with a day and no proposal", func(p, _ string) []string { return []string{"priceFrom", p} }, false, http.StatusUnprocessableEntity, "the price would start now"},
+		{"now, open over midnight", func(p, _ string) []string { return []string{"priceFrom", p, "priceProposed", p} }, true, http.StatusSeeOther, ""},
+		{"now, with a later day, open over midnight", func(p, later string) []string { return []string{"priceFrom", later, "priceProposed", p} }, true, http.StatusUnprocessableEntity, "the price would start now"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newPriceServer(t)
+			form := firstPrice("7", tc.form(dayAfter(s, 1), dayAfter(s, 2))...)
+			if tc.night {
+				s.clk.Advance(24 * time.Hour)
+			}
+			if tc.code != http.StatusSeeOther {
+				wantPriceRefused(t, s, "pool-a", form, tc.code, tc.text)
+				return
+			}
+			if rec := s.adminPost(t, "/admin/pools/pool-a", "root", form, true); rec.Code != tc.code {
+				t.Errorf("%d %s, want %d", rec.Code, textOf(mainContent(rec.Body.String())), tc.code)
+			}
+		})
+	}
+}
+
+// TestPriceThatPricesNothing: a managed pool takes no entry, first or later,
+// that gives the least it holds no price; a pool made by hand is as before.
+func TestPriceThatPricesNothing(t *testing.T) {
+	t.Parallel()
+	perCard, perGB := []string{"costPerGBHour", "", "costPerCardHour", "2"}, []string{"costPerGBHour", "2"}
+	for _, tc := range []struct {
+		name, pool string
+		mode       v1alpha1.PoolMode
+		cost       []string
+		refused    bool
+	}{
+		{"slices, per card-hour", "pool-a", v1alpha1.PoolModeSliced, perCard, true},
+		{"slices, 0 per card-hour", "pool-a", v1alpha1.PoolModeSliced, []string{"costPerGBHour", "", "costPerCardHour", "0"}, true},
+		{"no kind, per card-hour", "pool-a", "", perCard, true},
+		{"slices, both", "pool-a", v1alpha1.PoolModeSliced, []string{"costPerCardHour", "2"}, false},
+		{"slices, 0 per GB-hour", "pool-a", v1alpha1.PoolModeSliced, []string{"costPerGBHour", "0"}, false},
+		{"whole cards, per card-hour", "pool-a", v1alpha1.PoolModeWholeCard, perCard, false},
+		{"whole cards, per GB-hour", "pool-a", v1alpha1.PoolModeWholeCard, perGB, false},
+		{"by hand, per card-hour", "pool-b", v1alpha1.PoolModeSliced, perCard, false},
+	} {
+		for _, start := range []string{"now", "day"} {
+			if tc.pool == "pool-b" && start == "now" {
+				continue // not offered
+			}
+			t.Run(tc.name+", "+start, func(t *testing.T) {
+				t.Parallel()
+				s := newPriceServer(t)
+				for i := range s.kube.gpuPools {
+					s.kube.gpuPools[i].Spec.Mode = tc.mode
+				}
+				form := firstPrice("7", append([]string{"priceStart", start}, tc.cost...)...)
+				if start == "day" {
+					form["priceFrom"] = []string{dayAfter(s, 2)}
+				}
+				if tc.refused {
+					wantPriceRefused(t, s, tc.pool, form, http.StatusUnprocessableEntity, "enter a cost per GB-hour")
+					return
+				}
+				if rec := s.adminPost(t, "/admin/pools/"+tc.pool, "root", form, true); rec.Code != http.StatusSeeOther {
+					t.Errorf("%d %s, want 303", rec.Code, textOf(mainContent(rec.Body.String())))
+				}
+			})
+		}
+	}
 }
 
 // wantPriceRefused posts form and checks that nothing was written.
@@ -277,8 +372,9 @@ func TestFirstPriceLostAnswer(t *testing.T) {
 	}
 }
 
-// TestPriceSaveNeverClosesAPool: no save of the price form takes the price in
-// force of an open pool, so the form has no closing to announce.
+// TestPriceSaveNeverClosesAPool: no save of the price form takes the price of
+// an open pool, now or on the day that a saved entry starts, so the form has no
+// closing to announce.
 func TestPriceSaveNeverClosesAPool(t *testing.T) {
 	t.Parallel()
 	s := newPriceServer(t)
@@ -289,15 +385,24 @@ func TestPriceSaveNeverClosesAPool(t *testing.T) {
 	gp.Spec.Default = new(true)
 	gp.Spec.Pricing = []v1alpha1.PriceWeight{in, planned}
 	gp.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{{PriceWeight: in, EffectiveFrom: in.From}, {PriceWeight: planned, EffectiveFrom: planned.From}}
+	// open looks at the pool as the controller applies its entries, each on its day.
 	open := func(when string) {
 		t.Helper()
-		if why, _ := pools.PoolClosed(s.kube.pool("pool-a"), nil, pools.ClassState{Ready: true}, nil, s.clk.Now()); len(why) != 0 {
-			t.Errorf("%s: closed: %v", when, why)
+		gp := s.kube.pool("pool-a")
+		gp.Status.AppliedPricing = nil
+		for _, p := range gp.Spec.Pricing {
+			gp.Status.AppliedPricing = append(gp.Status.AppliedPricing, v1alpha1.AppliedPriceWeight{PriceWeight: p, EffectiveFrom: p.From})
+		}
+		for _, at := range []time.Time{s.clk.Now(), planned.From.Time, planned.From.AddDate(0, 0, 30)} {
+			if why, _ := pools.PoolClosed(gp, nil, pools.ClassState{Ready: true}, nil, at); len(why) != 0 {
+				t.Errorf("%s: closed at %s: %v", when, at, why)
+			}
 		}
 	}
 	open("before")
 	stamp := func(p v1alpha1.PriceWeight) string { return p.From.UTC().Format(time.RFC3339) }
 	wantPriceRefused(t, s, "pool-a", poolSave("7", "action", "remove-price", "removePriceFrom", stamp(in)), http.StatusUnprocessableEntity, "already applied")
+	wantPriceRefused(t, s, "pool-a", poolSave("7", "action", "add-price", "priceFrom", dayAfter(s, 10), "costPerCardHour", "2"), http.StatusUnprocessableEntity, "enter a cost per GB-hour")
 	for i, form := range []map[string][]string{
 		poolSave("7", "action", "remove-price", "removePriceFrom", stamp(planned)),
 		poolSave("8", "action", "add-price", "priceFrom", stamp(planned)[:10], "costPerGBHour", "0"),

@@ -104,3 +104,6 @@ export async function zones(w, scope = w.page.locator('main')) {
 export const toastBox = (w) => w.page.locator('#toasts .pf-v6-c-alert, [data-toast]');
 // It reads the page's log of messages too: the alert is gone 8 s after it shows.
 export const toast = (w, text) => w.seeToast(toastBox(w), text, `the message "${text}"`);
+
+// FORM_ACTION_BLOCKED is Chromium's console error for a form submission that form-action 'self' blocks (two wordings across versions).
+export const FORM_ACTION_BLOCKED = /^(Sending form data to '[^']*' violates the following Content Security Policy directive: "form-action 'self'"\. The request has been blocked\.|Refused to send form data to '[^']*' because it violates the following Content Security Policy directive: "form-action 'self'"\.)\s*$/;

@@ -2,14 +2,12 @@
 // B6, B8, B10-B12, B15-B19 and B23 (B20-B22 are in team.mjs). Each names the
 // statuses it expects; the test that starts the journey reads the cluster
 // afterwards. B-rate-limit records what it sees: the limit may not be reached.
-import { chooseNamespace, openAssign, openReserveForm, pickRow, plainText, row, rowsOf } from '../lib/portal.mjs';
+import { FORM_ACTION_BLOCKED, chooseNamespace, openAssign, openReserveForm, pickRow, plainText, row, rowsOf } from '../lib/portal.mjs';
 import { assign, tamper } from './bad.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const formUrl = (fx, ns = fx.namespace) => `/assign?namespace=${encodeURIComponent(ns)}&pool=${encodeURIComponent(fx.poolSlice)}`;
 const addDays = (w) => row(w, w.fx.namespace, w.fx.reservation).locator('form.add-days');
-// Chromium's console error for a form submission that form-action 'self' blocks (two wordings across versions).
-const FORM_ACTION_BLOCKED = /^(Sending form data to '[^']*' violates the following Content Security Policy directive: "form-action 'self'"\. The request has been blocked\.|Refused to send form data to '[^']*' because it violates the following Content Security Policy directive: "form-action 'self'"\.)\s*$/;
 
 export const journeys = [
   {

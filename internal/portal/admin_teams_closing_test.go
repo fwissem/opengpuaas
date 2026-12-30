@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -26,6 +28,17 @@ type unreadKube struct {
 func (k *unreadKube) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	if fmt.Sprintf("%T", obj) == k.kind {
 		return errors.New("etcdserver: request timed out")
+	}
+	return k.fakeKube.Get(ctx, key, obj, opts...)
+}
+
+// lostParamsKube is an API server on which the policy parameters are deleted
+// after their first read.
+type lostParamsKube struct{ *fakeKube }
+
+func (k *lostParamsKube) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*corev1.ConfigMap); ok && k.paramGets > 0 {
+		return apierrors.NewNotFound(corev1.Resource("configmaps"), key.Name)
 	}
 	return k.fakeKube.Get(ctx, key, obj, opts...)
 }
@@ -112,15 +125,30 @@ func TestTeamSaveThatTakesTheLastAccess(t *testing.T) {
 		}
 	})
 
+	t.Run("without settings", func(t *testing.T) {
+		t.Parallel()
+		s := closingServer(t)
+		s.kube.gpuPools = s.kube.gpuPools[1:]
+		d := teamDoors["team off"]
+		rec := s.adminPost(t, d.path, "root", unconfirmed(d.form()), true)
+		if body := textOf(mainContent(rec.Body.String())); rec.Code != http.StatusOK || strings.Contains(body, " closes") {
+			t.Errorf("%d, a pool that is closed already closes:\n%s", rec.Code, body)
+		}
+	})
+
 	t.Run("not to be read", func(t *testing.T) {
 		t.Parallel()
-		for _, kind := range []string{"*v1alpha1.GPUPool", "*v1alpha1.GPUPoolClass", "levels"} {
+		for _, kind := range []string{"*v1alpha1.GPUPool", "*v1alpha1.GPUPoolClass", "levels", "no parameters"} {
 			s := closingServer(t)
-			if kind == "levels" {
+			s.srv.kube = &unreadKube{s.kube, kind}
+			switch kind {
+			case "levels":
 				s.kube.gpuPools[0].Spec.Level = "gold"
 				s.kube.params.Data[teams.ParamLevels] = "gold,,gold"
+			case "no parameters":
+				s.kube.gpuPools[0].Spec.Level = "gold"
+				s.srv.kube = &lostParamsKube{s.kube}
 			}
-			s.srv.kube = &unreadKube{s.kube, kind}
 			d := teamDoors["team off"]
 			rec := s.adminPost(t, d.path, "root", unconfirmed(d.form()), true)
 			if body := textOf(mainContent(rec.Body.String())); !strings.Contains(body, "closes if no other team has access: its settings cannot be read now.") {
