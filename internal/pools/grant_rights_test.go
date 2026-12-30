@@ -828,6 +828,10 @@ func TestGrantRightsLeaveOthers(t *testing.T) {
 			c.drop(t, "Role", "nvidia-dra", rightName)
 			c.drop(t, "RoleBinding", "nvidia-dra", rightName)
 		}, 1},
+		{"a former driver namespace, no plugin there now", "old-dra", func(t *testing.T, c *fakeCluster) {
+			c.grant(t, "old-dra/dra-gpu")
+			c.drop(t, "Role", "old-dra", rightName) // with it, his binding gives the right and the proof fails first
+		}, 1},
 		{"the application namespace", "opengpuaas", nil, 1},
 		{"ours is not proven gone", "team-a", wide, 1},
 		{"no answer about ours", "team-a", func(_ *testing.T, c *fakeCluster) { c.Rules = []fakeRule{{On: "auth can-i", Do: "fail"}} }, 1},
