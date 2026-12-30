@@ -6,7 +6,7 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 Version 0.3 is for fresh install only.
 
-- The GPU stack switch takes a node out only while it can read that the GPU plugin's DaemonSet stays off a switched node. A cluster administrator gives the controller that one right with `scripts/grant-rights.sh` or `scripts/install.sh --plugin-daemonset`, and `scripts/uninstall.sh` takes it away first.
+- The GPU stack switch takes a node out only while it can read that the GPU plugin's DaemonSet stays off a switched node. `scripts/install.sh` finds NVIDIA's DaemonSet and gives the controller the right to read that one; after an installation with the operator, `scripts/grant-rights.sh` does. When it cannot prove which DaemonSet is NVIDIA's, it creates nothing and prints the command that names one. `scripts/uninstall.sh` takes it away first.
 
 - The portal no longer logs unverified usernames or upstream authentication errors and rejects credential headers as username sources. In 0.2.0 and 0.2.1, the portal could log credentials if an administrator manually set `--user-header` to `Authorization`, `Proxy-Authorization` or `Cookie`. It could also log error text from a failed token review.
 

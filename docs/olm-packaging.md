@@ -219,7 +219,7 @@ The operator's ClusterRole is therefore among the most sensitive objects of the 
 
 Upgrade: OLM updates the CRDs from the new bundle and replaces the operator Deployment; the operator then applies the new embedded base. Existing assignments are untouched. The policies carry their settings until the Deployments are rolled out (above).
 
-The controller's right to read the GPU plugin's DaemonSet (decision 90, (7)) is a Role and a RoleBinding in NVIDIA's namespace, given and taken away by an administrator with `scripts/grant-rights.sh`. The operator does not know of it: it has no right on DaemonSets or in that namespace, so it could neither give it nor check it. Remove it before the `OpenGPUaaS`: a RoleBinding left there would serve whoever makes that namespace and ServiceAccount again.
+The controller's right to read the GPU plugin's DaemonSet (decision 90, (7)) is a Role and a RoleBinding in NVIDIA's namespace, given and taken away by an administrator with `scripts/grant-rights.sh`. The operator does not know of it: it may not write in that namespace, so it cannot give it, and it does not check it. Remove it before the `OpenGPUaaS`: a RoleBinding left there would serve whoever makes that namespace and ServiceAccount again.
 
 Uninstall follows architecture section 9, so that nobody can recreate the namespace and ServiceAccount and inherit the controller's rights and exemptions. Deleting the `OpenGPUaaS` starts it, through the finalizer `opengpuaas.io/uninstall`:
 
