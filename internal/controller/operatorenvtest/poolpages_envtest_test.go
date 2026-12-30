@@ -96,7 +96,7 @@ var pageField = regexp.MustCompile(`<input type="hidden" name="([^"]*)" value="(
 
 // browse sends form (nil: a GET) with token and the cookies of a browser, and
 // returns the answer and the hidden fields of its page.
-func browse(h http.Handler, token string, jar *[]*http.Cookie, path string, form url.Values) (*httptest.ResponseRecorder, url.Values) {
+func browse(h http.Handler, token string, jar map[string]*http.Cookie, path string, form url.Values) (*httptest.ResponseRecorder, url.Values) {
 	r := httptest.NewRequest(http.MethodGet, path, nil)
 	if form != nil {
 		r = httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
@@ -104,13 +104,13 @@ func browse(h http.Handler, token string, jar *[]*http.Cookie, path string, form
 		r.Header.Set("Origin", pagesURL)
 	}
 	r.Header.Set(auth.DefaultTokenHeader, token)
-	for _, c := range *jar {
+	for _, c := range jar {
 		r.AddCookie(c)
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, r)
-	if set := rec.Result().Cookies(); len(set) > 0 {
-		*jar = set
+	for _, c := range rec.Result().Cookies() { // one of each name, as a browser keeps them
+		jar[c.Name] = c
 	}
 	fields := url.Values{}
 	_, main, _ := strings.Cut(rec.Body.String(), "<main")
@@ -132,13 +132,13 @@ func TestNewPoolPageAgainstTheAPIServer(t *testing.T) {
 	dropPoolAtEnd(t, name)
 	form := url.Values{"model": {realModel}, "nodes": {"chosen"}, "node": {"judge-node"}, "name": {name}}
 
-	var jar []*http.Cookie
-	rec, fields := browse(h, tokenAdmin, &jar, "/admin/new-pool", nil)
+	jar := map[string]*http.Cookie{}
+	rec, fields := browse(h, tokenAdmin, jar, "/admin/new-pool", nil)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "judge-node") {
 		t.Fatalf("the form: %d\n%s", rec.Code, rec.Body.String())
 	}
 	form.Set(auth.CSRFFieldName, fields.Get(auth.CSRFFieldName))
-	rec, fields = browse(h, tokenAdmin, &jar, "/admin/new-pool", form)
+	rec, fields = browse(h, tokenAdmin, jar, "/admin/new-pool", form)
 	if rec.Code != http.StatusOK || fields.Get("confirm") != "yes" {
 		t.Fatalf("the confirmation: %d\n%s", rec.Code, rec.Body.String())
 	}
@@ -168,21 +168,21 @@ func TestNewPoolPageAgainstTheAPIServer(t *testing.T) {
 		t.Cleanup(func() { _ = admin.Delete(context.Background(), obj) })
 	}
 	eventually(t, "the bound person may open the Admin view", func() error {
-		var other []*http.Cookie
-		if rec, _ := browse(h, tokenBound, &other, "/admin/pools", nil); rec.Code != http.StatusOK {
+		other := map[string]*http.Cookie{}
+		if rec, _ := browse(h, tokenBound, other, "/admin/pools", nil); rec.Code != http.StatusOK {
 			return errors.New("not yet")
 		}
 		return nil
 	})
 	sent, _ := g.during(nil, func() error {
-		var other []*http.Cookie
-		_, own := browse(h, tokenBound, &other, "/admin/pools", nil)
+		other := map[string]*http.Cookie{}
+		_, own := browse(h, tokenBound, other, "/admin/pools", nil)
 		stolen := url.Values{}
 		for k, v := range fields {
 			stolen[k] = v
 		}
 		stolen.Set(auth.CSRFFieldName, own.Get(auth.CSRFFieldName))
-		rec, _ := browse(h, tokenBound, &other, "/admin/new-pool", stolen)
+		rec, _ := browse(h, tokenBound, other, "/admin/new-pool", stolen)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("a person with only the pool role: %d\n%s", rec.Code, rec.Body.String())
 		}
@@ -195,7 +195,7 @@ func TestNewPoolPageAgainstTheAPIServer(t *testing.T) {
 	// The button, twice.
 	sent, _ = g.during(nil, func() error {
 		for range 2 {
-			if rec, _ := browse(h, tokenAdmin, &jar, "/admin/new-pool", fields); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/pools/"+name {
+			if rec, _ := browse(h, tokenAdmin, jar, "/admin/new-pool", fields); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/pools/"+name {
 				t.Errorf("the button: %d to %q\n%s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 			}
 		}
@@ -212,7 +212,7 @@ func TestNewPoolPageAgainstTheAPIServer(t *testing.T) {
 	if c := meta.FindStatusCondition(classNow(t, name).Status.Conditions, operator.ConditionPoolAccepted); c == nil || c.Reason != operator.ReasonPoolPreparing && c.Reason != operator.ReasonPoolAccepted {
 		t.Errorf("the operator says %+v of a pool that the page found good", c)
 	}
-	if rec, _ := browse(h, tokenAdmin, &jar, "/admin/pools/"+name, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), realModel) {
+	if rec, _ := browse(h, tokenAdmin, jar, "/admin/pools/"+name, nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), realModel) {
 		t.Errorf("the page of the pool: %d", rec.Code)
 	}
 }
