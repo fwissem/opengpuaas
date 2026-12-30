@@ -34,6 +34,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -272,6 +273,8 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		return k.getCluster(key, obj)
 	case *admissionregistrationv1.ValidatingAdmissionPolicy:
 		switch {
+		case key.Name == poolguard.Policy:
+			return k.typedPoolGuard(key, "ValidatingAdmissionPolicy", o)
 		case key.Name == writeProtectionPolicy && !k.writeProtectionMissing:
 			*o = *k.writeProtection.DeepCopy()
 		case k.fenceMissing || k.fence == nil || key.Name != k.fence.Name:
@@ -281,6 +284,8 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		}
 	case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
 		switch {
+		case key.Name == poolguard.Policy:
+			return k.typedPoolGuard(key, "ValidatingAdmissionPolicyBinding", o)
 		case key.Name == writeProtectionPolicy && !k.writeProtectionMissing:
 			*o = *k.writeProtectionBinding.DeepCopy()
 		case k.fenceMissing || k.fenceBinding == nil || key.Name != k.fenceBinding.Name:

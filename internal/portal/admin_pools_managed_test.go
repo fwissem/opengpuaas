@@ -48,7 +48,7 @@ func TestPoolsPageWithoutAnyPool(t *testing.T) {
 	t.Parallel()
 	s := newPoolServerWith(t, nil)
 	rows, models, body := poolLines(t, s)
-	if len(rows) != 0 || !slices.Equal(models, []string{"<script>alert(1)</script> , 1 card on 1 node", "SIM-A-80GB , 2 cards on 1 node"}) {
+	if len(rows) != 0 || !slices.Equal(models, []string{"<script>alert(1)</script> , 1 card on 1 node", "SIM-A-80GB , 2 cards on 1 node Create a pool for SIM-A-80GB"}) {
 		t.Errorf("rows %q, models %q", rows, models)
 	}
 	if strings.Contains(body, "<script>") {
@@ -138,14 +138,14 @@ func TestPoolsPageModels(t *testing.T) {
 	s := newPoolServerWith(t, nil)
 	s.invr.slices = append(partitionedCards(driverA, "node-a", "NVIDIA A100-SXM4-80GB", 2), partitionedCards(driverA, "node-c", "NVIDIA A100-SXM4-80GB", 1)...)
 	models := func() []string { _, m, _ := poolLines(t, s); return m }
-	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 3 cards on 2 nodes"}) {
+	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 3 cards on 2 nodes Create a pool for NVIDIA A100-SXM4-80GB"}) {
 		t.Errorf("no pool: %q", got)
 	}
 	// A pool of chosen nodes leaves the others.
 	c := poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
 	c.Spec.Nodes = []string{"node-a"}
 	s.kube.poolClasses[c.Name] = c
-	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 1 card on 1 node"}) {
+	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 1 card on 1 node Create a pool for NVIDIA A100-SXM4-80GB"}) {
 		t.Errorf("a pool on node-a: %q", got)
 	}
 	c.Spec.Nodes, c.Spec.AllNodes = nil, true
@@ -156,7 +156,7 @@ func TestPoolsPageModels(t *testing.T) {
 	// A node outside OpenGPUaaS gives no pool a card.
 	s.invr.unmanaged = []string{"node-c"}
 	s.clk.Advance(InventoryCacheTTL + 1)
-	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 2 cards on 1 node"}) {
+	if got := models(); !slices.Equal(got, []string{"NVIDIA A100-SXM4-80GB , 2 cards on 1 node Create a pool for NVIDIA A100-SXM4-80GB"}) {
 		t.Errorf("node-c is outside: %q", got)
 	}
 	// Half published: no number, and what to do.
@@ -276,9 +276,14 @@ func TestPoolsPageOnKustomize(t *testing.T) {
 func managedPoolPages(t *testing.T) map[string]string {
 	t.Helper()
 	s := managedPoolSite(t)
-	pages := map[string]string{"root pool changed confirm": changedConfirmation(t, s)}
+	site := newPoolSite(t)
+	confirm, refused := newPoolForm(), newPoolForm(formPoolNodes, poolNodesChosen)
+	pages := map[string]string{"root pool changed confirm": changedConfirmation(t, s),
+		"root pool new models":  site.do("GET", routeAdminNewPool, "root").Body.String(),
+		"root pool new confirm": site.adminPost(t, routeAdminNewPool, "root", confirm, true).Body.String(),
+		"root pool new refused": site.adminPost(t, routeAdminNewPool, "root", refused, true).Body.String()}
 	for name, path := range map[string]string{
-		"root managed /admin/pools": routeAdminPools, "root pool open": "/admin/pools/pool-a", "root pool prepared": "/admin/pools/new.example.com", "root pool going": "/admin/pools/old.example.com",
+		"root managed /admin/pools": routeAdminPools, "root pool new": routeAdminNewPool, "root pool open": "/admin/pools/pool-a", "root pool prepared": "/admin/pools/new.example.com", "root pool going": "/admin/pools/old.example.com",
 	} {
 		rec := s.do("GET", path, "root")
 		if rec.Code != 200 {

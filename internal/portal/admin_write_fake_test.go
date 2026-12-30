@@ -8,6 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -67,6 +68,16 @@ func (k *fakeKube) getCluster(key client.ObjectKey, obj client.Object) error {
 		return nil
 	}
 	return fmt.Errorf("unexpected get of %T", obj)
+}
+
+// typedPoolGuard reads into obj what poolGuard has of kind.
+func (k *fakeKube) typedPoolGuard(key client.ObjectKey, kind string, obj any) error {
+	u := &unstructured.Unstructured{}
+	u.SetKind(kind)
+	if err := k.getCluster(key, u); err != nil {
+		return err
+	}
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(u.Object, obj)
 }
 
 func (k *fakeKube) createTeam(t *v1alpha1.GPUTeam) error {

@@ -14,7 +14,7 @@
 {{range .Rows}}{{if .SharingAlert}}<div class="alert alert-danger" role="status">Sharing is not safe in pool {{.Title}}: {{.SharingAlert}}. Slices shared between teams must be MIG slices only; see the preflight check 17 and the sharing policy in the architecture document.</div>
 {{end}}{{end}}
 <section class="card" id="pools">
-  <div class="card-title"><h2>Pools</h2></div>
+  <div class="card-title"><h2>Pools</h2>{{with .Managed}}{{if not .RightsWhy}} <a class="btn btn-primary" href="/admin/new-pool">Create a pool</a>{{end}}{{end}}</div>
   {{$managed := .Managed}}{{with $managed}}{{with .RightsWhy}}<p class="muted" id="pools-rights">{{.}}</p>{{end}}{{with .ListProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}{{end}}
   {{if or .Rows (and $managed $managed.Early)}}
   <table class="table" id="pool-list">
@@ -315,7 +315,7 @@
 <h2>Card models without a pool</h2>
 {{with .Managed}}
 {{with .ModelsWhy}}<p class="muted">{{.}}</p>{{end}}
-{{with .Models}}<ul id="free-models">{{range .}}<li><strong>{{.Model}}</strong>, {{.Where}}</li>{{end}}</ul>{{end}}
+{{with .Models}}<ul id="free-models">{{range .}}<li><strong>{{.Model}}</strong>, {{.Where}}{{if .Fits}} <a href="/admin/new-pool?model={{.Model}}">Create a pool for {{.Model}}</a>{{end}}</li>{{end}}</ul>{{end}}
 {{else}}
 <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
 <details class="tech"><summary>Technical details</summary><p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{else}}none{{end}}.</p></details>

@@ -25,6 +25,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/operator"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
@@ -83,8 +84,20 @@ func newPoolServerWith(t *testing.T, all []string, known ...string) testServer {
 	}
 	srv.now = s.clk.Now
 	s.srv, s.handler = srv, srv.Handler()
-	srv.SetPoolClasses(&fakePoolList{kube: s.kube})
 	site := newProposeSite(t)
+	setNested(site.install, map[string]any{"product": "productName"}, "status", "appliedSpec", "attributes")
+	list := &fakePoolList{kube: s.kube}
+	srv.SetPoolClasses(list, NewPoolProposer(list, &fakePoolInstall{obj: site.install}, judgeReader{s.kube, s.invr}, InventoryOptions(cfg)),
+		NewPoolClassWriter(&fakePoolWrites{kube: s.kube}, s.kube, s.clk.Now))
+	// The rules of the policy are the operator's own.
+	for _, u := range operator.PoolClassProtection(operator.OperatorIdentity("operator", "uid-operator"), "") {
+		guard := site.policy
+		if u.GetKind() == guard.GetKind() {
+			guard.Object["spec"] = u.Object["spec"]
+		} else {
+			site.binding.Object["spec"] = u.Object["spec"]
+		}
+	}
 	s.kube.poolGuard = map[string]*unstructured.Unstructured{"ValidatingAdmissionPolicy": site.policy, "ValidatingAdmissionPolicyBinding": site.binding}
 	s.kube.poolClasses = map[string]*v1alpha1.GPUPoolClass{}
 	s.invr.poolClasses = s.kube.poolClasses

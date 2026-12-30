@@ -180,6 +180,10 @@ type Server struct {
 	// poolClasses lists the managed pools with an administrator's own token;
 	// nil lists none.
 	poolClasses PoolClassLister
+	// poolJudge says before a write what the operator would, and poolWriter
+	// writes a managed pool; both with that token (SetPoolClasses).
+	poolJudge  *PoolProposer
+	poolWriter *PoolClassWriter
 	// clusterVersion reads the cluster's Kubernetes version (the MIG switch).
 	clusterVersion ClusterVersion
 	now            func() time.Time
@@ -293,6 +297,7 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 	// is unknown to everybody.
 	if cfg.ManagedPoolsSet {
 		s.api[routeAdminPool] = s.handleAdminPoolPage
+		s.api[routeAdminNewPool] = s.handleNewPoolPage
 	}
 	for path := range userTopics() {
 		s.api[path] = s.handleHelpPage
@@ -342,6 +347,10 @@ func NewServer(cfg Config, authn *auth.Authenticator, checker *auth.Checker, nam
 		// opengpuaas.io/managed, written with the administrator's own token
 		// (decision 91).
 		http.MethodPost + " " + routeAdminNode: s.mutatingAdmin(s.handleAdminNodeSwitch),
+	}
+	// A managed pool, written with the administrator's own token.
+	if cfg.ManagedPoolsSet {
+		s.writes[http.MethodPost+" "+routeAdminNewPool] = s.mutatingAdmin(s.handleNewPool)
 	}
 	return s, nil
 }

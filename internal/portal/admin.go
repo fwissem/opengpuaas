@@ -54,6 +54,9 @@ const (
 	// event lives in the application's namespace).
 	reasonAdminPoolSaved = "AdminPoolSaved"
 	reasonAdminTeamSaved = "AdminTeamSaved"
+	// reasonAdminPoolCreated records the creation of a managed pool on its
+	// GPUPoolClass.
+	reasonAdminPoolCreated = "AdminPoolCreated"
 	// kindGPUReservation is the involvedObject.kind of an assignment's events;
 	// kindGPUPool and kindGPUTeam those of the Pools and Teams writes,
 	// kindOpenGPUaaS that of the MIG switches (labelled Install, round 7).

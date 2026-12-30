@@ -200,8 +200,13 @@ func run(cfg portal.Config, logger *slog.Logger) error {
 	// And the node switch of Pools and cards (decision 91): the node label,
 	// and the reads of a node's whole GPUs and of the pods that use them.
 	srv.SetNodeClient(portal.UserNodeClient(restCfg))
-	// And the managed pools: only an administrator may list them.
-	srv.SetPoolClasses(portal.UserPoolClassLister(restCfg))
+	// And the managed pools: only an administrator may list or write them. The
+	// reader is no cache: the check before a write and the look after it need
+	// what the cluster has now.
+	classes := portal.UserPoolClassLister(restCfg)
+	srv.SetPoolClasses(classes,
+		portal.NewPoolProposer(classes, portal.UserInstallObjectClient(restCfg), reader, portal.InventoryOptions(cfg)),
+		portal.NewPoolClassWriter(portal.UserPoolClassClient(restCfg), reader, time.Now))
 
 	var certs, metricsCerts *certwatcher.CertWatcher
 	if cfg.TLSCertFile != "" {

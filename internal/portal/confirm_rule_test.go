@@ -62,6 +62,13 @@ func teamAServer(t *testing.T, mutate ...func(*v1alpha1.GPUTeamSpec)) testServer
 }
 
 var confirmedByField = map[string]fieldProbe{
+	// A creation frees nothing, but its technical name is used for ever and it
+	// makes every pool wait.
+	routeAdminNewPool: {field: fieldConfirm, code: http.StatusOK, mark: `name="confirm" value="yes"`, post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
+		s := newPoolSite(t)
+		rec := s.adminPost(t, routeAdminNewPool, "root", newPoolForm(), true)
+		return rec, len(poolWrites(s).calls) != 0
+	}},
 	noticeApply: {field: fieldConfirm, code: 422, mark: "Confirm the notification changes", post: func(t *testing.T) (*httptest.ResponseRecorder, bool) {
 		s, f := noticeSettingsServer(t, true)
 		rec := s.adminPost(t, noticeApply, "root", noticeSelection(), true)
@@ -152,7 +159,7 @@ var confirmedByField = map[string]fieldProbe{
 // handler asks for a field first and writes nothing without it.
 func TestEveryDestructiveWriteConfirms(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newPoolSite(t) // with the routes of the managed pools too
 	seen := map[string]bool{}
 	for key := range s.srv.writes {
 		method, route, _ := strings.Cut(key, " ")

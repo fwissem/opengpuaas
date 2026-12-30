@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -129,6 +130,8 @@ func withPortalRights(t *testing.T, s testServer) *portalRights {
 	p := newPortalRights(t, s.srv.cfg.PolicyParams.Namespace)
 	s.srv.kube = rightsKube{Kube: s.srv.kube, reader: rightsReader{s.srv.kube, p}}
 	s.srv.inventory.reader = rightsReader{s.srv.inventory.reader, p}
+	s.srv.poolJudge.own = wholeReader{rightsReader{s.srv.poolJudge.own, p}}
+	s.srv.poolWriter.own = rightsReader{s.srv.poolWriter.own, p}
 	return p
 }
 
@@ -151,8 +154,22 @@ func TestPortalRoleAllowsEveryReadOfThePoolPages(t *testing.T) {
 			t.Errorf("%s: no %q in\n%s", path, want, text)
 		}
 	}
-	if len(p.refused) > 0 {
-		t.Errorf("the portal's account may not: %q", slices.Compact(slices.Sorted(slices.Values(p.refused))))
+	// The form, its confirmation, and the creation.
+	site := newPoolSite(t)
+	q := withPortalRights(t, site)
+	if rec := site.do("GET", routeAdminNewPool, "root"); !strings.Contains(rec.Body.String(), newPoolCard) {
+		t.Errorf("the form of a new pool:\n%s", textOf(mainContent(rec.Body.String())))
+	}
+	_, form, _ := askNewPool(t, site, newPoolForm())
+	poolWrites(site).err, poolWrites(site).lands = context.DeadlineExceeded, true // so it is read back
+	if text, _, code := askNewPool(t, site, form); code != http.StatusSeeOther {
+		t.Errorf("a new pool: %d\n%s", code, text)
+	}
+	if refused := slices.Concat(p.refused, q.refused); len(refused) > 0 {
+		t.Errorf("the portal's account may not: %q", slices.Compact(slices.Sorted(slices.Values(refused))))
+	}
+	if !slices.Contains(q.asked, "get gpupoolclasses /"+newPoolNamed) || !slices.Contains(q.asked, "list deviceclasses /") {
+		t.Errorf("the creation read only %q", q.asked)
 	}
 	for _, read := range []string{"get gpupoolclasses /pool-a", "get validatingadmissionpolicybindings /gpupoolclass-write-protection", "list gpupools /", "list resourceslices /"} {
 		if !slices.Contains(p.asked, read) {

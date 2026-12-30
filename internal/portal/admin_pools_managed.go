@@ -43,8 +43,11 @@ type poolLine struct {
 }
 
 // freeModel is a card model with cards that no pool gives, and how many there
-// are, in words.
-type freeModel struct{ Model, Where string }
+// are, in words. Fits: a pool can have it.
+type freeModel struct {
+	Model, Where string
+	Fits         bool
+}
 
 // addManagedPools fills page.Managed, and the state of the rows of the managed
 // pools. known says what is known of all of them, levelsUnread that the service
@@ -134,23 +137,31 @@ func (s *Server) listPoolClasses(r *http.Request) ([]v1alpha1.GPUPoolClass, erro
 // when that cannot be told, it says why.
 func (s *Server) freeModels(ctx context.Context, classes []v1alpha1.GPUPoolClass) ([]freeModel, string) {
 	models, some, err := s.inventory.modelsOutsidePools(ctx, classes)
-	var being *inventory.BeingPublishedError
 	switch {
-	case errors.As(err, &being):
-		where := "node " + being.Node
-		if being.Node == "" {
-			where = "resource pool " + being.Pool
-		}
-		return nil, "The driver is still publishing the cards of " + where + ". Try again in a moment."
 	case err != nil:
-		s.log.Error("reading the published cards failed", "error", err)
-		return nil, "The published cards cannot be read now. Load this page again."
+		return nil, s.cardsUnread(err)
 	case len(models) == 0 && !some:
-		return nil, "No node publishes GPU cards now. Check the GPU driver, then load this page again."
+		return nil, noCardsPublished
 	case len(models) == 0:
 		return nil, "Every card that names its model is in a pool, or on a node outside OpenGPUaaS."
 	}
 	return models, ""
+}
+
+const noCardsPublished = "No node publishes GPU cards now. Check the GPU driver, then load this page again."
+
+// cardsUnread says why the models of the published cards cannot be told.
+func (s *Server) cardsUnread(err error) string {
+	var being *inventory.BeingPublishedError
+	if !errors.As(err, &being) {
+		s.log.Error("reading the published cards failed", "error", err)
+		return "The published cards cannot be read now. Load this page again."
+	}
+	where := "node " + being.Node
+	if being.Node == "" {
+		where = "resource pool " + being.Pool
+	}
+	return "The driver is still publishing the cards of " + where + ". Try again in a moment."
 }
 
 // modelsOutsidePools lists the models of freeModels; some tells whether any card
@@ -200,39 +211,37 @@ func (i *Inventory) modelsOutsidePools(ctx context.Context, classes []v1alpha1.G
 			for n := range by {
 				on[n] = true
 			}
-			n, err := i.countCards(ctx, pools.ManagedPool{Name: "count", UID: "count", Driver: driver, Attribute: product, Model: model}, by, published.Items)
+			opts := i.opts
+			opts.Nodes = by
+			list, err := cardsOfModel(ctx, opts, pools.ManagedPool{Name: "count", UID: "count", Driver: driver, Attribute: product, Model: model}, published.Items)
 			if err != nil {
 				i.log.Warn("the cards of a model cannot be counted", "model", model, "driver", driver, "error", err)
 				counted = false
 			}
-			cards += n
+			cards += len(list)
 		}
-		where := "on " + plural(len(on), "node")
-		if on[""] {
-			where = "on several nodes"
-		}
+		where := "on " + nodeCount(on)
 		if counted {
 			where = plural(cards, "card") + " " + where
 		}
-		free = append(free, freeModel{Model: model, Where: where})
+		free = append(free, freeModel{Model: model, Where: where, Fits: poolModelFits(model)})
 	}
 	return free, some, nil
 }
 
-// countCards is the number of cards of the pool's driver and model on nodes, as
-// the pool would have them.
-func (i *Inventory) countCards(ctx context.Context, p pools.ManagedPool, nodes map[string]bool, published []resourcev1.ResourceSlice) (int, error) {
+// cardsOfModel are the cards of the pool's driver and model, as the pool would
+// have them.
+func cardsOfModel(ctx context.Context, opts inventory.Options, p pools.ManagedPool, published []resourcev1.ResourceSlice) ([]inventory.Card, error) {
 	class, err := p.DeviceClass()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	opts := i.opts
-	opts.ProductAttribute, opts.Nodes = p.Attribute, nodes
+	opts.ProductAttribute = p.Attribute
 	built, err := inventory.Build(ctx, class, p.Driver, published, nil, opts)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return len(built.Cards), nil
+	return built.Cards, nil
 }
 
 // givesCards tells whether the pool asks for the cards of m, or has them.

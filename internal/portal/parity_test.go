@@ -245,6 +245,9 @@ func parityEntries() map[string][]parityEntry {
 				rec, writes := s.parity(t, "/admin/namespaces/team-b", "root", labelForm("1", formTeam, "team-z", formLevel, "gold"))
 				return rec, append(writes, patchesOf(t, "Namespace", p.made())...)
 			}}}},
+		routeAdminNewPool: {{Action: "Create a pool", Object: "GPUPoolClass", Create: true, Fields: []string{"spec.model", "spec.allNodes", "spec.nodes"},
+			Gap:   "It takes a cluster administrator, in the portal too. The portal looks first whether the operator would accept the pool; a file is written all the same, and the condition `Accepted` then says why not. Only where the operator installs the application.",
+			posts: []parityPost{newPoolPost(newPoolForm()), newPoolPost(newPoolForm(formPoolNodes, poolNodesChosen, formPoolNode, "node-a"))}}},
 		routeAdminNode: {{Action: "Take a node out of OpenGPUaaS, or bring it back", Object: "Node", Fields: []string{"metadata.labels[" + v1alpha1.LabelManaged + "]"},
 			Gap: "The portal does not bring a node back while pods use its GPUs, or when it cannot read them. No policy checks that: look for such pods first. A ServiceAccount is refused, so a Git tool that applies with one cannot do it until a cluster administrator lists that account in the policy `managed-label-protection`; the operator has no setting for that.",
 			posts: []parityPost{func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
@@ -656,7 +659,7 @@ func policyRules(t *testing.T, name string) []string {
 // rule: its entries name the object and the fields that its forms write.
 func TestEveryWriteHasTheSameInTheAPI(t *testing.T) {
 	t.Parallel()
-	entries, writes := parityEntries(), newTestServer(t).srv.writes
+	entries, writes := parityEntries(), newPoolSite(t).srv.writes // with those of the managed pools
 	for key := range writes {
 		_, route, _ := strings.Cut(key, " ")
 		if len(entries[route]) == 0 {
@@ -721,7 +724,8 @@ func parityTable() string {
 				for i, f := range e.Fields {
 					fields += map[bool]string{true: "`", false: ", `"}[i == 0] + f + "`"
 				}
-				fields = strings.Replace(fields, "`spec.memory`, `spec.cards`", "`spec.memory` or `spec.cards`", 1) // the API refuses both
+				fields = strings.Replace(fields, "`spec.memory`, `spec.cards`", "`spec.memory` or `spec.cards`", 1)     // the API refuses both
+				fields = strings.Replace(fields, "`spec.allNodes`, `spec.nodes`", "`spec.allNodes` or `spec.nodes`", 1) // and here
 				switch what = "`" + e.Object + "`: "; {
 				case e.Create:
 					what += "create it with " + fields
@@ -767,5 +771,24 @@ func TestGuideShowsTheEntries(t *testing.T) {
 		if !strings.Contains(section, "`"+name+"`") {
 			t.Errorf("the guide does not say that the portal adds %s", name)
 		}
+	}
+}
+
+// newPoolPost looks at the confirmation of a new pool and confirms it. The pool
+// is written with the administrator's token, through a client of its own.
+func newPoolPost(form url.Values) parityPost {
+	return func(t *testing.T) (*httptest.ResponseRecorder, []parityWrite) {
+		s := newPoolSite(t)
+		_, confirm, _ := askNewPool(t, s, form)
+		rec, writes := s.parity(t, routeAdminNewPool, "root", confirm)
+		for _, call := range poolWrites(s).calls {
+			w := parityWrite{verb: strings.Fields(call)[0], target: "GPUPoolClass/" + newPoolNamed}
+			made, err := json.Marshal(s.kube.poolClasses[newPoolNamed])
+			if err != nil || json.Unmarshal(made, &w.after) != nil {
+				t.Fatal(err)
+			}
+			writes = append(writes, w)
+		}
+		return rec, writes
 	}
 }

@@ -60,6 +60,7 @@ type pageData struct {
 	AdminA       *adminAssignmentsPage
 	AdminP       *adminPoolsPage
 	AdminPool    *poolPage
+	NewPool      *newPoolPage
 	AdminTN      *adminTeamsNamespacesPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
@@ -202,7 +203,7 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
 		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home", "admin_node",
 		"observe", "observe_cards", "observe_card", "observe_problems", "observe_time",
-		"admin_pool",
+		"admin_pool", "admin_new_pool",
 	}
 	// The partials a page uses besides base.html: the table of the Lifetime
 	// requests is Approvals' and the strip's on Reservations (F9 Q5).
@@ -483,8 +484,11 @@ var flashTexts = map[string]string{
 	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
 	"namespace-saved": "Namespace updated.",
 	"pool-saved":      "Pool saved.",
-	"price-added":     "Price entry added.",
-	"price-removed":   "Entry removed.",
+	// The writes of a managed pool.
+	"pool-created":   "Pool created. It is being prepared.",
+	"pool-as-wanted": "Nothing was changed: the pool is already like this.",
+	"price-added":    "Price entry added.",
+	"price-removed":  "Entry removed.",
 	// The maintenance editor (decision 42: each action its own words).
 	"maintenance-set":     "Card put in maintenance.",
 	"maintenance-cleared": "Maintenance cleared.",
@@ -528,7 +532,7 @@ func redirectDone(w http.ResponseWriter, r *http.Request, to, key string) {
 
 // flashNeutral are the results that are no success to celebrate (decision
 // 42): the toast is a plain information, not a green check.
-var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true, "time-stored": true}
+var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true, "pool-as-wanted": true, "time-stored": true}
 
 // takeFlash returns the result announced by the previous write, whether it
 // is a neutral one, its link if any, and clears it.

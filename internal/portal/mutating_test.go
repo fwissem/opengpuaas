@@ -384,9 +384,9 @@ func TestMethodsOnWritePath(t *testing.T) {
 // goes through mutating, and the form routes are there.
 func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newPoolSite(t) // with the routes of the managed pools too
 	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew, "POST " + routeExtend, "POST " + routeLifetime,
-		"POST " + routeAdminRenew, "POST " + routeAdminDelete} {
+		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminNewPool} {
 		if _, ok := s.srv.writes[want]; !ok {
 			t.Errorf("write route %q is missing", want)
 		}

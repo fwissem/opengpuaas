@@ -1,0 +1,469 @@
+package portal
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
+)
+
+// The page that creates a managed pool: the cards first, in one confirmed
+// write with the administrator's own token. Its price, teams and opening come
+// after it, on the pages that exist.
+
+// routeAdminNewPool stands apart from the pages of the pools: a pool may be
+// called "new".
+const routeAdminNewPool = "/admin/new-pool"
+
+// The fields of the form.
+const (
+	formPoolModel = "model"
+	formPoolNodes = "nodes"
+	formPoolNode  = "node"
+	formPoolName  = "name"
+
+	poolNodesAll    = "all"
+	poolNodesChosen = "chosen"
+)
+
+// maxPoolNodes, maxPoolModel and poolModelPattern are what the GPUPoolClass
+// allows (TestNewPoolLimitsAreTheKinds).
+const (
+	maxPoolNodes = 256
+	maxPoolModel = 64
+)
+
+var poolModelPattern = regexp.MustCompile(`^[A-Za-z0-9._-]+( [A-Za-z0-9._-]+)*$`)
+
+// poolModelFits tells whether a pool can have cards of the model.
+func poolModelFits(model string) bool {
+	return len(model) <= maxPoolModel && poolModelPattern.MatchString(model)
+}
+
+// newPoolPage is the data of the form.
+type newPoolPage struct {
+	Models []newPoolModel
+	// Why says why there is no model, or that none can be chosen; Problem what
+	// is wrong with the form that was sent.
+	Why, Problem string
+	// Some: only the nodes ticked. Name is the technical name typed.
+	Some bool
+	Name string
+}
+
+// newPoolModel is a card model that nodes of OpenGPUaaS publish.
+type newPoolModel struct {
+	// Where is how many cards there are, in words. Proposed is the technical
+	// name of a pool without one typed.
+	Model, Where, Proposed string
+	Nodes                  []newPoolNode
+	// Why says why no pool can have it; empty: one can.
+	Why    string
+	Chosen bool
+}
+
+// newPoolNode is a node with cards of a model; Pool is the pool that has them.
+type newPoolNode struct {
+	Name, Cards, Pool string
+	Ticked            bool
+}
+
+// handleNewPoolPage is the form.
+func (s *Server) handleNewPoolPage(w http.ResponseWriter, r *http.Request) {
+	id, _ := auth.FromContext(r.Context())
+	if !s.allowPools(w, r, id, s.checker.CanFresh, "create") {
+		return
+	}
+	token, err := s.authn.Token(r)
+	if err != nil {
+		s.refuseAuth(w, r, err)
+		return
+	}
+	page := &newPoolPage{}
+	if state, err := s.poolState(r.Context(), token); err != nil {
+		page.Why = s.noVerdict(id, err)
+	} else {
+		page.Models, page.Why = s.newPoolModels(r.Context(), state)
+	}
+	s.renderNewPool(w, r, id, http.StatusOK, page, url.Values{formPoolModel: {r.URL.Query().Get(formPoolModel)}})
+}
+
+// renderNewPool shows page with what form says.
+func (s *Server) renderNewPool(w http.ResponseWriter, r *http.Request, id auth.Identity, code int, page *newPoolPage, form url.Values) {
+	free, last := 0, 0
+	for i := range page.Models {
+		m := &page.Models[i]
+		if m.Why != "" {
+			continue
+		}
+		free, last = free+1, i
+		m.Chosen = m.Model == form.Get(formPoolModel)
+		for j := range m.Nodes {
+			m.Nodes[j].Ticked = m.Chosen && slices.Contains(form[formPoolNode], m.Nodes[j].Name)
+		}
+	}
+	if free == 1 {
+		page.Models[last].Chosen = true
+	}
+	page.Some, page.Name = form.Get(formPoolNodes) == poolNodesChosen, form.Get(formPoolName)
+	pd, ok := s.adminPage(w, r, id, "pools")
+	if !ok {
+		return
+	}
+	pd.NewPool = page
+	s.renderStatus(w, r, code, "admin_new_pool", pd)
+}
+
+// poolState is one reading of the cluster, for the form and for its check.
+func (s *Server) poolState(ctx context.Context, token string) (pools.ClusterState, error) {
+	ctx, cancel := context.WithTimeout(ctx, poolWriteTimeout)
+	defer cancel()
+	return s.poolJudge.cluster(ctx, token)
+}
+
+// noVerdict logs why the check gave no answer, and returns its sentence.
+func (s *Server) noVerdict(id auth.Identity, err error) string {
+	s.log.Warn("a pool cannot be judged now", "user", id.User, "error", err)
+	var none *pools.NoVerdictError
+	if errors.As(err, &none) {
+		return none.Why
+	}
+	return "The cluster cannot be read now. Try again."
+}
+
+// newPoolModels are the card models that nodes of OpenGPUaaS publish, with the
+// pools that have them already. Without one, or when that cannot be told, it
+// says why.
+func (s *Server) newPoolModels(ctx context.Context, state pools.ClusterState) ([]newPoolModel, string) {
+	in := pools.PoolClassInput{HandMade: pools.HandMadeNames(state.Install)}
+	product := pools.ProductAttribute(state.Install)
+	published, err := inventory.NodeModels(ctx, in.SetDeviceClasses(state.DeviceClasses), state.Slices, product)
+	if err != nil {
+		return nil, s.cardsUnread(err)
+	}
+	title := s.poolTitles(ctx, state.Classes)
+	var out []newPoolModel
+	cards := map[[2]string]int{} // by model and node
+	counted := map[[2]string]bool{}
+	for _, m := range published { // sorted by model, then node
+		if m.Model == "" || state.Options.UnmanagedNodes[m.Node] {
+			continue
+		}
+		if len(out) == 0 || out[len(out)-1].Model != m.Model {
+			out = append(out, newPoolModel{Model: m.Model, Proposed: proposePoolName(m.Model, m.Driver)})
+		}
+		p := &out[len(out)-1]
+		if n := len(p.Nodes); n == 0 || p.Nodes[n-1].Name != m.Node {
+			p.Nodes = append(p.Nodes, newPoolNode{Name: m.Node})
+		}
+		node := &p.Nodes[len(p.Nodes)-1]
+		if len(m.Classes) > 0 {
+			node.Pool = title(m.Classes[0])
+		} else if i := slices.IndexFunc(state.Classes, func(c v1alpha1.GPUPoolClass) bool { return givesCards(&c, m) }); i >= 0 {
+			node.Pool = title(state.Classes[i].Name)
+		}
+		if by := [2]string{m.Model, m.Driver}; !counted[by] {
+			counted[by] = true
+			list, err := cardsOfModel(ctx, state.Options, pools.ManagedPool{Name: "count", UID: "count", Driver: m.Driver, Attribute: product, Model: m.Model}, state.Slices)
+			if err != nil {
+				s.log.Warn("the cards of a model cannot be counted", "model", m.Model, "driver", m.Driver, "error", err)
+			}
+			for _, c := range list {
+				cards[[2]string{m.Model, c.Node}]++
+			}
+		}
+	}
+	free := false
+	for i := range out {
+		p := &out[i]
+		on, all := map[string]bool{}, 0
+		for j := range p.Nodes {
+			n := cards[[2]string{p.Model, p.Nodes[j].Name}]
+			on[p.Nodes[j].Name], all = true, all+n
+			if n > 0 {
+				p.Nodes[j].Cards = plural(n, "card")
+			}
+		}
+		if p.Where = "on " + nodeCount(on); all > 0 {
+			p.Where = plural(all, "card") + " " + p.Where
+		}
+		switch {
+		case !poolModelFits(p.Model):
+			p.Why = "A pool cannot have a card with this name."
+		case !slices.ContainsFunc(p.Nodes, func(n newPoolNode) bool { return n.Pool == "" }):
+			p.Why = "Every node with this card is in a pool already."
+		default:
+			free = true
+		}
+		// Cards of several nodes have no node to tick.
+		p.Nodes = slices.DeleteFunc(p.Nodes, func(n newPoolNode) bool { return n.Name == "" })
+	}
+	switch {
+	case len(published) == 0:
+		return nil, noCardsPublished
+	case len(out) == 0:
+		return nil, "Every card that names its model is on a node outside OpenGPUaaS."
+	case !free:
+		return out, "No card model is left for a new pool."
+	}
+	return out, ""
+}
+
+// poolTitles gives the name for people of a pool by its technical name.
+func (s *Server) poolTitles(ctx context.Context, classes []v1alpha1.GPUPoolClass) func(name string) string {
+	var settings v1alpha1.GPUPoolList
+	if err := s.kube.List(ctx, &settings); err != nil {
+		s.log.Warn("the names of the pools cannot be read; the page shows their card models", "error", err)
+	}
+	return func(name string) string {
+		display, model := "", ""
+		for i := range settings.Items {
+			if settings.Items[i].Name == name {
+				display = settings.Items[i].Spec.DisplayName
+			}
+		}
+		for i := range classes {
+			if classes[i].Name == name {
+				model = classes[i].Spec.Model
+			}
+		}
+		return readableName(pools.Title(display, name, model, nil))
+	}
+}
+
+// newPoolChoice reads the form against the models published; problem says what
+// is wrong with it.
+func newPoolChoice(form url.Values, models []newPoolModel) (c pools.PoolCandidate, problem string) {
+	c.Model = form.Get(formPoolModel)
+	if c.Model == "" {
+		return c, "Choose the card model."
+	}
+	i := slices.IndexFunc(models, func(m newPoolModel) bool { return m.Model == c.Model })
+	if i < 0 {
+		return c, "No node publishes a card of this model now."
+	}
+	if why := models[i].Why; why != "" {
+		return c, why
+	}
+	ticked := form[formPoolNode]
+	switch form.Get(formPoolNodes) {
+	case poolNodesAll:
+		if len(ticked) > 0 {
+			return c, "You ticked nodes and chose every node. Choose one of the two."
+		}
+		c.Nodes.AllNodes = true
+	case poolNodesChosen:
+		c.Nodes.Nodes = slices.Compact(slices.Sorted(slices.Values(ticked)))
+		if len(c.Nodes.Nodes) == 0 {
+			return c, "Tick at least one node."
+		}
+		if len(c.Nodes.Nodes) > maxPoolNodes {
+			return c, "A pool names " + strconv.Itoa(maxPoolNodes) + " nodes at most."
+		}
+		for _, name := range c.Nodes.Nodes {
+			if !slices.ContainsFunc(models[i].Nodes, func(n newPoolNode) bool { return n.Name == name }) {
+				return c, "Node " + shorten(name, 64) + " has no card of this model now, or is outside OpenGPUaaS."
+			}
+		}
+	default:
+		return c, "Choose every node, or only some."
+	}
+	c.Name = cmp.Or(strings.TrimSpace(form.Get(formPoolName)), models[i].Proposed)
+	switch {
+	case c.Name == "":
+		return c, "Type a technical name."
+	case len(validation.IsDNS1123Subdomain(c.Name)) > 0:
+		return c, "The technical name holds lower case letters, digits, hyphens and dots only, and starts and ends with a letter or a digit. It has 253 characters at most."
+	}
+	return c, ""
+}
+
+// handleNewPool checks the form, asks for the confirmation, and creates the
+// pool with the administrator's own token.
+func (s *Server) handleNewPool(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	if !s.allowWrite(w, r, id) || !s.allowPools(w, r, id, fresh.CanFresh, "create") {
+		return
+	}
+	if err := r.ParseForm(); err != nil {
+		s.refuseBadForm(w, r)
+		return
+	}
+	token, err := s.authn.Token(r)
+	if err != nil {
+		s.refuseAuth(w, r, err)
+		return
+	}
+	ctx := r.Context()
+	page := &newPoolPage{}
+	again := func(code int, problem string) {
+		if !strings.Contains(problem, "Nothing was ") {
+			problem += " Nothing was written."
+		}
+		page.Problem = problem
+		s.renderNewPool(w, r, id, code, page, r.PostForm)
+	}
+	state, err := s.poolState(ctx, token)
+	if err != nil {
+		again(http.StatusServiceUnavailable, s.noVerdict(id, err))
+		return
+	}
+	// The button pressed twice: the pool of the first press answers.
+	if r.PostForm.Get(fieldConfirm) == confirmYes && poolIsThere(r.PostForm, state.Classes) {
+		redirectDone(w, r, poolAddress(r.PostForm.Get(formPoolName)), "pool-as-wanted")
+		return
+	}
+	var why string
+	if page.Models, why = s.newPoolModels(ctx, state); len(page.Models) == 0 {
+		again(http.StatusServiceUnavailable, why)
+		return
+	}
+	c, problem := newPoolChoice(r.PostForm, page.Models)
+	if problem != "" {
+		again(http.StatusUnprocessableEntity, problem)
+		return
+	}
+	proposal, err := pools.Propose(ctx, state, c)
+	if err != nil {
+		again(http.StatusServiceUnavailable, s.noVerdict(id, err))
+		return
+	}
+	if !proposal.Good() {
+		again(http.StatusUnprocessableEntity, proposal.Verdict.Message)
+		return
+	}
+	o := s.readPool(ctx, c.Name)
+	if o.settingsUnread {
+		again(http.StatusServiceUnavailable, "Whether this pool has settings already cannot be read now. Nothing was written. Try again.")
+		return
+	}
+	pc := pools.NewPoolClass(c.Name, c.Model, c.Nodes)
+	yaml, err := pools.PoolClassYAML(pc)
+	if err != nil {
+		s.log.Error("writing the file of a managed pool failed", "pool", c.Name, "error", err)
+		s.refuseInternal(w, r)
+		return
+	}
+	// The name shown is the name confirmed, whatever would be proposed later.
+	r.PostForm.Set(formPoolName, c.Name)
+	if !s.confirmChange(w, r, id, change{
+		title: "Create pool " + readableName(pools.Title("", c.Name, c.Model, nil)) + "?", verb: "Create pool", back: routeAdminPools,
+		effects: newPoolLines(c, proposal, o, s.now()), undo: "Undo: delete the pool. Its technical name is then lost for ever.",
+		facts: true, plain: true, yaml: yaml,
+	}) {
+		return
+	}
+	// Without its protection the operator trusts no pool: nothing is sent then.
+	if err := s.poolProtection(ctx, admissionregistrationv1.Create); err != nil {
+		s.log.Error("a pool was not created: the write protection of the pools cannot be read, or does not guard a creation", "user", id.User, "error", err)
+		again(http.StatusServiceUnavailable, "The protection of the pools is missing or cannot be read. Nothing was written. Try again.")
+		return
+	}
+	if !s.poolWritten(w, r, id, c.Name, s.poolWriter.Create(ctx, token, pc, PoolNote{By: id.User, What: "Pool created"})) {
+		return
+	}
+	nodes := poolNodesAll
+	if !c.Nodes.AllNodes {
+		nodes = strings.Join(c.Nodes.Nodes, ",")
+	}
+	s.auditPool(ctx, id, "create", c.Name, reasonAdminPoolCreated, "Pool created", "model", c.Model, "nodes", nodes)
+	redirectDone(w, r, poolAddress(c.Name), "pool-created")
+}
+
+// poolIsThere tells whether the pool that form asks for is one of classes, with
+// the same cards.
+func poolIsThere(form url.Values, classes []v1alpha1.GPUPoolClass) bool {
+	want := v1alpha1.PoolClassNodes{AllNodes: form.Get(formPoolNodes) == poolNodesAll, Nodes: form[formPoolNode]}
+	return slices.ContainsFunc(classes, func(c v1alpha1.GPUPoolClass) bool {
+		return c.Name == form.Get(formPoolName) && c.Spec.Model == form.Get(formPoolModel) && c.DeletionTimestamp.IsZero() && pools.SameNodes(nodesOf(&c), want)
+	})
+}
+
+// newPoolLines are what the administrator confirms, without a word that moves
+// by itself. Every node is named: a change must not hide behind a number.
+func newPoolLines(c pools.PoolCandidate, p pools.PoolProposal, o poolObjects, now time.Time) []string {
+	on := "on every node, also nodes added later."
+	if !c.Nodes.AllNodes {
+		on = "on these nodes only: " + strings.Join(c.Nodes.Nodes, ", ") + "."
+	}
+	lines := []string{"It gives the cards of the model " + c.Model + " " + on, cardsNow(p.Cards)}
+	if p.Verdict.Accepted && p.Verdict.Reason != pools.ReasonPoolAccepted {
+		lines = append(lines, "Warning: "+p.Verdict.Message)
+	}
+	return append(lines, newPoolOpens(o, now),
+		"Preparation takes about five minutes (an estimate). New requests and changes in every pool wait a moment meanwhile. What runs is not touched. This page must be loaded again after it.",
+		"The operator decides after the write: it also looks for older GPU claims on these cards.",
+		"Fixed: the card model, and the technical name "+c.Name+".")
+}
+
+// cardsNow are the cards and sizes that the driver publishes, counted as the
+// pool will have them.
+func cardsNow(p *inventory.Pool) string {
+	if p == nil {
+		return "Its cards and sizes are known after the preparation. They come from the driver."
+	}
+	on := map[string]bool{}
+	for i := range p.Cards {
+		on[p.Cards[i].Node] = true
+	}
+	var sizes []string
+	for i := range p.Sizes {
+		sizes = append(sizes, strconv.Itoa(p.Sizes[i].Total)+" x "+pools.MemoryLabel(p.Sizes[i].Memory))
+	}
+	return "Cards now: " + strconv.Itoa(len(p.Cards)) + " on " + nodeCount(on) + ". Sizes now: " + orNone(strings.Join(sizes, ", ")) + ". They come from the driver."
+}
+
+// newPoolOpens says whether the new pool stays closed: settings from Git, or of
+// an earlier try, can open it by themselves.
+func newPoolOpens(o poolObjects, now time.Time) string {
+	if o.settings == nil {
+		return "The pool starts closed. Nobody can reserve until you open it."
+	}
+	line := "This pool has settings already"
+	if name := o.settings.Spec.DisplayName; name != "" {
+		line += ", with the name " + readableName(name)
+	}
+	reasons, price := pools.PoolClosed(o.settings, o.teams, pools.ClassState{Ready: true}, o.levels, now)
+	if len(reasons) == 0 {
+		return line + ". It opens by itself when it is ready."
+	}
+	return line + ". It stays closed for now: " + pools.ClosedText(reasons, price)
+}
+
+// nodeCount is how many nodes on names, in words; cards of several nodes have
+// the name "".
+func nodeCount(on map[string]bool) string {
+	if on[""] {
+		return "several nodes"
+	}
+	return plural(len(on), "node")
+}
+
+// auditPool logs a write of a managed pool that was made, and records its event.
+func (s *Server) auditPool(ctx context.Context, id auth.Identity, verb, name, reason, what string, attrs ...any) {
+	// In its own time, as the write stands; without its UID the event still
+	// names the pool.
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
+	defer cancel()
+	var pc v1alpha1.GPUPoolClass
+	if err := s.kube.Get(readCtx, client.ObjectKey{Name: name}, &pc); err != nil {
+		s.poolUnread(name, "GPUPoolClass", err)
+	}
+	ref := &corev1.ObjectReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUPoolClass", Name: name, UID: pc.UID}
+	s.adminAudit(ctx, id, verb, poolClassResource.Resource, "", name, ref, reason, what+" (by "+id.User+")", attrs...)
+}

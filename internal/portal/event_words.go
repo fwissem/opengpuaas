@@ -115,6 +115,7 @@ var eventSentences = map[string]string{
 	reasonAdminRenewed:            "Renewed by an administrator",
 	reasonAdminReclaimed:          "Reclaimed by an administrator",
 	reasonAdminPoolSaved:          "Pool settings saved",
+	reasonAdminPoolCreated:        "Pool created by an administrator",
 	reasonAdminTeamSaved:          "Team settings saved",
 	reasonAdminLifetimeApproved:   "Lifetime approved by an administrator",
 	reasonAdminLifetimeRefused:    "Lifetime refused by an administrator",
