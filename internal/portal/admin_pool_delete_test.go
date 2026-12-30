@@ -122,16 +122,19 @@ func TestPoolHeldWhileTheClusterIsSlow(t *testing.T) {
 }
 
 // TestPoolUnknownEndIsLogged: a write that may have been made is not logged as
-// one that was not, and the log says which one on which pool.
+// one that was not, and the log says which one on which pool, and what it was
+// about as the audit line of a confirmed one: after a deletion nothing else does.
 func TestPoolUnknownEndIsLogged(t *testing.T) {
 	t.Parallel()
 	for verb, tc := range map[string]struct {
 		path, uid string
 		form      url.Values
+		about     map[string]string
 	}{
-		"create": {routeAdminNewPool, "", newPoolForm(formPoolName, "third.example.com", formPoolNodes, poolNodesChosen, formPoolNode, "node-b")},
-		"patch":  {nodesPath, "uid-" + nodesPool, nodesForm("node-b")},
-		"delete": {deletePath, "uid-" + nodesPool, url.Values{}},
+		"create": {routeAdminNewPool, "", newPoolForm(formPoolName, "third.example.com", formPoolNodes, poolNodesChosen, formPoolNode, "node-b"),
+			map[string]string{"model": newPoolCard, "nodes": "node-b"}},
+		"patch":  {nodesPath, "uid-" + nodesPool, nodesForm("node-b"), map[string]string{"nodes": "node-b", "before": "node-a", "inForce": "node-a"}},
+		"delete": {deletePath, "uid-" + nodesPool, url.Values{}, map[string]string{"model": newPoolCard, "nodes": "node-a", "inForce": "node-a"}},
 	} {
 		s := poolDeleteSite(t)
 		_, form, _ := askPool(t, s, tc.path, tc.form)
@@ -147,6 +150,11 @@ func TestPoolUnknownEndIsLogged(t *testing.T) {
 		}
 		if code != http.StatusBadGateway || strings.Contains(s.logs.String(), "was not written") || line["admin"] != "root" || line["verb"] != verb || line["resource"] != "gpupoolclasses" || line["uid"] != tc.uid {
 			t.Errorf("%s: %d, logged %v", verb, code, line)
+		}
+		for field, want := range tc.about {
+			if line[field] != want {
+				t.Errorf("%s: %s logged as %v, want %s", verb, field, line[field], want)
+			}
 		}
 	}
 }

@@ -387,10 +387,11 @@ func (s *Server) handleNewPool(w http.ResponseWriter, r *http.Request, id auth.I
 		again(http.StatusServiceUnavailable, poolUnguarded+" Nothing was written. Try again.")
 		return
 	}
-	if !s.poolWritten(w, r, id, c.Name, s.poolWriter.Create(ctx, token, pc, PoolNote{By: id.User, What: "Pool created"}), "verb", "create", "uid", "") {
+	about := []any{"model", c.Model, "nodes", nodesForLog(c.Nodes)}
+	if !s.poolWritten(w, r, id, c.Name, s.poolWriter.Create(ctx, token, pc, PoolNote{By: id.User, What: "Pool created"}), append([]any{"verb", "create", "uid", ""}, about...)...) {
 		return
 	}
-	s.auditPool(ctx, id, "create", c.Name, "", reasonAdminPoolCreated, "Pool created", "model", c.Model, "nodes", nodesForLog(c.Nodes))
+	s.auditPool(ctx, id, "create", c.Name, "", reasonAdminPoolCreated, "Pool created", about...)
 	redirectDone(w, r, poolAddress(c.Name), "pool-created")
 }
 

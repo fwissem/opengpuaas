@@ -63,13 +63,14 @@ func (s *Server) handlePoolDelete(w http.ResponseWriter, r *http.Request, id aut
 	}
 	ctx := r.Context()
 	var uid types.UID
+	var about []any // what the log says of the deletion
 	// ended answers with err, how the deletion ended when it was not asked.
 	ended := func(err error) {
 		if errors.Is(err, errPoolHeld) {
 			s.renderPool(w, r, id, name, poolAnswer{code: http.StatusConflict, held: true})
 			return
 		}
-		s.poolWritten(w, r, id, name, err, "verb", "delete", "uid", uid)
+		s.poolWritten(w, r, id, name, err, append([]any{"verb", "delete", "uid", uid}, about...)...)
 	}
 	o := poolObjects{name: name}
 	s.readPoolClass(ctx, &o)
@@ -90,6 +91,7 @@ func (s *Server) handlePoolDelete(w http.ResponseWriter, r *http.Request, id aut
 		return
 	}
 	uid = c.UID
+	about = []any{"model", c.Spec.Model, "nodes", nodesForLog(nodesOf(c)), "inForce", nodesForLog(nodesInForce(c))}
 	seen := ConfirmedPool{Name: name, UID: uid, Generation: c.Generation}
 	if !s.confirmChange(w, r, id, change{
 		title: "Delete pool " + s.poolTitles(ctx, []v1alpha1.GPUPoolClass{*c})(name) + "?", verb: "Delete the pool", back: poolAddress(name),
@@ -110,7 +112,7 @@ func (s *Server) handlePoolDelete(w http.ResponseWriter, r *http.Request, id aut
 		ended(err)
 		return
 	}
-	s.auditPool(ctx, id, "delete", name, c.UID, reasonAdminPoolDeleted, "Deletion of the pool asked", "model", c.Spec.Model, "nodes", nodesForLog(nodesOf(c)), "inForce", nodesForLog(nodesInForce(c)))
+	s.auditPool(ctx, id, "delete", name, c.UID, reasonAdminPoolDeleted, "Deletion of the pool asked", about...)
 	// A pool that the operator never took is gone at once, and leaves no page.
 	after := poolObjects{name: name}
 	if s.readPoolClass(ctx, &after); poolStateOf(after, s.now()).Stage == poolIsUnknown {
