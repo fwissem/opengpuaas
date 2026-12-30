@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,7 +29,7 @@ func newPriceServer(t *testing.T) testServer {
 
 // firstPrice is the form of a first price at once.
 func firstPrice(rv string, kv ...string) map[string][]string {
-	return poolSave(rv, append([]string{"action", "add-price", "priceStart", "now", "costPerGBHour", "0.5"}, kv...)...)
+	return unconfirmed(poolSave(rv, append([]string{"action", "add-price", "priceStart", "now", "costPerGBHour", "0.5"}, kv...)...))
 }
 
 // priceBlockOf is the price block of a pool on Pools and cards.
@@ -326,19 +327,24 @@ func TestFirstPriceOnlyOnce(t *testing.T) {
 func TestFirstPricePlannedThenRemoved(t *testing.T) {
 	t.Parallel()
 	s := newPriceServer(t)
-	day := s.clk.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly)
+	from := midnight(s, 3)
+	day := from.Format(time.DateOnly)
+	saved := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("%d %s", rec.Code, textOf(mainContent(rec.Body.String())))
+		}
+	}
 	post := func(form map[string][]string) {
 		t.Helper()
-		if rec := s.adminPost(t, "/admin/pools/pool-a", "root", form, true); rec.Code != http.StatusSeeOther {
-			t.Fatalf("%v: %d %s", form, rec.Code, textOf(mainContent(rec.Body.String())))
-		}
+		saved(s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(form), true))
 	}
 	post(firstPrice("7", "priceStart", "day", "priceFrom", day))
 	if gp := s.kube.pool("pool-a"); len(gp.Spec.Pricing) != 1 || priceDay(gp.Spec.Pricing[0].From.Time) != day {
 		t.Fatalf("planned %+v, want midnight of %s", gp.Spec.Pricing, day)
 	}
 	wantPriceRefused(t, s, "pool-a", firstPrice("8"), http.StatusUnprocessableEntity, "choose a later day")
-	post(poolSave("8", "action", "remove-price", "removePriceFrom", day+"T00:00:00Z"))
+	saved(removePlanned(t, s, "pool-a", from))
 	if block := priceBlockOf(t, s, "pool-a"); !strings.Contains(block, offersNow) {
 		t.Errorf("not offered after the removal:\n%s", textOf(block))
 	}
@@ -372,9 +378,11 @@ func TestFirstPriceLostAnswer(t *testing.T) {
 	}
 }
 
-// TestPriceSaveNeverClosesAPool: no save of the price form takes the price of
-// an open pool, now or on the day that a saved entry starts, so the form has no
-// closing to announce.
+// TestPriceSaveNeverClosesAPool: no price that is added takes the price of an
+// open pool, now or on the day that it starts, so the form has no closing to
+// announce. Neither does the removal of one while the price before it goes on;
+// what else a removal does is asked (TestPriceRemovalIsConfirmed), and what a
+// change of the mode does (TestPoolSaveJudgesThePlannedPrices).
 func TestPriceSaveNeverClosesAPool(t *testing.T) {
 	t.Parallel()
 	s := newPriceServer(t)
@@ -403,11 +411,13 @@ func TestPriceSaveNeverClosesAPool(t *testing.T) {
 	stamp := func(p v1alpha1.PriceWeight) string { return p.From.UTC().Format(time.RFC3339) }
 	wantPriceRefused(t, s, "pool-a", poolSave("7", "action", "remove-price", "removePriceFrom", stamp(in)), http.StatusUnprocessableEntity, "already applied")
 	wantPriceRefused(t, s, "pool-a", poolSave("7", "action", "add-price", "priceFrom", dayAfter(s, 10), "costPerCardHour", "2"), http.StatusUnprocessableEntity, "enter a cost per GB-hour")
-	for i, form := range []map[string][]string{
-		poolSave("7", "action", "remove-price", "removePriceFrom", stamp(planned)),
-		poolSave("8", "action", "add-price", "priceFrom", stamp(planned)[:10], "costPerGBHour", "0"),
+	for i, save := range []func() *httptest.ResponseRecorder{
+		func() *httptest.ResponseRecorder { return removePlanned(t, s, "pool-a", planned.From.Time) },
+		func() *httptest.ResponseRecorder {
+			return s.adminPost(t, "/admin/pools/pool-a", "root", unconfirmed(poolSave("8", "action", "add-price", "priceFrom", stamp(planned)[:10], "costPerGBHour", "0")), true)
+		},
 	} {
-		if rec := s.adminPost(t, "/admin/pools/pool-a", "root", form, true); rec.Code != http.StatusSeeOther {
+		if rec := save(); rec.Code != http.StatusSeeOther {
 			t.Fatalf("save %d: %d %s", i, rec.Code, textOf(mainContent(rec.Body.String())))
 		}
 		open("after a save")

@@ -49,9 +49,13 @@ This needs an installation with the operator, and a cluster administrator. The p
 
 A pool that never had a price can take its first one **From now**: it starts when you save it, never before, and it stays. Or choose a later day: it then starts at 00:00 UTC of that day, as each later price does. A pool with slices needs a cost per GB-hour; a cost per card-hour alone prices nothing there, and is refused. If the pool is switched on and nothing else is missing, the first price opens it.
 
+### Remove a planned price
+
+**Remove** beside a price that has not started asks first. The page says the day, the amount, what an hour costs from that day on without it, and whether the pool closes or stays closed by it. Until that day begins you can plan the price again. A price that has started stays: add a later one instead.
+
 ### Open a pool
 
-Tick **Pool enabled** on Pools and cards and press **Save**. When the pool was off, the portal asks first. It asks too when the pool is switched on but closed, and access for every team, the level or the mode in the same form takes away a reason why it is closed. The page says what users will see, the teams with access and their limits, the price, and whether the pool opens at once. If something is missing, it says "The pool stays closed for now" and names it; the pool then opens by itself as soon as nothing is missing any more. Press **Open the pool**, or **Cancel**. When a team gets access on its own page, a pool that lacks only that opens too; that page does not say so.
+Tick **Pool enabled** on Pools and cards and press **Save**. When the pool was off, the portal asks first. It asks too when the pool is switched on but closed, and access for every team, the level or the mode in the same form takes away a reason why it is closed. The page says what users will see, the teams with access and their limits, the price now and each planned one, whether the pool opens at once, and each day on which a planned price closes it again. If something is missing, it says "The pool stays closed for now" and names it; the pool then opens by itself as soon as nothing is missing any more. The price is the one the bill charges. While two clocks differ, or the currency of a price is not known yet, the page says so and shows the prices it can be. Press **Open the pool**, or **Cancel**. When a team gets access on its own page, a pool that lacks only that opens too; that page does not say so.
 
 The field for the display name of a pool without one is filled in with the card model in short. Only a save stores it.
 
@@ -67,6 +71,8 @@ Use **Change the nodes** on the page of the pool. The page shows the nodes wante
 ### What closes a pool without a switch
 
 A managed pool is open only while it has a price in force, is accepted by the operator, and at least one team has access. So another change can close it: a team that loses its access or is switched off, another service level, or another kind (slices or whole cards) without a price for it. The page that asks before such a change says "Pool X closes" with the reason, or "Pool X stays closed" when something else keeps it closed already. What runs goes on.
+
+The page looks at the planned prices too. A pool of whole cards with a cost per card-hour planned for tomorrow, changed to slices today, "closes on" that day: from then on there is no new reservation and no renewal, slices that run go on, and their hours are not billed. To avoid it, remove that price first and plan it again with a cost per GB-hour too (0 for free use).
 
 ### Change not confirmed
 

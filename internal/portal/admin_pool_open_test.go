@@ -174,6 +174,15 @@ func TestOpeningAsksAgain(t *testing.T) {
 		}, says: "Changed: " + staysClosed + " Its cards are not accepted yet."},
 		{name: "the level of the namespace", change: func(s testServer) { delete(s.kube.namespaces["team-a"].Labels, teams.DefaultLevelKey) }, says: "Changed: " + noTeamHas},
 		{name: "made again under the name", change: func(s testServer) { s.kube.gpuPools[0].UID = "another" }, says: changedSinceMark},
+		// The status alone: the version of the settings stays.
+		{name: "a lower price by the API server's clock", change: func(s testServer) {
+			gp := &s.kube.gpuPools[0]
+			lower := gp.Status.AppliedPricing[0]
+			lower.CostPerGBHour = "0.5"
+			gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{lower}}
+		}, says: "Changed: Price now: 0.5 cost units per GB-hour."},
+		{name: "the currency of the price", change: func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].Currency = "EUR" }, says: "Changed: Price now: 1 EUR per GB-hour."},
+		{name: "the currency not known any more", change: func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].CurrencyUnread = true }, says: "Changed: Price now: none."},
 		{name: "default", change: settings(func(sp *v1alpha1.GPUPoolSpec) { sp.Default = new(true) })},
 		{name: "quota", change: settings(func(sp *v1alpha1.GPUPoolSpec) { sp.TeamQuota = quantity("20Gi") })},
 		{name: "level", change: settings(func(sp *v1alpha1.GPUPoolSpec) { sp.Level = "gold" })},

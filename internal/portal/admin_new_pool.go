@@ -458,46 +458,8 @@ func newPoolOpens(o poolObjects, now time.Time) []string {
 	if o.settings.Spec.DeviceClassName != o.name {
 		return []string{line} // settings of another pool give this one nothing
 	}
-	return []string{line, poolPriceInWords(o.settings, now), poolAccessInWords(o.settings, o.teams)}
-}
-
-// poolPriceInWords is the price of a pool that is in force, and each one that
-// is to come.
-func poolPriceInWords(gp *v1alpha1.GPUPool, now time.Time) string {
-	cost := func(perGB, perCard, unit string) string {
-		var out []string
-		if perGB != "" {
-			out = append(out, perGB+" "+unit+" per GB-hour")
-		}
-		if perCard != "" && gp.Spec.IsWholeCard() {
-			out = append(out, perCard+" "+unit+" per card-hour")
-		}
-		return orNone(strings.Join(out, ", "))
-	}
-	p := pricingOf(gp, now)
-	line := "Price now: none."
-	if p.HasInForce {
-		line = "Price now: " + cost(p.InForcePerGB, p.InForcePerCard, p.InForceUnit) + levelPrices(p.InForceFactors) + "."
-	}
-	for _, row := range p.Rows {
-		if !row.Applied {
-			line += " From " + row.Value + ": " + cost(row.PerGB, row.PerCard, priceUnit(row.Unit)) + levelPrices(row.Factors) + "."
-		}
-	}
-	return line
-}
-
-// levelPrices adds to a price the service levels that pay a multiple of it.
-func levelPrices(factors []v1alpha1.LevelFactor) string {
-	if len(factors) == 0 {
-		return ""
-	}
-	var out []string
-	for _, f := range factors {
-		out = append(out, f.Level+" x "+f.Factor)
-	}
-	slices.Sort(out)
-	return ". Some service levels pay another price: " + strings.Join(out, ", ")
+	return append([]string{line, poolPriceInWords(o.settings, o.unit, now), poolAccessInWords(o.settings, o.teams)},
+		poolAccess{o.settings, o.teams}.closesLater(pools.ClassState{Ready: true}, o.levels, o.unit, now)...)
 }
 
 // poolAccessInWords is who may use a managed pool, every team by its name.

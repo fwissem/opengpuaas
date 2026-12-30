@@ -117,6 +117,17 @@ func TestLifetimeLimitReductionsAreConfirmed(t *testing.T) {
 	})
 }
 
+// TestPriceRemovalIsAskedFirst: a planned price is removed after a question
+// only, whatever kind of pool has it; a price added reduces nothing.
+func TestPriceRemovalIsAskedFirst(t *testing.T) {
+	t.Parallel()
+	planned := func(sp *v1alpha1.GPUPoolSpec) {
+		sp.Pricing = []v1alpha1.PriceWeight{{From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC)), CostPerGBHour: "2"}}
+	}
+	checkAsks(t, []variant{poolVariant("planned price removed", nil, planned, "action", "remove-price", "removePriceFrom", "2099-01-02T00:00:00Z")})
+	checkGoesThrough(t, []variant{poolVariant("price added", nil, planned, "action", "add-price", "priceFrom", "2099-01-03", "costPerGBHour", "2")})
+}
+
 // TestLifetimeLimitRaisesFromZeroAreNotConfirmed (re-check L1): raising a
 // limit from the absent 0 is no reduction, whatever is held.
 func TestLifetimeLimitRaisesFromZeroAreNotConfirmed(t *testing.T) {

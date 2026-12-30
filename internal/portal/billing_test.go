@@ -474,7 +474,7 @@ func TestAdminPoolsPricingEditor(t *testing.T) {
 		}
 	}
 
-	if code := post("action", "remove-price", "removePriceFrom", "2026-01-21T00:00:00Z"); code != http.StatusSeeOther {
+	if code := removePlanned(t, s, "pool-a", time.Date(2026, 1, 21, 0, 0, 0, 0, time.UTC)).Code; code != http.StatusSeeOther {
 		t.Fatalf("remove: %d", code)
 	}
 	got = s.kube.pool("pool-a")

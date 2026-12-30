@@ -188,7 +188,12 @@ export const journeys = [
       await toast(w, 'Price entry added.');
       const remove = poolCard(w, fx.poolSlice).getByRole('button', { name: /Remove/ });
       if (!(await remove.count())) await w.click(open(), 'open the price entries');
-      await w.click(remove.first(), 'Remove the entry');
+      const ask = await w.destructive('Remove the entry', () => remove.first().click(), {
+        heading: /^Remove the price from /,
+        says: /Price from then on:/,
+        button: 'Remove the price',
+      });
+      await ask.confirm();
       await toast(w, 'Entry removed.');
     },
   },

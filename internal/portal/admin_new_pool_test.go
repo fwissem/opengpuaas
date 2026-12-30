@@ -365,7 +365,18 @@ func TestNewPoolWithSettingsThere(t *testing.T) {
 		change func(testServer)
 		want   string
 	}{
-		"another price": {func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].CostPerGBHour = "500" }, "Price now: 500 cost units per GB-hour."},
+		"another price":      {func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].CostPerGBHour = "500" }, "Price now: 500 cost units per GB-hour."},
+		"the currency alone": {func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].Currency = "EUR" }, "Changed: Price now: 1 EUR per GB-hour."},
+		"a lower price by the API server's clock": {func(s testServer) {
+			gp := &s.kube.gpuPools[0]
+			lower := gp.Status.AppliedPricing[0]
+			lower.CostPerGBHour = "0.5"
+			gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{lower}}
+		}, "Changed: Price now: 0.5 cost units per GB-hour."},
+		"a price announced that no slice has": {func(s testServer) {
+			gp := &s.kube.gpuPools[0]
+			gp.Spec.Pricing = []v1alpha1.PriceWeight{gp.Status.AppliedPricing[0].PriceWeight, {CostPerCardHour: "7", From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC))}}
+		}, "It closes on 2 Jan 2099, 00:00 UTC: No price is in force"},
 		"a price announced": {func(s testServer) {
 			s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{{CostPerGBHour: "7", From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC))}}
 		}, "From 2 Jan 00:00 UTC : 7 cost units per GB-hour."},

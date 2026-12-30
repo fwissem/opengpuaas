@@ -661,6 +661,23 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	return waits
 }
 
+// WithPricesApplied is a copy of gp with the prices of its settings applied as
+// the publisher applies them at now, to the list by either clock: for the
+// portal, which says what a save does before the publisher has seen it. known
+// false: the currency of the site cannot be read.
+func WithPricesApplied(gp *v1alpha1.GPUPool, now time.Time, currency string, known bool) *v1alpha1.GPUPool {
+	site := pricingSite{currency: func() (string, bool) { return currency, known }}
+	out := gp.DeepCopy()
+	applyPricing(gp, &out.Status, now, site)
+	if other := gp.Status.PricingByServerClock; other != nil {
+		byServer, st := gp.DeepCopy(), v1alpha1.GPUPoolStatus{}
+		byServer.Status.AppliedPricing = other.Applied
+		applyPricing(byServer, &st, now, site)
+		out.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: st.AppliedPricing}
+	}
+	return out
+}
+
 // setPricingApplied sets the PricingApplied condition of st to c.
 func setPricingApplied(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, c metav1.Condition) {
 	st.Conditions = withCondition(obj.Status.Conditions, st.Conditions, c)

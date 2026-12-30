@@ -44,6 +44,7 @@ type poolObjects struct {
 	settings *v1alpha1.GPUPool
 	teams    []v1alpha1.GPUTeam
 	levels   teams.Levels
+	unit     siteUnit
 	// used are the technical names that are never given again. Read only when
 	// there is no class.
 	used pools.UsedPoolNames
@@ -364,6 +365,7 @@ func (s *Server) readPool(ctx context.Context, name string) poolObjects {
 		o.settingsUnread = unread("the teams", err)
 	}
 	params, err := s.readParams(ctx)
+	o.unit = siteUnitOf(params, err)
 	if err == nil {
 		o.levels, err = teams.ParseLevels(params[teams.ParamLevels])
 	}

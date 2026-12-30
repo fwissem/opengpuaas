@@ -22,6 +22,7 @@ type openingFacts struct {
 	class  pools.ClassState
 	levels levelSettings
 	teams  *teamData
+	unit   siteUnit
 }
 
 func (s *Server) readOpeningFacts(ctx context.Context, pool string) (openingFacts, error) {
@@ -30,7 +31,9 @@ func (s *Server) readOpeningFacts(ctx context.Context, pool string) (openingFact
 	if _, f.class, err = controller.PoolState(ctx, s.kube, pool); err != nil {
 		return openingFacts{}, err
 	}
-	if f.levels = s.levelSettingsOf(s.readParams(ctx)); f.levels.err != nil {
+	params, err := s.readParams(ctx)
+	f.unit = siteUnitOf(params, err)
+	if f.levels = s.levelSettingsOf(params, err); f.levels.err != nil {
 		return openingFacts{}, fmt.Errorf("the service levels: %w", f.levels.err)
 	}
 	if f.teams, err = s.readTeams(ctx); err != nil {
@@ -68,7 +71,7 @@ func (s *Server) confirmPoolSave(w http.ResponseWriter, r *http.Request, id auth
 			c.facts, c.seen, c.effects = true, seen, append(c.effects, "Whether pool "+title+" opens or closes by this cannot be read now.")
 			break
 		}
-		opens, closes := openedOrClosedBySave(title, poolAccess{gp, f.teams.objs}, poolAccess{next, f.teams.objs}, f.class, f.levels.levels, s.now())
+		opens, closes := openedOrClosedBySave(title, poolAccess{gp, f.teams.objs}, poolAccess{next, f.teams.objs}, f.class, f.levels.levels, f.unit, s.now())
 		if opens {
 			c = s.opening(ctx, c, seen, next, f)
 		} else if len(closes) > 0 {
@@ -93,8 +96,8 @@ func (s *Server) opening(ctx context.Context, c change, seen ConfirmedPool, next
 }
 
 // openingLines say what opening a managed pool means: what users will see, who
-// has access, the price, and what still keeps it closed (pools.WhyClosed,
-// nothing judged here). next is as it will be saved, shown its name.
+// has access, the price, what still keeps it closed (pools.WhyClosed, nothing
+// judged here), and the days on which it closes. next is as it will be saved, shown its name.
 func (f openingFacts) openingLines(shown string, next *v1alpha1.GPUPool, card PoolView, now time.Time) []string {
 	why, price := pools.PoolClosed(next, f.teams.objs, f.class, f.levels.levels, now)
 	state := "It opens at once."
@@ -104,12 +107,12 @@ func (f openingFacts) openingLines(shown string, next *v1alpha1.GPUPool, card Po
 			state += " It opens by itself as soon as none of this is left."
 		}
 	}
-	return []string{
+	return append([]string{
 		"Users will see: " + shown + ", " + cardsInWords(card, next.Spec.IsWholeCard()),
 		"Teams with access: " + orNone(strings.Join(f.teamsIn(next), ", ")) + ". This can change later on the team pages.",
-		poolPriceInWords(next, now),
+		poolPriceInWords(next, f.unit, now),
 		state,
-	}
+	}, poolAccess{next, f.teams.objs}.closesLater(f.class, f.levels.levels, f.unit, now)...)
 }
 
 // teamsIn are the teams with a namespace that has access to the pool, each with

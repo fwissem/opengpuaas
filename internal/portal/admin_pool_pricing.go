@@ -2,6 +2,7 @@ package portal
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -97,6 +98,12 @@ func effective(applied []v1alpha1.AppliedPriceWeight, from, now time.Time) bool 
 	})
 }
 
+// removable tells whether the entry of gp dated from may still be removed: it is
+// in force by neither clock.
+func removable(gp *v1alpha1.GPUPool, from, now time.Time) bool {
+	return from.After(now) && !slices.ContainsFunc(priceLists(gp), func(list []v1alpha1.AppliedPriceWeight) bool { return effective(list, from, now) })
+}
+
 // priceUnit is the unit of a price in currency.
 func priceUnit(currency string) string { return cmp.Or(currency, "cost units") }
 
@@ -139,7 +146,7 @@ func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
 		default:
 			row.State = "Not yet effective"
 		}
-		row.Removable = !row.Applied && e.From.After(now)
+		row.Removable = removable(o, e.From.Time, now)
 		p.Rows = append(p.Rows, row)
 	}
 	return p
@@ -174,8 +181,11 @@ func (s *Server) savePricing(w http.ResponseWriter, r *http.Request, id auth.Ide
 		}
 		flash = "price-added"
 	case priceRemove:
-		what, err = removePrice(next, r.PostForm.Get(formRemovePriceFrom), now)
-		flash = "price-removed"
+		var removed v1alpha1.PriceWeight
+		if removed, err = removePrice(next, r.PostForm.Get(formRemovePriceFrom), now); err == nil && !s.confirmPriceRemoval(w, r, id, gp, next, removed, now) {
+			return
+		}
+		what, flash = "entry from "+priceDay(removed.From.Time)+" removed", "price-removed"
 	default:
 		err = errors.New("the form asks for a change the page does not offer")
 	}
@@ -279,20 +289,69 @@ func addPrice(spec *v1alpha1.GPUPoolSpec, form url.Values, now time.Time) (strin
 
 // removePrice removes the entry dated v (RFC 3339) from gp's spec, only when
 // it is not effective yet (O17): an applied entry prices hours already
-// counted. It returns the change in words.
-func removePrice(gp *v1alpha1.GPUPool, v string, now time.Time) (string, error) {
+// counted. It returns the entry.
+func removePrice(gp *v1alpha1.GPUPool, v string, now time.Time) (removed v1alpha1.PriceWeight, err error) {
 	from, err := time.Parse(time.RFC3339, v)
 	if err != nil {
-		return "", errors.New("the form names no entry to remove: reload the page")
+		return removed, errors.New("the form names no entry to remove: reload the page")
 	}
 	i := slices.IndexFunc(gp.Spec.Pricing, func(p v1alpha1.PriceWeight) bool { return p.From.Time.Equal(from) })
 	if i < 0 {
-		return "", errors.New("the pool has no entry from that time: reload the page")
+		return removed, errors.New("the pool has no entry from that time: reload the page")
 	}
-	if !from.After(now) || effective(gp.Status.AppliedPricing, from, now) {
-		return "", fmt.Errorf("the entry from %s is already applied: only an entry that is not yet effective can be removed. "+
+	if !removable(gp, from, now) {
+		return removed, fmt.Errorf("the entry from %s is already applied: only an entry that is not yet effective can be removed. "+
 			"To change the weight, add a new entry with a later date", priceDay(from))
 	}
+	removed = gp.Spec.Pricing[i]
 	gp.Spec.Pricing = slices.Delete(gp.Spec.Pricing, i, i+1)
-	return "entry from " + priceDay(from) + " removed", nil
+	return removed, nil
+}
+
+// confirmPriceRemoval is confirmChange for the removal of a planned price from
+// gp, which leaves next: the entry, what an hour costs from its day on without
+// it, and what that does to a managed pool.
+func (s *Server) confirmPriceRemoval(w http.ResponseWriter, r *http.Request, id auth.Identity, gp, next *v1alpha1.GPUPool, removed v1alpha1.PriceWeight, now time.Time) bool {
+	ctx, from := r.Context(), removed.From.Time
+	title, day := plainPoolTitle(s.catalog(ctx), gp.Name), dateInWords(from)
+	unit := siteUnitOf(s.readParams(ctx))
+	entry := v1alpha1.AppliedPriceWeight{PriceWeight: removed}
+	for _, a := range unit.applied(gp, now).Status.AppliedPricing {
+		if a.From.Time.Equal(from.Truncate(time.Second)) {
+			entry = a
+		}
+	}
+	c := change{title: "Remove the price from " + day + " of pool " + title + "?", verb: "Remove the price", back: routeAdminPools + "#pricing-" + gp.Name,
+		facts: true, seen: ConfirmedPool{Name: gp.Name, UID: gp.UID, Generation: gp.Generation},
+		undo: "It can be planned again until its day begins: add a price for the same day.",
+		effects: []string{
+			"This price is removed before it starts on " + day + ": " + allInWords(&entry, removed.CostPerGBHour, removed.CostPerCardHour) + ".",
+			"Price from then on: " + priceAt(unit.applied(next, now), from) + ".",
+		}}
+	if !from.Equal(from.Truncate(24 * time.Hour)) {
+		c.undo = "It cannot be planned again on this page for the same time: a price added here starts at 00:00 UTC of a later day."
+	}
+	if len(removed.LevelFactors) > 0 {
+		c.undo += " The prices of service levels are not set on this page."
+	}
+	if s.managed(gp.Name) {
+		c.effects = append(c.effects, s.closedByRemoval(ctx, title, gp, next, unit, now)...)
+	}
+	return s.confirmChange(w, r, id, c)
+}
+
+// closedByRemoval says what the removal of a price does to a managed pool.
+func (s *Server) closedByRemoval(ctx context.Context, title string, gp, next *v1alpha1.GPUPool, unit siteUnit, now time.Time) []string {
+	if !next.Spec.SwitchedOn(true) {
+		return []string{"Pool " + title + " is not switched on. Nobody can reserve in it before and after this."}
+	}
+	f, err := s.readOpeningFacts(ctx, gp.Name)
+	if err != nil {
+		s.log.Error("reading what keeps a pool open failed", "pool", gp.Name, "error", err)
+		return []string{"Whether pool " + title + " opens or closes by this cannot be read now."}
+	}
+	if _, closes := openedOrClosedBySave(title, poolAccess{gp, f.teams.objs}, poolAccess{next, f.teams.objs}, f.class, f.levels.levels, unit, now); len(closes) > 0 {
+		return closes
+	}
+	return []string{"Pool " + title + " does not close by this."}
 }
