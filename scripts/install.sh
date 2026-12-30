@@ -15,9 +15,8 @@
 #   --admin-group NAME  make this group's members portal administrators
 #                       (repeatable)
 #   --plugin-daemonset NAMESPACE/NAME[@UID]
-#                       NVIDIA's GPU plugin, whose DaemonSet the controller
-#                       may then read for the GPU stack switch; the preflight
-#                       prints it, checked by you (scripts/grant-rights.sh)
+#                       NVIDIA's GPU plugin, only when step 8 cannot tell by
+#                       itself which DaemonSet it is: you answer for this one
 #   route host          the host the Route carries (spec.host), when it is
 #                       known beforehand, instead of reading it from the Route;
 #                       it must be the Route's host either way
@@ -104,9 +103,10 @@
 #      with the OpenShift AI option)
 #   7. wait for the three Deployments (four with the OpenShift AI option, whose
 #      webhook and policy bindings are applied only then)
-#   8. with --plugin-daemonset, give the controller the right to read that one
-#      DaemonSet (scripts/grant-rights.sh, which also checks it before step 1);
-#      without, give none and print the command for it
+#   8. find the DaemonSet of NVIDIA's GPU plugin and give the controller the
+#      right to read that one, for the GPU stack switch
+#      (scripts/grant-rights.sh). When none or more than one is proven to be
+#      NVIDIA's, or this fails, the installation is complete without it
 #   9. print the portal URL and the next steps, and a WARNING when no
 #      ClusterRoleBinding grants opengpuaas-admin to anyone
 #
@@ -1302,13 +1302,8 @@ fi
 step "8. The controller's right to read the GPU plugin's DaemonSet"
 if [ "$print_only" -eq 1 ]; then
   show "$grant_rights ${plugin_ds:+--daemonset $plugin_ds }$ns"
-elif [ -n "$plugin_ds" ]; then
-  OC=oc bash "$grant_rights" --daemonset "$plugin_ds" "$ns" ||
-    { echo "The right was not given. Everything else is installed: https://$host/. Fix the error above, then run: scripts/grant-rights.sh --daemonset $plugin_ds $ns" >&2; exit 1; }
-else
-  # 3: no plugin found or none named; what it printed says what to run.
-  OC=oc bash "$grant_rights" "$ns" || [ $? -eq 3 ] ||
-    echo "WARNING: could not look for the GPU plugin. The GPU stack switch takes no node out until its DaemonSet may be read: scripts/grant-rights.sh $ns" >&2
+elif ! OC=oc bash "$grant_rights" ${plugin_ds:+--daemonset "$plugin_ds"} "$ns"; then
+  echo "WARNING: everything else is installed, but this step gave no right (see above). While the controller may not read the GPU plugin's DaemonSet, the GPU stack switch takes no node out. Later, run: scripts/grant-rights.sh ${plugin_ds:+--daemonset $plugin_ds }$ns" >&2
 fi
 
 # ---------------------------------------------------------------- step 9

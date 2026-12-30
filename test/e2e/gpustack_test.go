@@ -334,7 +334,7 @@ func grantRightsScript(t *testing.T, args ...string) (int, string) {
 }
 
 // TestGrantRightsLive runs scripts/grant-rights.sh against the installed
-// product without creating a right: looking for the plugin, refusing another
+// product without creating a right: --print looking for the plugin, refusing another
 // driver's DaemonSet, and --print, which finds the product protected, for a
 // stand-in of NVIDIA's DaemonSet that no node can run.
 func TestGrantRightsLive(t *testing.T) {
@@ -369,15 +369,17 @@ func TestGrantRightsLive(t *testing.T) {
 		exit int
 		want []string
 	}{
-		// The stand-in has no pod, so it is not found by itself.
-		{"look", []string{policyNamespace}, 3, []string{"Nothing was created"}},
+		// The stand-in has no pod, so it is not found by itself. 3: neither is
+		// another; a cluster with NVIDIA's own answers 0. Always --print: without
+		// it the script would give the right.
+		{"look", []string{"--print", policyNamespace}, 3, []string{"Nothing was created"}},
 		{"another driver", []string{"--daemonset", simNamespace + "/" + simDriverB, policyNamespace}, 1,
 			[]string{"does not run NVIDIA's GPU plugin", "nothing was created"}},
 		{"print", []string{"--print", "--daemonset", simNamespace + "/plugin-stand-in@" + string(standIn.UID), policyNamespace}, 0,
 			[]string{"Node rule for the GPU stack switch: present", "kind: RoleBinding", "Nothing was created (--print)."}},
 	} {
 		exit, out := grantRightsScript(t, c.args...)
-		if exit != c.exit {
+		if exit != c.exit && (c.name != "look" || exit != 0) {
 			t.Errorf("%s: exit %d, want %d:\n%s", c.name, exit, c.exit, out)
 		}
 		for _, w := range c.want {

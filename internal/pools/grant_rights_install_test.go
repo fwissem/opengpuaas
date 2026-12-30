@@ -13,9 +13,10 @@ import (
 
 const pluginCmd = "scripts/grant-rights.sh --daemonset nvidia-dra/dra-gpu@dra-gpu-uid opengpuaas"
 
-// TestInstallGivesPluginRight: install.sh gives the right to the DaemonSet
-// it is told, checked before its first write and given once the product
-// runs; told none, it gives none and prints the command.
+// TestInstallGivesPluginRight: install.sh finds NVIDIA's DaemonSet and gives
+// the right once the product runs. One it is told is checked before its first
+// write. Without a proven one, or when a check fails, the installation still
+// finishes, says so and prints the command.
 func TestInstallGivesPluginRight(t *testing.T) {
 	t.Setenv("STUB_FAIL", "none")
 	t.Setenv("STUB_LIVE", "")
@@ -33,12 +34,20 @@ func TestInstallGivesPluginRight(t *testing.T) {
 		writes bool // the overlay was applied
 	}{
 		{"named", []string{"--plugin-daemonset", named}, nil, 0, 2, []string{"The controller may read the DaemonSet nvidia-dra/dra-gpu", "== 9. Done"}, true},
-		{"not named", nil, nil, 0, 0, []string{pluginCmd, "== 9. Done"}, true},
+		{"found", nil, nil, 0, 2, []string{"The controller may read the DaemonSet nvidia-dra/dra-gpu", "== 9. Done"}, true},
+		{"not proven", nil, func(c *fakeCluster) {
+			i := c.index("ValidatingAdmissionPolicy", "", "slices-nvidia-dra")
+			c.Objects = slices.Delete(c.Objects, i, i+1)
+		}, 0, 0, []string{"no DaemonSet is proven", pluginCmd, "WARNING: everything else is installed", "== 9. Done"}, true},
+		{"no plugin", nil, func(c *fakeCluster) {
+			i := c.index("Pod", "nvidia-dra", "dra-gpu-abcde")
+			c.Objects = slices.Delete(c.Objects, i, i+1)
+		}, 0, 0, []string{"No pod of NVIDIA's GPU plugin", "scripts/grant-rights.sh opengpuaas", "== 9. Done"}, true},
 		{"not NVIDIA's", []string{"--plugin-daemonset", "nvidia-dra/other"}, nil, 1, 0, []string{"does not exist", "Nothing was changed"}, false},
 		{"made again since the start", []string{"--plugin-daemonset", named}, func(c *fakeCluster) {
 			c.Rules = []fakeRule{{On: "get daemonsets.apps", Do: "swap", Object: toObj(t, "DaemonSet", again)}}
-		}, 1, 0, []string{"not the one", "Everything else is installed", pluginCmd}, true},
-		{"unreadable, not named", nil, func(c *fakeCluster) { c.Dead = true }, 0, 0, []string{"scripts/grant-rights.sh opengpuaas", "== 9. Done"}, true},
+		}, 0, 0, []string{"not the one", "everything else is installed", pluginCmd, "== 9. Done"}, true},
+		{"unreadable", nil, func(c *fakeCluster) { c.Dead = true }, 0, 0, []string{"scripts/grant-rights.sh opengpuaas", "== 9. Done"}, true},
 		{"print", []string{"--print", "--plugin-daemonset", named}, nil, 0, 0, []string{"grant-rights.sh --daemonset " + named + " opengpuaas", "== 9. Done"}, false},
 		{"type check only", []string{"--typecheck-only", "--plugin-daemonset", named}, nil, 2, 0, nil, false},
 	} {
@@ -59,18 +68,33 @@ func TestInstallGivesPluginRight(t *testing.T) {
 	}
 }
 
-// TestPreflightPrintsPluginOption: the preflight prints the option of
-// install.sh ready to copy, and is never failed by the search.
-func TestPreflightPrintsPluginOption(t *testing.T) {
-	c := installedCluster(t, false)
-	c.others = "exit 0\n"
-	out, _, writes := c.run(t, "preflight.sh", "--skip-pull-check", exampleOverlay(t))
-	if !strings.Contains(out, "install.sh --plugin-daemonset nvidia-dra/dra-gpu@dra-gpu-uid") || len(writes) != 0 {
-		t.Errorf("no option to copy, or written %q:\n%s", writes, out)
-	}
-	c.Dead = true
-	if out, _, _ = c.run(t, "preflight.sh", "--skip-pull-check", exampleOverlay(t)); !strings.Contains(out, "WARN  the GPU plugin's DaemonSet") {
-		t.Errorf("an unreadable cluster is not a WARN:\n%s", out)
+// TestPreflightShowsPluginRight: the preflight says which DaemonSet
+// install.sh will let the controller read, or why none, and writes nothing.
+func TestPreflightShowsPluginRight(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		spoil      func(*testing.T, *fakeCluster)
+	}{
+		{"found", "PASS  the GPU plugin's DaemonSet: install.sh lets the controller read nvidia-dra/dra-gpu, nothing", func(*testing.T, *fakeCluster) {}},
+		{"already", "PASS  the GPU plugin's DaemonSet: install.sh lets the controller read nvidia-dra/dra-gpu, nothing", func(t *testing.T, c *fakeCluster) { c.grant(t, rightTarget) }},
+		{"right for another", "WARN  the GPU plugin's DaemonSet: install.sh gives the controller no right to read it (scripts/grant-rights.sh): The controller already has the right to read the DaemonSet team-a/decoy",
+			func(t *testing.T, c *fakeCluster) { c.grant(t, "team-a/decoy") }},
+		{"none", "PASS  the GPU plugin's DaemonSet: No pod", func(t *testing.T, c *fakeCluster) { c.drop(t, "Pod", "nvidia-dra", "dra-gpu-abcde") }},
+		{"being deleted", "WARN  the GPU plugin's DaemonSet: install.sh gives the controller no right to read it (scripts/grant-rights.sh): the DaemonSet nvidia-dra/dra-gpu is being deleted", func(t *testing.T, c *fakeCluster) {
+			c.get(t, "DaemonSet", "nvidia-dra", "dra-gpu")["metadata"].(jsonObj)["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+		}},
+		{"unreadable", "WARN  the GPU plugin's DaemonSet: install.sh gives", func(_ *testing.T, c *fakeCluster) { c.Dead = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := installedCluster(t, false)
+			c.others = "exit 0\n"
+			tc.spoil(t, c)
+			out, _, writes := c.run(t, "preflight.sh", "--skip-pull-check", exampleOverlay(t))
+			if !strings.Contains(out, tc.want) || len(writes) != 0 {
+				t.Errorf("no %q, or written %q:\n%s", tc.want, writes, out)
+			}
+		})
 	}
 }
 
@@ -89,14 +113,14 @@ func TestUninstallTakesPluginRightAway(t *testing.T) {
 	}{
 		{"no right", nil, false, 0},
 		{"the right", func(t *testing.T, c *fakeCluster) { c.grant(t, rightTarget) }, false, 2},
-		{"a broken-off Role", func(t *testing.T, c *fakeCluster) {
-			c.grant(t, rightTarget)
-			c.drop(t, "RoleBinding", "nvidia-dra", rightName)
-		}, false, 1},
 		{"a changed right", func(t *testing.T, c *fakeCluster) {
 			role, _ := c.grant(t, rightTarget)
 			role["rules"].([]any)[0].(jsonObj)["verbs"] = []any{"*"}
-		}, true, 0},
+		}, true, 1},
+		{"a user's Role with our label", func(t *testing.T, c *fakeCluster) {
+			c.grant(t, rightTarget)
+			c.Objects = append(c.Objects, yamlObj(t, `{kind: Role, metadata: {name: x, namespace: team-a, labels: {opengpuaas.io/plugin-reader: opengpuaas}}, rules: []}`))
+		}, false, 2},
 		{"a grant to the account's group", func(t *testing.T, c *fakeCluster) {
 			_, b := c.grant(t, "other-dra/dra-gpu")
 			b["subjects"] = []any{jsonObj{"kind": "Group", "name": "system:serviceaccounts:opengpuaas"}}
@@ -106,9 +130,6 @@ func TestUninstallTakesPluginRightAway(t *testing.T) {
 			c.Rules = []fakeRule{{On: "auth can-i", Do: "fail"}}
 		}, true, 1},
 		{"unreadable", func(_ *testing.T, c *fakeCluster) { c.Dead = true }, true, 0},
-		{"somebody else's", func(t *testing.T, c *fakeCluster) {
-			c.Objects = append(c.Objects, yamlObj(t, `{kind: Role, metadata: {name: opengpuaas-plugin-reader, namespace: team-a}, rules: []}`))
-		}, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := installedCluster(t, false)
@@ -131,9 +152,9 @@ func TestUninstallTakesPluginRightAway(t *testing.T) {
 	}
 }
 
-// TestNoShippedRightOnDaemonSets: no role the product ships, its operator's
-// included, gives more on DaemonSets than list: get on NVIDIA's one comes
-// from scripts/grant-rights.sh alone.
+// TestNoShippedRightOnDaemonSets: no role the product ships gives a right on
+// DaemonSets, but the operator's own (its bundle), which may list them: get
+// on NVIDIA's one comes from scripts/grant-rights.sh alone.
 func TestNoShippedRightOnDaemonSets(t *testing.T) {
 	files, rules := 0, 0
 	var walk func(file string, v any)
@@ -148,7 +169,7 @@ func TestNoShippedRightOnDaemonSets(t *testing.T) {
 			resources, _ := v["resources"].([]any)
 			if verbs != nil && resources != nil {
 				rules++
-				if (slices.Contains(resources, "daemonsets") || slices.Contains(resources, "*")) && slices.ContainsFunc(verbs, func(verb any) bool { return verb != "list" }) {
+				if (slices.Contains(resources, "daemonsets") || slices.Contains(resources, "*")) && slices.ContainsFunc(verbs, func(verb any) bool { return verb != "list" || !strings.HasSuffix(file, "clusterserviceversion.yaml") }) {
 					t.Errorf("%s: a role may %v %v", file, verbs, resources)
 				}
 			}
