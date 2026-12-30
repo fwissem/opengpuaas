@@ -1705,6 +1705,12 @@ func TestPoolSwitchesLeftOut(t *testing.T) {
 				t.Parallel()
 				s := setup(t)
 				rec := s.adminPost(t, "/admin/pools/pool-a", "root", poolSave(s.kube.pool("pool-a").ResourceVersion, tc.form...), true)
+				if managed && tc.enabled != nil { // opening one is asked with its facts, whatever the form says
+					if rec.Code != http.StatusOK || len(s.kube.writes) != 0 {
+						t.Fatalf("opened without a question: %d, %d writes", rec.Code, len(s.kube.writes))
+					}
+					rec = s.adminPost(t, "/admin/pools/pool-a", "root", hiddenFields(mainContent(rec.Body.String())), true)
+				}
 				if rec.Code != http.StatusSeeOther {
 					t.Fatalf("save: %d %s", rec.Code, rec.Body.String())
 				}
