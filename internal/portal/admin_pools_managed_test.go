@@ -359,7 +359,7 @@ func TestPoolsPageTellsTwinsApart(t *testing.T) {
 		!strings.Contains(body, `<span class="muted">NVIDIA A100-SXM4-80GB</span>`) {
 		t.Errorf("rows %q", rows)
 	}
-	if text := textOf(body); !strings.Contains(text, "This is a setting of the installation: see the Settings page. A pool created in the portal starts closed.") {
+	if text := textOf(body); !strings.Contains(text, "This is a setting of the installation: see the Settings page. A pool created in the portal starts closed, unless it has settings already.") {
 		t.Errorf("the start of a new pool reads as a setting:\n%s", text)
 	}
 }

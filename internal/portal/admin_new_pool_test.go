@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -295,6 +296,47 @@ func TestNewPoolWithSettingsThere(t *testing.T) {
 	if !strings.Contains(text, "This pool has settings already, with the name Training. It opens by itself when it is ready.") || strings.Contains(text, "The pool starts closed") {
 		t.Errorf("settings that open it:\n%s", text)
 	}
+	// At what price and for whom it opens: this click is what starts the use.
+	for _, want := range []string{"Price now: 1 cost units per GB-hour.", "Access: every team."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in\n%s", want, text)
+		}
+	}
+	for what, tc := range map[string]struct {
+		change func(testServer)
+		want   string
+	}{
+		"another price": {func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].CostPerGBHour = "500" }, "Price now: 500 cost units per GB-hour."},
+		"a price announced": {func(s testServer) {
+			s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{{CostPerGBHour: "7", From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC))}}
+		}, "From 2 Jan 00:00 UTC : 7 cost units per GB-hour."},
+		"for some teams": {func(s testServer) {
+			s.kube.gpuPools[0].Spec.Default = new(false)
+			for i := range 12 {
+				team := fmt.Sprintf("team-%02d", i)
+				s.kube.gpuTeams = append(s.kube.gpuTeams, teamObject(team, team, func(sp *v1alpha1.GPUTeamSpec) {
+					sp.Pools = []v1alpha1.TeamPool{{Pool: newPoolNamed, Access: v1alpha1.PoolAccessOn}}
+				}))
+			}
+		}, "Access: these teams: team-00, team-01, team-02, team-03, team-04, team-05, team-06, team-07, team-08, team-09, team-10, team-11."},
+		"for a level": {func(s testServer) {
+			s.kube.gpuPools[0].Spec.Default, s.kube.gpuPools[0].Spec.Level = new(false), "gold"
+		}, "Access: the access level gold and above."},
+		"for nobody": {func(s testServer) { s.kube.gpuPools[0].Spec.Default = new(false) }, "Access: no team."},
+		"not for one": {func(s testServer) {
+			s.kube.gpuTeams = []v1alpha1.GPUTeam{teamObject("team-x", "team-x", func(sp *v1alpha1.GPUTeamSpec) {
+				sp.Pools = []v1alpha1.TeamPool{{Pool: newPoolNamed, Access: v1alpha1.PoolAccessOff}}
+			})}
+		}, "Access: every team except team-x."},
+	} {
+		s := newPoolSite(t)
+		s.kube.gpuPools = []v1alpha1.GPUPool{*gp.DeepCopy()}
+		_, confirm, _ := askNewPool(t, s, newPoolForm())
+		tc.change(s)
+		if text, _, _ := askNewPool(t, s, confirm); !strings.Contains(text, changedSinceMark) || !strings.Contains(text, tc.want) || len(poolWrites(s).calls) != 0 {
+			t.Errorf("%s after the look: %v, want %q\n%s", what, poolWrites(s).calls, tc.want, text)
+		}
+	}
 	s.kube.gpuPools[0].Spec.Enabled = nil
 	if text, _, _ = askNewPool(t, s, confirm); !strings.Contains(text, changedSinceMark) || !strings.Contains(text, "It stays closed for now: The pool is not switched on.") || len(poolWrites(s).calls) != 0 {
 		t.Errorf("the settings changed after the look: %v\n%s", poolWrites(s).calls, text)
@@ -433,7 +475,7 @@ func TestNewPoolWrite(t *testing.T) {
 		"the answer lost, and it is there": {change: func(_ testServer, w *fakePoolWrites) { w.err, w.lands = context.DeadlineExceeded, true },
 			code: 303, flash: "pool-created"},
 		"the answer lost, and it is not there": {change: func(_ testServer, w *fakePoolWrites) { w.err = errors.New("dial secret-host") },
-			code: 502, page: "Change not confirmed. Reload this page in a minute before you try again."},
+			code: 502, page: "Change not confirmed. Open the page of the pool in a minute before you try again."},
 		"another one is quicker with the same": {change: func(s testServer, w *fakePoolWrites) { w.before = func() { same(s) } },
 			code: 303, flash: "pool-as-wanted"},
 		"another one is quicker with other nodes": {change: func(s testServer, w *fakePoolWrites) {
@@ -497,6 +539,67 @@ func TestNewPoolWrite(t *testing.T) {
 	// The button pressed twice: the pool of the first press answers.
 	if text, _, code := askNewPool(t, s, form); code != http.StatusSeeOther || len(poolWrites(s).calls) != 1 {
 		t.Errorf("the second press: %d, writes %v\n%s", code, poolWrites(s).calls, text)
+	}
+}
+
+// TestNewPoolPressedTwiceAtOnce: of two presses in the same second one creates
+// the pool and is recorded, the other finds it.
+func TestNewPoolPressedTwiceAtOnce(t *testing.T) {
+	t.Parallel()
+	s := newPoolSite(t)
+	_, form, _ := askNewPool(t, s, newPoolForm())
+	at := s.clk.Now()
+	s.srv.poolWriter.now = func() time.Time { at = at.Add(time.Millisecond); return at }
+	w := poolWrites(s)
+	w.before = func() {
+		w.before = nil
+		if _, _, code := askNewPool(t, s, form); code != http.StatusSeeOther {
+			t.Errorf("the quicker press: %d", code)
+		}
+	}
+	rec := s.adminPost(t, routeAdminNewPool, "root", form, true)
+	if n := strings.Count(s.logs.String(), `"admin write"`); rec.Code != http.StatusSeeOther || len(s.kube.recorded) != 1 || n != 1 {
+		t.Errorf("%d, %d events, %d audit lines", rec.Code, len(s.kube.recorded), n)
+	}
+}
+
+// slowAudit notes until when the event of a write may take; its reads are slow.
+type slowAudit struct {
+	Kube
+	event time.Time
+}
+
+func (k *slowAudit) Get(ctx context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	select {
+	case <-ctx.Done():
+	case <-time.After(300 * time.Millisecond):
+	}
+	return errors.New("slow")
+}
+
+func (k *slowAudit) Create(ctx context.Context, _ client.Object, _ ...client.CreateOption) error {
+	k.event, _ = ctx.Deadline()
+	return errors.New("no")
+}
+
+// TestPoolAuditEndsBeforeTheAnswerIsCutOff: what follows a write shares one
+// time, and that ends before the listener stops writing.
+func TestPoolAuditEndsBeforeTheAnswerIsCutOff(t *testing.T) {
+	t.Parallel()
+	s := newPoolSite(t)
+	for what, tc := range map[string]struct{ used, most time.Duration }{
+		"early": {0, poolAuditTimeout},
+		"late":  {s.srv.cfg.RequestTimeout + 12*time.Second, WriteTimeout - s.srv.cfg.RequestTimeout - 12*time.Second},
+	} {
+		k := &slowAudit{Kube: s.kube}
+		s.srv.kube = k
+		start := time.Now()
+		ctx, cancel := context.WithDeadline(t.Context(), start.Add(s.srv.cfg.RequestTimeout-tc.used))
+		s.srv.auditPool(ctx, auth.Identity{User: "root"}, "create", newPoolNamed, "", reasonAdminPoolCreated, "Pool created")
+		cancel()
+		if left := k.event.Sub(start); left <= 0 || left > tc.most {
+			t.Errorf("%s: the event may take until %s after the write, want at most %s", what, left, tc.most)
+		}
 	}
 }
 

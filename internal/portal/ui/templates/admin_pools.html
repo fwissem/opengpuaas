@@ -7,7 +7,7 @@
 </div>
 {{with .AdminP}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
-<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.{{if .Managed}} A pool created in the portal starts closed.{{end}}</div>
+<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.{{if .Managed}} A pool created in the portal starts closed, unless it has settings already.{{end}}</div>
 {{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{end}}
 {{range .Rows}}{{if and (not .Enabled) (not .State)}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
 {{end}}{{end}}

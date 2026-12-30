@@ -14,6 +14,7 @@ import (
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -381,7 +382,7 @@ func (s *Server) handleNewPool(w http.ResponseWriter, r *http.Request, id auth.I
 	if !c.Nodes.AllNodes {
 		nodes = strings.Join(c.Nodes.Nodes, ",")
 	}
-	s.auditPool(ctx, id, "create", c.Name, reasonAdminPoolCreated, "Pool created", "model", c.Model, "nodes", nodes)
+	s.auditPool(ctx, id, "create", c.Name, "", reasonAdminPoolCreated, "Pool created", "model", c.Model, "nodes", nodes)
 	redirectDone(w, r, poolAddress(c.Name), "pool-created")
 }
 
@@ -405,7 +406,8 @@ func newPoolLines(c pools.PoolCandidate, p pools.PoolProposal, o poolObjects, no
 	if p.Verdict.Accepted && p.Verdict.Reason != pools.ReasonPoolAccepted {
 		lines = append(lines, "Warning: "+p.Verdict.Message)
 	}
-	return append(lines, newPoolOpens(o, now),
+	lines = append(lines, newPoolOpens(o, now)...)
+	return append(lines,
 		"Preparation takes about five minutes (an estimate). New requests and changes in every pool wait a moment meanwhile. What runs is not touched. This page must be loaded again after it.",
 		"The operator decides after the write: it also looks for older GPU claims on these cards.",
 		"Fixed: the card model, and the technical name "+c.Name+".")
@@ -429,10 +431,10 @@ func cardsNow(p *inventory.Pool) string {
 }
 
 // newPoolOpens says whether the new pool stays closed: settings from Git, or of
-// an earlier try, can open it by themselves.
-func newPoolOpens(o poolObjects, now time.Time) string {
+// an earlier try, can open it by themselves, at their price and for their teams.
+func newPoolOpens(o poolObjects, now time.Time) []string {
 	if o.settings == nil {
-		return "The pool starts closed. Nobody can reserve until you open it."
+		return []string{"The pool starts closed. Nobody can reserve until you open it."}
 	}
 	line := "This pool has settings already"
 	if name := o.settings.Spec.DisplayName; name != "" {
@@ -440,9 +442,77 @@ func newPoolOpens(o poolObjects, now time.Time) string {
 	}
 	reasons, price := pools.PoolClosed(o.settings, o.teams, pools.ClassState{Ready: true}, o.levels, now)
 	if len(reasons) == 0 {
-		return line + ". It opens by itself when it is ready."
+		line += ". It opens by itself when it is ready."
+	} else {
+		line += ". It stays closed for now: " + pools.ClosedText(reasons, price)
 	}
-	return line + ". It stays closed for now: " + pools.ClosedText(reasons, price)
+	if o.settings.Spec.DeviceClassName != o.name {
+		return []string{line} // settings of another pool give this one nothing
+	}
+	return []string{line, poolPriceInWords(o.settings, now), poolAccessInWords(o.settings, o.teams)}
+}
+
+// poolPriceInWords is the price of a pool that is in force, and each one that
+// is to come.
+func poolPriceInWords(gp *v1alpha1.GPUPool, now time.Time) string {
+	cost := func(perGB, perCard, unit string) string {
+		var out []string
+		if perGB != "" {
+			out = append(out, perGB+" "+unit+" per GB-hour")
+		}
+		if perCard != "" && gp.Spec.IsWholeCard() {
+			out = append(out, perCard+" "+unit+" per card-hour")
+		}
+		return orNone(strings.Join(out, ", "))
+	}
+	p := pricingOf(gp, now)
+	line := "Price now: none."
+	if p.HasInForce {
+		line = "Price now: " + cost(p.InForcePerGB, p.InForcePerCard, p.InForceUnit) + "."
+	}
+	for _, row := range p.Rows {
+		if !row.Applied {
+			line += " From " + row.Value + ": " + cost(row.PerGB, row.PerCard, priceUnit(row.Unit)) + "."
+		}
+	}
+	return line
+}
+
+// poolAccessInWords is who may use a managed pool, every team by its name.
+func poolAccessInWords(gp *v1alpha1.GPUPool, all []v1alpha1.GPUTeam) string {
+	var on, off []string
+	for i := range all {
+		t := &all[i].Spec
+		access := v1alpha1.PoolAccess("")
+		for _, p := range t.Pools {
+			if p.Pool == gp.Name {
+				access = p.Access
+			}
+		}
+		switch {
+		case !t.Enabled || access == v1alpha1.PoolAccessOff:
+			off = append(off, t.Team)
+		case access == v1alpha1.PoolAccessOn:
+			on = append(on, t.Team)
+		}
+	}
+	slices.Sort(on)
+	slices.Sort(off)
+	except := ""
+	if len(off) > 0 {
+		except = " except " + strings.Join(off, ", ")
+	}
+	switch {
+	case gp.Spec.OpenToEveryTeam(true):
+		return "Access: every team" + except + "."
+	case gp.Spec.Level != "" && len(on) > 0:
+		return "Access: the access level " + gp.Spec.Level + " and above" + except + ", and these teams: " + strings.Join(on, ", ") + "."
+	case gp.Spec.Level != "":
+		return "Access: the access level " + gp.Spec.Level + " and above" + except + "."
+	case len(on) > 0:
+		return "Access: these teams: " + strings.Join(on, ", ") + "."
+	}
+	return "Access: no team."
 }
 
 // nodeCount is how many nodes on names, in words; cards of several nodes have
@@ -454,16 +524,35 @@ func nodeCount(on map[string]bool) string {
 	return plural(len(on), "node")
 }
 
-// auditPool logs a write of a managed pool that was made, and records its event.
-func (s *Server) auditPool(ctx context.Context, id auth.Identity, verb, name, reason, what string, attrs ...any) {
-	// In its own time, as the write stands; without its UID the event still
-	// names the pool.
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), eventTimeout)
-	defer cancel()
-	var pc v1alpha1.GPUPoolClass
-	if err := s.kube.Get(readCtx, client.ObjectKey{Name: name}, &pc); err != nil {
-		s.poolUnread(name, "GPUPoolClass", err)
+// poolAuditTimeout bounds all that follows a write that was made: the look for
+// the UID, which gets at most poolUIDTimeout of it, and the event.
+const (
+	poolAuditTimeout = 5 * time.Second
+	poolUIDTimeout   = 2 * time.Second
+)
+
+// auditPool logs a write of a managed pool that was made, and records its event
+// on uid. In its own time, as the write stands, and before the listener stops
+// writing: the page must still say so. The event may be what is lost.
+func (s *Server) auditPool(ctx context.Context, id auth.Identity, verb, name string, uid types.UID, reason, what string, attrs ...any) {
+	end := time.Now().Add(poolAuditTimeout)
+	if limit, ok := ctx.Deadline(); ok {
+		// The request began RequestTimeout before its limit.
+		if last := limit.Add(WriteTimeout - s.cfg.RequestTimeout - time.Second); last.Before(end) {
+			end = last
+		}
 	}
-	ref := &corev1.ObjectReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUPoolClass", Name: name, UID: pc.UID}
-	s.adminAudit(ctx, id, verb, poolClassResource.Resource, "", name, ref, reason, what+" (by "+id.User+")", attrs...)
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), end)
+	defer cancel()
+	if uid == "" { // the event names the pool without it too
+		readCtx, stop := context.WithTimeout(ctx, poolUIDTimeout)
+		defer stop()
+		var pc v1alpha1.GPUPoolClass
+		if err := s.kube.Get(readCtx, client.ObjectKey{Name: name}, &pc); err != nil {
+			s.poolUnread(name, "GPUPoolClass", err)
+		}
+		uid = pc.UID
+	}
+	ref := &corev1.ObjectReference{APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUPoolClass", Name: name, UID: uid}
+	s.auditWithin(ctx, id, verb, poolClassResource.Resource, "", name, ref, reason, what+" (by "+id.User+")", attrs...)
 }

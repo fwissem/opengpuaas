@@ -120,7 +120,7 @@ var poolWriteWords = []struct {
 	code        int
 	title, text string
 }{
-	{ErrPoolNotConfirmed, http.StatusBadGateway, "Change not confirmed", "Change not confirmed. Reload this page in a minute before you try again."},
+	{ErrPoolNotConfirmed, http.StatusBadGateway, "Change not confirmed", "Change not confirmed. Open the page of the pool in a minute before you try again."},
 	{ErrPoolMoving, http.StatusConflict, "Not changed", "The pool is changing. Nothing was changed. Try again."},
 	{ErrPoolChanged, http.StatusConflict, "Changed meanwhile", "This is not the pool, or not the version of it, that you confirmed. Nothing was changed. Look at it again."},
 	{ErrPoolUnreadable, http.StatusServiceUnavailable, "Not changed", "The pool cannot be read now. Nothing was changed. Try again."},
