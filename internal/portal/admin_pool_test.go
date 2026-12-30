@@ -195,9 +195,9 @@ func TestPoolState(t *testing.T) {
 		"removed":                            {o: poolObjects{used: used}, stage: poolIsGone, word: "Removed", text: "Prices, bills and history stay. The technical name is retired."},
 		"removed, one of the lists is lost":  {o: poolObjects{used: pools.UsedPoolNames{Found: true, Garbled: true, Used: used.Used}}, stage: poolIsGone, word: "Removed", text: "Prices, bills and history stay. The technical name is retired."},
 		"never there":                        {o: poolObjects{used: pools.UsedPoolNames{Found: true}}, stage: poolIsUnknown},
-		"never there, no name was used":      {o: poolObjects{}, stage: poolIsUnknown},
+		"both lists of the names are lost":   {o: poolObjects{}, stage: poolIsUnread, word: "Not known now", text: "The state cannot be read now."},
 		"made by hand":                       {o: poolObjects{name: "by-hand", used: used, settings: settings(nil)}, stage: poolIsUnknown},
-		"settings from Git before the class": {o: poolObjects{settings: settings(nil)}, stage: poolIsUnknown},
+		"settings from Git before the class": {o: poolObjects{used: pools.UsedPoolNames{Found: true}, settings: settings(nil)}, stage: poolIsUnknown},
 		"class unread":                       {o: poolObjects{classUnread: true, used: used}, stage: poolIsUnread, word: "Not known now", text: "The state cannot be read now."},
 		"class gone, names unread":           {o: poolObjects{usedUnread: true}, stage: poolIsUnread, word: "Not known now", text: "The state cannot be read now."},
 		"class gone, names garbled":          {o: poolObjects{used: pools.UsedPoolNames{Garbled: true}}, stage: poolIsUnread, word: "Not known now", text: "The state cannot be read now."},
@@ -511,6 +511,60 @@ func TestPoolPageSteps(t *testing.T) {
 	s.kube.poolClassErr = errors.New("no")
 	if text = poolPageText(t, s, "pool-a"); !strings.Contains(text, "The state cannot be read now.") || strings.Contains(text, "Removed") {
 		t.Errorf("the class cannot be read:\n%s", text)
+	}
+}
+
+// TestPoolPageStepsOfSettingsMadeFirst: settings can be there before the running
+// portal knows the pool, from Git for example. The page says what they say: such
+// a pool opens by itself.
+func TestPoolPageStepsOfSettingsMadeFirst(t *testing.T) {
+	t.Parallel()
+	const name = "new.example.com"
+	s, _ := newPoolServer(t)
+	s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings(name, s.clk.Now())}
+	for state, c := range map[string]*v1alpha1.GPUPoolClass{
+		"Being prepared": poolClass(name, metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes."), "Open": acceptedPool(name),
+	} {
+		s.kube.poolClasses[name] = c
+		body := mainContent(s.do("GET", "/admin/pools/"+name, "root").Body.String())
+		text := textOf(body)
+		for _, want := range []string{"State " + state, "A price is in force.", "A team can use it.", "Switched on."} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no %q in\n%s", state, want, text)
+			}
+		}
+		for _, wrong := range []string{"No price is in force yet.", "No team can use it yet.", "Closed until you open it.", "You can stop here"} {
+			if strings.Contains(text, wrong) {
+				t.Errorf("%s: the page says %q", state, wrong)
+			}
+		}
+		if strings.Contains(body, `href="/admin/pools#pool-`) {
+			t.Errorf("%s: a link to a form that is not there yet", state)
+		}
+		if opens := strings.Contains(text, "Nothing else is missing: it opens by itself"); opens != (state == "Being prepared") {
+			t.Errorf("%s: it opens by itself is said: %v", state, opens)
+		}
+	}
+}
+
+// TestPoolPageNeverCertainWithoutReading: a price whose currency is not known
+// is not a missing one, and settings that cannot be read do not say that nobody
+// can reserve.
+func TestPoolPageNeverCertainWithoutReading(t *testing.T) {
+	t.Parallel()
+	s, _ := newPoolServer(t, "pool-a")
+	s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
+	gp := openSettings("pool-a", s.clk.Now())
+	gp.Status.AppliedPricing[0].CurrencyUnread = true
+	s.kube.gpuPools = []v1alpha1.GPUPool{*gp}
+	text := poolPageText(t, s, "pool-a")
+	if !strings.Contains(text, "Price The currency of its price is not known yet.") || strings.Contains(text, "No price is in force yet.") || strings.Contains(text, "Set a price") {
+		t.Errorf("the currency is not known:\n%s", text)
+	}
+	s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings("pool-a", s.clk.Now())}
+	s.kube.listErrs = map[string]error{"*v1alpha1.GPUTeamList": errors.New("no")}
+	if text = poolPageText(t, s, "pool-a"); strings.Contains(text, "nobody can reserve") {
+		t.Errorf("the settings cannot be read:\n%s", text)
 	}
 }
 

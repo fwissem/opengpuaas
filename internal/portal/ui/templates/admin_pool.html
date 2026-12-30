@@ -26,7 +26,7 @@
     {{end}}
   </dl>
   {{end}}
-  {{if ne .State.Word "Open"}}<p class="muted">You can stop here and go on another day: nobody can reserve until the pool is open.</p>{{end}}
+  {{with .StepsEnd}}<p class="muted">{{.}}</p>{{end}}
 </section>
 {{end}}
 {{if .BlockersUnread}}<div class="alert alert-warning" role="status">The reservations cannot be read now. Load this page again.</div>{{end}}

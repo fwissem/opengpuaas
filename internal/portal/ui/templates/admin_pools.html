@@ -45,6 +45,8 @@
     </tbody>
   </table>
   <p class="muted">The namespace needs an access level. Team restrictions still apply.</p>
+  {{else if and $managed (not $managed.Listed)}}
+  <p class="muted">The portal knows no pool yet. A pool that was just created can be missing here.</p>
   {{else if .Managed}}
   {{template "emptystate" (emptyState 3 "No GPU pool yet" "The card models of the cluster are at the end of this page." "/admin/guide" "Open the guide")}}
   {{else}}

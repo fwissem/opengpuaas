@@ -172,13 +172,49 @@ func TestPoolsPageModels(t *testing.T) {
 	}
 }
 
+const everyCardHasAPool = "Every card that names its model is in a pool, or on a node outside OpenGPUaaS."
+
+// TestPoolsPageModelsOutsideOnly: cards on a node outside OpenGPUaaS are
+// published: their driver has no fault.
+func TestPoolsPageModelsOutsideOnly(t *testing.T) {
+	t.Parallel()
+	s := newPoolServerWith(t, nil)
+	s.invr.slices, s.invr.unmanaged = partitionedCards(driverA, "node-a", "NVIDIA A100-SXM4-80GB", 2), []string{"node-a"}
+	if _, models, body := poolLines(t, s); len(models) != 0 || !strings.Contains(textOf(body), everyCardHasAPool) || strings.Contains(textOf(body), "Check the GPU driver") {
+		t.Errorf("%q\n%s", models, textOf(body))
+	}
+}
+
+// TestPoolsPageModelsNeedTheList: without the list of the pools a card can be in
+// one that the page does not know, and there can be pools.
+func TestPoolsPageModelsNeedTheList(t *testing.T) {
+	t.Parallel()
+	for what, tc := range map[string]struct {
+		change func(testServer)
+		want   string
+	}{
+		"no cluster administrator": {func(s testServer) { revokeAll(s, poolManagerRules[0]) }, "Only a cluster administrator sees which cards have no pool."},
+		"the list failed":          {func(s testServer) { s.srv.poolClasses.(*fakePoolList).err = errNotComplete }, "The cards without a pool cannot be told now. Load this page again."},
+	} {
+		s := newPoolServerWith(t, nil)
+		c := poolClass("new.example.com", metav1.ConditionFalse, pools.ReasonPoolPreparing, "Five minutes.")
+		c.Spec.Model, c.Spec.Nodes, c.Spec.AllNodes = "SIM-A-80GB", nil, true
+		s.kube.poolClasses[c.Name] = c
+		tc.change(s)
+		rows, models, body := poolLines(t, s)
+		if text := textOf(body); len(rows)+len(models) != 0 || !strings.Contains(text, tc.want) || strings.Contains(text, "No GPU pool yet") || !strings.Contains(text, "A pool that was just created can be missing here.") {
+			t.Errorf("%s: %q %q\n%s", what, rows, models, text)
+		}
+	}
+}
+
 // TestPoolsPageModelsOfHandMadePools: cards that a pool made by hand gives are
 // not without a pool.
 func TestPoolsPageModelsOfHandMadePools(t *testing.T) {
 	t.Parallel()
 	s, _ := newPoolServer(t)
 	s.kube.gpuPools = []v1alpha1.GPUPool{poolObject("pool-a"), poolObject("pool-b")}
-	if _, models, body := poolLines(t, s); len(models) != 0 || !strings.Contains(textOf(body), "Every card model has a pool.") {
+	if _, models, body := poolLines(t, s); len(models) != 0 || !strings.Contains(textOf(body), everyCardHasAPool) {
 		t.Errorf("%q\n%s", models, textOf(body))
 	}
 }

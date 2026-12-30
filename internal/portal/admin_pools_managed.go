@@ -29,6 +29,8 @@ type managedPools struct {
 	// ListProblem says that some may be missing, RightsWhy why no change is
 	// offered.
 	ListProblem, RightsWhy string
+	// Listed: the pools were listed, so what is not here does not exist.
+	Listed bool
 	// Models are the cards without a pool; ModelsWhy says why none are listed.
 	Models    []freeModel
 	ModelsWhy string
@@ -51,14 +53,13 @@ func (s *Server) addManagedPools(r *http.Request, id auth.Identity, page *adminP
 	m := &managedPools{RightsWhy: s.poolRightsWhy(ctx, id, "list")}
 	page.Managed = m
 	var classes []v1alpha1.GPUPoolClass
-	listed := false
 	if m.RightsWhy == "" && s.poolClasses != nil {
 		var err error
 		if classes, err = s.listPoolClasses(r); err != nil {
 			s.log.Warn("listing the managed pools with the administrator's token failed", "user", id.User, "error", readFailure(err))
 			m.ListProblem = "The list of the pools cannot be read now, so a pool that was just created can be missing here."
 		}
-		listed = err == nil
+		m.Listed = err == nil
 	}
 	of := func(name string) poolObjects {
 		o := poolObjects{name: name, teams: known.teams, levels: known.levels, settingsUnread: known.settingsUnread}
@@ -91,7 +92,7 @@ func (s *Server) addManagedPools(r *http.Request, id auth.Identity, page *adminP
 		}
 		row.State = &st
 	}
-	if listed {
+	if m.Listed {
 		for i := range classes {
 			c := &classes[i]
 			if s.managed(c.Name) {
@@ -103,7 +104,11 @@ func (s *Server) addManagedPools(r *http.Request, id auth.Identity, page *adminP
 			m.Early = append(m.Early, poolLine{Name: c.Name, Title: title, Model: c.Spec.Model, State: poolStateOf(o, now)})
 		}
 	}
-	if unread {
+	switch {
+	case m.RightsWhy != "":
+		m.ModelsWhy = "Only a cluster administrator sees which cards have no pool."
+		return
+	case unread || !m.Listed:
 		m.ModelsWhy = "The cards without a pool cannot be told now. Load this page again."
 		return
 	}
@@ -141,7 +146,7 @@ func (s *Server) freeModels(ctx context.Context, classes []v1alpha1.GPUPoolClass
 	case len(models) == 0 && !some:
 		return nil, "No node publishes GPU cards now. Check the GPU driver, then load this page again."
 	case len(models) == 0:
-		return nil, "Every card model has a pool."
+		return nil, "Every card that names its model is in a pool, or on a node outside OpenGPUaaS."
 	}
 	return models, ""
 }
@@ -170,10 +175,10 @@ func (i *Inventory) modelsOutsidePools(ctx context.Context, classes []v1alpha1.G
 	nodes := map[string]map[string]map[string]bool{}
 	var order []string
 	for _, m := range models {
+		some = true
 		if m.Model == "" || outside[m.Node] {
 			continue
 		}
-		some = true
 		if len(m.Classes) > 0 || slices.ContainsFunc(classes, func(c v1alpha1.GPUPoolClass) bool { return givesCards(&c, m) }) {
 			continue
 		}

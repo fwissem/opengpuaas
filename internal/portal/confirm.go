@@ -44,7 +44,7 @@ type changePage struct {
 }
 
 // change is what a reducing write asks to confirm: nothing, when effects is
-// empty.
+// empty. With facts it always asks.
 type change struct {
 	title, verb, undo string
 	effects           []string
@@ -73,11 +73,11 @@ const (
 const undoBySettingBack = "It can be undone: set the values back. Nothing running is stopped by this change."
 
 // confirmChange returns true when the write may go on: c has no effect to
-// confirm, or the form carries confirm=yes, of facts with what the page showed
+// confirm and no facts, or the form carries confirm=yes, of facts with what the page showed
 // (sameFacts). Otherwise it shows the confirmation of the Admin view, with the
 // form's fields in it, and returns false.
 func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.Identity, c change) bool {
-	if len(c.effects) == 0 || r.PostForm.Get(fieldConfirm) == confirmYes && (!c.facts || sameFacts(r.PostForm, c)) {
+	if !c.facts && len(c.effects) == 0 || r.PostForm.Get(fieldConfirm) == confirmYes && (!c.facts || sameFacts(r.PostForm, c)) {
 		return true
 	}
 	tok, err := s.csrf.Token(w, r, id)
@@ -94,7 +94,7 @@ func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.I
 			fields[k] = vs
 		}
 	}
-	effects, changed := c.effects, c.facts && r.PostForm.Get(fieldConfirm) == confirmYes && r.PostForm.Has(fieldSeen)
+	effects, changed := c.effects, c.facts && r.PostForm.Get(fieldConfirm) == confirmYes && r.PostForm.Has(fieldSeenUID)
 	if c.facts {
 		fields[fieldSeen] = factDigests(c.effects)
 		fields.Set(fieldSeenUID, string(c.seen.UID))

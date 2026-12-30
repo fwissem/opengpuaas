@@ -168,6 +168,23 @@ func TestConfirmChangeNeedsTheDigestsNotOnlyYes(t *testing.T) {
 	}
 }
 
+// A builder that gives no line has not told what will happen: the page asks all
+// the same, and again once there is a line.
+func TestConfirmChangeFactsWithoutALine(t *testing.T) {
+	t.Parallel()
+	s, c := newTestServer(t), poolFacts("uid-1", 4)
+	first, ok := askChange(t, s, url.Values{}, c)
+	if ok {
+		t.Fatal("the first click goes on")
+	}
+	if _, ok := askChange(t, s, hiddenFields(first), c); !ok {
+		t.Error("it cannot be confirmed")
+	}
+	if again, ok := askChange(t, s, hiddenFields(first), poolFacts("uid-1", 4, "Removed: node-a.")); ok || !strings.Contains(again, changedSinceMark) {
+		t.Errorf("a line came: goes on %v\n%s", ok, again)
+	}
+}
+
 // A settings change shows no pool class: its digests stand alone.
 func TestConfirmChangeFactsWithoutAPoolClass(t *testing.T) {
 	t.Parallel()

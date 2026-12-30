@@ -145,12 +145,12 @@ var poolUnreadState = poolStateView{Stage: poolIsUnread, Word: "Not known now", 
 
 // poolWithoutClass: a name that a managed pool had is never free again, so it
 // tells that the pool was removed. A list that is not whole proves only what is
-// in it.
+// in it. The operator writes the list also when it is empty.
 func poolWithoutClass(o poolObjects) poolStateView {
 	switch {
 	case slices.Contains(pools.ManagedNames(o.used.Used), o.name):
 		return poolStateView{Stage: poolIsGone, Word: "Removed", Text: "Prices, bills and history stay. The technical name is retired."}
-	case o.usedUnread || o.used.Garbled:
+	case o.usedUnread || o.used.Garbled || !o.used.Found:
 		return poolUnreadState
 	}
 	return poolStateView{}
@@ -254,9 +254,10 @@ type poolPage struct {
 	Wanted, InForce string
 	Nodes           []string
 	YAML            string
-	// Steps to an open pool; StepsWhy says why they have no links yet.
-	Steps    []poolStep
-	StepsWhy string
+	// Steps to an open pool; StepsWhy says why they have no links yet, StepsEnd
+	// what comes when one is left, or none.
+	Steps              []poolStep
+	StepsWhy, StepsEnd string
 	// Blockers hold a pool that is closed or goes.
 	Blockers       []poolBlocker
 	MoreBlockers   int
@@ -284,7 +285,7 @@ func (s *Server) handleAdminPoolPage(w http.ResponseWriter, r *http.Request) {
 		s.fillPoolClass(page, o.class)
 		page.RightsWhy = s.poolRightsWhy(ctx, id, "list")
 		if page.State.Stage != poolGoes {
-			page.Steps, page.StepsWhy = s.poolSteps(o, page.State)
+			s.fillPoolSteps(page, o)
 		}
 	}
 	switchedOff := o.settings != nil && !o.settingsUnread && !o.settings.Spec.SwitchedOn(true)
@@ -437,37 +438,43 @@ func listInWords(names []string, limit int) string {
 	return strings.Join(names[:limit], ", ") + " and " + strconv.Itoa(len(names)-limit) + " more"
 }
 
-// poolSteps are the steps to an open pool. Until the running portal has the pool
-// and its settings, the pages that they lead to do not know it.
-func (s *Server) poolSteps(o poolObjects, st poolStateView) ([]poolStep, string) {
+// fillPoolSteps fills the steps to an open pool. Until the running portal has the
+// pool and its settings, the pages that they lead to do not know it.
+func (s *Server) fillPoolSteps(page *poolPage, o poolObjects) {
 	if o.settingsUnread {
-		return nil, "Its settings cannot be read now. Load this page again."
+		page.StepsWhy = "Its settings cannot be read now. Load this page again."
+		return
 	}
-	missing := st.Missing
-	known := s.managed(o.name) && o.settings != nil
-	if !known {
-		missing = []string{v1alpha1.ReasonNoPriceInForce, v1alpha1.PoolReasonNobodyHasAccess, v1alpha1.ReasonPoolDisabled}
-	} else if st.Stage != poolIsOpen && st.Stage != poolIsClosed {
+	missing := []string{v1alpha1.ReasonNoPriceInForce, v1alpha1.PoolReasonNobodyHasAccess, v1alpha1.ReasonPoolDisabled}
+	if o.settings != nil {
 		missing, _ = pools.PoolClosed(o.settings, o.teams, pools.ClassState{Ready: true}, o.levels, s.now())
 	}
-	word := func(yes, no string, reasons ...string) string {
-		if slices.ContainsFunc(reasons, func(r string) bool { return slices.Contains(missing, r) }) {
+	settings, teamPages := routeAdminPools+"#pool-"+o.name, routeAdminTeamsNamespaces+"#teams"
+	if !s.managed(o.name) || o.settings == nil {
+		settings, teamPages = "", ""
+		page.StepsWhy = "These steps come after the preparation. Load this page again after the preparation."
+	}
+	word := func(reason, no, yes string) string {
+		if slices.Contains(missing, reason) {
 			return no
 		}
 		return yes
 	}
-	settings := routeAdminPools + "#pool-" + o.name
-	steps := []poolStep{
-		{"Price", word("A price is in force.", "No price is in force yet.", v1alpha1.ReasonNoPriceInForce, v1alpha1.ReasonCurrencyUnread), settings, "Set a price"},
-		{"Access", word("A team can use it.", "No team can use it yet.", v1alpha1.PoolReasonNobodyHasAccess), routeAdminTeamsNamespaces + "#teams", "Teams"},
+	price := poolStep{"Price", word(v1alpha1.ReasonNoPriceInForce, "No price is in force yet.", "A price is in force."), settings, "Set a price"}
+	if slices.Contains(missing, v1alpha1.ReasonCurrencyUnread) {
+		price = poolStep{What: price.What, Now: "The currency of its price is not known yet."}
+	}
+	page.Steps = []poolStep{
+		price,
+		{"Access", word(v1alpha1.PoolReasonNobodyHasAccess, "No team can use it yet.", "A team can use it."), teamPages, "Teams"},
 		{"Name, quota, level", "Optional.", settings, "Settings"},
-		{"Opening", word("Switched on.", "Closed until you open it.", v1alpha1.ReasonPoolDisabled), settings, "Settings"},
+		{"Opening", word(v1alpha1.ReasonPoolDisabled, "Closed until you open it.", "Switched on."), settings, "Settings"},
 	}
-	if known {
-		return steps, ""
+	switch {
+	case page.State.Stage == poolIsOpen:
+	case len(missing) > 0:
+		page.StepsEnd = "You can stop here and go on another day: nobody can reserve until the pool is open."
+	default:
+		page.StepsEnd = "Nothing else is missing: it opens by itself when OpenGPUaaS accepts it."
 	}
-	for i := range steps {
-		steps[i].Href = ""
-	}
-	return steps, "These steps come after the preparation. Load this page again after the preparation."
 }
