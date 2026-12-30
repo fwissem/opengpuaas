@@ -307,7 +307,7 @@ func TestNewPoolConfirmation(t *testing.T) {
 		"Preparation takes about five minutes (an estimate). New requests and changes in every pool wait a moment meanwhile. What runs is not touched. This page must be loaded again after it.",
 		"The operator decides after the write: it also looks for older GPU claims on these cards.",
 		"Fixed: the card model, and the technical name sim-a.example.com.",
-		"Undo: delete the pool. Its technical name is then lost for ever.",
+		"Undo: delete the pool. Its technical name is then lost for ever, unless the pool was never accepted.",
 		"Or put this file in Git instead, not both:",
 	} {
 		if !strings.Contains(text, want) {
@@ -369,6 +369,12 @@ func TestNewPoolWithSettingsThere(t *testing.T) {
 		"a price announced": {func(s testServer) {
 			s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{{CostPerGBHour: "7", From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC))}}
 		}, "From 2 Jan 00:00 UTC : 7 cost units per GB-hour."},
+		"another factor of a level": {func(s testServer) {
+			s.kube.gpuPools[0].Status.AppliedPricing[0].LevelFactors = []v1alpha1.LevelFactor{{Level: "silver", Factor: "0.5"}, {Level: "gold", Factor: "3"}}
+		}, "Price now: 1 cost units per GB-hour. Some service levels pay another price: gold x 3, silver x 0.5."},
+		"a factor announced": {func(s testServer) {
+			s.kube.gpuPools[0].Spec.Pricing = []v1alpha1.PriceWeight{{CostPerGBHour: "7", From: metav1.NewTime(time.Date(2099, 1, 2, 0, 0, 0, 0, time.UTC)), LevelFactors: []v1alpha1.LevelFactor{{Level: "gold", Factor: "3"}}}}
+		}, "7 cost units per GB-hour. Some service levels pay another price: gold x 3."},
 		"for some teams": {func(s testServer) {
 			s.kube.gpuPools[0].Spec.Default = new(false)
 			for i := range 12 {

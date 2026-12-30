@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -103,6 +105,49 @@ func TestPoolDeleteWithBlockers(t *testing.T) {
 	}
 	if text, _, code := askPool(t, s, deletePath, url.Values{}); code != http.StatusConflict || !strings.Contains(text, "And 10 more") {
 		t.Errorf("60 reservations: %d\n%s", code, text)
+	}
+}
+
+// TestPoolHeldWhileTheClusterIsSlow: the list for the form of the nodes may use
+// up the time of the page. What holds the pool is read before it.
+func TestPoolHeldWhileTheClusterIsSlow(t *testing.T) {
+	t.Parallel()
+	s := poolNodesSite(t, "node-a")
+	s.srv.cfg.RequestTimeout = 500 * time.Millisecond
+	s.srv.poolJudge.classes.(*fakePoolList).slow = true
+	text, _, code := askPool(t, s, deletePath, url.Values{})
+	if code != http.StatusConflict || !strings.Contains(text, "team-b/runs") || strings.Contains(text, reservationsUnread) {
+		t.Errorf("%d\n%s", code, text)
+	}
+}
+
+// TestPoolUnknownEndIsLogged: a write that may have been made is not logged as
+// one that was not, and the log says which one on which pool.
+func TestPoolUnknownEndIsLogged(t *testing.T) {
+	t.Parallel()
+	for verb, tc := range map[string]struct {
+		path, uid string
+		form      url.Values
+	}{
+		"create": {routeAdminNewPool, "", newPoolForm(formPoolName, "third.example.com", formPoolNodes, poolNodesChosen, formPoolNode, "node-b")},
+		"patch":  {nodesPath, "uid-" + nodesPool, nodesForm("node-b")},
+		"delete": {deletePath, "uid-" + nodesPool, url.Values{}},
+	} {
+		s := poolDeleteSite(t)
+		_, form, _ := askPool(t, s, tc.path, tc.form)
+		poolWrites(s).err = errors.New("the answer was lost")
+		_, _, code := askPool(t, s, tc.path, form)
+		var line map[string]any
+		for l := range strings.Lines(s.logs.String()) {
+			if strings.Contains(l, "admin write not confirmed") {
+				if err := json.Unmarshal([]byte(l), &line); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if code != http.StatusBadGateway || strings.Contains(s.logs.String(), "was not written") || line["admin"] != "root" || line["verb"] != verb || line["resource"] != "gpupoolclasses" || line["uid"] != tc.uid {
+			t.Errorf("%s: %d, logged %v", verb, code, line)
+		}
 	}
 }
 

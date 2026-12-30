@@ -277,6 +277,8 @@ func newPoolChoice(form url.Values, models []newPoolModel) (c pools.PoolCandidat
 	return c, ""
 }
 
+const ticksAndEveryNode = "You ticked nodes and chose every node. Choose one of the two."
+
 // poolNodesChoice reads the nodes of form, which are to be among nodes; problem
 // says what is wrong. ticked are those that the page had ticked by itself.
 func poolNodesChoice(form url.Values, nodes []newPoolNode, ticked []string) (on v1alpha1.PoolClassNodes, problem string) {
@@ -284,7 +286,7 @@ func poolNodesChoice(form url.Values, nodes []newPoolNode, ticked []string) (on 
 	switch form.Get(formPoolNodes) {
 	case poolNodesAll:
 		if len(names) > 0 && !slices.Equal(names, slices.Sorted(slices.Values(ticked))) {
-			return on, "You ticked nodes and chose every node. Choose one of the two."
+			return on, ticksAndEveryNode
 		}
 		return v1alpha1.PoolClassNodes{AllNodes: true}, ""
 	case poolNodesChosen:
@@ -374,7 +376,7 @@ func (s *Server) handleNewPool(w http.ResponseWriter, r *http.Request, id auth.I
 	r.PostForm.Set(formPoolName, c.Name)
 	if !s.confirmChange(w, r, id, change{
 		title: "Create pool " + readableName(pools.Title("", c.Name, c.Model, nil)) + "?", verb: "Create pool", back: routeAdminPools,
-		effects: newPoolLines(c, proposal, o, s.now()), undo: "Undo: delete the pool. Its technical name is then lost for ever.",
+		effects: newPoolLines(c, proposal, o, s.now()), undo: "Undo: delete the pool. Its technical name is then lost for ever, unless the pool was never accepted.",
 		facts: true, plain: true, yaml: yaml,
 	}) {
 		return
@@ -385,7 +387,7 @@ func (s *Server) handleNewPool(w http.ResponseWriter, r *http.Request, id auth.I
 		again(http.StatusServiceUnavailable, poolUnguarded+" Nothing was written. Try again.")
 		return
 	}
-	if !s.poolWritten(w, r, id, c.Name, s.poolWriter.Create(ctx, token, pc, PoolNote{By: id.User, What: "Pool created"})) {
+	if !s.poolWritten(w, r, id, c.Name, s.poolWriter.Create(ctx, token, pc, PoolNote{By: id.User, What: "Pool created"}), "verb", "create", "uid", "") {
 		return
 	}
 	s.auditPool(ctx, id, "create", c.Name, "", reasonAdminPoolCreated, "Pool created", "model", c.Model, "nodes", nodesForLog(c.Nodes))
@@ -474,14 +476,27 @@ func poolPriceInWords(gp *v1alpha1.GPUPool, now time.Time) string {
 	p := pricingOf(gp, now)
 	line := "Price now: none."
 	if p.HasInForce {
-		line = "Price now: " + cost(p.InForcePerGB, p.InForcePerCard, p.InForceUnit) + "."
+		line = "Price now: " + cost(p.InForcePerGB, p.InForcePerCard, p.InForceUnit) + levelPrices(p.InForceFactors) + "."
 	}
 	for _, row := range p.Rows {
 		if !row.Applied {
-			line += " From " + row.Value + ": " + cost(row.PerGB, row.PerCard, priceUnit(row.Unit)) + "."
+			line += " From " + row.Value + ": " + cost(row.PerGB, row.PerCard, priceUnit(row.Unit)) + levelPrices(row.Factors) + "."
 		}
 	}
 	return line
+}
+
+// levelPrices adds to a price the service levels that pay a multiple of it.
+func levelPrices(factors []v1alpha1.LevelFactor) string {
+	if len(factors) == 0 {
+		return ""
+	}
+	var out []string
+	for _, f := range factors {
+		out = append(out, f.Level+" x "+f.Factor)
+	}
+	slices.Sort(out)
+	return ". Some service levels pay another price: " + strings.Join(out, ", ")
 }
 
 // poolAccessInWords is who may use a managed pool, every team by its name.

@@ -120,6 +120,104 @@ func TestPoolNodesConfirmation(t *testing.T) {
 	}
 }
 
+// TestPoolNodesAgainstWhatIsInForce: the nodes asked for last are not those in
+// force. Every node that comes or goes is named against both.
+func TestPoolNodesAgainstWhatIsInForce(t *testing.T) {
+	t.Parallel()
+	for what, tc := range map[string]struct {
+		inForce, asked, to []string
+		want, not          []string
+	}{
+		"one in force goes": {[]string{"node-a", "node-b"}, []string{"node-b", "node-e"}, []string{"node-b"},
+			[]string{"Removed: node-a (1 reservation runs there), node-e (no reservation runs there).", nodesKeep}, []string{"Added", "Stays"}},
+		"back to those in force": {[]string{"node-a", "node-b"}, []string{"node-b", "node-e"}, []string{"node-a", "node-b"},
+			[]string{"Stays in the pool: node-a.", "Removed: node-e (no reservation runs there)."}, []string{"Added", nodesKeep}},
+		"both": {[]string{"node-a", "node-b"}, []string{"node-b", "node-e"}, []string{"node-a", "node-b", "node-e"},
+			[]string{"Stays in the pool: node-a.", "Asked for already, not in the pool yet: node-e (2 cards)."}, []string{"Added", "Removed"}},
+		"every node in force": {nil, []string{"node-a"}, []string{"node-b"},
+			[]string{"From now on these nodes only: node-b. A node added later is not in the pool.", "Stays in the pool: node-b.", "Removed: node-a (1 reservation runs there), node-e (no reservation runs there).", nodesKeep}, []string{"Added"}},
+		"every node asked": {[]string{"node-a"}, nil, []string{"node-b"},
+			[]string{"From now on these nodes only: node-b.", "Asked for already, not in the pool yet: node-b (1 card).", "Removed: node-a (1 reservation runs there), node-e (no reservation runs there).", nodesKeep}, []string{"Added", "Stays"}},
+		"to every node": {[]string{"node-a"}, []string{"node-b"}, nil,
+			[]string{"Added now: node-e (2 cards).", "Stays in the pool: node-a.", "Asked for already, not in the pool yet: node-b (1 card)."}, []string{"Removed", nodesKeep}},
+		"one in force that is not seen now": {[]string{"node-a", "node-gone"}, []string{"node-a"}, []string{"node-a", "node-gone"},
+			[]string{"Stays in the pool: node-gone."}, []string{"Added", "Removed"}},
+	} {
+		s := poolNodesSite(t, tc.asked...)
+		s.kube.poolClasses[nodesPool].Status.Accepted = &v1alpha1.PoolClassNodes{AllNodes: tc.inForce == nil, Nodes: tc.inForce}
+		text, form, code := askPool(t, s, nodesPath, nodesForm(tc.to...))
+		if code != http.StatusOK || form.Get(fieldConfirm) != confirmYes {
+			t.Errorf("%s: no confirmation: %d\n%s", what, code, text)
+			continue
+		}
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: no %q in\n%s", what, want, text)
+			}
+		}
+		for _, not := range tc.not {
+			if strings.Contains(text, not) {
+				t.Errorf("%s: %q in\n%s", what, not, text)
+			}
+		}
+		if _, _, code := askPool(t, s, nodesPath, form); code != http.StatusSeeOther || len(poolWrites(s).calls) != 1 {
+			t.Errorf("%s: the button: %d, writes %v", what, code, poolWrites(s).calls)
+		}
+	}
+	// What is in force changed after the look: asked again.
+	s := poolNodesSite(t, "node-b", "node-e")
+	_, form, _ := askPool(t, s, nodesPath, nodesForm("node-b"))
+	s.kube.poolClasses[nodesPool].Status.Accepted.Nodes = []string{"node-a", "node-b"}
+	if text, _, code := askPool(t, s, nodesPath, form); code != http.StatusOK || !strings.Contains(text, changedSinceMark) || len(poolWrites(s).calls) != 0 {
+		t.Errorf("other nodes in force: %d, writes %v\n%s", code, poolWrites(s).calls, text)
+	}
+}
+
+// refusedPool is a pool that asks for the nodes on and has none.
+func refusedPool(s testServer, on ...string) {
+	c := poolClass("refused.example.com", metav1.ConditionFalse, pools.ReasonPoolNodeTaken, "Taken.")
+	c.Spec.Model, c.Spec.Nodes = newPoolCard, on
+	s.kube.poolClasses[c.Name] = c
+}
+
+// TestNodeOnlyAskedForIsNotTaken: a pool that asks for a node without having it
+// takes it from nobody, and hides it from no confirmation.
+func TestNodeOnlyAskedForIsNotTaken(t *testing.T) {
+	t.Parallel()
+	for what, tc := range map[string]struct {
+		from, to []string
+		want     string
+	}{
+		"to every node":   {[]string{"node-a"}, nil, "Added now: node-b (1 card), node-e (2 cards)."},
+		"from every node": {nil, []string{"node-b"}, "Removed: node-a (1 reservation runs there), node-e (no reservation runs there)."},
+		"to that node":    {[]string{"node-a"}, []string{"node-a", "node-e"}, "Added: node-e (2 cards)."},
+	} {
+		s := poolNodesSite(t, tc.from...)
+		refusedPool(s, "node-a", "node-e")
+		if text, _, code := askPool(t, s, nodesPath, nodesForm(tc.to...)); code != http.StatusOK || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: %d, no %q in\n%s", what, code, tc.want, text)
+		}
+		if body := mainContent(s.do("GET", "/admin/pools/"+nodesPool, "root").Body.String()); strings.Contains(body, "already in pool") || strings.Contains(body, `value="node-e" disabled`) {
+			t.Errorf("%s: the form says that a node is taken:\n%s", what, body)
+		}
+	}
+	// The same on the form of a new pool, and in the cards without a pool.
+	s := poolNodesSite(t, "node-a")
+	refusedPool(s, "node-a", "node-e")
+	if body := mainContent(s.do("GET", routeAdminNewPool, "root").Body.String()); strings.Contains(body, `value="node-e" disabled`) || !strings.Contains(body, `value="node-a" disabled`) {
+		t.Errorf("a new pool:\n%s", body)
+	}
+	form := newPoolForm(formPoolName, "third.example.com", formPoolNodes, poolNodesChosen, formPoolNode, "node-e")
+	if text, confirm, code := askNewPool(t, s, form); code != http.StatusOK || confirm.Get(fieldConfirm) != confirmYes {
+		t.Errorf("a new pool on it: %d\n%s", code, text)
+	}
+	if _, models, body := poolLines(t, s); !slices.ContainsFunc(models, func(m string) bool {
+		return strings.Contains(m, newPoolCard) && strings.Contains(m, "3 cards on 2 nodes")
+	}) {
+		t.Errorf("the cards without a pool: %q\n%s", models, textOf(body))
+	}
+}
+
 func TestPoolNodesWrite(t *testing.T) {
 	t.Parallel()
 	for what, tc := range map[string]struct {
@@ -260,7 +358,7 @@ func TestPoolNodesForm(t *testing.T) {
 			t.Errorf("no %s in\n%s", want, body)
 		}
 	}
-	if text := textOf(body); !strings.Contains(text, "node-gone, not seen now") || !strings.Contains(text, "node-e, 2 cards") || strings.Contains(text, "node-c") {
+	if text := textOf(body); !strings.Contains(text, "node-gone, not seen now, or outside OpenGPUaaS") || !strings.Contains(text, "node-e, 2 cards") || strings.Contains(text, "node-c") {
 		t.Errorf("the nodes:\n%s", text)
 	}
 	// Kept when it stays ticked, also beside a change.
@@ -274,6 +372,10 @@ func TestPoolNodesForm(t *testing.T) {
 	// with other ticks it is.
 	if text, _, code := askPool(t, s, nodesPath, url.Values{formPoolNodes: {poolNodesAll}, formPoolNode: {"node-a", "node-gone"}}); code == http.StatusUnprocessableEntity && strings.Contains(text, "You ticked nodes") {
 		t.Errorf("the page's own ticks are refused:\n%s", text)
+	}
+	// The page's own ticks after somebody else changed the pool: he ticked none.
+	if text, _, code := askPool(t, s, nodesPath, url.Values{formPoolNodes: {poolNodesAll}, formPoolNode: {"node-a"}}); code != http.StatusUnprocessableEntity || !strings.Contains(text, "If you ticked none, somebody changed the pool meanwhile: load its page again.") {
+		t.Errorf("ticks of an older page: %d\n%s", code, text)
 	}
 	for what, tc := range map[string]struct {
 		form url.Values

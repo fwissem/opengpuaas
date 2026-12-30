@@ -1281,6 +1281,8 @@ type priceRow struct {
 	// yet. Waits: it could not be read.
 	Unit                      string
 	Applied, Removable, Waits bool
+	// Factors are the service levels that pay a multiple.
+	Factors []v1alpha1.LevelFactor
 }
 
 // poolPricing is the price block of a pool: the weights in force as the
@@ -1288,6 +1290,7 @@ type priceRow struct {
 type poolPricing struct {
 	InForcePerGB, InForcePerCard, InForceUnit, EffectiveFrom string
 	HasInForce                                               bool
+	InForceFactors                                           []v1alpha1.LevelFactor
 	// TwoLists: the prices by the API server's clock count too, and are others.
 	TwoLists bool
 	// NewUnit is what an entry added now is in; "": the setting cannot be read.
@@ -1336,11 +1339,11 @@ func pricingOf(o *v1alpha1.GPUPool, now time.Time) poolPricing {
 	}
 	if in != nil {
 		p.HasInForce, p.InForcePerGB, p.InForcePerCard = true, in.CostPerGBHour, in.CostPerCardHour
-		p.InForceUnit = priceUnit(in.Currency)
+		p.InForceUnit, p.InForceFactors = priceUnit(in.Currency), in.LevelFactors
 		p.EffectiveFrom = in.EffectiveFrom.UTC().Format(time.RFC3339)
 	}
 	for _, e := range o.Spec.Pricing {
-		row := priceRow{From: priceDay(e.From.Time), Value: e.From.UTC().Format(time.RFC3339), PerGB: e.CostPerGBHour, PerCard: e.CostPerCardHour}
+		row := priceRow{From: priceDay(e.From.Time), Value: e.From.UTC().Format(time.RFC3339), PerGB: e.CostPerGBHour, PerCard: e.CostPerCardHour, Factors: e.LevelFactors}
 		row.Applied = effective(o.Status.AppliedPricing, e.From.Time, now)
 		for _, a := range o.Status.AppliedPricing { // one that waited has a second entry once its currency is read
 			if a.From.Time.Equal(e.From.Truncate(time.Second)) {

@@ -152,12 +152,17 @@ var poolWriteWords = []struct {
 
 // poolWritten tells whether the write of the pool name, which returned err, was
 // made. Otherwise it answers. The error is only logged: it can name an account
-// or an address.
-func (s *Server) poolWritten(w http.ResponseWriter, r *http.Request, id auth.Identity, name string, err error) bool {
+// or an address. attrs (key, value pairs) say which write it was, for the log
+// of one that may have been made.
+func (s *Server) poolWritten(w http.ResponseWriter, r *http.Request, id auth.Identity, name string, err error, attrs ...any) bool {
 	if err == nil {
 		return true
 	}
-	s.log.Warn("a managed pool was not written", "user", id.User, "pool", name, "error", err)
+	if errors.Is(err, ErrPoolNotConfirmed) {
+		s.log.Warn("admin write not confirmed: it may have been made", append([]any{"admin", id.User, "resource", poolClassResource.Resource, "object", name, "error", err}, attrs...)...)
+	} else {
+		s.log.Warn("a managed pool was not written", "user", id.User, "pool", name, "error", err)
+	}
 	switch {
 	case errors.Is(err, ErrPoolAsWanted):
 		redirectDone(w, r, poolAddress(name), "pool-as-wanted")

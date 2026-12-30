@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -65,8 +66,8 @@ func (s *Server) poolNodesFold(r *http.Request, id auth.Identity, c *v1alpha1.GP
 }
 
 // poolNodeList are the nodes that publish the card of the pool c, with the other
-// pools that have them, and its own nodes that publish none now. When that
-// cannot be told, it says why.
+// pools that have them, and those that it has or asks for and that publish none
+// now. When that cannot be told, it says why.
 func (s *Server) poolNodeList(ctx context.Context, state pools.ClusterState, c *v1alpha1.GPUPoolClass) ([]newPoolNode, string) {
 	state.Classes = slices.DeleteFunc(slices.Clone(state.Classes), func(o v1alpha1.GPUPoolClass) bool { return o.UID == c.UID })
 	models, why := s.newPoolModels(ctx, state)
@@ -77,7 +78,7 @@ func (s *Server) poolNodeList(ctx context.Context, state pools.ClusterState, c *
 	if i := slices.IndexFunc(models, func(m newPoolModel) bool { return m.Model == c.Spec.Model }); i >= 0 {
 		nodes = models[i].Nodes
 	}
-	for _, name := range c.Spec.Nodes {
+	for _, name := range slices.Concat(c.Spec.Nodes, nodesInForce(c).Nodes) {
 		if !slices.ContainsFunc(nodes, func(n newPoolNode) bool { return n.Name == name }) {
 			nodes = append(nodes, newPoolNode{Name: name, Unseen: true})
 		}
@@ -117,6 +118,9 @@ func (s *Server) lookAtPoolNodes(ctx context.Context, id auth.Identity, token, n
 		return look, poolSays{http.StatusServiceUnavailable, why}
 	}
 	to, problem := poolNodesChoice(form, nodes, c.Spec.Nodes)
+	if problem == ticksAndEveryNode {
+		problem += " If you ticked none, somebody changed the pool meanwhile: load its page again."
+	}
 	if problem != "" {
 		return look, poolSays{http.StatusUnprocessableEntity, problem}
 	}
@@ -145,65 +149,96 @@ func (s *Server) lookAtPoolNodes(ctx context.Context, id auth.Identity, token, n
 
 const reservationsUnread = "The reservations cannot be read now. Try again."
 
-// poolNodeLines are what the administrator confirms. Every node is named: a
-// change must not hide behind a number.
+// poolNodeLines are what the administrator confirms. Every node that comes or
+// goes is named, against the nodes in force and those asked for last: they
+// differ while a change waits or is refused, and a change must not hide behind
+// a number.
 func poolNodeLines(c *v1alpha1.GPUPoolClass, to v1alpha1.PoolClassNodes, nodes []newPoolNode, all []v1alpha1.GPUReservation) []string {
 	ofPool := slices.DeleteFunc(slices.Clone(all), func(ga v1alpha1.GPUReservation) bool { return ga.Spec.Pool != c.Name })
-	var added, removed []string
+	asked, inForce := nodesOf(c), nodesInForce(c)
+	every := asked.AllNodes || inForce.AllNodes
+	known := map[string]newPoolNode{}
 	for _, n := range nodes {
-		if n.Pool == "" && !n.Unseen && !c.Spec.AllNodes && !slices.Contains(c.Spec.Nodes, n.Name) && (to.AllNodes || slices.Contains(to.Nodes, n.Name)) {
-			added = append(added, n.Name+" ("+cmp.Or(n.Cards, "its cards are not counted")+")")
-		}
+		known[n.Name] = n
 	}
-	was := c.Spec.Nodes
-	if c.Spec.AllNodes {
+	if every {
 		// What runs on a node that publishes nothing now counts too.
-		for _, n := range nodes {
-			if n.Pool == "" {
-				was = append(was, n.Name)
-			}
-		}
 		for i := range ofPool {
 			if st := ofPool[i].Status; st.Device != "" {
-				was = append(was, cmp.Or(st.Node, st.ResourcePool))
+				name := cmp.Or(st.Node, st.ResourcePool)
+				if _, ok := known[name]; !ok {
+					known[name] = newPoolNode{Name: name}
+				}
 			}
 		}
-		was = slices.Compact(slices.Sorted(slices.Values(was)))
 	}
+
+	var added, stays, waits, removed []string
 	held := false
-	for _, name := range was {
-		if to.AllNodes || slices.Contains(to.Nodes, name) {
-			continue
+	for _, name := range slices.Sorted(maps.Keys(known)) {
+		n := known[name]
+		// Every node is not the node that another pool has.
+		in := func(on v1alpha1.PoolClassNodes) bool {
+			return slices.Contains(on.Nodes, name) || on.AllNodes && n.Pool == ""
 		}
-		runs := "no reservation runs there"
-		if n := len(nodeHolders(name, ofPool)); n > 0 {
-			held, runs = true, plural(n, "reservation")+map[bool]string{true: " runs there", false: " run there"}[n == 1]
+		wasAsked, wasInForce := in(asked), in(inForce)
+		withCards := name + " (" + cmp.Or(n.Cards, "its cards are not counted") + ")"
+		switch {
+		case hasNode(to, name) && !wasAsked && !wasInForce:
+			added = append(added, withCards)
+		case hasNode(to, name) && !wasAsked:
+			stays = append(stays, name)
+		case hasNode(to, name) && !wasInForce:
+			waits = append(waits, withCards)
+		case !hasNode(to, name) && (wasAsked || wasInForce):
+			runs := "no reservation runs there"
+			if n := len(nodeHolders(name, ofPool)); n > 0 {
+				held, runs = true, plural(n, "reservation")+map[bool]string{true: " runs there", false: " run there"}[n == 1]
+			}
+			removed = append(removed, name+" ("+runs+")")
 		}
-		removed = append(removed, name+" ("+runs+")")
 	}
 
 	var lines []string
 	switch {
 	case to.AllNodes:
 		lines = append(lines, "From now on every node with this card, also nodes added later. Added now: "+orNone(strings.Join(added, ", "))+".")
-	case c.Spec.AllNodes:
+		added = nil
+	case every:
 		lines = append(lines, "From now on these nodes only: "+strings.Join(to.Nodes, ", ")+". A node added later is not in the pool.")
-	case len(added) > 0:
-		lines = append(lines, "Added: "+strings.Join(added, ", ")+".")
 	}
-	if len(removed) > 0 {
-		lines = append(lines, "Removed: "+strings.Join(removed, ", ")+".")
+	for _, l := range []struct {
+		what  string
+		names []string
+	}{{"Added", added}, {"Stays in the pool", stays}, {"Asked for already, not in the pool yet", waits}, {"Removed", removed}} {
+		if len(l.names) > 0 {
+			lines = append(lines, l.what+": "+strings.Join(l.names, ", ")+".")
+		}
 	}
 	if held {
 		lines = append(lines, "What runs there keeps its GPU until it ends. More time is not granted while the node is out of the pool; time asked for with oc is kept, and granted if the node comes back.")
 	}
-	if c.Status.Accepted != nil {
+	if inForce.AllNodes || len(inForce.Nodes) > 0 {
 		lines = append(lines, "Until the operator accepts the change, the old nodes stay in force.")
 	} else {
 		lines = append(lines, "The operator decides after the write.")
 	}
 	return append(lines, "If this pool is also in a Git file, change the file too: its next sync can change the nodes again, or fail.",
 		"It can be undone: choose the old nodes again, unless another pool has taken them meanwhile.")
+}
+
+// nodesInForce are the nodes that the operator accepted last for the pool;
+// empty: none yet.
+func nodesInForce(c *v1alpha1.GPUPoolClass) v1alpha1.PoolClassNodes {
+	if c.Status.Accepted == nil {
+		return v1alpha1.PoolClassNodes{}
+	}
+	return *c.Status.Accepted
+}
+
+// hasNode tells whether the choice on has the node name.
+func hasNode(on v1alpha1.PoolClassNodes, name string) bool {
+	return on.AllNodes || slices.Contains(on.Nodes, name)
 }
 
 // poolToWrite is what the writes of a pool that exists begin with: who asks may
@@ -284,7 +319,7 @@ func (s *Server) handlePoolNodes(w http.ResponseWriter, r *http.Request, id auth
 		}
 		return err
 	})
-	if !s.poolWritten(w, r, id, name, err) {
+	if !s.poolWritten(w, r, id, name, err, "verb", "patch", "uid", c.UID) {
 		return
 	}
 	s.auditPool(ctx, id, "patch", name, c.UID, reasonAdminPoolNodes, "Nodes of the pool changed", "nodes", nodesForLog(look.to), "before", nodesForLog(nodesOf(c)))
