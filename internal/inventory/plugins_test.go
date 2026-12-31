@@ -2,12 +2,18 @@ package inventory
 
 import (
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/yaml"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // pluginPod is a pod made by the DaemonSet name (uid name-uid), whose one
@@ -110,5 +116,71 @@ func TestDRAPlugins(t *testing.T) {
 				t.Errorf("plugins %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// readSample fills obj from the file of testdata; an unknown field fails.
+func readSample(t *testing.T, name string, obj any) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.UnmarshalStrict(raw, obj); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
+
+// TestDRAPluginsRealPod: the rule finds NVIDIA's plugin in its real pod, only
+// there, and by nothing but its DaemonSet, its hostPath and its program.
+func TestDRAPluginsRealPod(t *testing.T) {
+	var real corev1.Pod
+	readSample(t, "nvidia-plugin-pod.yaml", &real)
+	owner := []PluginOwner{{Namespace: "gpu", Name: "dra", UID: "dra-uid"}}
+	tests := []struct {
+		name   string
+		change func(*corev1.Pod)
+		want   []PluginOwner
+	}{
+		{"as it is", func(*corev1.Pod) {}, owner},
+		{"without its DaemonSet", func(p *corev1.Pod) { p.OwnerReferences = nil }, nil},
+		{"without its hostPaths", func(p *corev1.Pod) {
+			for i := range p.Spec.Volumes {
+				p.Spec.Volumes[i].HostPath = nil
+			}
+		}, nil},
+		{"without its program", func(p *corev1.Pod) { p.Spec.Containers[0].Args = nil }, nil},
+		{"its init container alone", func(p *corev1.Pod) { p.Spec.Containers = p.Spec.InitContainers }, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := real.DeepCopy()
+			tt.change(p)
+			got := DRAPlugins([]corev1.Pod{*p}, []string{NVIDIADriver, "gpu-a.example.com"})
+			if !slices.Equal(got[NVIDIADriver], tt.want) || len(got["gpu-a.example.com"]) != 0 {
+				t.Errorf("plugins %v, want %v for %s only", got, tt.want, NVIDIADriver)
+			}
+		})
+	}
+}
+
+// TestStaysOffRealDaemonSet: the guide's expression in each of the chart's
+// terms counts; without it in any one of them, the rule is missing.
+func TestStaysOffRealDaemonSet(t *testing.T) {
+	var real appsv1.DaemonSet
+	readSample(t, "nvidia-plugin-daemonset.yaml", &real)
+	if !StaysOff(&real) {
+		t.Error("the real DaemonSet with the guide's rule is not recognised")
+	}
+	terms := func(ds *appsv1.DaemonSet) []corev1.NodeSelectorTerm {
+		return ds.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	}
+	for i := range terms(&real) {
+		ds := real.DeepCopy()
+		term := &terms(ds)[i]
+		term.MatchExpressions = slices.DeleteFunc(term.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool { return r.Key == v1alpha1.LabelGPUStack })
+		if StaysOff(ds) {
+			t.Errorf("term %d without the guide's expression still counts", i)
+		}
 	}
 }
