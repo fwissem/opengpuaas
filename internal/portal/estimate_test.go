@@ -216,7 +216,7 @@ func TestCostWords(t *testing.T) {
 			s.kube.mu.Lock()
 			defer s.kube.mu.Unlock()
 			s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromCreation
-		}, want: []string{"At most 28.80 EUR for 3 days, at today's price.", "Waiting is free."}},
+		}, want: []string{"About 28.80 EUR for 3 days, at today's price.", "Waiting is free."}},
 		"an unread currency": {prices: []v1alpha1.AppliedPriceWeight{unread}, want: []string{costUnknown}, not: []string{"28.80"}},
 		"an unread pool": {prepare: func(s testServer) { s.kube.poolGetErr = errors.New("no answer") },
 			want: []string{costUnknown}},
@@ -343,6 +343,27 @@ func TestCostStaysWhileReading(t *testing.T) {
 	}
 }
 
+// TestCostWhenConfirmedLater: on a pool whose durations count from the creation
+// the time starts at the confirmation, so a planned rise counts for longer than
+// on the page (here 48.06 EUR): it names no maximum.
+func TestCostWhenConfirmedLater(t *testing.T) {
+	t.Parallel()
+	s := costServer(t)
+	s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromCreation
+	now := s.clk.Now()
+	setPrices(s, price(now.Add(-time.Hour), "EUR", "0.02"), price(now.Add(24*time.Hour), "EUR", "0.04"))
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "3"), true)
+	text := pageText(rec.Body.String())
+	if !strings.Contains(text, "About 48.00 EUR for 3 days, at today's price. The price changes on ") || !strings.Contains(text, "Waiting is free.") ||
+		strings.Contains(strings.ToLower(text), "at most") || len(s.kube.created) != 0 {
+		t.Fatalf("%d created: %s", len(s.kube.created), text)
+	}
+	s.clk.Advance(10 * time.Minute)
+	if rec = s.postForm(t, routeAssign, "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Errorf("the confirmation: %d, %d created: %s", rec.Code, len(s.kube.created), pageText(rec.Body.String()))
+	}
+}
+
 // TestConfirmedReserveIsChecked: the confirmation is checked as the first
 // post was: rights, limits, the pool.
 func TestConfirmedReserveIsChecked(t *testing.T) {
@@ -437,18 +458,18 @@ func TestAddDaysWhileWaiting(t *testing.T) {
 		not  string
 	}{
 		"from the hold":           {from: reservation.DurationFromReserved, want: "About 288.00 EUR for 3 days, at today's price.", not: "changes"},
-		"from the creation":       {from: reservation.DurationFromCreation, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
-		"from the hold, GPU lost": {from: reservation.DurationFromReserved, held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.ReservedAt = &at }, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+		"from the creation":       {from: reservation.DurationFromCreation, want: "About 48.00 EUR for 3 days, at today's price.", not: "changes"},
+		"from the hold, GPU lost": {from: reservation.DurationFromReserved, held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.ReservedAt = &at }, want: "About 48.00 EUR for 3 days, at today's price.", not: "changes"},
 		// Held before the setting changed: nothing dates that hold but its end.
 		"from the hold, GPU lost before": {from: reservation.DurationFromReserved,
 			//nolint:staticcheck // SA1019: still written for one release (decision 86).
-			held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.HoldEndedAt = &at }, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+			held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.HoldEndedAt = &at }, want: "About 48.00 EUR for 3 days, at today's price.", not: "changes"},
 		"from the hold, GPU lost, not billed yet": {from: reservation.DurationFromReserved,
 			held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) {
 				st.PendingCloses = []v1alpha1.PendingClose{{Start: at, End: at}}
-			}, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+			}, want: "About 48.00 EUR for 3 days, at today's price.", not: "changes"},
 		"the setting not valid":           {from: "Someday", want: costUnknown, not: "EUR"},
-		"the setting not valid, GPU lost": {from: "Someday", held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.ReservedAt = &at }, want: "At most 48.00 EUR for 3 days", not: "changes"},
+		"the setting not valid, GPU lost": {from: "Someday", held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.ReservedAt = &at }, want: "About 48.00 EUR for 3 days", not: "changes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -491,7 +512,7 @@ func TestAddDaysKeepsTheEnd(t *testing.T) {
 	setPrices(s, price(now.Add(-1000*time.Hour), "EUR", "0.2"), price(now.Add(24*time.Hour), "EUR", "0.02"))
 	rec := s.postForm(t, "/namespaces/team-b/assignments/late/extend", "alice", extendForm(s.kube.get("team-b", "late"), "1"), true)
 	// 12 h at 4.00 EUR, 12 h at 0.40 EUR.
-	if text := pageText(rec.Body.String()); !strings.Contains(text, "At most 52.80 EUR for 1 day, at today's price. The price changes on ") {
+	if text := pageText(rec.Body.String()); !strings.Contains(text, "About 52.80 EUR for 1 day, at today's price. The price changes on ") {
 		t.Error(text)
 	}
 }
@@ -782,7 +803,7 @@ func TestAddDaysAfterAnEarlierEnd(t *testing.T) {
 		want   string
 	}{
 		"held":                     {from: reservation.DurationFromReserved, want: "About 19.20 EUR for 2 days, at today's price. 20 GB slice in SIM-A 80 GB, from "},
-		"waits, from the creation": {from: reservation.DurationFromCreation, waits: true, want: "At most 19.20 EUR for 2 days, at today's price."},
+		"waits, from the creation": {from: reservation.DurationFromCreation, waits: true, want: "About 19.20 EUR for 2 days, at today's price."},
 		"waits, from the hold":     {from: reservation.DurationFromReserved, waits: true, want: "About 9.60 EUR for 1 day, at today's price."},
 		"a price on the day in between": {from: reservation.DurationFromCreation, want: "About 4.80 EUR for 2 days. Time without a price yet (36h) is not counted.",
 			prices: func(now time.Time) []v1alpha1.AppliedPriceWeight {

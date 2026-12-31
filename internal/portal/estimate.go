@@ -245,7 +245,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 		}
 	}
 	perDay := tariff.Day(held, attrs, at)
-	first := periodCost(e, q.length, q.atMost, sameCosts(perDay, tariff.Day(held, attrs, from)))
+	first := periodCost(e, q.length, sameCosts(perDay, tariff.Day(held, attrs, from)))
 	if !q.lifetime {
 		return []string{first, what + after}
 	}
@@ -255,8 +255,8 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if len(currencies(perDay)) > 0 {
 		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
 		changes = tariff.Estimate(held, attrs, at, tariff.LastChange(at, attrs).Add(time.Second)).Changes
-	} else { // never "At most": approved, it has no end
-		first = periodCost(e, q.length, false, false)
+	} else {
+		first = periodCost(e, q.length, false)
 		endless = " Once approved, it has no end date, and every day you hold the GPU counts."
 	}
 	switch {
@@ -274,13 +274,10 @@ func sameCosts(a, b billing.Costs) bool {
 }
 
 // periodCost says what length costs by e; today: it starts at the price of
-// now, not at one planned for later.
-func periodCost(e billing.Estimate, length time.Duration, atMost, today bool) string {
-	about := "About "
-	if atMost {
-		about = "At most "
-	}
-	s := costWords(e.Costs, about) + " for " + daysText(length)
+// now, not at one planned for later. Never "at most": confirmed later, the
+// time starts later, and more of it may be at a higher price.
+func periodCost(e billing.Estimate, length time.Duration, today bool) string {
+	s := costWords(e.Costs, "About ") + " for " + daysText(length)
 	_, units := e.Amounts[""]
 	if e.Unpriced == 0 && !units {
 		if today {
