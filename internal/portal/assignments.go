@@ -647,8 +647,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 		v.Cards = int(n)
 	}
 	v.OpenShiftAI = openShiftAILine(a, v.PoolTitle)
-	//nolint:staticcheck // SA1019: holdEndedAt is still written for one release (decision 86); a hold it dates is a hold.
-	v.everHeld = st.ReservedAt != nil || st.HoldEndedAt != nil || len(st.PendingCloses) > 0
+	v.everHeld = everHeld(st)
 	if st.ReservedAt != nil {
 		at := st.ReservedAt.UTC()
 		v.reservedAt = &at
@@ -1122,6 +1121,12 @@ func statusText(v *AssignmentView, releasing bool) string {
 		return replaceName(v.Message, v.Pool, v.PoolTitle)
 	}
 	return v.Message
+}
+
+// everHeld tells a reservation that had a GPU, whether or not it still has.
+func everHeld(st *v1alpha1.GPUReservationStatus) bool {
+	//nolint:staticcheck // SA1019: holdEndedAt is still written for one release (decision 86); a hold it dates is a hold.
+	return st.ReservedAt != nil || st.HoldEndedAt != nil || len(st.PendingCloses) > 0
 }
 
 // failedPhase tells a reservation the controller failed (Refused or Failed):
@@ -1772,6 +1777,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		teamed++
 		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
+		v.proposeDays(r.URL.Query())
 		for _, a := range v.Assignments {
 			if a.InFlight && page.LiveAnchor == "" {
 				page.Live, page.LiveAnchor = s.now().Unix(), a.Anchor

@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/billing"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
@@ -393,13 +394,23 @@ func TestAddDaysShowsTheCost(t *testing.T) {
 	path := "/namespaces/team-b/assignments/long/extend"
 	rec := s.postForm(t, path, "alice", extendForm(ga, "2"), true)
 	text := pageText(rec.Body.String())
-	for _, want := range []string{"Add 2 days?", "About 14.40 EUR for 2 days, at today's price. The price changes on " + end.Add(24*time.Hour).UTC().Format("2 Jan 2006"), "20 GB slice in "} {
+	for _, want := range []string{"Add 2 days?", "About 14.40 EUR for 2 days, at the price planned for then. The price changes on " + end.Add(24*time.Hour).UTC().Format("2 Jan 2006"), "20 GB slice in "} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the page lacks %q: %s", want, text)
 		}
 	}
 	if len(s.kube.patches) != 0 {
 		t.Fatal("patched before the confirmation")
+	}
+	// Cancel leads back to the reservation with the days typed.
+	back := regexp.MustCompile(`href="(/namespaces\?[^"#]*)#team-b/long">Cancel`).FindStringSubmatch(rec.Body.String())
+	if back == nil {
+		t.Fatal("Cancel does not lead back to the reservation")
+	}
+	for query, days := range map[string]string{html.UnescapeString(back[1]): "2", "/namespaces?add=team-b/long&days=99": "1", "/namespaces?add=team-b/other&days=2": "1"} {
+		if body := s.do("GET", query, "alice").Body.String(); !regexp.MustCompile(`id="extend-team-b/long" name="days" value="` + days + `"`).MatchString(body) {
+			t.Errorf("%s does not propose %s days", query, days)
+		}
 	}
 	yes := confirmed(t, rec.Body.String())
 	// More days than were shown: asked again.
@@ -423,13 +434,23 @@ func TestAddDaysWhileWaiting(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
 		from string
-		held bool // it had its GPU, and lost it
+		held func(*v1alpha1.GPUReservationStatus, metav1.Time) // it had its GPU, and lost it
 		want string
 		not  string
 	}{
 		"from the hold":           {from: reservation.DurationFromReserved, want: "About 288.00 EUR for 3 days, at today's price.", not: "changes"},
 		"from the creation":       {from: reservation.DurationFromCreation, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
-		"from the hold, GPU lost": {from: reservation.DurationFromReserved, held: true, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+		"from the hold, GPU lost": {from: reservation.DurationFromReserved, held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.ReservedAt = &at }, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+		// Held before the setting changed: nothing dates that hold but its end.
+		"from the hold, GPU lost before": {from: reservation.DurationFromReserved,
+			//nolint:staticcheck // SA1019: still written for one release (decision 86).
+			held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.HoldEndedAt = &at }, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+		"from the hold, GPU lost, not billed yet": {from: reservation.DurationFromReserved,
+			held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) {
+				st.PendingCloses = []v1alpha1.PendingClose{{Start: at, End: at}}
+			}, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+		"the setting not valid":           {from: "Someday", want: costUnknown, not: "EUR"},
+		"the setting not valid, GPU lost": {from: "Someday", held: func(st *v1alpha1.GPUReservationStatus, at metav1.Time) { st.ReservedAt = &at }, want: "At most 48.00 EUR for 3 days", not: "changes"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -440,17 +461,110 @@ func TestAddDaysWhileWaiting(t *testing.T) {
 			ga := reservedAssignment("team-b", "late", now.Add(-84*time.Hour), now.Add(-60*time.Hour))
 			ga.Spec.Duration = &metav1.Duration{Duration: 24 * time.Hour}
 			ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending}
-			if tt.held {
-				at := metav1.NewTime(now.Add(-84 * time.Hour))
-				ga.Status.ReservedAt = &at
+			if tt.held != nil {
+				tt.held(&ga.Status, metav1.NewTime(now.Add(-84*time.Hour)))
 			}
 			s.kube.put(ga)
 			setPrices(s, price(now.Add(-1000*time.Hour), "EUR", "0.02"), price(now.Add(-time.Hour), "EUR", "0.2"))
 			rec := s.postForm(t, "/namespaces/team-b/assignments/late/extend", "alice", extendForm(s.kube.get("team-b", "late"), "3"), true)
-			if text := pageText(rec.Body.String()); !strings.Contains(text, tt.want) || strings.Contains(text, tt.not) {
-				t.Errorf("want %q: %s", tt.want, text)
+			if text := pageText(rec.Body.String()); !strings.Contains(text, tt.want) || strings.Contains(text, tt.not) || len(s.kube.patches) != 0 {
+				t.Errorf("want %q, %d patches: %s", tt.want, len(s.kube.patches), text)
+			}
+			if rec = s.postForm(t, "/namespaces/team-b/assignments/late/extend", "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || len(s.kube.patches) != 1 {
+				t.Errorf("the confirmation: %d %s", rec.Code, pageText(rec.Body.String()))
 			}
 		})
+	}
+}
+
+// TestAddDaysKeepsTheEnd: a reservation first held while durations counted
+// from the creation keeps its end when the setting changes, so the days added
+// follow that end and the price of each of their hours.
+func TestAddDaysKeepsTheEnd(t *testing.T) {
+	t.Parallel()
+	s := costServer(t)
+	now := s.clk.Now()
+	ga := reservedAssignment("team-b", "late", now.Add(-12*time.Hour), now.Add(12*time.Hour))
+	ga.Spec.Duration = &metav1.Duration{Duration: 24 * time.Hour}
+	lost := metav1.NewTime(now.Add(-time.Hour))
+	//nolint:staticcheck // SA1019: still written for one release (decision 86).
+	ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending, HoldEndedAt: &lost}
+	s.kube.put(ga)
+	setPrices(s, price(now.Add(-1000*time.Hour), "EUR", "0.2"), price(now.Add(24*time.Hour), "EUR", "0.02"))
+	rec := s.postForm(t, "/namespaces/team-b/assignments/late/extend", "alice", extendForm(s.kube.get("team-b", "late"), "1"), true)
+	// 12 h at 4.00 EUR, 12 h at 0.40 EUR.
+	if text := pageText(rec.Body.String()); !strings.Contains(text, "At most 52.80 EUR for 1 day, at today's price. The price changes on ") {
+		t.Error(text)
+	}
+}
+
+// TestAddDaysOfCards: whole cards that were held are billed with the card
+// memory of their record, whatever the pool's is now; without a record that
+// can be read there is no amount.
+func TestAddDaysOfCards(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		recorded, cardPrice string // the record's memory, "" for none
+		cards               int32
+		waits, failed       bool // never held; the record cannot be read
+		want                string
+	}{
+		"another card memory now":     {recorded: "80Gi", cards: 1, want: "About 19.20 EUR for 1 day"},
+		"two cards":                   {recorded: "160Gi", cards: 2, want: "About 38.40 EUR for 1 day"},
+		"a price for each card":       {recorded: "80Gi", cards: 1, cardPrice: "0.5", want: "About 12.00 EUR for 1 day"},
+		"no record yet":               {cards: 1, want: costUnknown},
+		"the record cannot be read":   {recorded: "80Gi", cards: 1, failed: true, want: costUnknown},
+		"not held yet: the pool's is": {cards: 1, waits: true, want: "About 9.60 EUR for 1 day"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := wholeCardServer(t)
+			s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromReserved
+			p := price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0.01")
+			p.CostPerCardHour = tt.cardPrice
+			setPrices(s, p)
+			changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { q := qty("40Gi"); gp.Status.CardMemory = &q })
+			ga := idleAssignment(s, "team-b", "cards")
+			ga.Spec.Memory, ga.Spec.Cards = nil, &tt.cards
+			if tt.waits {
+				ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending}
+			}
+			mem := &billing.Memory{}
+			if tt.recorded != "" {
+				q := qty(tt.recorded)
+				if _, err := mem.Put(t.Context(), billing.Record{UID: ga.UID, Namespace: ga.Namespace, Name: ga.Name, Pool: ga.Spec.Pool, Memory: q.Value(), Cards: tt.cards}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.srv.billing = mem
+			if tt.failed {
+				s.srv.billing = &failingStore{}
+			}
+			q := s.srv.addedCost(t.Context(), userFlow(ga), ga, nsLevel{name: "default", judged: true, from: reservation.DurationFromReserved}, 1)
+			lines := s.srv.costLines(t.Context(), q, s.clk.Now())
+			if len(lines) == 0 || !strings.HasPrefix(lines[0], tt.want) {
+				t.Errorf("want %q, lines %q", tt.want, lines)
+			}
+		})
+	}
+}
+
+// TestReserveCostNeedsTheLevel: an installation without policy parameters
+// does not tell the namespace's level, whose factor may double the price: no
+// amount, and the request still goes through once confirmed.
+func TestReserveCostNeedsTheLevel(t *testing.T) {
+	t.Parallel()
+	s := costServer(t)
+	s.srv.cfg.PolicyParams.Name = ""
+	p := price(s.clk.Now().Add(-time.Hour), "EUR", "0.02")
+	p.LevelFactors = []v1alpha1.LevelFactor{{Level: "default", Factor: "2"}}
+	setPrices(s, p)
+	rec := s.postForm(t, routeAssign, "alice", url.Values{fieldNamespace: {"team-b"}, fieldPool: {"pool-a"}, fieldSize: {"20Gi"}, fieldDuration: {"24h"}}, true)
+	if text := pageText(rec.Body.String()); !strings.Contains(text, costUnknown) || strings.Contains(text, "EUR") || len(s.kube.created) != 0 {
+		t.Fatalf("%d, %d created: %s", rec.Code, len(s.kube.created), text)
+	}
+	if rec = s.postForm(t, routeAssign, "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Errorf("the confirmation: %d %s", rec.Code, pageText(rec.Body.String()))
 	}
 }
 

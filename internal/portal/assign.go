@@ -230,9 +230,10 @@ type assignPage struct {
 	Name            string
 	// level and timed are the namespace's service level and its Timed
 	// durations read for the form, so a write does not read the namespace and
-	// the parameters again.
-	level string
-	timed reservation.Timed
+	// the parameters again; judged is nsLevel.judged.
+	level  string
+	judged bool
+	timed  reservation.Timed
 	// from is nsLevel.from: where the durations count from.
 	from string
 	// ByDays asks the duration in whole days (Days, at most DaysMax): the
@@ -409,7 +410,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		levels = s.levelSettingsOf(data, perr)
 	}
 	lv := levels.of(nsObj)
-	p.level, p.timed, p.from = lv.name, lv.timed, lv.from
+	p.level, p.judged, p.timed, p.from = lv.name, lv.judged, lv.timed, lv.from
 	p.WaitTime = waitingTimeText(lv.from)
 	p.MaxDuration = limitText(p.timed.Maximum)
 	p.DefaultDuration = limitText(p.timed.Default)

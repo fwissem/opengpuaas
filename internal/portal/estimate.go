@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -33,6 +34,9 @@ import (
 const (
 	// fieldSeen names the estimate the user confirms (seenCost).
 	fieldSeen = "seen"
+	// fieldAdd names the reservation of My reservations whose Add days
+	// proposes the days of the query (addedCost).
+	fieldAdd = "add"
 	// seenFor is how long a page of a cost may be confirmed.
 	seenFor = time.Hour
 
@@ -58,11 +62,19 @@ type costQuestion struct {
 	atMost bool
 	// lifetime: a Lifetime is asked for, which has no end once approved.
 	lifetime bool
+	// unknown says why the time priced or the memory billed is not known, ""
+	// when they are.
+	unknown string
+	// recorded: the bill of these whole cards has its record, or will have at
+	// once, whose memory counts and not the pool's now.
+	recorded bool
 	// payer is who pays: the team, its level and the GPUTeams.
 	payer func(context.Context) (payer, error)
 	// inputs are what the user chose: other ones are confirmed again.
 	inputs []string
 }
+
+var errLevelUnknown = errors.New("the namespace's team or service level is not known")
 
 type payer struct {
 	team, level string
@@ -140,11 +152,20 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if len(pool.Status.AppliedPricing) == 0 && pool.Status.PricingByServerClock == nil {
 		return nil
 	}
-	memory, ok := quota.MemoryOf(q.ga, pool.Status.CardMemory)
-	if !ok {
-		return unknown("the memory of the pool's cards is not known", nil)
+	var held billing.Holding
+	if q.recorded && s.billing != nil {
+		rec, found, err := s.billing.Get(ctx, q.ga.UID)
+		if err != nil || !found {
+			return unknown("the memory billed for the cards is not known", err)
+		}
+		held.Memory = rec.Memory
+	} else {
+		memory, ok := quota.MemoryOf(q.ga, pool.Status.CardMemory)
+		if !ok {
+			return unknown("the memory of the pool's cards is not known", nil)
+		}
+		held.Memory = memory.Value()
 	}
-	held := billing.Holding{Memory: memory.Value()}
 	if n, whole := q.ga.Spec.WholeCards(); whole {
 		held.Cards = int32(n) //nolint:gosec // G115: at most MaxWholeCards
 	}
@@ -153,7 +174,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 		from = at.Add(q.after)
 	}
 	to := from.Add(q.length)
-	if q.atMost && from.Before(at) {
+	if (q.atMost || q.unknown != "") && from.Before(at) {
 		from = at
 	}
 	tariff := billing.PoolTariff(&pool)
@@ -163,6 +184,8 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 		return unknown("the currency of the price is not known yet", nil)
 	case len(currencies(tariff.Estimate(held, billing.Attrs{}, from, to).Costs)) == 0:
 		return nil
+	case q.unknown != "":
+		return unknown(q.unknown, nil)
 	}
 	p, err := q.payer(ctx)
 	if err != nil {
@@ -178,11 +201,12 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if q.atMost {
 		what += " Waiting is free."
 	}
+	perDay := tariff.Day(held, attrs, at)
+	first := periodCost(e, q.length, q.atMost, sameCosts(perDay, tariff.Day(held, attrs, from)))
 	if !q.lifetime {
-		return []string{periodCost(e, q.length, q.atMost), what}
+		return []string{first, what}
 	}
-	first := periodCost(e, q.length, q.atMost)
-	if perDay := tariff.Day(held, attrs, at); len(currencies(perDay)) > 0 {
+	if len(currencies(perDay)) > 0 {
 		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
 		if next := tariff.Estimate(held, attrs, at, at.AddDate(10, 0, 0)).Changes; len(next) > 0 {
 			first += " The price changes on " + changeDays(next[:1]) + "."
@@ -191,8 +215,14 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation."}
 }
 
-// periodCost says what length costs by e.
-func periodCost(e billing.Estimate, length time.Duration, atMost bool) string {
+// sameCosts tells whether a and b are the same amounts.
+func sameCosts(a, b billing.Costs) bool {
+	return maps.EqualFunc(a.Amounts, b.Amounts, func(x, y *big.Rat) bool { return x.Cmp(y) == 0 })
+}
+
+// periodCost says what length costs by e; today: it starts at the price of
+// now, not at one planned for later.
+func periodCost(e billing.Estimate, length time.Duration, atMost, today bool) string {
 	about := "About "
 	if atMost {
 		about = "At most "
@@ -200,7 +230,11 @@ func periodCost(e billing.Estimate, length time.Duration, atMost bool) string {
 	s := costWords(e.Costs, about) + " for " + daysText(length)
 	_, units := e.Amounts[""]
 	if e.Unpriced == 0 && !units {
-		s += ", at today's price"
+		if today {
+			s += ", at today's price"
+		} else {
+			s += ", at the price planned for then"
+		}
 	}
 	s += "."
 	if e.Unpriced > 0 {
@@ -272,7 +306,7 @@ func (s *Server) payerOf(ctx context.Context, ns string, lv nsLevel) (payer, err
 	}
 	team := keys.TeamOf(obj.Labels)
 	if team == "" || !lv.judged {
-		return payer{}, errors.New("the namespace's team or level is not known")
+		return payer{}, errLevelUnknown
 	}
 	gts, err := s.gpuTeams(ctx)
 	return payer{team: team, level: lv.name, gpuTeams: gts}, err
@@ -295,8 +329,11 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 	return costQuestion{
 		title: "Reserve this GPU?", verb: "Reserve", back: routeAssign + "?" + form.Encode(), active: "assign",
 		pool: p.Pool, what: held + " in " + p.PoolTitle, ga: ga, length: ga.Spec.Duration.Duration,
-		atMost: p.from == reservation.DurationFromCreation, lifetime: in.lifetime,
+		atMost: p.from != reservation.DurationFromReserved, lifetime: in.lifetime,
 		payer: func(context.Context) (payer, error) {
+			if !p.judged {
+				return payer{}, errLevelUnknown
+			}
 			return payer{team: p.team, level: p.level, gpuTeams: facts.gpuTeams}, nil
 		},
 		inputs: []string{form.Encode()},
@@ -304,22 +341,23 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 }
 
 // addedCost asks to confirm what days more of ga cost: the time added only,
-// from its end to the new one. While it waits for its GPU, that end is right
-// only when the time runs already; else the days come after a whole duration
-// that has not begun.
+// from its end to the new one. While it waits for its first GPU, that end is
+// right only when the time runs from the creation; else the days come after a
+// whole duration that has not begun. Once held, its end never moves.
 func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.GPUReservation, lv nsLevel, days int) costQuestion {
 	size := ga.Spec.SliceSize()
 	what := gb(size) + " slice"
-	if n, whole := ga.Spec.WholeCards(); whole {
+	n, whole := ga.Spec.WholeCards()
+	if whole {
 		what = cardsWords(int(n))
 	}
 	added := time.Duration(days) * day
-	waits, runs := ga.Status.Device == "", ga.Status.ReservedAt != nil || lv.from == reservation.DurationFromCreation
+	waits, held := ga.Status.Device == "", ga.Status.Device != "" || everHeld(&ga.Status)
 	q := costQuestion{
 		title: "Add " + daysText(added) + "?", verb: "Add days", back: f.back, active: f.active,
 		pool: ga.Spec.Pool, what: what + " in " + poolTitle(s.catalog(ctx), ga.Spec.Pool), ga: ga,
 		start: reservation.DurationAnchor(ga).Add(ga.Spec.Duration.Duration), length: added,
-		atMost: waits && runs,
+		atMost: waits, recorded: whole && held,
 		payer: func(ctx context.Context) (payer, error) {
 			if ga.Status.Phase == "" {
 				return payer{}, errors.New("the controller has not judged the reservation yet: its pool may be closed to the team")
@@ -328,8 +366,26 @@ func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.G
 		},
 		inputs: []string{string(ga.UID), strconv.FormatInt(ga.Generation, 10), strconv.Itoa(days)},
 	}
-	if waits && !runs {
-		q.start, q.after = time.Time{}, ga.Spec.Duration.Duration
+	// Cancel leads back to the form with the days typed.
+	page, anchor, _ := strings.Cut(f.back, "#")
+	q.back = page + "?" + url.Values{fieldAdd: {anchor}, fieldDays: {strconv.Itoa(days)}}.Encode() + "#" + anchor
+	switch {
+	case held || lv.from == reservation.DurationFromCreation:
+	case lv.from == reservation.DurationFromReserved:
+		q.start, q.after, q.atMost = time.Time{}, ga.Spec.Duration.Duration, false
+	default:
+		q.unknown = "where the durations count from is not known"
 	}
 	return q
+}
+
+// proposeDays puts the days a cancelled Add days had typed back in its form,
+// when they are among those it offers.
+func (v *NamespaceView) proposeDays(query url.Values) {
+	n, err := parseDays(query.Get(fieldDays), 0)
+	for i := range v.Assignments {
+		if a := &v.Assignments[i]; err == nil && a.Anchor == query.Get(fieldAdd) && a.ExtendMin <= n && n <= a.ExtendMax {
+			a.ExtendDefault = n
+		}
+	}
 }
