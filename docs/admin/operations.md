@@ -61,6 +61,7 @@ No page sets a factor. A price that you add on **Pools and cards** has none: fro
 1. Run `oc edit gpupool <pool>`. This takes the right to write `gpupools` (see [The same from the portal, the API and Git](../admin-guide.md#the-same-from-the-portal-the-api-and-git), note 1).
 2. In `spec.pricing`, add an entry with its date `from`, its costs (`costPerGBHour`, `costPerCardHour`), and `levelFactors`: at most 8 levels, each with its `level` and its `factor`, from 0 to 999.999999. `from` is a full time such as `"2027-02-01T00:00:00Z"`. Costs and factors stand in quotes too.
 3. Check what counts, and from when (`effectiveFrom`): `oc get gpupool <pool> -o jsonpath='{range .status.appliedPricing[*]}{.effectiveFrom} GB={.costPerGBHour} card={.costPerCardHour} currency={.currency} {.levelFactors}{"\n"}{end}'`.
+   This is the list by the clock of the controller's node. It is the whole answer only when `oc get gpupool <pool> -o jsonpath='{.status.pricingByServerClock}'` shows nothing. If that shows anything, also `{}`, there is a second list, by the clock of the API server, and an hour costs the lower of the two: see [Rare cases where a price can be wrong or late](../admin-guide.md#rare-cases-where-a-price-can-be-wrong-or-late). What was charged is in the files of **Usage and billing**.
 
 - The factors belong to their price and start with it. Once the price is in force they stay: an edit is ignored, and the condition `PricingApplied` of the pool is False with reason `AppliedWeightChanged`. Add a new entry with a later date instead.
 - A factor for a level that is not configured does nothing. The condition then has the reason `PriceOfUnknownLevel`.
@@ -72,9 +73,11 @@ A discount takes a percentage off every price for one team, from a date on. It c
 
 No page sets or shows a discount. A change saved on the page of the team keeps it.
 
-1. Run `oc edit gputeam <team>`. This takes the right to write `gputeams` (note 1, as above). A team without this object gets it with the first change saved on its page.
-2. In `spec.discounts`, add an entry with its date `from`, a full time as above, and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries. When the list is full, take out those that a later one in force has replaced: past hours keep their discount.
-3. Check what counts, and from when (`effectiveFrom`): `oc get gputeam <team> -o jsonpath='{range .status.appliedDiscounts[*]}{.effectiveFrom} {.percent}{"\n"}{end}'`.
+1. Find the object of the team: `oc get gputeams`. Look for the name of the team in the column **TEAM**, exactly as written, capitals and dots included, and take the word in the column **NAME** of that line. The two can differ, and the name of one team can be the object of another. No line: the team gets its object with the first change saved on its page. More than one line: find out first why there are two; until then the smaller discount counts.
+2. Run `oc edit gputeam <object>`, with that NAME. This takes the right to write `gputeams` (note 1, as above). Check that `spec.team` is the team you mean before you change anything.
+3. In `spec.discounts`, add an entry with its date `from`, a full time as above, and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries. When the list is full, take out those that a later one in force has replaced: past hours keep their discount.
+4. Check what counts, and from when (`effectiveFrom`): `oc get gputeam <object> -o jsonpath='{.spec.team}{"\n"}{range .status.appliedDiscounts[*]}{.effectiveFrom} {.percent}{"\n"}{end}'`.
+   The first line is the name of the team: it must be the one you mean. The list is the one by the clock of the controller's node. It is the whole answer only when `oc get gputeam <object> -o jsonpath='{.status.discountsByServerClock}'` shows nothing. If that shows anything, also `{}`, there is a second list, by the clock of the API server, and at each moment the larger discount of the two counts: a discount that has ended in one list can still count. What was charged is in the files of **Usage and billing**.
 
 - A discount never changes hours that are past: with a date in the past it counts from when the controller first sees it.
 - Discounts are not added up: from its date on, an entry replaces the one before.

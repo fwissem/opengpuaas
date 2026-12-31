@@ -78,7 +78,7 @@ Without a source none of these is shown, and a release already scheduled is with
 
 ### What the platform never does
 
-- It never writes to nodes and, in this release, never cuts a card: the slice layout is changed outside the product.
+- It changes no node by itself. Two things that an administrator starts do change one: the switch **Managed by OpenGPUaaS** writes a label on the node, with the rights of who presses it; and with the setting `spec.unmanagedNodes.switchGPUStack` on (it is off by default) the controller turns MIG off on a node that was taken out, and back on when it returns, which can reboot the node. See [Nodes outside OpenGPUaaS](#nodes-outside-opengpuaas). It cuts no card of a pool in this release: that slice layout is changed outside the product.
 - It never stops a running reservation because a rule changed. A lowered quota, level or maximum, a team switched off or a namespace that lost its team applies to new requests and extensions; what runs keeps running to its end date. The one exception is your own confirmed **Reclaim now** (below), never a rule.
 - It never deploys the users' workloads, and never sets the team or level labels by itself.
 
@@ -153,15 +153,35 @@ Every GPU node is in OpenGPUaaS until you take it out. A node outside is in no p
 
 To take a node out:
 
-1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**.
+1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**. Note the pools that the line of the node names: you need them for the check below.
 2. Press the switch. Nothing changes yet: the page that opens names the reservations still on the node, when each ends, and what happens to the GPU setup of the node.
 3. Reservations on the node run to their end. Their users can still renew them, which keeps the node longer. One without an end date holds the node until it is deleted: use **Delete now** beside it.
-4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed". Just after the change it can say "Not managed" too early: load the page again before you touch the node.
+4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed". **"Not managed" alone does not prove that the node is free**: see the check below.
 
 What you can do with the node then depends on the setting `spec.unmanagedNodes.switchGPUStack` of the `OpenGPUaaS`:
 
-- **Off (the default)**: OpenGPUaaS changes nothing on the node. Its GPU setup stays as it is, MIG slices included. A cluster administrator prepares it for the other applications.
+- **Off (the default)**: OpenGPUaaS changes nothing on the node. Its GPU setup stays as it is, MIG slices included. A cluster administrator prepares it for the other applications, after the check below.
 - **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". Before you turn the setting on, prepare the cluster as the [install guide](install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch". **Turning it on also changes the nodes that are already outside. The reboot stops every pod on the node, also those without a GPU.**
+
+**Before you change anything on the node by hand, check that nobody uses its GPUs.** The page says "Not managed" also when OpenGPUaaS has not looked at the node yet, or cannot, and loading it again does not tell the difference. A cluster administrator checks all three:
+
+1. **Each pool that you noted says `Unmanaged` for the node.** The controller must be running, since it writes this:
+
+   ```sh
+   oc get gpupools -o jsonpath='{range .items[*]}{.metadata.name} ({.status.readableName}):{range .status.unmanagedNodes[?(@.node=="<node>")]} {.phase} {.reservations}{end}{"\n"}{end}'
+   ```
+
+   `Draining` with a number means that somebody still holds a GPU there. Nothing after the name of a pool means that OpenGPUaaS has confirmed nothing for it.
+2. **No claim holds a GPU of the node**, also when its reservation is gone:
+
+   ```sh
+   oc get resourceclaims -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{range .status.allocation.devices.results[*]} {.driver}={.pool}{end}{"\n"}{end}'
+   ```
+
+   After the `=` stands the driver's name for the group of devices: with NVIDIA's driver it is the name of the node. No line may have the name of this node there. If you cannot tell which node a line belongs to, count it as this one.
+3. **No pod has a GPU of the node without a claim**: in `oc describe node <node>`, under "Allocated resources", each line that begins with `nvidia.com/` shows 0, or there is none.
+
+If a check fails, gives an error, or does not agree with another, change nothing on the node. Wait some minutes and do all three again; if it stays so, find the reason first. Do them once more just before you start.
 
 A pod gets a whole GPU of the node by asking for `nvidia.com/gpu`. In a namespace with a team it is refused. Any namespace without a team can take these GPUs, with no reservation, limit or end date: limit it yourself, for example with a ResourceQuota on `requests.nvidia.com/gpu`.
 
@@ -319,6 +339,7 @@ No page sets a factor. A price that you add on **Pools and cards** has none: fro
 1. Run `oc edit gpupool <pool>`. This takes the right to write `gpupools` (see [The same from the portal, the API and Git](#the-same-from-the-portal-the-api-and-git), note 1).
 2. In `spec.pricing`, add an entry with its date `from`, its costs (`costPerGBHour`, `costPerCardHour`), and `levelFactors`: at most 8 levels, each with its `level` and its `factor`, from 0 to 999.999999. `from` is a full time such as `"2027-02-01T00:00:00Z"`. Costs and factors stand in quotes too.
 3. Check what counts, and from when (`effectiveFrom`): `oc get gpupool <pool> -o jsonpath='{range .status.appliedPricing[*]}{.effectiveFrom} GB={.costPerGBHour} card={.costPerCardHour} currency={.currency} {.levelFactors}{"\n"}{end}'`.
+   This is the list by the clock of the controller's node. It is the whole answer only when `oc get gpupool <pool> -o jsonpath='{.status.pricingByServerClock}'` shows nothing. If that shows anything, also `{}`, there is a second list, by the clock of the API server, and an hour costs the lower of the two: see [Rare cases where a price can be wrong or late](#rare-cases-where-a-price-can-be-wrong-or-late). What was charged is in the files of **Usage and billing**.
 
 - The factors belong to their price and start with it. Once the price is in force they stay: an edit is ignored, and the condition `PricingApplied` of the pool is False with reason `AppliedWeightChanged`. Add a new entry with a later date instead.
 - A factor for a level that is not configured does nothing. The condition then has the reason `PriceOfUnknownLevel`.
@@ -330,9 +351,11 @@ A discount takes a percentage off every price for one team, from a date on. It c
 
 No page sets or shows a discount. A change saved on the page of the team keeps it.
 
-1. Run `oc edit gputeam <team>`. This takes the right to write `gputeams` (note 1, as above). A team without this object gets it with the first change saved on its page.
-2. In `spec.discounts`, add an entry with its date `from`, a full time as above, and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries. When the list is full, take out those that a later one in force has replaced: past hours keep their discount.
-3. Check what counts, and from when (`effectiveFrom`): `oc get gputeam <team> -o jsonpath='{range .status.appliedDiscounts[*]}{.effectiveFrom} {.percent}{"\n"}{end}'`.
+1. Find the object of the team: `oc get gputeams`. Look for the name of the team in the column **TEAM**, exactly as written, capitals and dots included, and take the word in the column **NAME** of that line. The two can differ, and the name of one team can be the object of another. No line: the team gets its object with the first change saved on its page. More than one line: find out first why there are two; until then the smaller discount counts.
+2. Run `oc edit gputeam <object>`, with that NAME. This takes the right to write `gputeams` (note 1, as above). Check that `spec.team` is the team you mean before you change anything.
+3. In `spec.discounts`, add an entry with its date `from`, a full time as above, and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries. When the list is full, take out those that a later one in force has replaced: past hours keep their discount.
+4. Check what counts, and from when (`effectiveFrom`): `oc get gputeam <object> -o jsonpath='{.spec.team}{"\n"}{range .status.appliedDiscounts[*]}{.effectiveFrom} {.percent}{"\n"}{end}'`.
+   The first line is the name of the team: it must be the one you mean. The list is the one by the clock of the controller's node. It is the whole answer only when `oc get gputeam <object> -o jsonpath='{.status.discountsByServerClock}'` shows nothing. If that shows anything, also `{}`, there is a second list, by the clock of the API server, and at each moment the larger discount of the two counts: a discount that has ended in one list can still count. What was charged is in the files of **Usage and billing**.
 
 - A discount never changes hours that are past: with a date in the past it counts from when the controller first sees it.
 - Discounts are not added up: from its date on, an entry replaces the one before.
