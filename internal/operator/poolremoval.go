@@ -261,13 +261,6 @@ func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGP
 // while the live switch may be on: the names stay those of before, the rest is
 // written, and the error is errStackSwitchOn (countedNames).
 func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unstructured) error {
-	return r.applyNamedWith(ctx, rendered, r.countedNames)
-}
-
-// applyNamedWith is applyNamed with another choice of the device-plugin names,
-// made for the version read. An error with a policy is returned once that policy
-// is written.
-func (r *Reconciler) applyNamedWith(ctx context.Context, rendered *unstructured.Unstructured, choose func(ctx context.Context, rendered, live *unstructured.Unstructured) (*unstructured.Unstructured, error)) error {
 	return retryNamed(func() error {
 		live, err := r.getPolicy(ctx, rendered.GetName())
 		if apierrors.IsNotFound(err) {
@@ -275,7 +268,7 @@ func (r *Reconciler) applyNamedWith(ctx context.Context, rendered *unstructured.
 		} else if err != nil {
 			return err
 		}
-		rendered, on := choose(ctx, rendered, live)
+		rendered, on := r.countedNames(ctx, rendered, live)
 		if rendered == nil {
 			return on
 		}

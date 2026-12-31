@@ -303,7 +303,7 @@ esac
 						said += line
 					}
 				}
-				if tt.want == "" && said != "" || tt.want != "" && !(strings.HasPrefix(said, "FAIL  GPU stack switch: ") && strings.Contains(said, tt.want) && strings.Contains(said, order)) {
+				if tt.want == "" && said != "" || tt.want != "" && !(strings.HasPrefix(said, "FAIL  GPU stack switch: ") && strings.Contains(said, tt.want) && strings.Contains(said, order) && strings.Contains(said, "then wait a minute and bring no node back meanwhile")) {
 					t.Errorf("%v: want %q, said %q", args, tt.want, said)
 				}
 			}

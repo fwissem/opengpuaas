@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
-	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -181,9 +180,6 @@ type Reconciler struct {
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool
-	// queue is that of the controller, set when it starts, to ask for an
-	// install pass (askInstallPass); nil in most tests.
-	queue poolClassesQueue
 	// guardSeen is since when the guard of the pool editor role is in force.
 	guardSeen guardSight
 	// clientGood is since when each look found the OAuth client written and
@@ -229,7 +225,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&resourcev1.ResourceSlice{}, poolClassesHandler, builder.OnlyMetadata).
 		Watches(&v1alpha1.OpenGPUaaS{}, poolClassesHandler).
 		WatchesRawSource(poolClassesStart).
-		WatchesRawSource(source.Func(func(_ context.Context, q poolClassesQueue) error { r.queue = q; return nil })).
 		Complete(r)
 }
 

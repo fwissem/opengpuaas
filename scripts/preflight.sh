@@ -1028,7 +1028,7 @@ check_live_switch() { # ss_bad: the names that the switch does not count
   else
     return 0
   fi
-  fail "GPU stack switch: $ls_why, while devicePluginResourceNames of the overlay lists $ss_bad, which the switch does not count. An install writes the policies before the key, so both would be in force together: set the switch off and install, wait a minute, then add the name. If the policy in the cluster has the name already, set the key alone first: oc -n $ls_ns patch configmap opengpuaas-policy-params --type merge -p '{\"data\":{\"switchGPUStack\":\"false\"}}'"
+  fail "GPU stack switch: $ls_why, while devicePluginResourceNames of the overlay lists $ss_bad, which the switch does not count. An install writes the policies before the key, so both would be in force together: set the switch off and install, wait a minute, then add the name. If the policy in the cluster has the name already, set the key alone first: oc -n $ls_ns patch configmap opengpuaas-policy-params --type merge -p '{\"data\":{\"switchGPUStack\":\"false\"}}', then wait a minute and bring no node back meanwhile"
 }
 
 # 25. The OpenShift AI option (decision 101), when the overlay has it

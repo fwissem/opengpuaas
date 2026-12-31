@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -11,8 +13,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/util/workqueue"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
@@ -591,86 +591,76 @@ func TestStackSwitchUninstall(t *testing.T) {
 }
 
 // TestStackSwitchLook: the look at the classes puts a policy back from the spec
-// applied last. It never brings a renamed GPU in, whatever the switch: it keeps
-// the live names, and asks for the install pass when that has one to add.
+// applied last. A lost renamed GPU comes back with it at once when the switch is
+// off, and stays out while the switch may be on.
 func TestStackSwitchLook(t *testing.T) {
 	t.Parallel()
-	for name, tt := range map[string]struct {
-		live string // expression of the list; "-": the policy is missing
-		want []string
-		asks bool
-	}{
-		"policy missing":    {"-", inventory.DevicePluginGPUNames, true},
-		"list empty":        {"[]", inventory.DevicePluginGPUNames, true},
-		"earlier names":     {celList([]string{"nvidia.com/gpu"}), []string{"nvidia.com/gpu"}, true},
-		"renamed GPU there": {celList([]string{renamedGPU}), []string{renamedGPU}, false},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			g := startedStackSwitch(t, "a valid edit", false)
-			g.passes("applied")
-			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
-			defer queue.ShutDown()
-			g.r.queue = queue
-			if tt.live == "-" {
-				delete(g.objs, vap+"/"+extendedPolicy)
-			} else {
-				g.setVariable(extendedPolicy, "gpuResourceNames", "[]") // damaged
-				g.setVariable(extendedPolicy, "devicePluginResourceNames", tt.live)
-			}
-			if err := g.look(); err != nil {
-				t.Fatal(err)
-			}
-			if got := g.variable(extendedPolicy, "gpuResourceNames"); got == "[]" || got == "" {
-				t.Errorf("the policy is not repaired: %q", got)
-			}
-			if got, want := g.variable(extendedPolicy, "devicePluginResourceNames"), celList(sortedNames(tt.want)); got != want {
-				t.Errorf("the look wrote the names %s, want %s", got, want)
-			}
-			if got := queue.Len() == 1; got != tt.asks {
-				t.Fatalf("asked for the install pass: %v, want %v", got, tt.asks)
-			}
-			if tt.asks {
-				if got, _ := queue.Get(); got != installRequest(g.ctx, nil)[0] {
-					t.Errorf("asked for %v", got)
+	for _, value := range []string{"false", "true"} {
+		for _, missing := range []bool{true, false} {
+			t.Run(fmt.Sprintf("switch %s, policy missing %v", value, missing), func(t *testing.T) {
+				t.Parallel()
+				g := startedStackSwitch(t, "a valid edit", false)
+				g.passes("applied")
+				g.setParameter(pools.ParamSwitchGPUStack, value)
+				if missing {
+					delete(g.objs, vap+"/"+extendedPolicy)
+				} else {
+					g.setVariable(extendedPolicy, "gpuResourceNames", "[]") // damaged
+					g.setVariable(extendedPolicy, "devicePluginResourceNames", "[]")
 				}
-			}
-			g.passes("the pass that follows")
-			if got := g.variable(extendedPolicy, "devicePluginResourceNames"); got != celList([]string{renamedGPU}) {
-				t.Errorf("the pass that follows: the names are %s", got)
-			}
-		})
+				if err := g.look(); err != nil {
+					t.Fatal(err)
+				}
+				if got := g.variable(extendedPolicy, "gpuResourceNames"); got == "[]" || got == "" {
+					t.Errorf("the policy is not repaired: %q", got)
+				}
+				want := []string{renamedGPU}
+				if value == "true" {
+					want = inventory.DevicePluginGPUNames
+				}
+				if got := g.variable(extendedPolicy, "devicePluginResourceNames"); got != celList(sortedNames(want)) {
+					t.Errorf("the look wrote the names %s, want %q", got, want)
+				}
+				g.passes("the next pass")
+				if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "false" || got != celList([]string{renamedGPU}) {
+					t.Errorf("the next pass: the switch is %q with the names %s", g.stackSwitch(), got)
+				}
+			})
+		}
 	}
 }
 
-// TestStackSwitchLookInBetween: the spec applied has the renamed GPU and the
-// switch off, and an edit asks for the default names and the switch on. A look
-// that still has the earlier spec runs in the middle of the install pass, behind
-// the policies, and finds one damaged. One request at a time is worked on, so
-// this order is forced here.
-func TestStackSwitchLookInBetween(t *testing.T) {
+// TestOneRequestAtATime: the guard of the device-plugin names (applyNamed) looks
+// at the switch and then writes the policy. That is enough because the install
+// pass, the look at the classes and the uninstall share one controller with one
+// worker, which is the default. With more workers, a look with the spec applied
+// before could write a renamed GPU just before an install pass turns the switch on.
+func TestOneRequestAtATime(t *testing.T) {
 	t.Parallel()
-	g := startedStackSwitch(t, "a valid edit", false)
-	g.passes("applied")
-	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
-		cr.Spec.DevicePluginResourceNames = nil
-		cr.Spec.UnmanagedNodes.SwitchGPUStack = true
-	})
-	looked := false
-	g.before = func(request string) error {
-		if g.forbiddenPair() {
-			t.Errorf("before %q the switch is on with the renamed GPU in the policy", request)
+	controllers := 0
+	for _, dir := range []string{".", "../../cmd/operator"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s: %d files, %v", dir, len(files), err)
 		}
-		if request == "apply ConfigMap/"+PolicyParamsConfigMap && !looked {
-			looked = true
-			g.setVariable(extendedPolicy, "gpuResourceNames", "[]")
-			return g.look()
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			text, err := os.ReadFile(file) //nolint:gosec // the package's own source
+			if err != nil {
+				t.Fatal(err)
+			}
+			controllers += strings.Count(string(text), "NewControllerManagedBy(")
+			for _, more := range []string{"MaxConcurrentReconciles", "GroupKindConcurrency"} {
+				if strings.Contains(string(text), more) {
+					t.Errorf("%s sets %s: the guard in applyNamed needs one request at a time", file, more)
+				}
+			}
 		}
-		return nil
 	}
-	g.passes("the edit")
-	if !looked || g.stackSwitch() != "true" || g.forbiddenPair() {
-		t.Errorf("looked %v: the switch is %q with the names %s", looked, g.stackSwitch(), g.variable(extendedPolicy, "devicePluginResourceNames"))
+	if controllers != 1 {
+		t.Errorf("the operator has %d controllers, want one", controllers)
 	}
 }
 

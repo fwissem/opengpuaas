@@ -25,7 +25,9 @@ import (
 // together in the cluster (decision 126). The switch is a parameter and the
 // names are in a policy, so two objects: every write of that policy looks at
 // the live switch first (applyNamed), and the switch goes on only after the
-// policies. The look at the classes adds no such name at all (noNewNames).
+// policies. No other write of the operator comes in between: the look at the
+// classes and the uninstall go through the same queue, one request at a time
+// (poolClassesRequest, TestOneRequestAtATime).
 
 const (
 	extendedResourcePolicy = "gpu-extended-resource-protection"
@@ -40,9 +42,6 @@ var errStackSwitchOn = errors.New("the GPU stack switch may still be on")
 // errNamesHeld is with errStackSwitchOn when a policy was not given the names of
 // the spec for it.
 var errNamesHeld = errors.New("the policy " + extendedResourcePolicy + " keeps its earlier device-plugin names until the GPU stack switch is off; pods of teams can still ask for a name that is not among them")
-
-// errNamesLeft: names wait for the install pass (noNewNames).
-var errNamesLeft = errors.New("the install pass adds the device-plugin names")
 
 // stackSwitchMayBeOn: the controller keeps its last value for one it cannot
 // read, and when the ConfigMap is gone, so only false and empty are off.
@@ -85,7 +84,8 @@ func (r *Reconciler) patchParameter(ctx context.Context, namespace, key, value s
 // the list is never empty (that turns the rule off), and the error is
 // errStackSwitchOn with errNamesHeld.
 func (r *Reconciler) countedNames(ctx context.Context, rendered, live *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-	if len(uncountedNames(rendered)) == 0 {
+	names, _ := policyNames(rendered, devicePluginNamesList)
+	if len((Settings{DevicePluginResourceNames: names}).uncountedGPUNames()) == 0 {
 		return rendered, nil
 	}
 	on := true
@@ -100,60 +100,15 @@ func (r *Reconciler) countedNames(ctx context.Context, rendered, live *unstructu
 	if err != nil {
 		held = fmt.Errorf("%w: %w; %w", errStackSwitchOn, err, errNamesHeld)
 	}
-	names := liveNames(live)
+	names = nil
+	if live != nil {
+		names, _ = policyNames(live, devicePluginNamesList)
+	}
 	rendered = rendered.DeepCopy()
 	if err := setNames(rendered, devicePluginNamesList, slices.Concat(names, inventory.DevicePluginGPUNames)); err != nil {
 		return nil, err
 	}
 	return rendered, held
-}
-
-// noNewNames is the rendered policy without the device-plugin names that the
-// switch does not count and the live policy does not have; the error is
-// errNamesLeft when there are such. The look at the classes writes it, from a
-// spec that an install pass may be about to replace: so it cannot bring back a
-// name after which that pass turns the switch on. It needs no look at the
-// switch, as it is written on the version of live. The list is never empty.
-func noNewNames(_ context.Context, rendered, live *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-	uncounted, old := uncountedNames(rendered), liveNames(live)
-	left := slices.DeleteFunc(slices.Clone(uncounted), func(name string) bool { return slices.Contains(old, name) })
-	if len(left) == 0 {
-		return rendered, nil
-	}
-	names, _ := policyNames(rendered, devicePluginNamesList)
-	names = slices.DeleteFunc(slices.Concat(names, old), func(name string) bool { return slices.Contains(left, name) })
-	if len(names) == 0 {
-		names = inventory.DevicePluginGPUNames
-	}
-	rendered = rendered.DeepCopy()
-	if err := setNames(rendered, devicePluginNamesList, names); err != nil {
-		return nil, err
-	}
-	return rendered, fmt.Errorf("%w: %s", errNamesLeft, strings.Join(left, ", "))
-}
-
-// uncountedNames are the device-plugin names of a policy that the switch does
-// not count.
-func uncountedNames(policy *unstructured.Unstructured) []string {
-	names, _ := policyNames(policy, devicePluginNamesList)
-	return slices.DeleteFunc(names, func(name string) bool { return inventory.IsDevicePluginGPU(corev1.ResourceName(name)) })
-}
-
-// liveNames are the device-plugin names of the live policy, nil: there is none.
-func liveNames(live *unstructured.Unstructured) []string {
-	if live == nil {
-		return nil
-	}
-	names, _ := policyNames(live, devicePluginNamesList)
-	return names
-}
-
-// askInstallPass asks for an install pass now, as an event of the OpenGPUaaS
-// does; it waits for its turn behind this request.
-func (r *Reconciler) askInstallPass(ctx context.Context) {
-	if r.queue != nil {
-		r.queue.Add(installRequest(ctx, nil)[0])
-	}
 }
 
 // reportStackSwitch says on the conditions that the switch may still be on, and
