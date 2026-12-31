@@ -260,7 +260,6 @@ func TestCostOfCards(t *testing.T) {
 	s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromReserved
 	p := price(s.clk.Now().Add(-time.Hour), "EUR", "0.01")
 	p.CostPerCardHour = "0.5"
-	p.CostPerCardHour = "0.5"
 	setPrices(s, p)
 	changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { q := qty("80Gi"); gp.Status.CardMemory = &q })
 	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "24h"), true)
@@ -572,8 +571,8 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 		"reserve, free now, from the creation":    {from: reservation.DurationFromCreation, first: 120, form: reserve, want: atOnce},
 		"reserve, after the end":                  {from: reservation.DurationFromCreation, first: 90, form: reserve, want: costUnknown},
 		"reserve, after the end, deleted at once": {from: reservation.DurationFromCreation, first: 36, form: reserve, setup: func(s testServer) { s.srv.cfg.ExpiryGrace = 0 }, want: atOnce},
-		"reserve, held after the end":             {from: reservation.DurationFromCreation, first: -1, form: reserve, want: "Waiting is free. After the end date the GPU still counts until you release it, for up to 3 days."},
-		"reserve, held a day after the end":       {from: reservation.DurationFromCreation, first: -1, form: reserve, setup: func(s testServer) { s.srv.cfg.ExpiryGrace = 24 * time.Hour }, want: "you release it, for up to 1 day."},
+		"reserve, held after the end":             {from: reservation.DurationFromCreation, first: -1, form: reserve, want: "Waiting is free. After the end date the GPU still counts until you release it, normally for up to 3 days."},
+		"reserve, held a day after the end":       {from: reservation.DurationFromCreation, first: -1, form: reserve, setup: func(s testServer) { s.srv.cfg.ExpiryGrace = 24 * time.Hour }, want: "you release it, normally for up to 1 day."},
 		"reserve, deleted at the end":             {from: reservation.DurationFromCreation, first: -1, form: reserve, setup: func(s testServer) { s.srv.cfg.ExpiryGrace = 0 }, want: "Waiting is free. Reserve"},
 		"a Lifetime, from the creation":           {from: reservation.DurationFromCreation, first: -1, form: with(reserve, fieldLifetime, confirmYes), want: "Waiting is free. Until an administrator approves"},
 		"reserve, another price after the end":    {from: reservation.DurationFromReserved, first: -1, then: 36, form: reserve, want: maybeLater},
@@ -590,7 +589,14 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 		"add, a currency not known":               {from: reservation.DurationFromCreation, unread: 12, want: costUnknown},
 		"a Lifetime, the next one not known":      {from: reservation.DurationFromReserved, first: -1, unread: 480, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
 		"a Lifetime, free now":                    {from: reservation.DurationFromReserved, first: 36, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
-		"a Lifetime, free now, no price yet":      {from: reservation.DurationFromReserved, form: with(reserve, fieldLifetime, confirmYes), want: atOnce},
+		// 876576 hours are 100 years: no date is too far to be said.
+		"a Lifetime, money in 100 years":         {from: reservation.DurationFromCreation, units: true, first: 876576, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
+		"a Lifetime, money much later":           {from: reservation.DurationFromCreation, units: true, first: 2000000, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
+		"a Lifetime, not known much later":       {from: reservation.DurationFromCreation, units: true, unread: 2000000, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
+		"reserve, none free, money much later":   {from: reservation.DurationFromReserved, units: true, first: 2000000, form: reserve, setup: noFreeSlice, want: costUnknown},
+		"add, not valid, money much later":       {from: "Someday", units: true, first: 2000000, want: costUnknown},
+		"reserve, a known end, money much later": {from: reservation.DurationFromCreation, units: true, first: 2000000, form: reserve, want: atOnce},
+		"a Lifetime, free now, no price yet":     {from: reservation.DurationFromReserved, form: with(reserve, fieldLifetime, confirmYes), want: atOnce},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -694,7 +700,7 @@ func TestAddDaysAfterAnEarlierEnd(t *testing.T) {
 // but a price that starts in them is named, on Add days, Reserve and a Lifetime.
 func TestCostAfterTheEndDate(t *testing.T) {
 	t.Parallel()
-	const counts, later = " After the end date the GPU still counts until you release it, for up to 3 days.", " A later price may apply then."
+	const counts, later = " After the end date the GPU still counts until you release it, normally for up to 3 days.", " A later price may apply then."
 	reserve := daysForm("team-b", "pool-a", "20Gi", "1")
 	for name, tt := range map[string]struct {
 		first, then int    // hours from now to the first price in EUR and to a higher one
@@ -948,6 +954,7 @@ func TestOpenShiftAIBoxWritten(t *testing.T) {
 	t.Parallel()
 	for name, tt := range map[string]struct {
 		prepare func(testServer)
+		between func(testServer) // after the page of the cost was shown
 		form    []string
 		priced  bool
 		code    int
@@ -963,6 +970,11 @@ func TestOpenShiftAIBoxWritten(t *testing.T) {
 		"closed meanwhile": {prepare: func(s testServer) {
 			changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { gp.Spec.OpenShiftAI = false })
 		}, form: []string{fieldOpenShiftAI, confirmYes}, code: 422, text: "is not open to OpenShift AI."},
+		"closed after the cost was shown": {between: func(s testServer) {
+			changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { gp.Spec.OpenShiftAI = false })
+		}, form: []string{fieldOpenShiftAI, confirmYes}, priced: true, code: 422, text: "is not open to OpenShift AI."},
+		"switched off after the cost was shown": {between: func(s testServer) { openToAI(s, "false") }, form: []string{fieldOpenShiftAI, confirmYes}, priced: true, code: 422,
+			text: "OpenShift AI support is off."},
 		"switched off meanwhile": {prepare: func(s testServer) { openToAI(s, "false") }, form: []string{fieldOpenShiftAI, confirmYes}, code: 422,
 			text: "OpenShift AI support is off."},
 		"the pool not readable": {prepare: func(s testServer) { s.kube.poolGetErr = errors.New("no answer") }, form: []string{fieldOpenShiftAI, confirmYes}, code: 503},
@@ -978,6 +990,9 @@ func TestOpenShiftAIBoxWritten(t *testing.T) {
 				tt.prepare(s)
 			}
 			rec := s.postForm(t, routeAssign, "alice", with(daysForm("team-b", "pool-a", "20Gi", "3"), tt.form...), true)
+			if tt.between != nil {
+				tt.between(s)
+			}
 			if tt.priced {
 				rec = s.postForm(t, routeAssign, "alice", confirmed(t, rec.Body.String()), true)
 			}

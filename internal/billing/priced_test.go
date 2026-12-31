@@ -45,6 +45,32 @@ func TestPricedAsBilled(t *testing.T) {
 	}
 }
 
+// TestLastChange: nothing changes from there on, by either clock, however far.
+func TestLastChange(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	far, farther := now.AddDate(101, 0, 0), now.AddDate(280, 0, 0)
+	entry := func(at time.Time) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{EffectiveFrom: metav1.NewTime(at), Currency: "EUR", CostPerGBHour: "1"}
+	}
+	for name, tt := range map[string]struct {
+		applied, byServer []v1alpha1.AppliedPriceWeight
+		want              time.Time
+	}{
+		"no price":           {want: now},
+		"in force":           {applied: []v1alpha1.AppliedPriceWeight{entry(now.Add(-time.Hour))}, want: now},
+		"far":                {applied: []v1alpha1.AppliedPriceWeight{entry(now), entry(far)}, want: far},
+		"the other clock":    {applied: []v1alpha1.AppliedPriceWeight{entry(now)}, byServer: []v1alpha1.AppliedPriceWeight{entry(now), entry(farther)}, want: farther},
+		"both, other sooner": {applied: []v1alpha1.AppliedPriceWeight{entry(farther)}, byServer: []v1alpha1.AppliedPriceWeight{entry(far)}, want: farther},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tariff := PoolTariff(&v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: tt.applied, PricingByServerClock: &v1alpha1.PricingByClock{Applied: tt.byServer}}})
+			if got := tariff.LastChange(now, Attrs{}); !got.Equal(tt.want) {
+				t.Errorf("last change %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestPriced(t *testing.T) {
 	day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
 	entry := func(d int, gb, card string) v1alpha1.AppliedPriceWeight {

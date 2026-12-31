@@ -45,6 +45,19 @@ func (t *Tariff) UnreadWithin(h Holding, from, to time.Time) bool {
 	}
 }
 
+// LastChange is the last instant after from when a price, or a discount of the
+// team of a, takes effect by either clock, as far as is known now; from itself
+// when there is none.
+func (t *Tariff) LastChange(from time.Time, a Attrs) time.Time {
+	for {
+		_, next := t.At(from, a)
+		if next.IsZero() {
+			return from
+		}
+		from = next
+	}
+}
+
 // unreadFor tells whether, by either clock, the price in force at the instant at
 // would price h, and only its currency is missing.
 func (t *Tariff) unreadFor(h Holding, at time.Time) bool {

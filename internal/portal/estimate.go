@@ -190,7 +190,8 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	pricedUntil := func(end time.Time) bool {
 		return len(currencies(tariff.Estimate(held, billing.Attrs{}, from, end).Costs)) > 0
 	}
-	priced, longest := pricedUntil(to), from.AddDate(100, 0, 0)
+	// However late the last price starts, it can apply to hours without an end.
+	priced, longest := pricedUntil(to), tariff.LastChange(from, billing.Attrs{}).Add(time.Second)
 	known := to // a price after it does not count, or is said to be left out
 	switch {
 	case q.lifetime || !priced && (q.later || q.unknown != ""):
@@ -230,7 +231,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	}
 	after := ""
 	if grace := s.cfg.ExpiryGrace; grace > 0 {
-		after = " After the end date the GPU still counts until you release it, for up to " + daysText(grace) + "."
+		after = " After the end date the GPU still counts until you release it, normally for up to " + daysText(grace) + "."
 		// A second earlier: a price that starts at the end is one too.
 		if _, next := tariff.At(to.Add(-time.Second), attrs); !next.IsZero() && next.Before(to.Add(grace)) {
 			after += " A later price may apply then."
@@ -246,7 +247,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	endless := ""
 	if len(currencies(perDay)) > 0 {
 		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
-		changes = tariff.Estimate(held, attrs, at, at.AddDate(100, 0, 0)).Changes
+		changes = tariff.Estimate(held, attrs, at, tariff.LastChange(at, attrs).Add(time.Second)).Changes
 	} else { // never "At most": approved, it has no end
 		first = periodCost(e, q.length, false, false)
 		endless = " Once approved, it has no end date, and every day you hold the GPU counts."
