@@ -1111,7 +1111,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	if in.lifetime {
 		ga.Spec.Kind = v1alpha1.KindLifetime
 	}
-	if !s.confirmCost(w, r, id, requestCost(in, page, facts, ga, held)) {
+	if !s.confirmCost(w, r, id, requestCost(in, page, facts, ga, held, joins)) {
 		return
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {

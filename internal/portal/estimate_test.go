@@ -498,6 +498,90 @@ func TestAddDaysKeepsTheEnd(t *testing.T) {
 	}
 }
 
+// noFreeSlice takes every 20Gi device of pool-a, so a request waits.
+func noFreeSlice(s testServer) {
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	for _, d := range []string{"card-0-part-1", "card-0-part-2", "card-0-part-3", "card-1-part-2", "card-1-part-3"} {
+		s.invr.assignments = append(s.invr.assignments, assignment("taken-"+d, "pool-a", "node-a", d, v1alpha1.PhaseReserved))
+	}
+}
+
+// TestCostOfAnUnknownStart: a price that starts later may apply to days whose
+// start is not known, so nothing is written before the user saw that. Only
+// what cannot have a price in a currency is written at once.
+func TestCostOfAnUnknownStart(t *testing.T) {
+	t.Parallel()
+	const atOnce = "" // no page
+	reserve := daysForm("team-b", "pool-a", "20Gi", "1")
+	for name, tt := range map[string]struct {
+		from  string
+		first int // hours from now to the first price in EUR; 0: none
+		units bool
+		form  url.Values // a new request; nil: a day more for one that waits
+		full  bool       // no free slice
+		want  string
+	}{
+		// 24 h asked for 18 h ago: the day added is hours 6 to 30 from the
+		// creation, 24 to 48 when the GPU is held now.
+		"add, not valid":                     {from: "Someday", first: 36, want: costUnknown},
+		"add, not valid, much later":         {from: "Someday", first: 480, want: costUnknown},
+		"add, not valid, no price":           {from: "Someday", want: atOnce},
+		"add, not valid, cost units":         {from: "Someday", units: true, want: atOnce},
+		"add, from the hold":                 {from: reservation.DurationFromReserved, first: 36, want: "About 4.80 EUR for 1 day. Time without a price yet (12h) is not counted."},
+		"add, from the hold, later":          {from: reservation.DurationFromReserved, first: 60, want: costUnknown},
+		"add, from the creation":             {from: reservation.DurationFromCreation, first: 36, want: atOnce},
+		"reserve, not valid":                 {from: "Someday", first: -1, form: reserve, want: costUnknown},
+		"reserve, not valid, later":          {from: "Someday", first: 36, form: reserve, want: costUnknown},
+		"reserve, not valid, cost units":     {from: "Someday", units: true, form: reserve, want: atOnce},
+		"reserve, free now":                  {from: reservation.DurationFromReserved, first: 36, form: reserve, want: atOnce},
+		"reserve, none free":                 {from: reservation.DurationFromReserved, first: 36, form: reserve, full: true, want: costUnknown},
+		"reserve, none free, cost units":     {from: reservation.DurationFromReserved, units: true, form: reserve, full: true, want: atOnce},
+		"reserve, none free, from creation":  {from: reservation.DurationFromCreation, first: 36, form: reserve, full: true, want: atOnce},
+		"a Lifetime, free now":               {from: reservation.DurationFromReserved, first: 36, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
+		"a Lifetime, free now, no price yet": {from: reservation.DurationFromReserved, form: with(reserve, fieldLifetime, confirmYes), want: atOnce},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.params.Data[reservation.ParamDurationFrom] = tt.from
+			now := s.clk.Now()
+			switch {
+			case tt.units:
+				setPrices(s, price(now.Add(-time.Hour), "", "3"))
+			case tt.first != 0:
+				setPrices(s, price(now.Add(time.Duration(tt.first)*time.Hour), "EUR", "0.02"))
+			}
+			if tt.full {
+				noFreeSlice(s)
+			}
+			path, form := routeAssign, tt.form
+			if form == nil {
+				ga := reservedAssignment("team-b", "late", now.Add(-18*time.Hour), now.Add(6*time.Hour))
+				ga.Spec.Duration = &metav1.Duration{Duration: 24 * time.Hour}
+				ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending}
+				s.kube.put(ga)
+				path, form = "/namespaces/team-b/assignments/late/extend", extendForm(s.kube.get("team-b", "late"), "1")
+			}
+			writes := func() int { return len(s.kube.created) + len(s.kube.patches) }
+			rec := s.postForm(t, path, "alice", form, true)
+			if tt.want == atOnce {
+				if rec.Code != http.StatusSeeOther || writes() != 1 {
+					t.Errorf("not written at once: %d, %s", rec.Code, pageText(rec.Body.String()))
+				}
+				return
+			}
+			text := pageText(rec.Body.String())
+			if writes() != 0 || !strings.Contains(text, tt.want) || tt.want == costUnknown && strings.Contains(text, "EUR") {
+				t.Fatalf("%d writes, want %q: %s", writes(), tt.want, text)
+			}
+			if rec = s.postForm(t, path, "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || writes() != 1 {
+				t.Errorf("the confirmation: %d, %d writes, %s", rec.Code, writes(), pageText(rec.Body.String()))
+			}
+		})
+	}
+}
+
 // TestAddDaysOfCards: whole cards that were held are billed with the card
 // memory of their record, whatever the pool's is now; without a record that
 // can be read there is no amount.
@@ -507,12 +591,14 @@ func TestAddDaysOfCards(t *testing.T) {
 		recorded, cardPrice string // the record's memory, "" for none
 		cards               int32
 		waits, failed       bool // never held; the record cannot be read
-		want                string
+		units               bool
+		want                string // "": no page
 	}{
 		"another card memory now":     {recorded: "80Gi", cards: 1, want: "About 19.20 EUR for 1 day"},
 		"two cards":                   {recorded: "160Gi", cards: 2, want: "About 38.40 EUR for 1 day"},
 		"a price for each card":       {recorded: "80Gi", cards: 1, cardPrice: "0.5", want: "About 12.00 EUR for 1 day"},
 		"no record yet":               {cards: 1, want: costUnknown},
+		"no record, cost units":       {cards: 1, units: true},
 		"the record cannot be read":   {recorded: "80Gi", cards: 1, failed: true, want: costUnknown},
 		"not held yet: the pool's is": {cards: 1, waits: true, want: "About 9.60 EUR for 1 day"},
 	} {
@@ -521,7 +607,9 @@ func TestAddDaysOfCards(t *testing.T) {
 			s := wholeCardServer(t)
 			s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromReserved
 			p := price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0.01")
-			p.CostPerCardHour = tt.cardPrice
+			if p.CostPerCardHour = tt.cardPrice; tt.units {
+				p.Currency = ""
+			}
 			setPrices(s, p)
 			changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { q := qty("40Gi"); gp.Status.CardMemory = &q })
 			ga := idleAssignment(s, "team-b", "cards")
@@ -542,7 +630,7 @@ func TestAddDaysOfCards(t *testing.T) {
 			}
 			q := s.srv.addedCost(t.Context(), userFlow(ga), ga, nsLevel{name: "default", judged: true, from: reservation.DurationFromReserved}, 1)
 			lines := s.srv.costLines(t.Context(), q, s.clk.Now())
-			if len(lines) == 0 || !strings.HasPrefix(lines[0], tt.want) {
+			if (len(lines) == 0) != (tt.want == "") || len(lines) > 0 && !strings.HasPrefix(lines[0], tt.want) {
 				t.Errorf("want %q, lines %q", tt.want, lines)
 			}
 		})
