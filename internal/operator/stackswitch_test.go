@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -104,21 +105,32 @@ func TestStackSwitchOfAnEarlierVersion(t *testing.T) {
 // last valid spec has it.
 func TestStackSwitchRefusedEdit(t *testing.T) {
 	t.Parallel()
-	for name, edit := range map[string]func(*v1alpha1.OpenGPUaaSSpec){
-		"the switch still on": renamed,
-		"the switch off, another field refused": func(s *v1alpha1.OpenGPUaaSSpec) {
+	for name, tt := range map[string]struct {
+		applied, edit func(*v1alpha1.OpenGPUaaSSpec)
+	}{
+		"the switch still on": {edit: renamed},
+		"the switch off, another field refused": {edit: func(s *v1alpha1.OpenGPUaaSSpec) {
 			renamed(s)
 			s.UnmanagedNodes.SwitchGPUStack = false
 			s.ExtendedResourceNames = []string{"gpu"}
-		},
+		}},
+		// An earlier version accepted the name; the edit takes it out.
+		"only the applied spec has the name": {applied: renamed, edit: func(s *v1alpha1.OpenGPUaaSSpec) {
+			s.ExtendedResourceNames = []string{"gpu"}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			g := newPassRig(t)
 			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.UnmanagedNodes.SwitchGPUStack = true })
 			g.passes("installed")
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+				if tt.applied != nil {
+					tt.applied(cr.Status.AppliedSpec)
+				}
+				tt.edit(&cr.Spec)
+			})
 			good := slices.Clone(g.cr().Status.AppliedSpec.DevicePluginResourceNames)
-			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { edit(&cr.Spec) })
 			g.passes("refused")
 			g.refusedFor("gpu", stackSwitchGoesOff)
 			if got := g.stackSwitch(); got != "false" {
@@ -156,7 +168,9 @@ func TestStackSwitchNotWritten(t *testing.T) {
 		err        bool
 	}{
 		"the write fails": {
-			func(g *passRig) { g.failOn("patch ConfigMap/" + PolicyParamsConfigMap) },
+			func(g *passRig) {
+				g.failOn("patch ConfigMap/"+PolicyParamsConfigMap, "apply ConfigMap/"+PolicyParamsConfigMap)
+			},
 			func(g *passRig) { g.before = nil }, true},
 		"the namespace is not accepted": {
 			func(g *passRig) { g.label("Namespace/"+g.cr().Status.Namespace, ApplicationNamespaceLabel, "") },
@@ -235,6 +249,86 @@ func TestStackSwitchOffFirst(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestStackSwitchGuardDamaged: the policy that guards the parameters was
+// changed so that it refuses the operator too. The refused early write does
+// not stop the pass, which repairs the policies and then writes the switch
+// off; while a type check keeps it from that, Ready stays False.
+func TestStackSwitchGuardDamaged(t *testing.T) {
+	t.Parallel()
+	const guard = vap + "/policy-params-protection"
+	for name, edit := range map[string]func(*v1alpha1.OpenGPUaaSSpec){
+		"a refused edit": renamed,
+		"a valid edit": func(s *v1alpha1.OpenGPUaaSSpec) {
+			renamed(s)
+			s.UnmanagedNodes.SwitchGPUStack = false
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newPassRig(t)
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.UnmanagedNodes.SwitchGPUStack = true })
+			g.passes("installed")
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { edit(&cr.Spec) })
+			// breakGuard: the guard refuses until it is applied again.
+			breakGuard := func() {
+				repaired := false
+				g.before = func(request string) error {
+					repaired = repaired || request == "apply "+guard
+					if !repaired && strings.HasSuffix(request, " ConfigMap/"+PolicyParamsConfigMap) && !strings.HasPrefix(request, "get ") {
+						return errors.New("the guard refuses")
+					}
+					return nil
+				}
+			}
+
+			breakGuard()
+			g.kube.types = map[string]map[string]any{userPolicy: {}} // not type-checked
+			g.passes("waits for the type check")
+			conditions := g.cr().Status.Conditions
+			if got := g.stackSwitch(); got != "true" {
+				t.Fatalf("the switch is %q: this case needs it still on", got)
+			}
+			if meta.IsStatusConditionTrue(conditions, ConditionReady) || !meta.IsStatusConditionFalse(conditions, ConditionFor(PartConfiguration)) {
+				t.Errorf("the switch is still on, but the conditions are %+v", conditions)
+			}
+			g.kube.types = nil
+
+			breakGuard()
+			g.setVariable(userPolicy, "pools", "[]") // drift
+			g.passes("repaired")
+			if got := g.stackSwitch(); got != "false" {
+				t.Errorf("the switch is %q, want false", got)
+			}
+			g.wantPolicies("repaired", []string{"mine"}, nil)
+		})
+	}
+}
+
+// TestStackSwitchUnreadableValue: the controller keeps its last value for one
+// it cannot read, so that goes off early too; off or empty needs no write.
+func TestStackSwitchUnreadableValue(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]string{"True": "false", "x": "false", "": "", "false": "false"} {
+		t.Run(fmt.Sprintf("%q", value), func(t *testing.T) {
+			t.Parallel()
+			g := newPassRig(t)
+			g.passes("installed")
+			params := g.objs["ConfigMap/"+PolicyParamsConfigMap].DeepCopy()
+			if err := unstructured.SetNestedField(params.Object, value, "data", pools.ParamSwitchGPUStack); err != nil {
+				t.Fatal(err)
+			}
+			g.store("ConfigMap/"+PolicyParamsConfigMap, params)
+			g.writes = nil
+			if err := g.r.stackSwitchOff(t.Context(), g.cr().Status.Namespace); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.stackSwitch(); got != want || (len(g.writes) > 0) != (value != want) {
+				t.Errorf("the switch is %q after the writes %q, want %q", got, g.writes, want)
+			}
+		})
 	}
 }
 

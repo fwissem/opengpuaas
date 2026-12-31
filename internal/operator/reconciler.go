@@ -722,10 +722,13 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		return ctrl.Result{}, errors.New(msg)
 	}
 	if !s.SwitchGPUStack {
+		// Refused, it does not stop the pass: the policy that refuses it may be
+		// one that this pass repairs. The parameters are written again below,
+		// which reports the error if it is refused too.
 		if err := r.stackSwitchOff(ctx, s.Namespace); err != nil {
 			setCondition(cr, ConditionFor(PartConfiguration), false, "ApplyFailed", err.Error())
 			notReady(cr, "ApplyFailed", string(PartConfiguration)+": "+err.Error())
-			return ctrl.Result{}, err
+			log.Error(err, "the GPU stack switch may still be on; the policies are applied first")
 		}
 	}
 

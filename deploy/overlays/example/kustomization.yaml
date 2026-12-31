@@ -432,7 +432,8 @@ replacements:
 #   # variables[0] pools, [1] extendedResourceNames (the class's
 #   # spec.extendedResourceName, if it sets one), [2] protectedDeviceClasses,
 #   # [3] devicePluginResourceNames (decision 55: refused in namespaces with
-#   # a team; a name ending in * is a prefix; [] turns the rule off), [4]
+#   # a team; a name ending in * is a prefix; [] turns the rule off; with
+#   # renamed GPUs the GPU stack switch must stay off, decision 126), [4]
 #   # teamLabel (set by the replacements above)
 #   - target:
 #       kind: ValidatingAdmissionPolicy
@@ -604,7 +605,8 @@ replacements:
 # affinity opengpuaas.io/gpu-stack NotIn [whole] (docs/install.md, "Nodes
 # outside OpenGPUaaS"). Never with a GPU resource name other than
 # nvidia.com/gpu, nvidia.com/gpu.shared and nvidia.com/mig-*: the switch does
-# not count a pod with another name, and its GPU could go to a team.
+# not count a pod with another name, and its GPU could go to a team
+# (decision 126).
 # patches:
 #   - target:
 #       kind: ConfigMap
