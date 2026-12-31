@@ -178,7 +178,10 @@ type AssignmentView struct {
 	PoolTitle    string `json:"-"`
 	ResourcePool string `json:"-"`
 	Anchor       string `json:"-"`
-	ExpiresText  string `json:"-"`
+	// OpenShiftAI says where a marked reservation stands with OpenShift AI;
+	// nil when it is not marked.
+	OpenShiftAI *aiLine `json:"-"`
+	ExpiresText string  `json:"-"`
 	// EndsIn is the time left of a Reserved assignment, not being
 	// released, ending within 3 days, for its "Ends in" chip; EndsSoon turns the chip gold when less
 	// than a quarter of its own span is left.
@@ -643,6 +646,7 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 	if n, whole := a.Spec.WholeCards(); whole {
 		v.Cards = int(n)
 	}
+	v.OpenShiftAI = openShiftAILine(a, v.PoolTitle)
 	//nolint:staticcheck // SA1019: holdEndedAt is still written for one release (decision 86); a hold it dates is a hold.
 	v.everHeld = st.ReservedAt != nil || st.HoldEndedAt != nil || len(st.PendingCloses) > 0
 	if st.ReservedAt != nil {

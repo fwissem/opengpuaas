@@ -1,0 +1,323 @@
+package portal
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"math/big"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/quota"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+)
+
+// The cost before the user confirms (docs/architecture.md, decision 127): on a
+// pool with a price in a currency a request, or days added, is written only
+// after a page that says what it costs. The figures are the bill's own
+// (billing.Estimate); the user sees what the namespace's team pays, never a
+// percent, a factor or the list price.
+
+const (
+	// fieldSeen names the estimate the user confirms (seenCost).
+	fieldSeen = "seen"
+	// seenFor is how long a page of a cost may be confirmed.
+	seenFor = time.Hour
+
+	costUnknown = "The cost cannot be shown now. You can still reserve."
+	costGone    = "This pool has no price now, so no cost can be shown."
+	costChanged = "Something changed since you looked. Look at it again."
+)
+
+// costQuestion is what a write asks the user to confirm the cost of.
+type costQuestion struct {
+	title, verb, back, active string
+	pool                      string
+	// what is held, in words ("20 GB slice in Training"), and as a
+	// reservation, whose spec alone is read.
+	what string
+	ga   *v1alpha1.GPUReservation
+	// start is when the time priced begins, zero: now; length how long it is.
+	start  time.Time
+	length time.Duration
+	// atMost: the time runs while the request waits, so less may be held.
+	atMost bool
+	// lifetime: a Lifetime is asked for, which has no end once approved.
+	lifetime bool
+	// payer is who pays: the team, its level and the GPUTeams.
+	payer func(context.Context) (payer, error)
+	// inputs are what the user chose: other ones are confirmed again.
+	inputs []string
+}
+
+type payer struct {
+	team, level string
+	gpuTeams    []v1alpha1.GPUTeam
+}
+
+// confirmCost returns true when the write may go on: nothing in it has a
+// price in a currency, or the user confirmed this very cost of this very
+// choice. Otherwise it shows the page of the cost and returns false. The
+// form's fields are not trusted: seen is only compared, and everything it
+// stands for is read and computed again.
+func (s *Server) confirmCost(w http.ResponseWriter, r *http.Request, id auth.Identity, q costQuestion) bool {
+	seen := r.PostForm.Get(fieldSeen)
+	read := func(at time.Time) (lines []string, is string) {
+		if lines = s.costLines(r.Context(), q, at); lines == nil && seen != "" {
+			lines = []string{costGone}
+		}
+		return lines, seenCost(at, slices.Concat(lines, q.inputs))
+	}
+	// Computed again from the time of the page: only a price, a discount or a
+	// choice that changed makes it another cost, not the time spent reading.
+	now := s.now()
+	if at, ok := seenAt(seen, now); ok && r.PostForm.Get(fieldConfirm) == confirmYes {
+		if _, is := read(at); is == seen {
+			return true
+		}
+	}
+	lines, is := read(now)
+	if lines == nil {
+		return true
+	}
+	if seen != "" {
+		lines = append([]string{costChanged}, lines...)
+	}
+	s.showChange(w, r, id, change{title: q.title, verb: q.verb, effects: lines, back: q.back, active: q.active, seen: is})
+	return false
+}
+
+// seenCost names an estimate made at the instant at. It keeps nothing secret
+// and proves nothing: who makes one by hand skips only their own page.
+func seenCost(at time.Time, parts []string) string {
+	h := sha256.New()
+	for _, p := range parts {
+		h.Write([]byte(strconv.Itoa(len(p)) + ":" + p))
+	}
+	return strconv.FormatInt(at.Unix(), 10) + "." + hex.EncodeToString(h.Sum(nil))
+}
+
+// seenAt is the instant of the estimate named seen; false when it is none or
+// too old to confirm at now.
+func seenAt(seen string, now time.Time) (time.Time, bool) {
+	secs, _, ok := strings.Cut(seen, ".")
+	n, err := strconv.ParseInt(secs, 10, 64)
+	if !ok || err != nil || n > now.Unix() || n < now.Add(-seenFor).Unix() {
+		return time.Time{}, false
+	}
+	return time.Unix(n, 0).UTC(), true
+}
+
+// costLines say what q costs, as known at the instant at. None: the pool has
+// no price in a currency for any of that time. What cannot be read is said
+// so: never the full price for the team's, never 0 for unknown.
+func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []string {
+	unknown := func(why string, err error) []string {
+		s.log.Warn("the cost of a request is not shown", "pool", q.pool, "why", why, "error", err)
+		return []string{costUnknown}
+	}
+	var pool v1alpha1.GPUPool
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: q.pool}, &pool); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return unknown("the pool cannot be read", err)
+	}
+	if len(pool.Status.AppliedPricing) == 0 && pool.Status.PricingByServerClock == nil {
+		return nil
+	}
+	memory, ok := quota.MemoryOf(q.ga, pool.Status.CardMemory)
+	if !ok {
+		return unknown("the memory of the pool's cards is not known", nil)
+	}
+	held := billing.Holding{Memory: memory.Value()}
+	if n, whole := q.ga.Spec.WholeCards(); whole {
+		held.Cards = int32(n) //nolint:gosec // G115: at most MaxWholeCards
+	}
+	from := q.start
+	if from.IsZero() {
+		from = at
+	}
+	to := from.Add(q.length)
+	tariff := billing.PoolTariff(&pool)
+	// Whether there is a price in a currency does not depend on who pays.
+	switch {
+	case tariff.Priced(held, "", from).Unread:
+		return unknown("the currency of the price is not known yet", nil)
+	case len(currencies(tariff.Estimate(held, billing.Attrs{}, from, to).Costs)) == 0:
+		return nil
+	}
+	p, err := q.payer(ctx)
+	if err != nil {
+		return unknown("the namespace's team cannot be read", err)
+	}
+	gts := slices.DeleteFunc(slices.Clone(p.gpuTeams), func(gt v1alpha1.GPUTeam) bool { return gt.Spec.Team != p.team })
+	if err := tariff.SetTeam(p.team, gts); err != nil {
+		return unknown("the team's discount is not known", err)
+	}
+	attrs := billing.Attrs{Team: p.team, Level: p.level, Kind: v1alpha1.KindTimed}
+	e := tariff.Estimate(held, attrs, from, to)
+	what := q.what + ". This is an estimate: the cost counts the hours you hold the GPU."
+	if q.atMost {
+		what += " Waiting is free."
+	}
+	if !q.lifetime {
+		return []string{periodCost(e, q.length, q.atMost), what}
+	}
+	first := periodCost(e, q.length, q.atMost)
+	if perDay := tariff.Day(held, attrs, at); len(currencies(perDay)) > 0 {
+		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
+		if len(e.Changes) > 0 {
+			first += " The price changes on " + changeDays(e.Changes) + "."
+		}
+	}
+	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation."}
+}
+
+// periodCost says what length costs by e.
+func periodCost(e billing.Estimate, length time.Duration, atMost bool) string {
+	about := "About "
+	if atMost {
+		about = "At most "
+	}
+	s := costWords(e.Costs, about) + " for " + daysText(length)
+	_, units := e.Amounts[""]
+	if e.Unpriced == 0 && !units {
+		s += ", at today's price"
+	}
+	s += "."
+	if e.Unpriced > 0 {
+		has, is := " have", " are"
+		if e.Unpriced == day {
+			has, is = " has", " is"
+		}
+		s += " " + daysText(e.Unpriced) + has + " no price yet and" + is + " not counted."
+	}
+	if units {
+		s += " Hours counted in cost units are not in this amount."
+	}
+	if len(e.Changes) > 0 {
+		s += " The price changes on " + changeDays(e.Changes) + ", and this is counted."
+	}
+	return s
+}
+
+// currencies are those of c, in order; cost units are none.
+func currencies(c billing.Costs) []string {
+	var out []string
+	for cur := range c.Amounts {
+		if cur != "" {
+			out = append(out, cur)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// costWords are the amounts of c, one by currency and never added, after
+// about. An amount that rounds to nothing is not said to be nothing.
+func costWords(c billing.Costs, about string) string {
+	cent := big.NewRat(1, 100)
+	list := currencies(c)
+	if len(list) == 1 {
+		switch a := c.Amounts[list[0]]; {
+		case a.Sign() == 0:
+			return "No cost"
+		case a.Cmp(cent) < 0:
+			return "Less than 0.01 " + list[0]
+		}
+	}
+	words := make([]string, 0, len(list))
+	for _, cur := range list {
+		if a := c.Amounts[cur]; a.Sign() > 0 && a.Cmp(cent) < 0 {
+			words = append(words, "less than 0.01 "+cur)
+		} else {
+			words = append(words, billing.Cents(a)+" "+cur)
+		}
+	}
+	return about + strings.Join(words, " and ")
+}
+
+// changeDays are the days, in UTC, of the instants at.
+func changeDays(at []time.Time) string {
+	days := make([]string, 0, len(at))
+	for _, t := range at {
+		days = append(days, t.UTC().Format("2 Jan 2006"))
+	}
+	return strings.Join(slices.Compact(days), ", ")
+}
+
+// payerOf reads who pays the hours of ns now.
+func (s *Server) payerOf(ctx context.Context, ns string, lv nsLevel) (payer, error) {
+	data, err := s.readParams(ctx)
+	keys, err := s.keysOf(data, err)
+	if err != nil {
+		return payer{}, err
+	}
+	var obj corev1.Namespace
+	if err := s.kube.Get(ctx, client.ObjectKey{Name: ns}, &obj); err != nil {
+		return payer{}, err
+	}
+	team := keys.TeamOf(obj.Labels)
+	if team == "" || !lv.judged {
+		return payer{}, errors.New("the namespace's team or level is not known")
+	}
+	gts, err := s.gpuTeams(ctx)
+	return payer{team: team, level: lv.name, gpuTeams: gts}, err
+}
+
+// requestCost asks to confirm what the request ga costs: held are its words.
+func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.GPUReservation, held string) costQuestion {
+	form := url.Values{fieldNamespace: {in.namespace}, fieldPool: {p.Pool}}
+	for k, v := range map[string]string{fieldPick: in.pick, fieldSize: in.size, fieldCards: in.cards, fieldDays: in.days, fieldDuration: in.duration, fieldName: in.name} {
+		if v != "" {
+			form.Set(k, v)
+		}
+	}
+	if in.lifetime {
+		form.Set(fieldLifetime, confirmYes)
+	}
+	if in.openshiftAI {
+		form.Set(fieldOpenShiftAI, confirmYes)
+	}
+	return costQuestion{
+		title: "Reserve this GPU?", verb: "Reserve", back: routeAssign + "?" + form.Encode(), active: "assign",
+		pool: p.Pool, what: held + " in " + p.PoolTitle, ga: ga, length: ga.Spec.Duration.Duration,
+		atMost: p.from == reservation.DurationFromCreation, lifetime: in.lifetime,
+		payer: func(context.Context) (payer, error) {
+			return payer{team: p.team, level: p.level, gpuTeams: facts.gpuTeams}, nil
+		},
+		inputs: []string{form.Encode()},
+	}
+}
+
+// addedCost asks to confirm what days more of ga cost: the time added only,
+// from its end to the new one.
+func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.GPUReservation, lv nsLevel, days int) costQuestion {
+	size := ga.Spec.SliceSize()
+	what := gb(size) + " slice"
+	if n, whole := ga.Spec.WholeCards(); whole {
+		what = cardsWords(int(n))
+	}
+	added := time.Duration(days) * day
+	return costQuestion{
+		title: "Add " + daysText(added) + "?", verb: "Add days", back: f.back, active: f.active,
+		pool: ga.Spec.Pool, what: what + " in " + poolTitle(s.catalog(ctx), ga.Spec.Pool), ga: ga,
+		start: reservation.DurationAnchor(ga).Add(ga.Spec.Duration.Duration), length: added,
+		atMost: ga.Status.Device == "" && lv.from == reservation.DurationFromCreation,
+		payer:  func(ctx context.Context) (payer, error) { return s.payerOf(ctx, ga.Namespace, lv) },
+		inputs: []string{string(ga.UID), strconv.FormatInt(ga.Generation, 10), strconv.Itoa(days)},
+	}
+}

@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"net/http"
 	"net/url"
 
@@ -32,6 +33,8 @@ type changePage struct {
 	Fields url.Values
 	Verb   string
 	Back   string
+	// Plain: nothing is reduced or lost (the page of a cost, estimate.go).
+	Plain bool
 }
 
 // change is what a reducing write asks to confirm: nothing, when effects is
@@ -40,6 +43,9 @@ type change struct {
 	title, verb, undo string
 	effects           []string
 	back              string
+	// Of the page of a cost only (confirmCost): active is its navigation
+	// entry, seen the estimate it shows.
+	active, seen string
 }
 
 // undoBySettingBack is the undo of a settings write: nothing running stops.
@@ -53,27 +59,35 @@ func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.I
 	if len(c.effects) == 0 || r.PostForm.Get(fieldConfirm) == confirmYes {
 		return true
 	}
+	s.showChange(w, r, id, c)
+	return false
+}
+
+// showChange shows the page that asks to confirm c, with the form's fields.
+func (s *Server) showChange(w http.ResponseWriter, r *http.Request, id auth.Identity, c change) {
 	tok, err := s.csrf.Token(w, r, id)
 	if err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
 		s.refuseInternal(w, r)
-		return false
+		return
 	}
 	fields := url.Values{}
 	for k, vs := range r.PostForm {
-		if k != auth.CSRFFieldName && k != fieldConfirm {
+		if k != auth.CSRFFieldName && k != fieldConfirm && k != fieldSeen {
 			fields[k] = vs
 		}
 	}
-	admin, active := isAdminPath(r.URL.Path), "namespaces" // the user's kept renew route is not an Admin page
+	if c.seen != "" {
+		fields.Set(fieldSeen, c.seen)
+	}
+	admin, active := isAdminPath(r.URL.Path), cmp.Or(c.active, "namespaces") // the user's kept renew route is not an Admin page
 	if admin {
 		active = "admin"
 	}
 	data := pageData{User: id.User, Admin: admin, Active: active, AdminSection: adminSection(c.back), CSRF: tok, Change: &changePage{
-		Title: c.title, Effects: c.effects, Undo: c.undo, Action: r.URL.Path, Fields: fields, Verb: c.verb, Back: c.back,
+		Title: c.title, Effects: c.effects, Undo: c.undo, Action: r.URL.Path, Fields: fields, Verb: c.verb, Back: c.back, Plain: c.seen != "",
 	}}
 	s.render(w, r, "confirm_change", data)
-	return false
 }
 
 // lowered tells that a limit goes from from to to (nil: no limit): any

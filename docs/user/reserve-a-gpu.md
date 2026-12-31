@@ -18,6 +18,22 @@
 4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows and at least the minimum (10 minutes unless your administrator set another one). This makes a **Timed** reservation: it ends at its end date.
 5. Leave **Request Lifetime** unticked, unless the work must run with no end date (see "Request Lifetime").
 6. Optionally give it a name (lower-case letters, digits and `-`); otherwise one is made for you.
-7. Press **Reserve**. The page says "Reservation <name> requested." with a link to it on My reservations, where it shows Waiting, then Ready once a GPU is held for it, usually within seconds. A request the cluster denies shows **Refused**, with the reason; **Failed** means something went wrong, for example a claim of the same name already exists.
+7. To use the GPU from OpenShift AI, open **More options** and tick **Use with OpenShift AI** (see below). The box is there only when your administrator opened a pool that you can take now.
+8. Press **Reserve**. Where the pool has a price in a currency, a page first says what the reservation costs (see "What it will cost"); press **Reserve** there to go on. The page then says "Reservation <name> requested." with a link to it on My reservations, where it shows Waiting, then Ready once a GPU is held for it, usually within seconds. A request the cluster denies shows **Refused**, with the reason; **Failed** means something went wrong, for example a claim of the same name already exists.
 
 If the request is refused, the page says why; see "What the messages mean".
+
+### What it will cost
+
+In a pool with a price in a currency, nothing is reserved until you have seen the cost, for example "About 25.92 EUR for 3 days, at today's price." It is what your team pays, and an estimate:
+
+- The cost counts the hours you hold the GPU: release it earlier and it costs less. "At most" stands there where waiting for the GPU counts towards your days.
+- A change of price that is already planned is counted, and the page names its date. Time without a price yet is said apart and is not counted; amounts in two currencies are not added up.
+- For a Lifetime you see the cost of one day, since it has no end date.
+- "The cost cannot be shown now" means that the price or your team's terms cannot be read. You can still reserve.
+
+When the price or what you asked for changes before you confirm, the page is shown again. **Cancel** leads back to the form with your choices. Adding days shows the cost of the days added in the same way. A pool without a price, or with cost units only, has no such page.
+
+### Use it with OpenShift AI
+
+With **Use with OpenShift AI** ticked, OpenShift AI offers your reservation as a hardware profile once it has its GPU. Open **History** under the reservation on My reservations: the line **OpenShift AI** names the hardware profile to choose for your workbench or model server, or says why it is not offered. The box names the pools it works with; in another pool the request is refused, so choose a size of one of them or clear the box. A reservation you already have can be marked with `oc -n my-namespace patch gpur my-gpu --type=merge -p '{"spec":{"openshiftAI":true}}'`, and unmarked with `false`.

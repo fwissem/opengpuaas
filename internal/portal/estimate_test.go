@@ -1,0 +1,539 @@
+package portal
+
+import (
+	"errors"
+	"html"
+	"maps"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+)
+
+// price is a price in currency ("" for cost units) of a GB-hour from at on.
+func price(at time.Time, currency, perGBHour string) v1alpha1.AppliedPriceWeight {
+	return v1alpha1.AppliedPriceWeight{EffectiveFrom: metav1.NewTime(at), Currency: currency, CostPerGBHour: perGBHour}
+}
+
+// changePool changes the GPUPool the writes read, made when there is none.
+func changePool(s testServer, name string, change func(*v1alpha1.GPUPool)) {
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	for i := range s.kube.gpuPools {
+		if s.kube.gpuPools[i].Name == name {
+			change(&s.kube.gpuPools[i])
+			return
+		}
+	}
+	gp := gpuPool(name, true, "20Gi", "80Gi")
+	change(&gp)
+	s.kube.gpuPools = append(s.kube.gpuPools, gp)
+}
+
+func setPrices(s testServer, prices ...v1alpha1.AppliedPriceWeight) {
+	changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { gp.Status.AppliedPricing = prices })
+}
+
+// costServer is a server whose durations count from when the GPU is held, so
+// that a request that waits costs as much.
+func costServer(t *testing.T) testServer {
+	t.Helper()
+	s := newTestServer(t)
+	s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromReserved
+	return s
+}
+
+// setDiscount gives a team percent off since a day ago.
+func setDiscount(s testServer, team, percent string) {
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	s.kube.gpuTeams = append(s.kube.gpuTeams, v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team},
+		Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true},
+		Status: v1alpha1.GPUTeamStatus{AppliedDiscounts: []v1alpha1.AppliedTeamDiscount{
+			{TeamDiscount: v1alpha1.TeamDiscount{Percent: percent}, EffectiveFrom: metav1.NewTime(s.clk.Now().Add(-24 * time.Hour))}}}})
+}
+
+var hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
+
+// confirmed is the form the confirmation page body posts.
+func confirmed(t *testing.T, body string) url.Values {
+	t.Helper()
+	form := url.Values{}
+	for _, m := range hiddenField.FindAllStringSubmatch(mainContent(body), -1) {
+		form.Add(html.UnescapeString(m[1]), html.UnescapeString(m[2]))
+	}
+	if form.Get(fieldConfirm) != confirmYes || form.Get(fieldSeen) == "" {
+		t.Fatalf("no confirmation of a cost:\n%s", textOf(mainContent(body)))
+	}
+	return form
+}
+
+// pageText is the text of a page with plain spaces.
+func pageText(body string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(html.UnescapeString(textOf(mainContent(body))), nbsp, " ")), " ")
+}
+
+func with(form url.Values, kv ...string) url.Values {
+	out := maps.Clone(form)
+	for i := 0; i < len(kv); i += 2 {
+		out[kv[i]] = []string{kv[i+1]}
+	}
+	return out
+}
+
+// TestReserveShowsTheCost: on a pool with a price in a currency the first
+// post writes nothing and says the cost; the second, with what that page
+// carries, creates the one reservation asked for.
+func TestReserveShowsTheCost(t *testing.T) {
+	t.Parallel()
+	s := costServer(t)
+	now := s.clk.Now()
+	setPrices(s, price(now.Add(-time.Hour), "EUR", "0.02"))
+	form := with(daysForm("team-b", "pool-a", "20Gi", "3"), fieldName, "my-gpu")
+	rec := s.postForm(t, routeAssign, "alice", form, true)
+	text := pageText(rec.Body.String())
+	for _, want := range []string{"Reserve this GPU?", "About 28.80 EUR for 3 days, at today's price.",
+		"20 GB slice in ", "This is an estimate: the cost counts the hours you hold the GPU."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the page lacks %q:\n%s", want, text)
+		}
+	}
+	if rec.Code != http.StatusOK || len(s.kube.created) != 0 {
+		t.Fatalf("the first post: %d, %d created", rec.Code, len(s.kube.created))
+	}
+	body := mainContent(rec.Body.String())
+	if strings.Contains(body, "btn-danger") || strings.Contains(body, "alert-warning") {
+		t.Error("a reservation is confirmed as something destructive")
+	}
+	back := regexp.MustCompile(`href="(/assign\?[^"]*)">Cancel`).FindStringSubmatch(body)
+	if back == nil {
+		t.Fatal("Cancel does not lead to the form")
+	}
+	again := s.do("GET", html.UnescapeString(back[1]), "alice").Body.String()
+	for _, want := range []string{`name="days" value="3"`, `name="name" value="my-gpu"`, `<option value="pool-a/20Gi" selected`} {
+		if !strings.Contains(again, want) {
+			t.Errorf("Cancel loses the choice %s", want)
+		}
+	}
+	s.clk.Advance(2 * time.Minute)
+	yes := confirmed(t, rec.Body.String())
+	if rec = s.postForm(t, routeAssign, "alice", yes, false); rec.Code != http.StatusForbidden || len(s.kube.created) != 0 {
+		t.Fatalf("the confirmation without its token: %d", rec.Code)
+	}
+	if rec = s.postForm(t, routeAssign, "alice", yes, true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Fatalf("the confirmation: %d, %d created: %s", rec.Code, len(s.kube.created), pageText(rec.Body.String()))
+	}
+	if ga := s.kube.created[0]; ga.Name != "my-gpu" || ga.Spec.Duration.Duration != 72*time.Hour || ga.Spec.Memory.String() != "20Gi" || ga.Spec.OpenShiftAI {
+		t.Errorf("created %+v", ga.Spec)
+	}
+}
+
+// TestReserveWithoutAPrice: no currency, no page, whatever the cost units.
+func TestReserveWithoutAPrice(t *testing.T) {
+	t.Parallel()
+	for name, prices := range map[string][]v1alpha1.AppliedPriceWeight{
+		"no price":                  nil,
+		"cost units":                {price(time.Unix(0, 0), "", "3")},
+		"a price after the end":     {price(newFakeClock().Now().Add(1000*time.Hour), "EUR", "1")},
+		"a card price, for a slice": {{EffectiveFrom: metav1.NewTime(time.Unix(0, 0)), Currency: "EUR", CostPerCardHour: "1"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := costServer(t)
+			setPrices(s, prices...)
+			if rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "3"), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+				t.Errorf("%d, %d created: %s", rec.Code, len(s.kube.created), pageText(rec.Body.String()))
+			}
+		})
+	}
+}
+
+// TestCostWords: each kind of estimate in its words, and no percent.
+func TestCostWords(t *testing.T) {
+	t.Parallel()
+	now := newFakeClock().Now()
+	at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
+	eur := func(h int, v string) v1alpha1.AppliedPriceWeight { return price(at(h), "EUR", v) }
+	on := func(h int) string { return at(h).UTC().Format("2 Jan 2006") }
+	level := eur(-1, "0.02")
+	level.LevelFactors = []v1alpha1.LevelFactor{{Level: "default", Factor: "2"}, {Level: "gold", Factor: "7"}}
+	unread := eur(-1, "0.02")
+	unread.CurrencyUnread, unread.Currency = true, ""
+	for name, tt := range map[string]struct {
+		prices  []v1alpha1.AppliedPriceWeight
+		form    url.Values
+		prepare func(testServer)
+		want    []string
+		not     []string
+	}{
+		"a price change inside": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), eur(24, "0.04")},
+			want: []string{"About 48.00 EUR for 3 days, at today's price. The price changes on " + on(24) + ", and this is counted."}},
+		"a price change after the end": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), eur(72, "0.04")},
+			want: []string{"About 28.80 EUR for 3 days, at today's price."}, not: []string{"changes"}},
+		"a first price inside": {prices: []v1alpha1.AppliedPriceWeight{eur(24, "0.02")},
+			want: []string{"About 19.20 EUR for 3 days. 1 day has no price yet and is not counted."}},
+		"two currencies": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), price(at(48), "USD", "0.02")},
+			want: []string{"About 19.20 EUR and 9.60 USD for 3 days, at today's price. The price changes on " + on(48)}, not: []string{"28.80"}},
+		"cost units, then money": {prices: []v1alpha1.AppliedPriceWeight{price(at(-1), "", "9"), eur(24, "0.02")},
+			want: []string{"About 19.20 EUR for 3 days. ", "Hours counted in cost units are not in this amount."}, not: []string{"4320"}},
+		"free":                {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0")}, want: []string{"No cost for 3 days, at today's price."}},
+		"tiny":                {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.000001")}, want: []string{"Less than 0.01 EUR for 3 days, at today's price."}},
+		"the level's factor":  {prices: []v1alpha1.AppliedPriceWeight{level}, want: []string{"About 57.60 EUR"}, not: []string{"factor"}},
+		"the team's discount": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02")}, prepare: func(s testServer) { setDiscount(s, "team-b", "12.5") }, want: []string{"About 25.20 EUR"}, not: []string{"12.5", "28.80", "%", "iscount"}},
+		"another team's":      {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02")}, prepare: func(s testServer) { setDiscount(s, "team-c", "12.5") }, want: []string{"About 28.80 EUR"}, not: []string{"25.20"}},
+		"a Lifetime": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), eur(24, "0.04")}, form: url.Values{fieldLifetime: {confirmYes}},
+			want: []string{"About 9.60 EUR a day, at today's price. No end date. The price changes on " + on(24) + ".",
+				"Until an administrator approves, it ends after 3 days like any reservation."}, not: []string{"48.00"}},
+		"a Lifetime before its first price": {prices: []v1alpha1.AppliedPriceWeight{eur(24, "0.02")}, form: url.Values{fieldLifetime: {confirmYes}},
+			want: []string{"About 19.20 EUR for 3 days. 1 day has no price yet and is not counted."}},
+		"time from the creation": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02")}, prepare: func(s testServer) {
+			s.kube.mu.Lock()
+			defer s.kube.mu.Unlock()
+			s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromCreation
+		}, want: []string{"At most 28.80 EUR for 3 days, at today's price.", "Waiting is free."}},
+		"an unread currency": {prices: []v1alpha1.AppliedPriceWeight{unread}, want: []string{costUnknown}, not: []string{"28.80"}},
+		"an unread pool": {prepare: func(s testServer) { s.kube.poolGetErr = errors.New("no answer") },
+			want: []string{costUnknown}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := costServer(t)
+			setPrices(s, tt.prices...)
+			if tt.prepare != nil {
+				tt.prepare(s)
+			}
+			form := daysForm("team-b", "pool-a", "20Gi", "3")
+			maps.Copy(form, tt.form)
+			rec := s.postForm(t, routeAssign, "alice", form, true)
+			text := pageText(rec.Body.String())
+			for _, want := range tt.want {
+				if !strings.Contains(text, want) {
+					t.Errorf("the page lacks %q:\n%s", want, text)
+				}
+			}
+			for _, not := range tt.not {
+				if strings.Contains(text, not) {
+					t.Errorf("the page says %q:\n%s", not, text)
+				}
+			}
+			if len(s.kube.created) != 0 {
+				t.Fatal("created before the confirmation")
+			}
+			// Known or not, the user can go on.
+			if rec = s.postForm(t, routeAssign, "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+				t.Errorf("the confirmation: %d, %d created: %s", rec.Code, len(s.kube.created), pageText(rec.Body.String()))
+			}
+		})
+	}
+}
+
+// TestCostOfCards: whole cards cost their card price where the pool has one.
+func TestCostOfCards(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromReserved
+	p := price(s.clk.Now().Add(-time.Hour), "EUR", "0.01")
+	p.CostPerCardHour = "0.5"
+	p.CostPerCardHour = "0.5"
+	setPrices(s, p)
+	changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { q := qty("80Gi"); gp.Status.CardMemory = &q })
+	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "24h"), true)
+	if text := pageText(rec.Body.String()); !strings.Contains(text, "About 12.00 EUR for 1 day") || !strings.Contains(text, "1 whole card in ") {
+		t.Errorf("a card for a day: %s", text)
+	}
+}
+
+// TestCostIsConfirmedAgain: what the user agreed to is what is written. A
+// price, a discount or a choice that changed since, a form made by hand and
+// an old page all show the page again.
+func TestCostIsConfirmedAgain(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		change func(testServer)
+		form   []string
+		want   string
+	}{
+		"the price":             {change: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.03")) }, want: "About 43.20 EUR"},
+		"no price any more":     {change: func(s testServer) { setPrices(s) }, want: "no price now"},
+		"the discount":          {change: func(s testServer) { setDiscount(s, "team-b", "50") }, want: "About 14.40 EUR"},
+		"the cost is not known": {change: func(s testServer) { s.kube.poolGetErr = errors.New("no answer") }, want: costUnknown},
+		"the days":              {form: []string{fieldDays, "4"}, want: "About 38.40 EUR for 4 days"},
+		"the name":              {form: []string{fieldName, "other"}, want: "About 28.80 EUR"},
+		"no page seen":          {form: []string{fieldSeen, ""}, want: "About 28.80 EUR"},
+		"a forged page":         {form: []string{fieldSeen, "1.00"}, want: "About 28.80 EUR"},
+		"an old page":           {change: func(s testServer) { s.clk.Advance(2 * time.Hour) }, want: "About 28.80 EUR"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := costServer(t)
+			setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02"))
+			rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "3"), true)
+			yes := confirmed(t, rec.Body.String())
+			if tt.change != nil {
+				tt.change(s)
+			}
+			rec = s.postForm(t, routeAssign, "alice", with(yes, tt.form...), true)
+			text := pageText(rec.Body.String())
+			if rec.Code != http.StatusOK || len(s.kube.created) != 0 || !strings.Contains(text, tt.want) {
+				t.Fatalf("%d, %d created, want %q: %s", rec.Code, len(s.kube.created), tt.want, text)
+			}
+			if name != "no page seen" && !strings.Contains(text, costChanged) {
+				t.Errorf("the page does not say why it is shown again: %s", text)
+			}
+			if rec = s.postForm(t, routeAssign, "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+				t.Errorf("the second confirmation: %d: %s", rec.Code, pageText(rec.Body.String()))
+			}
+		})
+	}
+}
+
+// TestCostStaysWhileReading: with a price change inside the period, every
+// second of reading moves the exact amount; the page is not shown again for
+// that.
+func TestCostStaysWhileReading(t *testing.T) {
+	t.Parallel()
+	s := costServer(t)
+	now := s.clk.Now()
+	setPrices(s, price(now.Add(-time.Hour), "EUR", "1"), price(now.Add(24*time.Hour), "EUR", "900"))
+	rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "3"), true)
+	yes := confirmed(t, rec.Body.String())
+	s.clk.Advance(10 * time.Minute)
+	if rec = s.postForm(t, routeAssign, "alice", yes, true); rec.Code != http.StatusSeeOther || len(s.kube.created) != 1 {
+		t.Errorf("%d: %s", rec.Code, pageText(rec.Body.String()))
+	}
+}
+
+// TestConfirmedReserveIsChecked: the confirmation is checked as the first
+// post was: rights, limits, the pool.
+func TestConfirmedReserveIsChecked(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		change func(testServer)
+		form   []string
+		code   int
+	}{
+		"another team's namespace": {form: []string{fieldNamespace, "team-c"}, code: http.StatusForbidden},
+		"the limit used up": {change: func(s testServer) {
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { q := qty("10Gi"); sp.TeamQuota = &q })
+			s.clk.Advance(5 * time.Minute) // past the inventory's cache
+		}, code: http.StatusConflict},
+		"a size not offered": {form: []string{fieldSize, "30Gi"}, code: http.StatusUnprocessableEntity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := costServer(t)
+			setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02"))
+			rec := s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "3"), true)
+			yes := confirmed(t, rec.Body.String())
+			if tt.change != nil {
+				tt.change(s)
+			}
+			rec = s.postForm(t, routeAssign, "alice", with(yes, tt.form...), true)
+			if rec.Code != tt.code || len(s.kube.created) != 0 || strings.Contains(pageText(rec.Body.String()), "EUR") {
+				t.Errorf("%d, %d created: %s", rec.Code, len(s.kube.created), pageText(rec.Body.String()))
+			}
+		})
+	}
+}
+
+// TestAddDaysShowsTheCost: only the time added is priced, from the old end
+// to the new one, and the reservation is patched after the confirmation.
+func TestAddDaysShowsTheCost(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	ga := idleAssignment(s, "team-b", "long") // 24h of level default's 168h
+	end := reservation.DurationAnchor(ga).Add(ga.Spec.Duration.Duration)
+	setPrices(s, price(end.Add(-1000*time.Hour), "EUR", "5"), price(end, "EUR", "0.02"), price(end.Add(24*time.Hour), "EUR", "0.04"))
+	setDiscount(s, "team-b", "50")
+	size := ga.Spec.SliceSize()
+	if want := resource.MustParse("20Gi"); size.Cmp(want) != 0 {
+		t.Fatalf("the fixture holds %s", size.String())
+	}
+	path := "/namespaces/team-b/assignments/long/extend"
+	rec := s.postForm(t, path, "alice", extendForm(ga, "2"), true)
+	text := pageText(rec.Body.String())
+	for _, want := range []string{"Add 2 days?", "About 14.40 EUR for 2 days, at today's price. The price changes on " + end.Add(24*time.Hour).UTC().Format("2 Jan 2006"), "20 GB slice in "} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the page lacks %q: %s", want, text)
+		}
+	}
+	if len(s.kube.patches) != 0 {
+		t.Fatal("patched before the confirmation")
+	}
+	yes := confirmed(t, rec.Body.String())
+	// More days than were shown: asked again.
+	if rec = s.postForm(t, path, "alice", with(yes, fieldDays, "3"), true); len(s.kube.patches) != 0 || !strings.Contains(pageText(rec.Body.String()), "Add 3 days?") {
+		t.Fatalf("other days were written: %d %s", rec.Code, pageText(rec.Body.String()))
+	}
+	// Another version of the reservation: refused, as ever.
+	if rec = s.postForm(t, path, "alice", with(yes, fieldGeneration, "9"), true); rec.Code != http.StatusConflict || len(s.kube.patches) != 0 {
+		t.Fatalf("a stale confirmation: %d", rec.Code)
+	}
+	if rec = s.postForm(t, path, "alice", yes, true); rec.Code != http.StatusSeeOther || len(s.kube.patches) != 1 || !strings.Contains(s.kube.patches[0], `"duration":"72h0m0s"`) {
+		t.Fatalf("the confirmation: %d %v %s", rec.Code, s.kube.patches, pageText(rec.Body.String()))
+	}
+}
+
+// openToAI switches the option on or off and opens pools to it, for the
+// pages and the writes.
+func openToAI(s testServer, on string, pools ...string) {
+	s.kube.mu.Lock()
+	s.kube.params.Data[hwprofile.ParamProfiles] = on
+	s.kube.mu.Unlock()
+	for _, p := range pools {
+		setPoolSpec(s, p, func(sp *v1alpha1.GPUPoolSpec) { sp.OpenShiftAI = true })
+		changePool(s, p, func(gp *v1alpha1.GPUPool) { gp.Spec.OpenShiftAI = true })
+	}
+}
+
+// TestOpenShiftAIBoxShown: the box is offered, unchecked, only with the
+// option on and an open pool the team can take; else no word of it.
+func TestOpenShiftAIBoxShown(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		prepare func(testServer)
+		shown   bool
+	}{
+		"an open pool":            {func(s testServer) { openToAI(s, "true", "pool-a") }, true},
+		"the option off":          {func(s testServer) { openToAI(s, "false", "pool-a") }, false},
+		"the option not set":      {func(s testServer) { openToAI(s, "", "pool-a") }, false},
+		"the option not readable": {func(s testServer) { openToAI(s, "maybe", "pool-a") }, false},
+		"no open pool":            {func(s testServer) { openToAI(s, "true") }, false},
+		"an open pool closed to the team": {func(s testServer) {
+			openToAI(s, "true", "pool-a")
+			setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Enabled = new(false) })
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			tt.prepare(s)
+			body := s.do("GET", "/assign?namespace=team-b", "alice").Body.String()
+			if got := strings.Contains(body, "OpenShift AI"); got != tt.shown {
+				t.Fatalf("the page speaks of OpenShift AI: %v, want %v", got, tt.shown)
+			}
+			if tt.shown && (!strings.Contains(body, `name="openshiftai" value="yes" aria-describedby`) || !strings.Contains(pageText(body), "Works with: ")) {
+				t.Errorf("the box is not there, or is checked:\n%s", pageText(body))
+			}
+		})
+	}
+}
+
+// TestOpenShiftAIBoxWritten: the mark is written only when the box is
+// checked, also through the page of the cost, and only for a pool that is
+// open when the reservation is written.
+func TestOpenShiftAIBoxWritten(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		prepare func(testServer)
+		form    []string
+		priced  bool
+		code    int
+		marked  bool
+		text    string
+	}{
+		"checked":            {form: []string{fieldOpenShiftAI, confirmYes}, code: 303, marked: true},
+		"not checked":        {code: 303},
+		"checked and priced": {form: []string{fieldOpenShiftAI, confirmYes}, priced: true, code: 303, marked: true},
+		"another value":      {form: []string{fieldOpenShiftAI, "true"}, code: 303},
+		"a pool not open": {form: []string{fieldOpenShiftAI, confirmYes, fieldPool, "pool-b", fieldSize, "20Gi"}, code: 422,
+			text: "is not open to OpenShift AI. Choose a size of "},
+		"closed meanwhile": {prepare: func(s testServer) {
+			changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) { gp.Spec.OpenShiftAI = false })
+		}, form: []string{fieldOpenShiftAI, confirmYes}, code: 422, text: "is not open to OpenShift AI."},
+		"switched off meanwhile": {prepare: func(s testServer) { openToAI(s, "false") }, form: []string{fieldOpenShiftAI, confirmYes}, code: 422,
+			text: "OpenShift AI support is off."},
+		"the pool not readable": {prepare: func(s testServer) { s.kube.poolGetErr = errors.New("no answer") }, form: []string{fieldOpenShiftAI, confirmYes}, code: 503},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			openToAI(s, "true", "pool-a")
+			if tt.priced {
+				setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02"))
+			}
+			if tt.prepare != nil {
+				tt.prepare(s)
+			}
+			rec := s.postForm(t, routeAssign, "alice", with(daysForm("team-b", "pool-a", "20Gi", "3"), tt.form...), true)
+			if tt.priced {
+				rec = s.postForm(t, routeAssign, "alice", confirmed(t, rec.Body.String()), true)
+			}
+			text := pageText(rec.Body.String())
+			if rec.Code != tt.code || !strings.Contains(text, tt.text) {
+				t.Fatalf("%d, want %d with %q: %s", rec.Code, tt.code, tt.text, text)
+			}
+			if tt.code != 303 {
+				if len(s.kube.created) != 0 {
+					t.Error("a refused request was created")
+				}
+				if name == "a pool not open" && !strings.Contains(rec.Body.String(), `name="openshiftai" value="yes" checked`) {
+					t.Error("the form shown again lost the choice")
+				}
+				return
+			}
+			if len(s.kube.created) != 1 || s.kube.created[0].Spec.OpenShiftAI != tt.marked {
+				t.Errorf("created %+v, want the mark %v", s.kube.created, tt.marked)
+			}
+		})
+	}
+}
+
+// TestOpenShiftAILine: My reservations says in one line where a marked
+// reservation stands with OpenShift AI, and nothing of one that is not.
+func TestOpenShiftAILine(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		unmarked bool
+		status   metav1.ConditionStatus
+		reason   string
+		want     string
+	}{
+		"ready":              {status: "True", reason: v1alpha1.ReasonProfileReady, want: "In OpenShift AI, choose the hardware profile GPU reservation long for your workbench or model server."},
+		"no condition yet":   {want: "The hardware profile is being prepared."},
+		"pending":            {status: "False", reason: v1alpha1.ReasonProfilePending, want: "The hardware profile is being prepared."},
+		"no GPU yet":         {status: "False", reason: v1alpha1.ReasonProfileNotReserved, want: "Offered as soon as the reservation has its GPU."},
+		"ended":              {status: "False", reason: v1alpha1.ReasonProfileEnded, want: "The reservation has ended, so OpenShift AI no longer offers it."},
+		"off":                {status: "False", reason: v1alpha1.ReasonOptionOff, want: "OpenShift AI support is off: ask your administrator. You keep the GPU, and running work goes on."},
+		"pool":               {status: "False", reason: v1alpha1.ReasonProfilePoolNotOpen, want: "is not open to OpenShift AI: ask your administrator."},
+		"kueue":              {status: "False", reason: v1alpha1.ReasonKueueProject, want: "Kueue manages this project"},
+		"name taken":         {status: "False", reason: v1alpha1.ReasonProfileNameTaken, want: "already has another hardware profile with that name"},
+		"write failed":       {status: "False", reason: v1alpha1.ReasonProfileWriteFailed, want: "This is tried again by itself."},
+		"unknown":            {status: "False", reason: "SomethingNew", want: "Not offered now."},
+		"not marked":         {unmarked: true},
+		"no longer marked":   {unmarked: true, status: "False", reason: v1alpha1.ReasonNotMarked},
+		"ready, not renewed": {status: "Unknown", reason: v1alpha1.ReasonProfileReady, want: "Not offered now."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := idleAssignment(s, "team-b", "long")
+			ga.Spec.OpenShiftAI = !tt.unmarked
+			if tt.status != "" {
+				ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionOpenShiftAIReady, Status: tt.status, Reason: tt.reason,
+					Message: "<b>the controller's words</b>"})
+			}
+			s.kube.put(ga)
+			block := assignmentOf(t, namespacesBody(t, s), "team-b", "long")
+			text := strings.Join(strings.Fields(strings.ReplaceAll(html.UnescapeString(textOf(block)), nbsp, " ")), " ")
+			if tt.want == "" {
+				if strings.Contains(block, "OpenShift AI") {
+					t.Errorf("an unmarked reservation speaks of OpenShift AI: %s", text)
+				}
+				return
+			}
+			if !strings.Contains(text, tt.want) || strings.Contains(text, "the controller's words") {
+				t.Errorf("want %q: %s", tt.want, text)
+			}
+		})
+	}
+}

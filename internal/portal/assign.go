@@ -47,6 +47,8 @@ const (
 	fieldDays = "days"
 	// fieldLifetime, set to yes, requests a Lifetime on Assign.
 	fieldLifetime = "lifetime"
+	// fieldOpenShiftAI, set to yes, marks the reservation for OpenShift AI.
+	fieldOpenShiftAI = "openshiftai"
 	// fieldReserved is the query parameter that names the reservation a
 	// request just made, for the page it returns to (never a form field).
 	fieldReserved = "reserved"
@@ -231,6 +233,8 @@ type assignPage struct {
 	// the parameters again.
 	level string
 	timed reservation.Timed
+	// from is nsLevel.from: where the durations count from.
+	from string
 	// ByDays asks the duration in whole days (Days, at most DaysMax): the
 	// level's maximum is a day or more; otherwise Duration is asked.
 	// DefaultDays and MaxDays say the level's default and maximum.
@@ -244,6 +248,11 @@ type assignPage struct {
 	LifetimeNote string
 	// LifetimeLines is LifetimeNote said per GPU type on the size-first form.
 	LifetimeLines []string
+	// OpenShiftAI is the box Use with OpenShift AI, checked. OpenShiftAIPools
+	// are the pools it works with, by title, that the team can take now: none,
+	// or the option off, and the page has no word of it.
+	OpenShiftAI      bool
+	OpenShiftAIPools []string
 	// Ready tells that a namespace and a pool it has access to are chosen:
 	// the request form is shown.
 	Ready bool
@@ -334,6 +343,8 @@ type assignInput struct {
 	// lifetime requests a Lifetime.
 	days     string
 	lifetime bool
+	// openshiftAI marks the reservation for OpenShift AI.
+	openshiftAI bool
 	// checkPool builds the form of the chosen pool alone, the one a write
 	// checks; the page shown is always the one list.
 	checkPool bool
@@ -358,7 +369,7 @@ type teamFacts struct {
 // namespaces to offer; in.namespace must be one of them to go further.
 func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in assignInput) (*assignPage, error) {
 	p := &assignPage{Namespaces: namespaces, Pools: []PoolOption{}, Sizes: []SizeOption{}, Name: in.name, Duration: in.duration, Size: in.size,
-		Days: in.days, Lifetime: in.lifetime, NoPool: len(s.cfg.Pools) == 0}
+		Days: in.days, Lifetime: in.lifetime, OpenShiftAI: in.openshiftAI, NoPool: len(s.cfg.Pools) == 0}
 	if in.namespace == "" && len(namespaces) == 1 {
 		in.namespace = namespaces[0]
 	}
@@ -398,7 +409,7 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 		levels = s.levelSettingsOf(data, perr)
 	}
 	lv := levels.of(nsObj)
-	p.level, p.timed = lv.name, lv.timed
+	p.level, p.timed, p.from = lv.name, lv.timed, lv.from
 	p.WaitTime = waitingTimeText(lv.from)
 	p.MaxDuration = limitText(p.timed.Maximum)
 	p.DefaultDuration = limitText(p.timed.Default)
@@ -451,6 +462,13 @@ func (s *Server) buildAssignPage(ctx context.Context, namespaces []string, in as
 	// size a link names select its row.
 	if !in.checkPool {
 		p.oneList(in, standings, poolViews, s.catalog(ctx))
+		if openShiftAIOn(data, perr) {
+			for _, o := range p.Sizes {
+				if o.takeable() && poolViews[o.pool].openshiftAI && !slices.Contains(p.OpenShiftAIPools, o.PoolTitle) {
+					p.OpenShiftAIPools = append(p.OpenShiftAIPools, o.PoolTitle)
+				}
+			}
+		}
 		return p, nil
 	}
 	// A write checks the chosen pool alone. With exactly one open pool it is
@@ -688,7 +706,7 @@ func (s *Server) handleAssignPage(w http.ResponseWriter, r *http.Request) {
 	page, err := s.buildAssignPage(r.Context(), writableNamespaces(list), assignInput{
 		namespace: q.Get(fieldNamespace), pool: q.Get(fieldPool), size: q.Get(fieldSize), cards: q.Get(fieldCards),
 		duration: q.Get(fieldDuration), name: q.Get(fieldName), pick: q.Get(fieldPick),
-		days: q.Get(fieldDays), lifetime: q.Get(fieldLifetime) == confirmYes,
+		days: q.Get(fieldDays), lifetime: q.Get(fieldLifetime) == confirmYes, openshiftAI: q.Get(fieldOpenShiftAI) == confirmYes,
 	})
 	if err != nil {
 		s.log.Error("building the Assign form failed", "user", id.User, "error", err)
@@ -906,6 +924,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		pick:      strings.TrimSpace(r.PostFormValue(fieldPick)),
 		days:      strings.TrimSpace(r.PostFormValue(fieldDays)),
 		lifetime:  r.PostFormValue(fieldLifetime) == confirmYes,
+
+		openshiftAI: r.PostFormValue(fieldOpenShiftAI) == confirmYes,
 	}
 	facts, ok := s.checkNamespaceFacts(w, r, id, fresh, in.namespace, verbCreate, "", true)
 	if !ok {
@@ -965,10 +985,22 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		fail(code, page.Error)
 		return
 	}
+	if in.openshiftAI {
+		why, err := s.notOpenToAI(ctx, facts, page, list.OpenShiftAIPools)
+		if err != nil {
+			s.log.Error("reading a pool failed", "user", id.User, "pool", page.Pool, "error", err)
+			s.refuseUnavailable(w, r)
+			return
+		}
+		if why != "" {
+			fail(http.StatusUnprocessableEntity, why)
+			return
+		}
+	}
 	// The shape the pool's mode takes: whole cards (spec.cards) or a size
 	// (spec.memory), each one the form offered and the quota allows.
 	var shape v1alpha1.GPUReservationSpec
-	what := ""
+	what, held := "", "" // for the log, and in the page's words
 	joins := false
 	if page.WholeCard {
 		cards, _ := strconv.ParseInt(in.cards, 10, 32) // 0 or the limit when wrong: never offered
@@ -993,6 +1025,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		if n == 1 {
 			what = "1 whole card"
 		}
+		held = cardsWords(n)
 	} else {
 		var size *SizeOption
 		for i := range page.Sizes {
@@ -1024,6 +1057,10 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			return
 		}
 		shape.Memory, what = ptr.To(size.quantity.DeepCopy()), size.Memory
+		held = gb(size.quantity) + " slice"
+		if size.WholeCard {
+			held = cardsWords(1)
+		}
 	}
 	d, err := requestedDuration(in, page.DaysMax)
 	if err != nil {
@@ -1064,12 +1101,17 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 			Cards:     shape.Cards,
 			Duration:  &metav1.Duration{Duration: d},
 			Requester: id.User,
+
+			OpenShiftAI: in.openshiftAI,
 		},
 	}
 	// A Lifetime request runs as Timed with its duration until an
 	// administrator approves it; the portal never sets spec.approval.
 	if in.lifetime {
 		ga.Spec.Kind = v1alpha1.KindLifetime
+	}
+	if !s.confirmCost(w, r, id, requestCost(in, page, facts, ga, held)) {
+		return
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -1825,6 +1867,9 @@ func (s *Server) extendAssignment(w http.ResponseWriter, r *http.Request, id aut
 	left, unsure := s.nodeLeft(r.Context(), ga)
 	if left {
 		s.writeRefusedIn(w, r, id, f, http.StatusConflict, extendWords.title, nodeLeftText)
+		return
+	}
+	if !s.confirmCost(w, r, id, s.addedCost(r.Context(), f, ga, lv, days)) {
 		return
 	}
 	if !s.patchDuration(w, r, id, f, ga, d, extendWords) {

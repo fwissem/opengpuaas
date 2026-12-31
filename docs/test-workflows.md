@@ -213,7 +213,7 @@ The target prints the report directory. A missing report, a skipped journey or a
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
-| `user.mjs` | `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14) |
+| `user.mjs` | `U-inventory` (U1, U2), `U-reserve-slice` (U4, U5), `U-reserve-cost` (CI only: the cost before confirming, the OpenShift AI box), `U-reserve-whole-card` (U6), `U-add-days` (U9), `U-release` (U12-U14) |
 | `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help-search` (F9), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` and `U-ending-amber` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20), `U-usage-range` (U21), `U-show-sizes` (F3), `U-offline-pool` (U30) |
 | `admin.mjs` | `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10) |
 | `admin2.mjs` | `A-renew` (A4, A5), `A-delete` (A6), `A-reclaim` (A7), `A-make-lifetime` (A8), `A-past` (A9), `A-pool-settings` (A12, A13), `A-price` (A14), `A-maintenance` (A15, A16), `A-usage` (A17, A18), `A-observe` (A25-A28), `A-settings` (A19-A21), `A-guide` (A22), `A-inventory` (A24) |
