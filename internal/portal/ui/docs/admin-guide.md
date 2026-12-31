@@ -153,7 +153,7 @@ Every GPU node is in OpenGPUaaS until you take it out. A node outside is in no p
 
 To take a node out:
 
-1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**. Note the pools that the line of the node names: you need them for the check below.
+1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**. Note the pools that the line of the node names, each with its own name: in the table **Pools** of the same page, open **Raw names** and take the word beside DeviceClass. You need them for the check below: the readable name of a pool can change when the node leaves.
 2. Press the switch. Nothing changes yet: the page that opens names the reservations still on the node, when each ends, and what happens to the GPU setup of the node.
 3. Reservations on the node run to their end. Their users can still renew them, which keeps the node longer. One without an end date holds the node until it is deleted: use **Delete now** beside it.
 4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed". **"Not managed" alone does not prove that the node is free**: see the check below.
@@ -163,9 +163,9 @@ What you can do with the node then depends on the setting `spec.unmanagedNodes.s
 - **Off (the default)**: OpenGPUaaS changes nothing on the node. Its GPU setup stays as it is, MIG slices included. A cluster administrator prepares it for the other applications, after the check below.
 - **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". Before you turn the setting on, prepare the cluster as the [install guide](install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch". **Turning it on also changes the nodes that are already outside. The reboot stops every pod on the node, also those without a GPU.**
 
-**Before you change anything on the node by hand, check that nobody uses its GPUs.** The page says "Not managed" also when OpenGPUaaS has not looked at the node yet, or cannot, and loading it again does not tell the difference. A cluster administrator checks all three:
+**Before you change anything on the node by hand, check that nobody uses its GPUs.** If the line under the name of the node begins with "GPU setup", OpenGPUaaS has started a change there: change nothing by hand, and follow the steps further below. The page says "Not managed" also when OpenGPUaaS has not looked at the node yet, or cannot, and loading it again does not tell the difference. A cluster administrator checks all three:
 
-1. **Each pool that you noted says `Unmanaged` for the node.** The controller must be running, since it writes this:
+1. **At least one pool says `Unmanaged` for the node, each pool that you noted says it, and no pool says anything else for it.** If you noted none, because the node was outside already or was taken out by its label, the first and the last of these still hold. The controller must be running, since it writes this: `oc get deployment opengpuaas-controller -n opengpuaas` (or your own application namespace) shows as many ready as wanted under READY, for example `1/1`.
 
    ```sh
    oc get gpupools -o jsonpath='{range .items[*]}{.metadata.name} ({.status.readableName}):{range .status.unmanagedNodes[?(@.node=="<node>")]} {.phase} {.reservations}{end}{"\n"}{end}'
@@ -178,10 +178,12 @@ What you can do with the node then depends on the setting `spec.unmanagedNodes.s
    oc get resourceclaims -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{range .status.allocation.devices.results[*]} {.driver}={.pool}{end}{"\n"}{end}'
    ```
 
-   After the `=` stands the driver's name for the group of devices: with NVIDIA's driver it is the name of the node. No line may have the name of this node there. If you cannot tell which node a line belongs to, count it as this one.
-3. **No pod has a GPU of the node without a claim**: in `oc describe node <node>`, under "Allocated resources", each line that begins with `nvidia.com/` shows 0, or there is none.
+   After the `=` stands the driver's name for the group of devices: with NVIDIA's driver it is the name of the node. No line may have the name of this node there. If you cannot tell which node a line belongs to, count it as this one. A line with nothing after the name holds no GPU.
+3. **No pod has a GPU of the node without a claim**: `oc describe node <node>` must have the part "Allocated resources". There, each line that begins with `nvidia.com/` shows 0, or there is no such line. If the part itself is missing, the check has failed.
 
-If a check fails, gives an error, or does not agree with another, change nothing on the node. Wait some minutes and do all three again; if it stays so, find the reason first. Do them once more just before you start.
+If a check fails, gives an error, or does not agree with another, change nothing on the node. Wait some minutes and do all three again; if it stays so, find the reason first.
+
+**When all three pass, close the node for new pods: `oc adm cordon <node>`. Then do the three checks once more, and start only if they pass again.** Without this a new pod can take a GPU while you work. Do not close the node earlier: pods of reservations that still run could then not start again. When the GPU setup is ready, open the node again: `oc adm uncordon <node>`.
 
 A pod gets a whole GPU of the node by asking for `nvidia.com/gpu`. In a namespace with a team it is refused. Any namespace without a team can take these GPUs, with no reservation, limit or end date: limit it yourself, for example with a ResourceQuota on `requests.nvidia.com/gpu`.
 
