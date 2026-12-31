@@ -732,6 +732,48 @@ func TestCostAfterTheEndDate(t *testing.T) {
 	}
 }
 
+// TestCostNamesEveryLaterPrice: a price after hours without one is a later
+// price too, for a GPU waited for and for a Lifetime.
+func TestCostNamesEveryLaterPrice(t *testing.T) {
+	t.Parallel()
+	reserve := daysForm("team-b", "pool-a", "20Gi", "1")
+	lifetime := with(reserve, fieldLifetime, confirmYes)
+	// A slice has a price, then for ten days only a card has one.
+	comesBack := func(now time.Time) []v1alpha1.AppliedPriceWeight {
+		return []v1alpha1.AppliedPriceWeight{
+			price(now.Add(-time.Hour), "EUR", "0.02"),
+			{EffectiveFrom: metav1.NewTime(now.Add(240 * time.Hour)), Currency: "EUR", CostPerCardHour: "1"},
+			price(now.Add(480*time.Hour), "EUR", "0.2"),
+		}
+	}
+	for name, tt := range map[string]struct {
+		form   url.Values
+		setup  func(testServer)
+		prices func(now time.Time) []v1alpha1.AppliedPriceWeight
+		want   string
+	}{
+		"a Lifetime, the first price still to come": {form: lifetime, want: "Time without a price yet (12h) is not counted. A later price may apply.",
+			prices: func(now time.Time) []v1alpha1.AppliedPriceWeight {
+				return []v1alpha1.AppliedPriceWeight{price(now.Add(12*time.Hour), "EUR", "0.02"), price(now.Add(240*time.Hour), "EUR", "0.2")}
+			}},
+		"a Lifetime, a price that comes back": {form: lifetime, prices: comesBack, want: "No end date. A later price may apply."},
+		"none free, a price that comes back":  {form: reserve, setup: noFreeSlice, prices: comesBack, want: "If you wait for the GPU, a later price may apply."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromReserved
+			if tt.setup != nil {
+				tt.setup(s)
+			}
+			setPrices(s, tt.prices(s.clk.Now())...)
+			if text := pageText(s.postForm(t, routeAssign, "alice", tt.form, true).Body.String()); !strings.Contains(text, tt.want) {
+				t.Errorf("want %q: %s", tt.want, text)
+			}
+		})
+	}
+}
+
 // TestAddDaysOfCards: whole cards that were held are billed with the card
 // memory of their record, whatever the pool's is now; without a record that
 // can be read there is no amount.

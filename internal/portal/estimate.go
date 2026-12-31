@@ -224,8 +224,8 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if q.atMost {
 		what += " Waiting is free."
 	}
-	if q.later && !q.lifetime && (e.Unpriced > 0 || tariff.UnreadWithin(held, from, longest) ||
-		len(tariff.Estimate(held, attrs, from, longest).Changes) > 0) {
+	// At, not Changes: a price after hours without one is a later one too.
+	if _, next := tariff.At(from, attrs); q.later && !q.lifetime && !next.IsZero() {
 		what += " If you wait for the GPU, a later price may apply."
 	}
 	after := ""
@@ -241,11 +241,15 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if !q.lifetime {
 		return []string{first, what + after}
 	}
+	var changes []time.Time
 	if len(currencies(perDay)) > 0 {
 		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
-		if next := tariff.Estimate(held, attrs, at, at.AddDate(100, 0, 0)).Changes; len(next) > 0 {
-			first += " The price changes on " + changeDays(next[:1]) + "."
-		}
+		changes = tariff.Estimate(held, attrs, at, at.AddDate(100, 0, 0)).Changes
+	}
+	if len(changes) > 0 {
+		first += " The price changes on " + changeDays(changes[:1]) + "."
+	} else if _, next := tariff.At(at, attrs); !next.IsZero() {
+		first += " A later price may apply."
 	}
 	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation." + after}
 }
