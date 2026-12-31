@@ -31,24 +31,28 @@ To take a node out:
 
 1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**.
 2. Press the switch. Nothing changes yet: the page that opens names the reservations still on the node, when each ends, and what happens to the GPU setup of the node.
-3. Reservations on the node run to their end. One without an end date holds the node until it is deleted: use **Delete now** beside it.
-4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed".
+3. Reservations on the node run to their end. Their users can still renew them, which keeps the node longer. One without an end date holds the node until it is deleted: use **Delete now** beside it.
+4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed". Just after the change it can say "Not managed" too early: load the page again before you touch the node.
 
 What you can do with the node then depends on the setting `spec.unmanagedNodes.switchGPUStack` of the `OpenGPUaaS`:
 
 - **Off (the default)**: OpenGPUaaS changes nothing on the node. Its GPU setup stays as it is, MIG slices included. A cluster administrator prepares it for the other applications.
-- **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". A pod then asks for `nvidia.com/gpu`, in a namespace without a team: in one with a team it is refused. Before you turn the setting on, prepare the cluster as the [install guide](../install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch".
+- **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". Before you turn the setting on, prepare the cluster as the [install guide](../install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch". **Turning it on also changes the nodes that are already outside. The reboot stops every pod on the node, also those without a GPU.**
+
+A pod gets a whole GPU of the node by asking for `nvidia.com/gpu`. In a namespace with a team it is refused. Any namespace without a team can take these GPUs, with no reservation, limit or end date: limit it yourself, for example with a ResourceQuota on `requests.nvidia.com/gpu`.
 
 While OpenGPUaaS changes the GPU setup, the node shows the step:
 
 - "GPU setup switch **stopped** while ..." gives the reason. Do what it says. After a restart of the controller that can be: bring the node back, then take it out again.
 - "GPU setup switch **paused** while ..." means that the setting was turned off meanwhile. Nothing changes on the node until it is on again.
+- **If a pod stays `Terminating`, do not force its deletion**: the switch would go on while the GPU may still be in use. There is no proven way on today. The install guide says what to collect before you ask for help, under "A pod that stays `Terminating` during that hold".
 
 To bring a node back:
 
 1. Stop the pods that use the GPUs of the node. While there is one, the portal refuses and lists them. It also refuses when it cannot read the pods with your rights.
-2. Press the switch, read the page, and press **Bring back to OpenGPUaaS**.
-3. If OpenGPUaaS had changed the GPU setup, it puts the MIG layout back first, which can need one more reboot. The setting must be on for this: while it is off, the cards do not return to their pools. The node says "Coming back" until it is done.
+2. If somebody changed the GPU setup of the node by hand, put it back first: the device plugin off (label `nvidia.com/gpu.deploy.device-plugin=false`), then the MIG layout of the pool, then the DRA driver on. OpenGPUaaS undoes only its own changes. **With the device plugin still on, one GPU can be given out twice.**
+3. Press the switch, read the page, and press **Bring back to OpenGPUaaS**.
+4. If OpenGPUaaS had changed the GPU setup, it puts the MIG layout back first, which can need one more reboot. The setting must be on for this: while it is off, the cards do not return to their pools. The node says "Coming back" until it is done.
 
 Without the portal it is a label of the node: see [The same from the portal, the API and Git](../admin-guide.md#the-same-from-the-portal-the-api-and-git), also for the checks that you then make yourself.
 

@@ -155,24 +155,28 @@ To take a node out:
 
 1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**.
 2. Press the switch. Nothing changes yet: the page that opens names the reservations still on the node, when each ends, and what happens to the GPU setup of the node.
-3. Reservations on the node run to their end. One without an end date holds the node until it is deleted: use **Delete now** beside it.
-4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed".
+3. Reservations on the node run to their end. Their users can still renew them, which keeps the node longer. One without an end date holds the node until it is deleted: use **Delete now** beside it.
+4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed". Just after the change it can say "Not managed" too early: load the page again before you touch the node.
 
 What you can do with the node then depends on the setting `spec.unmanagedNodes.switchGPUStack` of the `OpenGPUaaS`:
 
 - **Off (the default)**: OpenGPUaaS changes nothing on the node. Its GPU setup stays as it is, MIG slices included. A cluster administrator prepares it for the other applications.
-- **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". A pod then asks for `nvidia.com/gpu`, in a namespace without a team: in one with a team it is refused. Before you turn the setting on, prepare the cluster as the [install guide](install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch".
+- **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". Before you turn the setting on, prepare the cluster as the [install guide](install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch". **Turning it on also changes the nodes that are already outside. The reboot stops every pod on the node, also those without a GPU.**
+
+A pod gets a whole GPU of the node by asking for `nvidia.com/gpu`. In a namespace with a team it is refused. Any namespace without a team can take these GPUs, with no reservation, limit or end date: limit it yourself, for example with a ResourceQuota on `requests.nvidia.com/gpu`.
 
 While OpenGPUaaS changes the GPU setup, the node shows the step:
 
 - "GPU setup switch **stopped** while ..." gives the reason. Do what it says. After a restart of the controller that can be: bring the node back, then take it out again.
 - "GPU setup switch **paused** while ..." means that the setting was turned off meanwhile. Nothing changes on the node until it is on again.
+- **If a pod stays `Terminating`, do not force its deletion**: the switch would go on while the GPU may still be in use. There is no proven way on today. The install guide says what to collect before you ask for help, under "A pod that stays `Terminating` during that hold".
 
 To bring a node back:
 
 1. Stop the pods that use the GPUs of the node. While there is one, the portal refuses and lists them. It also refuses when it cannot read the pods with your rights.
-2. Press the switch, read the page, and press **Bring back to OpenGPUaaS**.
-3. If OpenGPUaaS had changed the GPU setup, it puts the MIG layout back first, which can need one more reboot. The setting must be on for this: while it is off, the cards do not return to their pools. The node says "Coming back" until it is done.
+2. If somebody changed the GPU setup of the node by hand, put it back first: the device plugin off (label `nvidia.com/gpu.deploy.device-plugin=false`), then the MIG layout of the pool, then the DRA driver on. OpenGPUaaS undoes only its own changes. **With the device plugin still on, one GPU can be given out twice.**
+3. Press the switch, read the page, and press **Bring back to OpenGPUaaS**.
+4. If OpenGPUaaS had changed the GPU setup, it puts the MIG layout back first, which can need one more reboot. The setting must be on for this: while it is off, the cards do not return to their pools. The node says "Coming back" until it is done.
 
 Without the portal it is a label of the node: see [The same from the portal, the API and Git](#the-same-from-the-portal-the-api-and-git), also for the checks that you then make yourself.
 
@@ -313,8 +317,8 @@ A price of a pool can have a **factor** for a service level. An hour of a namesp
 No page sets a factor. A price that you add on **Pools and cards** has none: from its date every level pays the same.
 
 1. Run `oc edit gpupool <pool>`. This takes the right to write `gpupools` (see [The same from the portal, the API and Git](#the-same-from-the-portal-the-api-and-git), note 1).
-2. In `spec.pricing`, add an entry with its date `from`, its costs, and `levelFactors`: at most 8 levels, each with its `level` and its `factor`. The factor goes from 0 to 999.999999, in quotes.
-3. Check what counts, and from when (`effectiveFrom`): `oc get gpupool <pool> -o jsonpath='{range .status.appliedPricing[*]}{.effectiveFrom} {.costPerGBHour} {.costPerCardHour} {.levelFactors}{"\n"}{end}'`.
+2. In `spec.pricing`, add an entry with its date `from`, its costs (`costPerGBHour`, `costPerCardHour`), and `levelFactors`: at most 8 levels, each with its `level` and its `factor`, from 0 to 999.999999. `from` is a full time such as `"2027-02-01T00:00:00Z"`. Costs and factors stand in quotes too.
+3. Check what counts, and from when (`effectiveFrom`): `oc get gpupool <pool> -o jsonpath='{range .status.appliedPricing[*]}{.effectiveFrom} GB={.costPerGBHour} card={.costPerCardHour} currency={.currency} {.levelFactors}{"\n"}{end}'`.
 
 - The factors belong to their price and start with it. Once the price is in force they stay: an edit is ignored, and the condition `PricingApplied` of the pool is False with reason `AppliedWeightChanged`. Add a new entry with a later date instead.
 - A factor for a level that is not configured does nothing. The condition then has the reason `PriceOfUnknownLevel`.
@@ -327,16 +331,18 @@ A discount takes a percentage off every price for one team, from a date on. It c
 No page sets or shows a discount. A change saved on the page of the team keeps it.
 
 1. Run `oc edit gputeam <team>`. This takes the right to write `gputeams` (note 1, as above). A team without this object gets it with the first change saved on its page.
-2. In `spec.discounts`, add an entry with its date `from` and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries.
+2. In `spec.discounts`, add an entry with its date `from`, a full time as above, and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries. When the list is full, take out those that a later one in force has replaced: past hours keep their discount.
 3. Check what counts, and from when (`effectiveFrom`): `oc get gputeam <team> -o jsonpath='{range .status.appliedDiscounts[*]}{.effectiveFrom} {.percent}{"\n"}{end}'`.
 
 - A discount never changes hours that are past: with a date in the past it counts from when the controller first sees it.
 - Discounts are not added up: from its date on, an entry replaces the one before.
-- Once in force it stays: an edit or a removal is ignored, and the condition `DiscountsApplied` of the team is False with reason `AppliedDiscountChanged`. Add an entry with a later date instead. **To end a discount, add an entry of 0.**
+- Once in force it stays: an edit is ignored, as is the removal of the entry in force, and the condition `DiscountsApplied` of the team is False with reason `AppliedDiscountChanged`. Add an entry with a later date instead. **To end a discount, add an entry of 0.**
 - When a namespace moves to another team, its hours have the discount of the new team from when the controller sees the move.
 - When the discounts are changed while the clock of the controller's node and that of the API server differ by more than a minute, the team has the larger of the discounts by the two clocks.
 
 **A Git tool that deletes the `GPUTeam` and makes it again interrupts the discount.** From when the controller sees the deletion until it has read the new object, the team pays the price without a discount, also when the date in the file is in the past. The product does not correct these hours later: do it in your own billing system. Let the tool update the object, not replace it.
+
+**Without its `GPUTeam` a team also loses its other settings**, even for the short time until the object is made again: a team that was switched off is on again, and it has the access and limits of the pools instead of its own access, quotas, lifetime limits and namespace caps.
 
 **Before you delete a `GPUTeam`, end its discount** with an entry of 0. Delete the object after that date, while the controller runs. If it is deleted while no controller runs, a date shortly before can be lost: the hours after it are then billed as if it had not come.
 
@@ -344,7 +350,7 @@ Who can see a discount:
 
 - **Users** do not see it as such. Their bill and their files have what an hour costs, all included, and `price_from` says since when. Whoever knows the price of the pool can work the discount out.
 - **Administrators** see it in the files of **Usage and billing**: beside the price of the pool, each interval has `level_factor`, `discount_percent` and `discount_from`.
-- **Whoever may read the `GPUTeam` objects or the billing records** (`GPUUsageRecord`) with `oc` sees it too. The role `opengpuaas-admin` may. Where OLM installed the product, so may whoever has the role `view`, `edit` or `admin` over the whole cluster, because OLM adds the objects of the product to these roles; with `edit` or `admin` they can also change the discounts. Give these roles over the whole cluster only to people who may know them.
+- **Whoever may read the `GPUTeam` objects or the billing records** (`GPUUsageRecord`) with `oc` sees it too. The role `opengpuaas-admin` may. Where OLM installed the product, so may whoever has the role `view`, `edit` or `admin` over the whole cluster, because OLM adds the objects of the product to these roles. With `edit` or `admin` they can also change the discounts, the prices and the factors. One of these roles in the application namespace alone is enough to read the billing records. On OpenShift, `cluster-reader` normally includes the rights of `view`: `oc get clusterrole cluster-reader -o yaml | grep gputeams` shows a line if it does. Give these roles only to people who may know the discounts.
 
 ### Billing while a card is unhealthy
 
