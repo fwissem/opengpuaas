@@ -82,7 +82,7 @@ The result is for the current policy when the two numbers agree; `{}` means no w
 
 ## Cut a static MIG layout
 
-Static MIG is the default and supported MIG mode (`OpenGPUaaS.spec.mig.mode: Static`, policy parameter `migMode: Static`). Each card's layout is cut by a cluster administrator outside OpenGPUaaS, with NVIDIA's own tools; the driver publishes every slice as it finds it when it starts, and OpenGPUaaS offers exactly those slices. OpenGPUaaS never cuts, re-cuts or deletes a slice and generates no command or configuration for it: the commands below are NVIDIA's, shown as examples you adapt and type yourself. The Pools page of the Admin view shows each card's layout read-only.
+Static MIG is the default and supported MIG mode (`OpenGPUaaS.spec.mig.mode: Static`, policy parameter `migMode: Static`). Each card's layout is cut by a cluster administrator outside OpenGPUaaS, with NVIDIA's own tools; the driver publishes every slice as it finds it when it starts, and OpenGPUaaS offers exactly those slices. OpenGPUaaS never cuts, re-cuts or deletes a slice of a card in a pool and generates no command or configuration for it (the one exception is a node taken out of the pools, with the [GPU stack switch](#nodes-outside-opengpuaas-the-gpu-stack-switch-optional-classic-route) on, which is off by default): the commands below are NVIDIA's, shown as examples you adapt and type yourself. The Pools page of the Admin view shows each card's layout read-only.
 
 NVIDIA's driver and the GPU Operator have open issues that touch static MIG (the operator's DCGM exporter on a MIG card, pods left on a vanished device, an empty ResourceSlice on a new node, and more): read [known-issues.md](known-issues.md) before you cut a layout.
 
