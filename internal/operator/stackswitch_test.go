@@ -11,9 +11,12 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/util/workqueue"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
@@ -267,9 +270,11 @@ func (g *passRig) setParameter(key, value string) {
 }
 
 // forbiddenPair: the switch is on in the cluster while the policy that is
-// bound there has a name the switch does not count.
+// bound there has a name the switch does not count. Without the parameters a
+// controller keeps the value it read last, so that may be on too.
 func (g *passRig) forbiddenPair() bool {
-	return g.stackSwitch() != "false" && g.objs[vap+"/"+extendedPolicy] != nil &&
+	on := g.objs["ConfigMap/"+PolicyParamsConfigMap] == nil || g.stackSwitch() != "false"
+	return on && g.objs[vap+"/"+extendedPolicy] != nil &&
 		strings.Contains(g.variable(extendedPolicy, "devicePluginResourceNames"), renamedGPU)
 }
 
@@ -419,6 +424,10 @@ func TestStackSwitchRefusedForGood(t *testing.T) {
 						if c := meta.FindStatusCondition(conditions, ConditionFor(PartConfiguration)); c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "the GPU stack switch may still be on") {
 							t.Errorf("Configuration is %+v", c)
 						}
+						if c := meta.FindStatusCondition(conditions, ConditionFor(PartPolicies)); name != "a refused edit" &&
+							(c == nil || c.Status != metav1.ConditionFalse || strings.Count(c.Message, errNamesHeld.Error()) != 1) {
+							t.Errorf("the names are held, but Policies is %+v", c)
+						}
 						ready := "the GPU stack switch may still be on"
 						if name != "a valid edit" {
 							ready = stackSwitchHold
@@ -435,6 +444,9 @@ func TestStackSwitchRefusedForGood(t *testing.T) {
 					if got := g.variable(extendedPolicy, "devicePluginResourceNames"); strings.Contains(got, renamedGPU) != (name != "a refused edit") {
 						t.Errorf("free again: the policy has the names %s", got)
 					}
+					if c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionFor(PartPolicies)); c == nil || strings.Contains(c.Message, errNamesHeld.Error()) {
+						t.Errorf("free again: Policies is %+v", c)
+					}
 				})
 			}
 		}
@@ -448,28 +460,98 @@ func TestStackSwitchOnlyTheApplyIsAccepted(t *testing.T) {
 	t.Parallel()
 	for _, held := range []bool{false, true} {
 		g := startedStackSwitch(t, "a valid edit", held)
+		if held { // so the policies keep the pools of before
+			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = append(cr.Spec.Pools, "another") })
+		}
 		g.switchRefused("", func(request string) bool { return request == "apply ConfigMap/"+PolicyParamsConfigMap }, false)
 		g.passes("applied")
 		if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "false" || !strings.Contains(got, renamedGPU) {
 			t.Errorf("held %v: the switch is %q with the names %s", held, g.stackSwitch(), got)
 		}
+		conditions := g.cr().Status.Conditions
+		ready, policies := meta.FindStatusCondition(conditions, ConditionReady), meta.FindStatusCondition(conditions, ConditionFor(PartPolicies))
+		if !held {
+			if ready.Status != metav1.ConditionTrue || policies.Status != metav1.ConditionTrue {
+				t.Errorf("Ready is %+v and Policies %+v", ready, policies)
+			}
+			continue
+		}
+		// The switch is off now: what holds the pools is the reason again.
+		if why := meta.FindStatusCondition(conditions, ConditionPoolsAvailable); ready.Status != metav1.ConditionFalse || ready.Reason != why.Reason {
+			t.Errorf("Ready is %+v, want the reason of %+v", ready, why)
+		}
+		if policies.Status != metav1.ConditionFalse || policies.Reason != "Held" || strings.Contains(policies.Message, errNamesHeld.Error()) {
+			t.Errorf("Policies is %+v, want Held", policies)
+		}
 	}
 }
 
-// TestStackSwitchOtherWriters: the look at the classes puts a missing policy
-// back, and an uninstall that waits for the pools repairs all of them, from the
-// spec applied last. With the switch still on, neither writes its renamed GPU.
-func TestStackSwitchOtherWriters(t *testing.T) {
+// TestStackSwitchHeldList: the live list was emptied or lost, and the switch
+// cannot be written off. The names held are the default ones then: an empty
+// list would turn the rule off for the usual GPU names too.
+func TestStackSwitchHeldList(t *testing.T) {
 	t.Parallel()
-	for name, write := range map[string]func(*passRig) error{
-		"the look at the classes": func(g *passRig) error {
-			rules, err := g.r.readClassRules(g.ctx)
-			return errors.Join(err, g.r.putClassRulesBack(g.ctx, rules))
-		},
-		"the uninstall": func(g *passRig) error { return g.r.repairPolicies(g.ctx, g.cr()) },
-	} {
-		for _, missing := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, policy missing %v", name, missing), func(t *testing.T) {
+	for _, name := range []string{"a valid edit", "an older installation"} {
+		for list, expression := range map[string]string{"empty": "[]", "missing": ""} {
+			t.Run(name+", list "+list, func(t *testing.T) {
+				t.Parallel()
+				g := startedStackSwitch(t, name, false)
+				g.setVariable(extendedPolicy, "devicePluginResourceNames", expression)
+				g.switchRefused(name, func(string) bool { return false }, false)
+				if err := g.pass(); err == nil {
+					t.Error("the pass wrote the parameters")
+				}
+				if got, want := g.variable(extendedPolicy, "devicePluginResourceNames"), celList(sortedNames(inventory.DevicePluginGPUNames)); got != want {
+					t.Errorf("the policy has the names %s, want %s", got, want)
+				}
+				g.before = nil
+				g.passes("free again")
+				if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "false" || got != celList([]string{renamedGPU}) {
+					t.Errorf("free again: the switch is %q with the names %s", g.stackSwitch(), got)
+				}
+			})
+		}
+	}
+}
+
+// TestStackSwitchNoParameters: the ConfigMap is gone, and a running controller
+// keeps the switch it read last. The renamed GPU goes into the policy only once
+// the ConfigMap is there again with the switch off.
+func TestStackSwitchNoParameters(t *testing.T) {
+	t.Parallel()
+	g := startedStackSwitch(t, "a valid edit", false)
+	delete(g.objs, "ConfigMap/"+PolicyParamsConfigMap)
+	g.switchRefused("", func(string) bool { return true }, false)
+	g.kube.types = map[string]map[string]any{userPolicy: {}} // not type-checked
+	g.passes("waits for the type check")
+	if g.forbiddenPair() {
+		t.Error("the renamed GPU is in the policy, and there are no parameters")
+	}
+	if c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionReady); c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "may still be on") {
+		t.Errorf("Ready is %+v", c)
+	}
+	g.kube.types = nil
+	g.passes("type-checked")
+	if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "false" || !strings.Contains(got, renamedGPU) {
+		t.Errorf("type-checked: the switch is %q with the names %s", g.stackSwitch(), got)
+	}
+}
+
+// look puts the policies back as a look at the classes does.
+func (g *passRig) look() error {
+	rules, err := g.r.readClassRules(g.ctx)
+	return errors.Join(err, g.r.putClassRulesBack(g.ctx, rules))
+}
+
+// TestStackSwitchUninstall: an uninstall that waits for the pools repairs the
+// policies from the spec applied last. No install pass follows it, so it turns
+// the switch off itself; until then its renamed GPU stays out, also when the
+// switch cannot be read.
+func TestStackSwitchUninstall(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []bool{true, false} {
+		for _, unread := range []bool{true, false} {
+			t.Run(fmt.Sprintf("policy missing %v, switch not readable %v", missing, unread), func(t *testing.T) {
 				t.Parallel()
 				g := startedStackSwitch(t, "a valid edit", false)
 				g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.AppliedSpec = cr.Spec.DeepCopy() })
@@ -478,23 +560,117 @@ func TestStackSwitchOtherWriters(t *testing.T) {
 				} else {
 					g.setVariable(extendedPolicy, "gpuResourceNames", "[]") // damaged
 				}
-				g.switchRefused(name, func(string) bool { return false }, false)
-				if err := write(g); err != nil {
+				if unread {
+					g.failOn("get ConfigMap/" + PolicyParamsConfigMap)
+				} else {
+					g.switchRefused("", func(string) bool { return false }, false)
+				}
+				cr := g.cr()
+				if err := g.r.repairPolicies(g.ctx, cr); err != nil {
 					t.Fatal(err)
 				}
 				if got := g.variable(extendedPolicy, "gpuResourceNames"); got == "[]" || got == "" {
 					t.Errorf("the policy is not repaired: %q", got)
 				}
-				if got, want := g.variable(extendedPolicy, "devicePluginResourceNames"), "nvidia.com/gpu"; g.forbiddenPair() || !strings.Contains(got, want) {
+				if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.forbiddenPair() || !strings.Contains(got, "nvidia.com/gpu") {
 					t.Errorf("the switch is %q with the names %s", g.stackSwitch(), got)
 				}
+				if c := meta.FindStatusCondition(cr.Status.Conditions, ConditionFor(PartPolicies)); c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, errNamesHeld.Error()) {
+					t.Errorf("Policies is %+v", c)
+				}
 				g.before = nil
-				g.passes("the next pass")
+				if err := g.r.repairPolicies(g.ctx, cr); err != nil {
+					t.Fatal(err)
+				}
 				if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "false" || !strings.Contains(got, renamedGPU) {
-					t.Errorf("the next pass: the switch is %q with the names %s", g.stackSwitch(), got)
+					t.Errorf("free again: the switch is %q with the names %s", g.stackSwitch(), got)
 				}
 			})
 		}
+	}
+}
+
+// TestStackSwitchLook: the look at the classes puts a policy back from the spec
+// applied last. It never brings a renamed GPU in, whatever the switch: it keeps
+// the live names, and asks for the install pass when that has one to add.
+func TestStackSwitchLook(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		live string // expression of the list; "-": the policy is missing
+		want []string
+		asks bool
+	}{
+		"policy missing":    {"-", inventory.DevicePluginGPUNames, true},
+		"list empty":        {"[]", inventory.DevicePluginGPUNames, true},
+		"earlier names":     {celList([]string{"nvidia.com/gpu"}), []string{"nvidia.com/gpu"}, true},
+		"renamed GPU there": {celList([]string{renamedGPU}), []string{renamedGPU}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := startedStackSwitch(t, "a valid edit", false)
+			g.passes("applied")
+			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+			defer queue.ShutDown()
+			g.r.queue = queue
+			if tt.live == "-" {
+				delete(g.objs, vap+"/"+extendedPolicy)
+			} else {
+				g.setVariable(extendedPolicy, "gpuResourceNames", "[]") // damaged
+				g.setVariable(extendedPolicy, "devicePluginResourceNames", tt.live)
+			}
+			if err := g.look(); err != nil {
+				t.Fatal(err)
+			}
+			if got := g.variable(extendedPolicy, "gpuResourceNames"); got == "[]" || got == "" {
+				t.Errorf("the policy is not repaired: %q", got)
+			}
+			if got, want := g.variable(extendedPolicy, "devicePluginResourceNames"), celList(sortedNames(tt.want)); got != want {
+				t.Errorf("the look wrote the names %s, want %s", got, want)
+			}
+			if got := queue.Len() == 1; got != tt.asks {
+				t.Fatalf("asked for the install pass: %v, want %v", got, tt.asks)
+			}
+			if tt.asks {
+				if got, _ := queue.Get(); got != installRequest(g.ctx, nil)[0] {
+					t.Errorf("asked for %v", got)
+				}
+			}
+			g.passes("the pass that follows")
+			if got := g.variable(extendedPolicy, "devicePluginResourceNames"); got != celList([]string{renamedGPU}) {
+				t.Errorf("the pass that follows: the names are %s", got)
+			}
+		})
+	}
+}
+
+// TestStackSwitchLookInBetween: the spec applied has the renamed GPU and the
+// switch off, and an edit asks for the default names and the switch on. A look
+// that still has the earlier spec runs in the middle of the install pass, behind
+// the policies, and finds one damaged. One request at a time is worked on, so
+// this order is forced here.
+func TestStackSwitchLookInBetween(t *testing.T) {
+	t.Parallel()
+	g := startedStackSwitch(t, "a valid edit", false)
+	g.passes("applied")
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+		cr.Spec.DevicePluginResourceNames = nil
+		cr.Spec.UnmanagedNodes.SwitchGPUStack = true
+	})
+	looked := false
+	g.before = func(request string) error {
+		if g.forbiddenPair() {
+			t.Errorf("before %q the switch is on with the renamed GPU in the policy", request)
+		}
+		if request == "apply ConfigMap/"+PolicyParamsConfigMap && !looked {
+			looked = true
+			g.setVariable(extendedPolicy, "gpuResourceNames", "[]")
+			return g.look()
+		}
+		return nil
+	}
+	g.passes("the edit")
+	if !looked || g.stackSwitch() != "true" || g.forbiddenPair() {
+		t.Errorf("looked %v: the switch is %q with the names %s", looked, g.stackSwitch(), g.variable(extendedPolicy, "devicePluginResourceNames"))
 	}
 }
 

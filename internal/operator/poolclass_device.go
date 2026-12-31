@@ -313,9 +313,11 @@ func (r *Reconciler) putClassRulesBack(ctx context.Context, rules *classRules) e
 			continue
 		}
 		if !rules.unreadRules[policy] && !rules.refuses(policy) {
-			// With the GPU stack switch still on the names of the pools are in
-			// place all the same; the install pass sees to the rest.
-			if err := r.applyNamed(ctx, rules.want.Find(policy[0], name)); err != nil && !errors.Is(err, errStackSwitchOn) {
+			err := r.applyNamedWith(ctx, rules.want.Find(policy[0], name), noNewNames)
+			if errors.Is(err, errNamesLeft) { // the names of the pools are in place all the same
+				ctrl.LoggerFrom(ctx).Info("put back a policy without some device-plugin names; an install pass follows", "policy", name, "why", err.Error())
+				r.askInstallPass(ctx)
+			} else if err != nil {
 				errs = append(errs, fmt.Errorf("apply %s %s: %w", policy[0], name, err))
 			}
 		}

@@ -94,6 +94,7 @@ func TestPreflightDevicePlugin(t *testing.T) {
 "kustomize "*) cat "$2/rendered.yaml" ;;
 "get resourceslices.resource.k8s.io") printf '` + tt.slices + `' ;;
 "get nodes") ` + nodes + ` ;;
+"-n opengpuaas") ;; # nothing installed (the GPU stack switch)
 *) exit 1 ;;
 esac
 `
@@ -141,6 +142,7 @@ func TestPreflightStackSwitch(t *testing.T) {
 "whoami "*) echo admin ;;
 "kustomize "*) cat "$2/rendered.yaml" ;;
 "get resourceslices.resource.k8s.io"|"get nodes") ;;
+"-n opengpuaas") ;; # nothing installed
 *) exit 1 ;;
 esac
 `
@@ -217,6 +219,92 @@ esac
 				}
 				if off == strings.Contains(out, "GPU stack switch") || !off && !strings.Contains(out, want) {
 					t.Errorf("%v: want %q (only when the switch may be on) in:\n%s", args, want, out)
+				}
+			}
+		})
+	}
+}
+
+// TestPreflightStackSwitchLive: the overlay has the switch off and a name the
+// switch does not count. install.sh writes the policies before the parameters,
+// so the switch must be off in the cluster already.
+func TestPreflightStackSwitchLive(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to test scripts/preflight.sh: %v", err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const order = "set the switch off and install, wait a minute, then add the name"
+	value := func(v string) string { return "printf '%s' 'opengpuaas-policy-params=" + v + ".'" }
+	for name, tt := range map[string]struct {
+		params     string // what the stub does for the ConfigMap
+		controller string // and for the Deployment of the controller
+		names      string
+		namespace  string
+		want       string // "": nothing is said of the switch
+	}{
+		"off":                       {params: value("false")},
+		"empty, or no such key":     {params: value("")},
+		"on":                        {params: value("true"), want: "is not off"},
+		"a space after":             {params: value("false "), want: "is not off"},
+		"a line behind":             {params: "printf 'opengpuaas-policy-params=false\\n.'", want: "is not off"},
+		"not readable":              {params: "exit 1", want: "cannot read"},
+		"a first install":           {params: ":"},
+		"installed, no parameters":  {params: ":", controller: "echo deployment.apps/opengpuaas-controller", want: "is missing"},
+		"controller not readable":   {params: ":", controller: "exit 1", want: "cannot read"},
+		"on, only counted names":    {params: value("true"), names: `["nvidia.com/gpu", "nvidia.com/mig-*"]`},
+		"on, a list nobody reads":   {params: value("true"), names: `["a" + "b"]`, want: "is not off"},
+		"on, in the namespace used": {params: value("true"), namespace: "elsewhere", want: "elsewhere/opengpuaas-policy-params is not off"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tt.controller == "" {
+				tt.controller = ":"
+			}
+			if tt.names == "" {
+				tt.names = `["nvidia.com/gpu", "example.com/gpu"]`
+			}
+			if tt.namespace == "" {
+				tt.namespace = "opengpuaas"
+			}
+			stub := `case "$1 $2" in
+"whoami "*) echo admin ;;
+"kustomize "*) cat "$2/rendered.yaml" ;;
+"get resourceslices.resource.k8s.io"|"get nodes") ;;
+"-n ` + tt.namespace + `") case "$3 $4 $5" in
+  "get configmap opengpuaas-policy-params") ` + tt.params + ` ;;
+  "get deployment opengpuaas-controller") ` + tt.controller + ` ;;
+  *) exit 1 ;;
+  esac ;;
+*) exit 1 ;;
+esac
+`
+			overlay := t.TempDir()
+			rendered := "apiVersion: v1\ndata:\n  switchGPUStack: \"false\"\nkind: ConfigMap\nmetadata:\n  name: opengpuaas-policy-params\n  namespace: " +
+				tt.namespace + "\n---\n" + renderedPolicy(tt.names)
+			if err := os.WriteFile(filepath.Join(overlay, "rendered.yaml"), []byte(rendered), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// The whole preflight fails on this stub for other reasons.
+			for _, args := range [][]string{{"--check", "device-plugin"}, nil} {
+				cmd := exec.CommandContext(t.Context(), bash, append(append([]string{filepath.ToSlash(script)}, args...), filepath.ToSlash(overlay))...)
+				cmd.Dir = t.TempDir()
+				cmd.Env = stubOC(t, stub)
+				b, err := cmd.CombinedOutput()
+				out := strings.ReplaceAll(string(b), "\r\n", "\n")
+				if args != nil && (tt.want != "") != (err != nil) && !strings.Contains(tt.names, "+") {
+					t.Errorf("exit error %v:\n%s", err, out)
+				}
+				var said string
+				for line := range strings.Lines(out) {
+					if strings.Contains(line, "GPU stack switch") {
+						said += line
+					}
+				}
+				if tt.want == "" && said != "" || tt.want != "" && !(strings.HasPrefix(said, "FAIL  GPU stack switch: ") && strings.Contains(said, tt.want) && strings.Contains(said, order)) {
+					t.Errorf("%v: want %q, said %q", args, tt.want, said)
 				}
 			}
 		})

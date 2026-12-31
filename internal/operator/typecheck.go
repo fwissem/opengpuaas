@@ -242,8 +242,10 @@ func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUa
 			}
 		}
 	}
-	if errors.Is(err, errStackSwitchOn) { // turned on again meanwhile
+	if errors.Is(err, errStackSwitchOn) { // turned on again meanwhile, or no ConfigMap
 		on, err = err, nil
+	} else if kept && on != nil {
+		on = fmt.Errorf("%w; %w", on, errNamesHeld)
 	}
 	if err != nil {
 		return 0, false, on, ctrl.Result{}, err
