@@ -19,6 +19,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // PoolEditorRole is the limit of a portal token for the pools (decision 123):
@@ -150,23 +151,10 @@ func (r *Reconciler) boundToPoolRole(ctx context.Context) ([]string, error) {
 	return bound, nil
 }
 
-// maxBoundNames is how many bytes of names boundText gives. A condition takes
-// 32,768 characters, and a longer one makes the API server refuse the whole
-// status; the name of a ClusterRoleBinding has no limit of its own.
-const maxBoundNames = 4000
-
 // boundText says how many ClusterRoleBindings there are, names those that fit,
 // and gives the command that deletes them only when it names them all.
 func boundText(bound []string) string {
-	var named []string
-	size := 0
-	for _, name := range bound {
-		if size+len(name) <= maxBoundNames {
-			named = append(named, name)
-			size += len(name) + len(", ")
-		}
-	}
-	left := len(bound) - len(named)
+	named, left := pools.FitNames(bound)
 	if left == 0 {
 		return fmt.Sprintf("%d ClusterRoleBinding(s) to delete: oc delete clusterrolebinding %s", len(bound), strings.Join(named, " "))
 	}
