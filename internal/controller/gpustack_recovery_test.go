@@ -51,8 +51,9 @@ func TestSwitchGPUStacksMIGWriteWaitsWhileBusy(t *testing.T) {
 	})
 	t.Run("out while MIG Manager applies an earlier layout", func(t *testing.T) {
 		// The administrator changed the layout just before taking the node out.
-		r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole, v1alpha1.LabelMIGConfig: "all-3g.40gb",
+		r := newStackRig(t, map[string]string{v1alpha1.LabelMIGConfig: "all-3g.40gb",
 			v1alpha1.LabelMIGConfigState: "pending", v1alpha1.LabelDevicePlugin: "false"})
+		r.leave()
 		r.pass()
 		r.pass()
 		r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess) // all-3g.40gb applied
@@ -209,8 +210,8 @@ func TestSwitchGPUStacksRestoreUnanswered(t *testing.T) {
 // TestSwitchGPUStacksMIGFailedRecovery (section 10: MIG Manager failure,
 // restoration failure, interrupted recovery): a failed MIG Manager stops
 // either way with the problem in the entry and one Warning each time; the
-// administrator can bring the node back, and take it out again half way
-// back; the saved layout survives every turn.
+// administrator can bring the node back; taken out again half way back it is
+// held, and the saved layout survives every turn.
 func TestSwitchGPUStacksMIGFailedRecovery(t *testing.T) {
 	r := migOffWritten(t)
 	failed := func(step v1alpha1.GPUStackStep, back bool) {
@@ -248,17 +249,31 @@ func TestSwitchGPUStacksMIGFailedRecovery(t *testing.T) {
 	if r.labels()[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
 		t.Fatalf("the DRA plugin came back after the restore failed: %v", r.labels())
 	}
-	// Interrupted: the administrator takes the node out again.
+	// Interrupted: the administrator takes the node out again while the DRA
+	// plugin is away: held, nothing written.
 	r.outside(v1alpha1.NodePhaseUnmanaged)
-	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
-		t.Fatalf("out again: state %+v, labels %v", s, r.labels())
+	writes := r.writes()
+	if s, _ := r.pass(); !strings.Contains(s.message, "then take it out again") || r.writes() != writes {
+		t.Fatalf("out again half way back: state %+v, writes %v", s, r.api.bodies[writes:])
 	}
+	r.warnings()
+	// Back once more: MIG Manager answers, the way back ends, and the node
+	// can go out again.
+	r.back(v1alpha1.GPUStackMIGRestore)
 	r.label(v1alpha1.LabelMIGConfigState, "pending")
 	r.pass()
 	r.label(v1alpha1.LabelMIGConfigState, v1alpha1.MIGConfigStateSuccess)
-	if s, _ := r.pass(); s.step != v1alpha1.GPUStackDevicePluginOn || r.labels()[v1alpha1.LabelDevicePlugin] != "true" ||
-		r.api.nodes[stackTestNode].Annotations[v1alpha1.AnnotationSavedMIGConfig] != "all-3g.40gb" {
-		t.Errorf("out again, MIG Manager answered: state %+v, labels %v, annotations %v", s, r.labels(), r.api.nodes[stackTestNode].Annotations)
+	r.pass()
+	r.plugin = stackPlugin("dra-plugin", "ds-1")
+	r.slices(true, "mig")
+	r.pass()
+	if saved, ok := r.saved(); ok || r.labels()[v1alpha1.LabelGPUStack] != "" {
+		t.Fatalf("the way back did not end: labels %v, saved layout %q", r.labels(), saved)
+	}
+	r.outside(v1alpha1.NodePhaseUnmanaged)
+	r.leave()
+	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+		t.Errorf("out after the whole way back: state %+v, labels %v", s, r.labels())
 	}
 }
 
@@ -338,6 +353,8 @@ func TestSwitchGPUStacksWaitBoundObservable(t *testing.T) {
 		r.annotate(v1alpha1.AnnotationSavedMIGConfig, "all-3g.40gb")
 		r.back(v1alpha1.GPUStackDRAPluginOn)
 		r.slices(true)
+		r.pass()
+		r.wait(migSettle)
 		for _, after := range []time.Duration{0, 16 * time.Minute, time.Hour} {
 			r.clock = r.clock.Add(after)
 			s, _ := r.pass()
@@ -361,17 +378,20 @@ func TestSwitchGPUStacksWaitBoundObservable(t *testing.T) {
 // keeps the node's published step and message and writes nothing; once the
 // inventory is back the switch goes on.
 func TestSwitchGPUStacksMissingInventoryKeepsStep(t *testing.T) {
-	r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole, v1alpha1.LabelMIGConfig: "all-3g.40gb",
+	r := newStackRig(t, map[string]string{v1alpha1.LabelMIGConfig: "all-3g.40gb",
 		v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess, v1alpha1.LabelDevicePlugin: "false"})
+	r.leave()
+	writes := r.writes()
 	r.stored = map[string][]v1alpha1.UnmanagedNodeStatus{"pool-a": {{Node: stackTestNode, Phase: v1alpha1.NodePhaseUnmanaged,
 		GPUStack: v1alpha1.GPUStackDRAPluginOff, GPUStackMessage: "a message"}}}
 	inv := r.invs["pool-a"]
 	r.invs["pool-a"] = nil
-	if s, ok := r.pass(); !ok || s.step != v1alpha1.GPUStackDRAPluginOff || s.message != "a message" || r.writes() != 0 {
+	if s, ok := r.pass(); !ok || s.step != v1alpha1.GPUStackDRAPluginOff || s.message != "a message" || r.writes() != writes {
 		t.Errorf("inventory missing: state %+v, %v, writes %v; want the published step kept", s, ok, r.api.bodies)
 	}
 	r.invs["pool-a"] = inv
-	if s, _ := r.pass(); s.step != v1alpha1.GPUStackMIGOff || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+	r.pass()
+	if s := r.wait(settleTime); s.step != v1alpha1.GPUStackMIGOff || r.labels()[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
 		t.Errorf("inventory back: state %+v, labels %v", s, r.labels())
 	}
 }
