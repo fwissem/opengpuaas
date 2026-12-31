@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -154,6 +155,27 @@ func TestCheckManagedPoolsBlankEntries(t *testing.T) {
 		if len(got) != 1 || !strings.Contains(got[0], "blank entry") {
 			t.Errorf("%q: want one problem about a blank entry, got %v", list, got)
 		}
+	}
+}
+
+// The script looks for the policy parameters where the suite changes them.
+func TestManagedPoolsNamespaceIsTheSuites(t *testing.T) {
+	t.Parallel()
+	named := func(path, pattern string) string {
+		b, err := os.ReadFile(filepath.Join("..", filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := regexp.MustCompile(pattern).FindAllStringSubmatch(string(b), -1)
+		if len(found) != 1 {
+			t.Fatalf("%s names the namespace %d times, want once", path, len(found))
+		}
+		return found[0][1]
+	}
+	script := named("e2e-managedpool.sh", `(?m)^namespace=(\S+)$`)
+	suite := named("../test/e2e/policies_test.go", `(?m)^\s*policyNamespace\s*=\s*"([^"]+)"`)
+	if script != suite {
+		t.Errorf("the script looks in the namespace %q, the suite uses %q", script, suite)
 	}
 }
 

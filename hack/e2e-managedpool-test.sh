@@ -2,16 +2,28 @@
 # Tests hack/e2e-managedpool.sh with a go that only prints a result: it is green for
 # exactly the expected tests, and for nothing else. Run by make scripts-check.
 set -u
+# Nothing here may reach a cluster, also when a stand-in is missing. So what the
+# wrapper, the suite (TestMain) and their clients read from the environment goes
+# first: E2E_* with E2E_USER_PASSWORD, E2E_MANAGED_MODELS, E2E_MANAGED_MEMORY,
+# E2E_OC, E2E_BASH, E2E_RESULT_FILE, E2E_RECOVERY_WAIT and E2E_TIMEOUT; the
+# client configuration, also the one of a pod; and what makes bash read another
+# file or folder first.
+unset "${!E2E_@}" KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT BASH_ENV CDPATH
+export KUBECONFIG=/dev/null
 cd "$(dirname "$0")/.." || exit 1
 # Each case starts many small programs, slow on Windows: eight copies of this
 # script (its argument: which one), each with its own folder, share the cases.
 # set -m: without it a program in the background ignores the interrupt of one case.
 shard="${1:-}"
-[[ $shard =~ ^[0-7]?$ ]] || { echo "e2e-managedpool-test: no copy $shard, it would run no case"; exit 1; }
-if [ -z "$shard" ]; then
+# Three more arguments, for the cases of the stand-ins themselves: setup runs these
+# cases, cases is the whole without them, ready ends after the first case.
+[[ $shard =~ ^([0-7]|setup|cases|ready)?$ ]] || { echo "e2e-managedpool-test: no copy $shard, it would run no case"; exit 1; }
+if [ -z "$shard" ] || [ "$shard" = cases ]; then
+  copies=(0 1 2 3 4 5 6 7)
+  [ "$shard" = cases ] || copies+=(setup)
   set -m
   pids=() bad=0
-  for shard in 0 1 2 3 4 5 6 7; do bash hack/e2e-managedpool-test.sh "$shard" & pids+=("$!"); done
+  for shard in "${copies[@]}"; do bash hack/e2e-managedpool-test.sh "$shard" & pids+=("$!"); done
   for p in "${pids[@]}"; do wait "$p" || bad=1; done
   [ "$bad" -eq 0 ] || { echo "e2e-managedpool-test: failed"; exit 1; }
   echo "e2e-managedpool-test: ok"
@@ -19,11 +31,15 @@ if [ -z "$shard" ]; then
 fi
 turn=0 ran=no
 # mine counts the case, and says whether this copy runs it.
-mine() { turn=$((turn + 1)); ran=no; [ $((turn % 8)) -eq "$shard" ] && ran=yes; }
+mine() { turn=$((turn + 1)); ran=no; [[ $shard = ready || $((turn % 8)) = "$shard" ]] && ran=yes; }
 dir="$(mktemp -d)" || exit 1
 trap 'rm -rf "$dir"' EXIT
-cat > "$dir/go" <<'GO'
+no_stand_in() { echo "FAIL: the stand-in for $1 is not ready, so no case is run"; exit 1; }
+: > "$dir/kubeconfig" || no_stand_in "the client configuration"
+export KUBECONFIG="$dir/kubeconfig" STUB_KUBECONFIG="$dir/kubeconfig"
+cat > "$dir/go" <<'GO' || no_stand_in go
 #!/usr/bin/env bash
+[ "$KUBECONFIG" = "$STUB_KUBECONFIG" ] && [ -z "${E2E_USER_PASSWORD+set}${E2E_MANAGED_MODELS+set}${KUBERNETES_SERVICE_HOST+set}" ] || { echo "live settings reached go test"; exit 1; }
 echo "$*" > "$STUB_ARGS"
 cat "$STUB_OUT"
 case "${STUB_APPEARS:-}" in # what another run puts at the place of the result
@@ -40,24 +56,79 @@ GO
 mkdir "$dir/tmp" "$dir/broken" || exit 1
 for tool in tee tr sed sort date cat mktemp ln; do
   real="$(command -v "$tool")" || exit 1
-  cat > "$dir/broken/$tool" <<TOOL
+  cat > "$dir/broken/$tool" <<TOOL || no_stand_in "$tool"
 #!/bin/bash
 [ "\${STUB_BROKEN_FIRST:-} $tool" != "ln ln" ] || exit 1
 [ "\${STUB_BROKEN:-} $tool" != "ln ln" ] || [ ! -e "\$STUB_ARGS" ] || exit 1
 "$real" "\$@" || exit
+[ "\${STUB_BROKEN_FIRST:-}" != "$tool stopped" ] || kill -s TERM "\$PPID"
 [ "\${STUB_BROKEN_FIRST:-}" != $tool ] || exit 1
 [ "\${STUB_BROKEN:-}" != $tool ] || [ ! -e "\$STUB_ARGS" ]
 TOOL
 done
-cat > "$dir/sleep" <<'SLEEP'
+cat > "$dir/sleep" <<'SLEEP' || no_stand_in sleep
 #!/usr/bin/env bash
 touch "$STUB_SLEPT" # it only notes that it was asked
 SLEEP
-chmod +x "$dir/go" "$dir/sleep" "$dir/broken"/*
-unset E2E_RESULT_FILE STUB_APPEARS STUB_SIGNAL STUB_BROKEN STUB_BROKEN_FIRST
+# An oc and a git that answer from the variables of record, below.
+cat > "$dir/oc" <<'OC' || no_stand_in oc
+#!/usr/bin/env bash
+# Once go test has run: STUB_LATER is the image of all three, and STUB_LOG_LOST
+# takes the operator's start line away.
+[ -z "$STUB_LOG_LOST" ] || [ ! -e "$STUB_ARGS" ] || STUB_LOG=""
+[ -z "$STUB_LATER" ] || [ ! -e "$STUB_ARGS" ] || STUB_OPERATOR="$STUB_LATER" STUB_CONTROLLER="$STUB_LATER" STUB_PORTAL="$STUB_LATER"
+# STUB_AFTER is one more VAR=value from then on, until STUB_BACK=yes and a wait.
+if [ -n "$STUB_AFTER" ] && [ -e "$STUB_ARGS" ] && { [ -z "$STUB_BACK" ] || [ ! -e "$STUB_SLEPT" ]; }; then export "${STUB_AFTER?}"; fi
+case "$*" in
+  *"rollout status"*) [ "$STUB_ROLLOUT" = 0 ] || exit 1 ;;
+  "get namespace kube-system "*) printf '%s' "$STUB_CLUSTER" ;;
+  "get opengpuaas cluster "*minimumDuration*) printf '%s' "$STUB_NAMESPACE $STUB_ASKED" ;;
+  "get opengpuaas cluster "*) printf '%s' "$STUB_NAMESPACE" ;;
+  "-n opengpuaas get configmap opengpuaas-policy-params "* | "-n elsewhere get configmap opengpuaas-policy-params "*) printf '%s' "$STUB_MINIMUM" ;;
+  "get validatingadmissionpolicybindings --field-selector metadata.name=gpu-claim-write-protection "*) printf '%s' "$STUB_BINDING" ;;
+  "get namespaces "*) printf '%s' "$STUB_NAMESPACES" ;;
+  "get gpupoolclasses.opengpuaas.io "*) printf '%s' "$STUB_POOLS" ;;
+  "get deviceclasses.resource.k8s.io "*) printf '%s' "$STUB_CLASSES" ;;
+  *"logs deployment/opengpuaas-operator") printf '%s\n' '{"level":"INFO","msg":"other"}' "$STUB_LOG" ;;
+  "-n opengpuaas-operator get deployment opengpuaas-operator "*) printf '%s' "$STUB_OPERATOR" ;;
+  "-n opengpuaas get deployment opengpuaas-controller "* | "-n elsewhere get deployment opengpuaas-controller "*) printf '%s' "$STUB_CONTROLLER" ;;
+  "-n opengpuaas get deployment opengpuaas-portal "* | "-n elsewhere get deployment opengpuaas-portal "*) printf '%s' "$STUB_PORTAL" ;;
+  *) echo "oc was asked: $*" >&2; exit 1 ;;
+esac
+# A read that gives its answer and then fails: STUB_FAILS=<part of it>, from the
+# start or, with STUB_FAILS_LATER, once go test has run.
+[ -z "$STUB_FAILS" ] || [[ "$*" != *"$STUB_FAILS"* ]] || exit 1
+[ -z "$STUB_FAILS_LATER" ] || [ ! -e "$STUB_ARGS" ] || [[ "$*" != *"$STUB_FAILS_LATER"* ]] || exit 1
+OC
+cat > "$dir/git" <<'GIT' || no_stand_in git
+#!/usr/bin/env bash
+case "$*" in
+  "status --porcelain") printf '%s' "$STUB_CHANGED" ;;
+  "rev-parse --verify HEAD^{tree}") echo "$STUB_TREE" ;;
+  "rev-parse --verify abc1234^{tree}") echo "$STUB_IMAGE_TREE" ;;
+  *) echo "git was asked: $*" >&2; exit 1 ;;
+esac
+[ -z "$STUB_FAILS" ] || [[ "$*" != *"$STUB_FAILS"* ]] || exit 1
+[ -z "$STUB_FAILS_LATER" ] || [ ! -e "$STUB_ARGS" ] || [[ "$*" != *"$STUB_FAILS_LATER"* ]] || exit 1
+GIT
+for tool in go oc git sleep broken/{tee,tr,sed,sort,date,cat,mktemp,ln}; do
+  chmod +x "$dir/$tool" || no_stand_in "$tool"
+done
+unset STUB_APPEARS STUB_SIGNAL STUB_BROKEN STUB_BROKEN_FIRST
 # A link to nothing must be a link in Git Bash too, not a copy.
 export MSYS="${MSYS:-} winsymlinks:lnk" CYGWIN="${CYGWIN:-} winsymlinks:lnk"
-export STUB_ARGS="$dir/args" STUB_OUT="$dir/out" STUB_SLEPT="$dir/slept" STUB_NOWHERE="$dir/nowhere" STUB_RC=0 PATH="$dir:$PATH"
+export STUB_ARGS="$dir/args" STUB_OUT="$dir/out" STUB_SLEPT="$dir/slept" STUB_NOWHERE="$dir/nowhere" STUB_RC=0
+# The wrapper calls by name what comes first on the PATH, and a file that is not
+# there, cannot be run, or is in a folder that the PATH cannot name is passed over
+# for the real tool. So each must be found, and be the own one, before any case.
+is_first() { # <folder> <tool>: with that folder first on the PATH
+  local PATH="$1:$PATH"
+  [ -f "$1/$2" ] && [ -x "$1/$2" ] && [ "$(command -v "$2")" = "$1/$2" ] || no_stand_in "$2"
+}
+for tool in go oc git sleep; do is_first "$dir" "$tool"; done
+for tool in tee tr sed sort date cat mktemp ln; do is_first "$dir/broken" "$tool"; done
+path="$PATH" # as it came
+export PATH="$dir:$PATH"
 
 one="    --- PASS: TestManagedPool/its_DeviceClass_is_nobody_else's (2.10s)"
 two="    --- PASS: TestManagedPool/a_binding_that_is_taken_away_comes_back (31.00s)"
@@ -67,12 +138,12 @@ failures=0
 # check <what> <exit code wanted> <exit code of go test> <its lines>...
 check() { mine || return 0; run_case "$@"; }
 run_case() {
-  local what="$1" want="$2" rc path="$PATH"
-  [ -z "${STUB_BROKEN:-}${STUB_BROKEN_FIRST:-}" ] || path="$dir/broken:$PATH"
+  local what="$1" want="$2" rc first=""
+  [ -z "${STUB_BROKEN:-}${STUB_BROKEN_FIRST:-}" ] || first="$dir/broken:"
   STUB_RC="$3"
   shift 3
   printf '%s\n' "=== RUN   TestManagedPool" "$@" > "$STUB_OUT"
-  { PATH="$path" TMPDIR="$dir/tmp" bash hack/e2e-managedpool.sh > "$dir/said" 2>&1; } 2> /dev/null # no word about a stopped one
+  { PATH="$first$PATH" TMPDIR="$dir/tmp" bash hack/e2e-managedpool.sh > "$dir/said" 2>&1; } 2> /dev/null # no word about a stopped one
   rc=$?
   [ -z "$(ls -A "$dir/tmp")" ] || { echo "FAIL $what: it left its temporary file"; failures=$((failures + 1)); rm -f "$dir/tmp"/*; }
   [ "$rc" -eq "$want" ] && return
@@ -81,8 +152,63 @@ run_case() {
   failures=$((failures + 1))
 }
 
+# Setup: a stand-in that is not there or cannot be run stops a copy, and the whole,
+# before the wrapper is called. The tools behind it on the PATH only note a call.
+if [ "$shard" = setup ]; then
+  fakes="$dir/fakes" behind="$dir/behind"
+  mkdir "$fakes" "$behind" || exit 1
+  for tool in go oc git; do
+    printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit 1\n' "$tool" "$dir/called" > "$behind/$tool" && chmod +x "$behind/$tool" || exit 1
+  done
+  # chmod does its work, and then spoils the stand-in that SPOILED names.
+  cat > "$fakes/chmod" <<CHMOD || exit 1
+#!/bin/bash
+PATH=/usr/bin:/bin
+chmod "\$@" || exit
+[ "\${2##*/}" = "\${SPOILED#* }" ] || exit 0
+case "\$SPOILED" in
+  missing*) rm -f "\$2" ;;
+  modeless*) chmod a-x "\$2" ;;
+  failed*) exit 1 ;;
+esac
+CHMOD
+  chmod +x "$fakes/chmod" || exit 1
+  # spoiled <what is spoiled> <argument for this script> <folder for its files>
+  spoiled() {
+    local rc
+    rm -f "$dir/called"
+    PATH="$fakes:$behind:$path" SPOILED="$1" TMPDIR="$3" E2E_RESULT_FILE="$dir/result.json" bash hack/e2e-managedpool-test.sh "$2" > "$dir/said" 2>&1
+    rc=$?
+    [ "$rc" -ne 0 ] || { echo "FAIL $1, argument $2: it is green"; failures=$((failures + 1)); }
+    grep -q "^FAIL: the stand-in for .* is not ready" "$dir/said" || { echo "FAIL $1, argument $2: it does not say so: $(head -n 5 "$dir/said")"; failures=$((failures + 1)); }
+    [ ! -e "$dir/called" ] || { echo "FAIL $1, argument $2: what is behind was called: $(head -n 5 "$dir/called")"; failures=$((failures + 1)); }
+    [ ! -e "$dir/result.json" ] || { echo "FAIL $1, argument $2: it left a result file"; failures=$((failures + 1)); }
+  }
+  for tool in go oc git; do spoiled "missing $tool" 1 "$dir/tmp"; done
+  spoiled "missing go" cases "$dir/tmp"
+  spoiled "failed go" 1 "$dir/tmp"
+  touch "$dir/modes" && chmod a-x "$dir/modes" || exit 1
+  printf '#!/bin/bash\n' > "$dir/modes"
+  if [ -x "$dir/modes" ]; then
+    echo "e2e-managedpool-test: file modes do not hold here: a stand-in that cannot be run is not tried"
+  else
+    for tool in go oc git; do spoiled "modeless $tool" 1 "$dir/tmp"; done
+    spoiled "modeless go" cases "$dir/tmp"
+  fi
+  mkdir "$dir/a:b" || exit 1
+  spoiled "nothing, but a folder that the PATH cannot name" 1 "$dir/a:b"
+  # The control: nothing spoiled, and live settings that must not get through.
+  rm -f "$dir/called"
+  PATH="$fakes:$behind:$path" SPOILED="" TMPDIR="$dir/tmp" E2E_RESULT_FILE="$dir/result.json" E2E_USER_PASSWORD=live E2E_MANAGED_MODELS=a,b \
+    KUBERNETES_SERVICE_HOST=live KUBECONFIG="$dir/live" bash hack/e2e-managedpool-test.sh ready > "$dir/said" 2>&1 || { echo "FAIL the control: $(cat "$dir/said")"; failures=$((failures + 1)); }
+  [ ! -e "$dir/called" ] || { echo "FAIL the control: what is behind was called: $(cat "$dir/called")"; failures=$((failures + 1)); }
+  [ "$failures" -eq 0 ]
+  exit
+fi
+
 check "all passed" 0 0 "$all" "$one" "$two" "$three" PASS
 [ "$ran" = no ] || grep -q -- "-tags e2e,managedpool .*-run ^TestManagedPool " "$STUB_ARGS" || { echo "FAIL: go was asked: $(cat "$STUB_ARGS")"; failures=$((failures + 1)); }
+[ "$shard" != ready ] || { [ "$failures" -eq 0 ]; exit; }
 check "nothing ran" 1 0 "testing: warning: no tests to run" PASS
 check "one did not run" 1 0 "$all" "$one" "$two" PASS
 check "one was skipped" 1 0 "$all" "$one" "$two" "${three/PASS/SKIP}" PASS
@@ -96,50 +222,8 @@ for tool in tee tr sed sort; do
   STUB_BROKEN=$tool check "$tool failed, with all passed in what it gave" 1 0 "$all" "$one" "$two" "$three" PASS
 done
 
-# The result file for make release-check (E2E_RESULT_FILE), with an oc and a git
-# that answer from the variables below: written after a whole pass, about a known
-# image, tree and cluster, and in no other case.
-cat > "$dir/oc" <<'OC'
-#!/usr/bin/env bash
-# Once go test has run: STUB_LATER is the image of all three, and STUB_LOG_LOST
-# takes the operator's start line away.
-[ -z "$STUB_LOG_LOST" ] || [ ! -e "$STUB_ARGS" ] || STUB_LOG=""
-[ -z "$STUB_LATER" ] || [ ! -e "$STUB_ARGS" ] || STUB_OPERATOR="$STUB_LATER" STUB_CONTROLLER="$STUB_LATER" STUB_PORTAL="$STUB_LATER"
-# STUB_AFTER is one more VAR=value from then on, until STUB_BACK=yes and a wait.
-if [ -n "$STUB_AFTER" ] && [ -e "$STUB_ARGS" ] && { [ -z "$STUB_BACK" ] || [ ! -e "$STUB_SLEPT" ]; }; then export "${STUB_AFTER?}"; fi
-case "$*" in
-  *"rollout status"*) [ "$STUB_ROLLOUT" = 0 ] || exit 1 ;;
-  "get namespace kube-system "*) printf '%s' "$STUB_CLUSTER" ;;
-  "get opengpuaas cluster "*minimumDuration*) printf '%s' "opengpuaas $STUB_ASKED" ;;
-  "get opengpuaas cluster "*) printf '%s' opengpuaas ;;
-  "-n opengpuaas get configmap opengpuaas-policy-params "*) printf '%s' "$STUB_MINIMUM" ;;
-  "get validatingadmissionpolicybindings --field-selector metadata.name=gpu-claim-write-protection "*) printf '%s' "$STUB_BINDING" ;;
-  "get namespaces "*) printf '%s' "$STUB_NAMESPACES" ;;
-  "get gpupoolclasses.opengpuaas.io "*) printf '%s' "$STUB_POOLS" ;;
-  "get deviceclasses.resource.k8s.io "*) printf '%s' "$STUB_CLASSES" ;;
-  *"logs deployment/opengpuaas-operator") printf '%s\n' '{"level":"INFO","msg":"other"}' "$STUB_LOG" ;;
-  "-n opengpuaas-operator get deployment opengpuaas-operator "*) printf '%s' "$STUB_OPERATOR" ;;
-  "-n opengpuaas get deployment opengpuaas-controller "*) printf '%s' "$STUB_CONTROLLER" ;;
-  "-n opengpuaas get deployment opengpuaas-portal "*) printf '%s' "$STUB_PORTAL" ;;
-  *) echo "oc was asked: $*" >&2; exit 1 ;;
-esac
-# A read that gives its answer and then fails: STUB_FAILS=<part of it>, from the
-# start or, with STUB_FAILS_LATER, once go test has run.
-[ -z "$STUB_FAILS" ] || [[ "$*" != *"$STUB_FAILS"* ]] || exit 1
-[ -z "$STUB_FAILS_LATER" ] || [ ! -e "$STUB_ARGS" ] || [[ "$*" != *"$STUB_FAILS_LATER"* ]] || exit 1
-OC
-cat > "$dir/git" <<'GIT'
-#!/usr/bin/env bash
-case "$*" in
-  "status --porcelain") printf '%s' "$STUB_CHANGED" ;;
-  "rev-parse --verify HEAD^{tree}") echo "$STUB_TREE" ;;
-  "rev-parse --verify abc1234^{tree}") echo "$STUB_IMAGE_TREE" ;;
-  *) echo "git was asked: $*" >&2; exit 1 ;;
-esac
-[ -z "$STUB_FAILS" ] || [[ "$*" != *"$STUB_FAILS"* ]] || exit 1
-[ -z "$STUB_FAILS_LATER" ] || [ ! -e "$STUB_ARGS" ] || [[ "$*" != *"$STUB_FAILS_LATER"* ]] || exit 1
-GIT
-chmod +x "$dir/oc" "$dir/git"
+# The result file for make release-check (E2E_RESULT_FILE): written after a whole
+# pass, about a known image, tree and cluster, and in no other case.
 tree=7ee0000000000000000000000000000000000000
 digest="sha256:$(printf '1%.0s' {1..64})"
 other="quay.io/example/app@sha256:$(printf '2%.0s' {1..64})"
@@ -153,7 +237,7 @@ record() {
   local v what="$1" want="$2" starts="$3" image="quay.io/example/app@$digest" got=no
   shift 3
   rm -rf "$STUB_ARGS" "$STUB_SLEPT" "$E2E_RESULT_FILE"
-  export STUB_ROLLOUT=0 STUB_CLUSTER=$cluster STUB_OPERATOR="$image" STUB_CONTROLLER="$image" STUB_PORTAL="$image" STUB_LATER="" STUB_LOG_LOST="" \
+  export STUB_ROLLOUT=0 STUB_NAMESPACE=opengpuaas STUB_CLUSTER=$cluster STUB_OPERATOR="$image" STUB_CONTROLLER="$image" STUB_PORTAL="$image" STUB_LATER="" STUB_LOG_LOST="" \
     STUB_ASKED=1s STUB_MINIMUM=1s STUB_BINDING="$binding" STUB_NAMESPACES="default kube-system managed-by-hand end" STUB_POOLS=" end" STUB_CLASSES="sim-a end" \
     STUB_AFTER="" STUB_BACK="" STUB_FAILS="" STUB_FAILS_LATER="" STUB_APPEARS="" STUB_SIGNAL="" STUB_BROKEN="" STUB_BROKEN_FIRST="" E2E_RECOVERY_WAIT=0 \
     STUB_CHANGED="" STUB_TREE=$tree STUB_IMAGE_TREE=$tree STUB_TWO="$two" \
@@ -182,6 +266,8 @@ record "the operator has another image" 1 no STUB_OPERATOR="$other"
 record "the portal has another image" 1 no STUB_PORTAL="$other"
 record "an image without a digest" 1 no STUB_OPERATOR=quay.io/example/app:v1 STUB_CONTROLLER=quay.io/example/app:v1 STUB_PORTAL=quay.io/example/app:v1
 record "a Deployment that is not rolled out" 1 no STUB_ROLLOUT=1
+record "an application in another namespace, with a second ConfigMap" 1 no STUB_NAMESPACE=elsewhere
+record "another namespace after the test" 1 yes STUB_AFTER=STUB_NAMESPACE=elsewhere
 record "a cluster that does not answer" 1 no STUB_CLUSTER=""
 for v in "${cluster^^}" "$cluster " " $cluster" "${cluster//-/}" "0a0000000-000-4000-8000-000000000001" "------------------------------------" "{$cluster}" "$cluster$cluster"; do
   record "a cluster named '$v'" 1 no STUB_CLUSTER="$v"
@@ -223,6 +309,7 @@ stays "what a link that is there names" [ ! -e "$STUB_NOWHERE" ]
 for v in tee tr sed sort date mktemp cat ln; do record "$v fails after the test" 1 yes STUB_BROKEN="$v"; done
 record "sed fails before the test" 1 no STUB_BROKEN_FIRST=sed
 record "a folder without hard links" 1 no STUB_BROKEN_FIRST=ln
+record "stopped while it tries a hard link" 143 no STUB_BROKEN_FIRST="ln stopped"
 for v in "status --porcelain" "HEAD^{tree}" "{.spec.namespace}" "rollout status deployment/opengpuaas-portal" "get deployment opengpuaas-controller" \
   "get namespace kube-system" "minimumDuration}" "get configmap" "get validatingadmissionpolicybindings" "get namespaces" "get gpupoolclasses" "get deviceclasses"; do
   record "a failed '$v' after the test" 1 yes STUB_FAILS_LATER="$v"

@@ -16,6 +16,9 @@ expected="TestManagedPool
 TestManagedPool/a_binding_that_is_taken_away_comes_back
 TestManagedPool/a_second_pool_closes_nothing
 TestManagedPool/its_DeviceClass_is_nobody_else's"
+# The one namespace the suite changes the policy parameters in (policyNamespace in
+# test/e2e/policies_test.go; a test in hack/release-check holds the two together).
+namespace=opengpuaas
 
 cd "$(dirname "$0")/.." || exit 1
 record="${E2E_RESULT_FILE:-}"
@@ -30,6 +33,7 @@ installed() {
   local operator=opengpuaas-operator ns d image digest=""
   ns="$("$oc" get opengpuaas cluster -o 'jsonpath={.spec.namespace}')" || no_record "cannot read the OpenGPUaaS cluster"
   [ -n "$ns" ] || no_record "no application that the operator installed (OpenGPUaaS cluster)"
+  [ "$ns" = "$namespace" ] || no_record "the application is in the namespace $ns, and the suite uses $namespace"
   for d in "$operator $operator" "$ns opengpuaas-controller" "$ns opengpuaas-portal"; do
     "$oc" -n "${d% *}" rollout status "deployment/${d#* }" --timeout=180s > /dev/null || no_record "${d#* } is not rolled out"
     image="$("$oc" -n "${d% *}" get deployment "${d#* }" -o 'jsonpath={.spec.template.spec.containers[*].image}')" || no_record "cannot read the image of ${d#* }"
@@ -74,6 +78,7 @@ not_as_left() {
   local spec ns seen kind names name binding=gpu-claim-write-protection
   spec="$("$oc" get opengpuaas cluster -o 'jsonpath={.spec.namespace} {.spec.reservations.minimumDuration}')" || no_record "cannot read the OpenGPUaaS cluster"
   ns="${spec%% *}"
+  [ "$ns" = "$namespace" ] || no_record "the application is in the namespace $ns, and the suite uses $namespace"
   [ "${spec#* }" = 1s ] || echo "the minimumDuration of the OpenGPUaaS is '${spec#* }', not 1s"
   seen="$("$oc" -n "$ns" get configmap opengpuaas-policy-params -o 'jsonpath={.data.minimumDuration}')" || no_record "cannot read the policy parameters"
   [ "$seen" = 1s ] || echo "the minimumDuration in force is '$seen', not 1s"
@@ -88,6 +93,18 @@ not_as_left() {
   done
 }
 
+# Its own files, named here before they are made: whatever ends the script takes
+# them away. The names in the trial folder are fixed, so nothing else goes.
+out="" # what the test says
+own="" # the result while it is being written
+trial="" # a folder to try a hard link in
+clean() {
+  [ -z "$out$own" ] || rm -f -- ${out:+"$out"} ${own:+"$own"}
+  [ -z "$trial" ] || [ ! -d "$trial" ] || { rm -f -- "$trial/file" "$trial/link" && rmdir -- "$trial"; }
+}
+trap clean EXIT
+trap 'exit 130' INT
+
 if [ -n "$record" ]; then
   wait="${E2E_RECOVERY_WAIT:-900}"
   [[ $wait =~ ^(0|[1-9][0-9]{0,3})$ ]] || no_record "E2E_RECOVERY_WAIT is not a number of seconds: $wait"
@@ -97,18 +114,18 @@ if [ -n "$record" ]; then
   while [ ! "$folder" -ef . ] && [ "$folder" != / ]; do folder="${folder%/*}" folder="${folder:-/}"; done
   [ ! "$folder" -ef . ] || no_record "$record is inside the repository, which is public"
   # The end needs a hard link: a file system without them is found now, not after the test.
-  own="$(mktemp -- "$record.XXXXXXXX")" || no_record "cannot write beside $record"
-  ln -T -- "$own" "$own.link" || { rm -f -- "$own"; no_record "cannot make a hard link in the folder of $record"; }
-  rm -f -- "$own" "$own.link" || no_record "cannot remove $own again"
+  trial="$record.trial.$$.$RANDOM$RANDOM"
+  mkdir -- "$trial" || { trial=""; no_record "cannot write beside $record"; }
+  : > "$trial/file" || no_record "cannot write beside $record"
+  ln -T -- "$trial/file" "$trial/link" || no_record "cannot make a hard link in the folder of $record"
+  clean || no_record "cannot remove $trial again"
+  trial=""
   before="$(candidate)" || exit 1
   built_here
   left="$(not_as_left)" || exit 1
   [ -z "$left" ] || no_record "the cluster is not ready for the test: $left"
 fi
-own="" # the result while it is being written
 out="$(mktemp)" || exit 1
-trap 'rm -f -- "$out" ${own:+"$own"}' EXIT
-trap 'exit 130' INT
 go test -tags e2e,managedpool -count=1 -v -run '^TestManagedPool' -timeout "${E2E_TIMEOUT:-90m}" ./test/e2e/ 2>&1 | tee "$out"
 rc=("${PIPESTATUS[@]}")
 # results <PASS|FAIL|SKIP>: the tests that ended so, one per line.
