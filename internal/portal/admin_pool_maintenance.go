@@ -183,7 +183,7 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 				c.effects = []string{
 					"In maintenance from " + dateInWords(from) + ": " + cardWords(names, cards) + ".",
 					"New reservations and renewals cannot run past this date there. Running reservations continue, and their teams see the date on My reservations.",
-					"Warn the teams yourself: Teams to warn, in this block of the page, has the text to copy.",
+					"Warn the teams yourself: after this, copy the text under Teams to warn on Pools and cards.",
 				}
 				var moved []string
 				moved, c.undo = movedMaintenance(gp.Spec.Maintenance, names, cards, from, s.now())

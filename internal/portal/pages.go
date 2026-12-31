@@ -492,7 +492,7 @@ var flashTexts = map[string]string{
 	"pool-deleted":        "Pool deleted.",
 	"pool-as-wanted":      "Nothing was changed: the pool is already like this.",
 	"price-added":         "Price entry added.",
-	"price-removed":       "Entry removed. A price that had started by the controller's clock stays: see Applied pricing.",
+	"price-removed":       "Entry removed. A price that had started by the controller's clock stays: look at the prices of the pool.",
 	// The maintenance editor (decision 42: each action its own words).
 	"maintenance-set":     "Card put in maintenance.",
 	"maintenance-cleared": "Maintenance cleared.",

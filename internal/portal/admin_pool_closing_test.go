@@ -702,8 +702,8 @@ func TestPriceShownIsThePriceBilled(t *testing.T) {
 		gp.Status.AppliedPricing = list{eur("8", h(s, -3)), unread(card)}
 		gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: list{other}}
 		text, _, _ := askPool(t, s, openedPool, openForm())
-		for _, want := range []string{"the lowest of 8 EUR per GB-hour, or 5 per card-hour counted in EUR while its currency is not known, by the clock of the controller",
-			"2 USD per GB-hour by the clock of the API server", "Two currencies are not compared"} {
+		for _, want := range []string{"the lowest of 8 EUR per GB-hour since " + dayText(h(s, -3)) + ", or 5 per card-hour counted in EUR while its currency is not known since " + dayText(h(s, -1)) + ", by the clock of the controller",
+			"2 USD per GB-hour since " + dayText(h(s, -2)) + " by the clock of the API server", "Two currencies are not compared"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("lacks %q\n%s", want, text)
 			}

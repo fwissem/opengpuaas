@@ -419,7 +419,7 @@ func (s *Server) confirmPriceRemoval(w http.ResponseWriter, r *http.Request, id 
 		undo: "It can be planned again until its day begins: add a price for the same day.",
 		effects: []string{
 			"This price, which starts on " + day + ", leaves the settings: " + allInWords(&entry, removed.CostPerGBHour, removed.CostPerCardHour) + ".",
-			"The controller decides by its own clock when it applies this: a price that has started by its clock stays, and is billed. Pools and cards then shows it under Applied pricing.",
+			"The controller decides by its own clock when it applies this: a price that has started by its clock stays, and is billed. The prices of the pool on Pools and cards then still count it.",
 			"Price from then on: " + pricesOf(unit.applied(next, now), levels).at(from) + "." + beforeDiscount,
 		}}
 	if unbilled != "" {

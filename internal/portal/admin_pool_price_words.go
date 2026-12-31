@@ -140,17 +140,20 @@ func (p poolPrices) mixedInWords(at time.Time) string {
 		if len(node) > 2 {
 			line = "the lowest of " + strconv.Itoa(len(node)) + " prices"
 		}
-		return line + ", for each reservation: " + rivalsInWords(node, whole)
+		return line + ", for each reservation: " + rivalsInWords(node, whole, false)
 	}
 	server := rivals(lists[1], at)
+	// The first is known, and the others are counted in its currency. Of two
+	// currencies the older price counts, so each has its start.
+	two := node[0].Currency != server[0].Currency
 	by := func(prices []v1alpha1.AppliedPriceWeight, clock string) string {
 		if len(prices) == 1 {
-			return rivalsInWords(prices, whole) + clock
+			return rivalsInWords(prices, whole, two) + clock
 		}
-		return "the lowest of " + rivalsInWords(prices, whole) + "," + clock
+		return "the lowest of " + rivalsInWords(prices, whole, two) + "," + clock
 	}
 	line := "the lower of two prices, for each reservation" + twoClocks + by(node, byNodeClock) + "; " + by(server, byServerClock)
-	if node[0].Currency != server[0].Currency { // the first is known, and the others are counted in its currency
+	if two {
 		line += twoCurrencies
 	}
 	return line
@@ -170,11 +173,16 @@ func rivals(list []v1alpha1.AppliedPriceWeight, at time.Time) []v1alpha1.Applied
 	return list
 }
 
-// rivalsInWords are prices, as rivals gives them: the first one's currency counts for all.
-func rivalsInWords(prices []v1alpha1.AppliedPriceWeight, whole bool) string {
+// rivalsInWords are prices, as rivals gives them: the first one's currency
+// counts for all; with since each says when it started.
+func rivalsInWords(prices []v1alpha1.AppliedPriceWeight, whole, since bool) string {
 	said := make([]string, 0, len(prices))
 	for _, a := range prices {
-		said = append(said, rivalInWords(a, prices[0].Currency, whole))
+		words := rivalInWords(a, prices[0].Currency, whole)
+		if since {
+			words += " since " + dateInWords(a.EffectiveFrom.Time)
+		}
+		said = append(said, words)
 	}
 	return strings.Join(said, ", or ")
 }
