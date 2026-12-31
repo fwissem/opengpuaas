@@ -20,6 +20,9 @@ TestManagedPool/its_DeviceClass_is_nobody_else's"
 # test/e2e/policies_test.go; a test in hack/release-check holds the two together).
 namespace=opengpuaas
 
+# The checkout is the one this script is in, whatever these name: with GIT_DIR the
+# record would have the tree of another one.
+unset CDPATH GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
 cd "$(dirname "$0")/.." || exit 1
 record="${E2E_RESULT_FILE:-}"
 oc="${E2E_OC:-oc}"

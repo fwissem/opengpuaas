@@ -102,6 +102,8 @@ esac
 OC
 cat > "$dir/git" <<'GIT' || no_stand_in git
 #!/usr/bin/env bash
+# As git does: with GIT_DIR it speaks of that checkout, here one with another tree.
+[ -z "${GIT_DIR:-}" ] || STUB_TREE="$STUB_OTHER_TREE" STUB_IMAGE_TREE="$STUB_OTHER_TREE"
 case "$*" in
   "status --porcelain") printf '%s' "$STUB_CHANGED" ;;
   "rev-parse --verify HEAD^{tree}") echo "$STUB_TREE" ;;
@@ -253,6 +255,10 @@ record() {
 record "a whole pass is recorded" 0 yes
 want="^\\{\"tree\":\"$tree\",\"image\":\"$digest\",\"cluster\":\"$cluster\",\"finished\":\"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\",\"result\":\"managed pools: 4 of 4 expected tests passed, 0 failed, 0 skipped\"\\}\$"
 [ "$ran" = no ] || grep -qE "$want" "$E2E_RESULT_FILE" || { echo "FAIL: the result file: $(cat "$E2E_RESULT_FILE" 2>&1)"; failures=$((failures + 1)); }
+export STUB_OTHER_TREE=9990000000000000000000000000000000000000
+record "another checkout is named by GIT_DIR" 0 yes GIT_DIR="$dir/other/.git" GIT_WORK_TREE="$dir/other"
+[ "$ran" = no ] || grep -qE "$want" "$E2E_RESULT_FILE" || { echo "FAIL: the result file with GIT_DIR: $(cat "$E2E_RESULT_FILE" 2>&1)"; failures=$((failures + 1)); }
+unset GIT_DIR GIT_WORK_TREE
 record "a skipped test is not recorded" 1 yes STUB_TWO="${two/PASS/SKIP}"
 record "a start line that is gone after the test" 0 yes STUB_LOG_LOST=yes
 record "a changed worktree" 1 no STUB_CHANGED=" M go.mod"
