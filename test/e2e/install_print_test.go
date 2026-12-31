@@ -55,7 +55,9 @@ func TestInstallPrint(t *testing.T) {
 		"== 6. Serving certificates",
 		"+ oc -n opengpuaas rollout status deployment/opengpuaas-controller",
 		"+ oc -n opengpuaas rollout status deployment/opengpuaas-portal",
-		"== 8. Done",
+		"== 8. The controller's right to read the GPU plugin's DaemonSet",
+		"grant-rights.sh opengpuaas",
+		"== 9. Done",
 	} {
 		if !strings.Contains(out, w) {
 			t.Errorf("no %q in the output:\n%s", w, out)

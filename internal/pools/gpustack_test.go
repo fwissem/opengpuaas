@@ -420,6 +420,8 @@ func TestGPUStackOutNeedsProof(t *testing.T) {
 	unsettled := func(n *GPUStackNode) { n.Settled = false }
 	unclear := func(n *GPUStackNode) { n.UnclearClaims = 2 }
 	pod := func(n *GPUStackNode) { n.PluginPod, n.Settled = true, false }
+	noRight := func(n *GPUStackNode) { n.PluginProblem = "no right" }
+	changed := func(n *GPUStackNode) { n.PluginNote = "just changed" }
 	tests := []struct {
 		name                  string
 		node                  GPUStackNode
@@ -456,7 +458,13 @@ func TestGPUStackOutNeedsProof(t *testing.T) {
 			wantWrites: plugin + "=true"},
 		{name: "a pod alone is both stacks: device plugin off", node: but(withGPUs(migOff("true")), pod), wantStep: v1alpha1.GPUStackDRAPluginOff,
 			wantWrites: plugin + "=false", wantProblem: "both"},
-		{name: "nothing holds the device plugin off", node: but(withClaims(migOff("true")), func(n *GPUStackNode) { pod(n); unknown(n); unclear(n) }),
+		{name: "the plugin's daemonset holds the first step", node: but(before(), noRight), wantStep: v1alpha1.GPUStackDRAPluginOff, wantWait: true, wantProblem: "no right"},
+		{name: "and mig off", node: but(off(), noRight), wantStep: v1alpha1.GPUStackMIGOff, wantWait: true, wantProblem: "no right"},
+		{name: "and the device plugin", node: but(migOff("false"), noRight), wantStep: v1alpha1.GPUStackDevicePluginOn, wantWait: true, wantProblem: "no right"},
+		{name: "just changed: a note", node: but(off(), changed), wantStep: v1alpha1.GPUStackMIGOff, wantWait: true, wantNote: "just changed"},
+		{name: "a claim is named before it", node: but(withClaims(off()), noRight), wantStep: v1alpha1.GPUStackMIGOff, wantWait: true, wantProblem: "allocated"},
+		{name: "it holds nothing at whole cards", node: but(withGPUs(migOff("true")), noRight), wantStep: v1alpha1.GPUStackWholeCards},
+		{name: "nothing holds the device plugin off", node: but(withClaims(migOff("true")), func(n *GPUStackNode) { pod(n); unknown(n); unclear(n); noRight(n) }),
 			wantStep: v1alpha1.GPUStackDRAPluginOff, wantWrites: plugin + "=false", wantProblem: "both"},
 	}
 	for _, tt := range tests {

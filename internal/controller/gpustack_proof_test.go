@@ -1385,6 +1385,7 @@ func TestStackProofSlowRead(t *testing.T) {
 		{"pods", 16 * time.Second}, {"slices", 16 * time.Second},
 		// Counted from the first node read of the same pass.
 		{"claims", 46 * time.Second}, {"last node", 46 * time.Second},
+		{"daemonset", 46 * time.Second},
 	} {
 		t.Run(tc.read+"/settle time", func(t *testing.T) {
 			r := outRig(t)
@@ -1396,6 +1397,9 @@ func TestStackProofSlowRead(t *testing.T) {
 				t.Errorf("the settle time over: labels %v", r.labels())
 			}
 		})
+		if tc.read == "daemonset" {
+			continue // read on the way out only
+		}
 		t.Run(tc.read+"/old success", func(t *testing.T) {
 			r := newStackRig(t, map[string]string{v1alpha1.LabelGPUStack: v1alpha1.GPUStackWhole,
 				v1alpha1.LabelMIGConfig: "all-3g.40gb", v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -39,7 +40,7 @@ const (
 // stackAPI plays the API server for the switch: nodes by name (a Get copies
 // one, a merge patch of metadata changes it when its uid and version hold),
 // pods and slices by node (a list that names no node is refused), the
-// claims, the marked nodes' metadata, and errors to inject.
+// plugin's DaemonSets by name, the claims, the marked nodes' metadata, and errors to inject.
 type stackAPI struct {
 	client.Client
 	nodes     map[string]*stackAPINode
@@ -57,16 +58,26 @@ type stackAPI struct {
 	// onClaims, when set, runs at each list of the claims.
 	onClaims func()
 	// onRead, when set, runs in each read ("node", "pods", "slices",
-	// "claims"): time that passes before its answer.
+	// "claims", "daemonset"): time that passes before its answer.
 	onRead    func(what string)
 	bodies    []string
 	listCalls int
+	// The plugin's DaemonSets, the error of their Get and how often it ran.
+	daemonSets []*appsv1.DaemonSet
+	dsErr      error
+	dsGets     int
 }
 
 // stackAPINode is a node the fake API keeps.
 type stackAPINode struct{ corev1.Node }
 
 func (a *stackAPI) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	if ds, ok := obj.(*appsv1.DaemonSet); ok {
+		if a.onRead != nil {
+			a.onRead("daemonset")
+		}
+		return a.getDaemonSet(key, ds)
+	}
 	if a.onRead != nil {
 		a.onRead("node")
 	}
@@ -217,6 +228,7 @@ func newStackRig(t *testing.T, labels map[string]string) *stackRig {
 	r.api = &stackAPI{nodes: map[string]*stackAPINode{stackTestNode: {corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: stackTestNode, UID: "uid-1", ResourceVersion: "1", Labels: map[string]string{}},
 		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}}}}
+	r.api.daemonSets = []*appsv1.DaemonSet{stackDaemonSet("dra-plugin", "ds-1")}
 	if labels[v1alpha1.LabelGPUStack] == "" {
 		r.plugin = stackPlugin("dra-plugin", "ds-1")
 	}
