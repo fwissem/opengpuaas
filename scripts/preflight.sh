@@ -774,7 +774,8 @@ check_empty_slices() {
 # "deploy <component> activitysource|activityurl|activityns <value>". The
 # protected classes (decision 48): "configmap <name> protected <sorted
 # list>" and "policy <name> protected <sorted list or BAD>". For check 23
-# (decision 55): "policy <name> deviceplugin <sorted list or BAD>".
+# (decision 55): "policy <name> deviceplugin <sorted list or BAD>", and
+# "configmap <name> gpustack <value>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -865,6 +866,7 @@ top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml
 top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
 top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
 top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
+top == "data:" && /^  switchGPUStack:/ { rec[++nr] = "configmap @N gpustack " yaml(substr($0, 18)) }
 top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
   v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
   rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
@@ -958,6 +960,23 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
     warn "device-plugin GPUs: no node publishes a ResourceSlice of the pool drivers (${1:-any driver}), so no node was checked"
   else
     pass "device-plugin GPUs: no pool node advertises $(printf '%s' "$dp_names" | sed 's/,/, /g') ($dp_count pool nodes)"
+  fi
+}
+
+# Check 23 too: the GPU stack switch (decision 90) brings a node back once no
+# pod uses a device-plugin GPU, and counts the pods by NVIDIA's names only
+# (internal/inventory DevicePluginGPUNames). With another name in the list, a
+# GPU in use could go to a team, so the two settings do not go together; the
+# operator refuses them too (Settings.Validate). It reads the overlay alone.
+check_stack_switch() { # the records of ag_awk
+  [ "$(printf '%s\n' "$1" | awk '$1 == "configmap" && $3 == "gpustack" {print $4; exit}')" = true ] || return 0
+  ss_bad="$(printf '%s\n' "$1" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1 | tr ',' '\n' |
+    awk '$0 != "" && $0 != "-" && $0 != "nvidia.com/gpu" && $0 != "nvidia.com/gpu.shared" && index($0, "nvidia.com/mig-") != 1 {
+      printf "%s%s", (bad++ ? ", " : ""), ($0 == "BAD" ? "what this check cannot read" : "\"" $0 "\"")}')"
+  if [ -n "$ss_bad" ]; then
+    fail "GPU stack switch: switchGPUStack is true while devicePluginResourceNames lists $ss_bad: the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, so it could give a GPU in use to a team. Set switchGPUStack to false, or let the device plugin publish those names and list no other (the operator refuses it too)"
+  else
+    pass "GPU stack switch: on, and it counts the pods of every name in devicePluginResourceNames"
   fi
 }
 
@@ -1193,7 +1212,9 @@ if [ -n "$only" ]; then
     # The overlay's names when an overlay is given, else the NVIDIA defaults.
     dp_lit="nvidia.com/gpu,nvidia.com/gpu.shared,nvidia.com/mig-*"
     if [ -n "$rendered" ]; then
-      dp_lit="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
+      ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
+      check_stack_switch "$ag_out"
+      dp_lit="$(printf '%s\n' "$ag_out" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
     fi
     if [ "$kfail" -ne 0 ]; then
       :
@@ -2361,7 +2382,9 @@ else
     "$(mm_get deploy typeattr)" "$(mm_get deploy parentattr)" "$(mm_get deploy cardattr)"
 fi
 
-# 23. Device-plugin GPUs on the nodes of the pool drivers of check 14.
+# 23. The GPU stack switch, then the device-plugin GPUs on the nodes of the
+# pool drivers of check 14.
+check_stack_switch "$ag_out"
 if [ "$dra_ok" -ne 1 ]; then
   warn "device-plugin GPUs not checked (DRA API not served)"
 elif [ -z "$pc_drivers" ]; then

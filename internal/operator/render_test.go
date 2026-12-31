@@ -153,8 +153,8 @@ func customSpec() v1alpha1.OpenGPUaaSSpec {
 		Route:                 v1alpha1.OpenGPUaaSRoute{Host: "gpu-portal.apps.example.com"},
 		Pools:                 []string{"gpu-x.example.com", "gpu-y.example.com", "gpu-z.example.com"},
 		ExtendedResourceNames: []string{"example.com/gpu"},
-		// Another vendor's device plugin (decision 55).
-		DevicePluginResourceNames: []string{"example.com/gpu", "example.com/vgpu-*"},
+		// Not the default (decision 55), and names the GPU stack switch counts.
+		DevicePluginResourceNames: []string{"nvidia.com/gpu", "nvidia.com/mig-1g*"},
 		Attributes:                v1alpha1.OpenGPUaaSAttributes{Product: "productName", Card: "parentUUID", Position: &pos},
 		TeamLabel:                 "example.com/squad",
 		OrganisationLabel:         "example.com/division",
@@ -354,7 +354,7 @@ func TestRenderAppliesSettings(t *testing.T) {
 		"pools":                       celList(strings.Split(c["--pools"], ",")),
 		"allocationPodImage":          strconv.Quote(c["--allocation-pod-image"]),
 		"extendedResourceNames":       `["example.com/gpu"]`,
-		"devicePluginResourceNames":   `["example.com/gpu", "example.com/vgpu-*"]`,
+		"devicePluginResourceNames":   `["nvidia.com/gpu", "nvidia.com/mig-1g*"]`,
 		"allocationPodTolerationKeys": celList(strings.Split(c["--allocation-pod-tolerations"], ",")),
 		"applicationNamespace":        strconv.Quote("gpu-apps"), // gpuusagerecord-write-protection
 	}

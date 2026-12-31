@@ -4,8 +4,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // renderedPolicy is gpu-extended-resource-protection as oc kustomize prints
@@ -113,6 +118,72 @@ esac
 			}
 			if tt.howTo && (!strings.Contains(out, "nvidia.com/gpu.deploy.device-plugin=false") || !strings.Contains(out, "MachineSet")) {
 				t.Errorf("the FAIL line does not say how to keep the device plugin off:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestPreflightStackSwitch: with switchGPUStack on in the overlay, every
+// device-plugin name must be one the switch counts pods by, as the operator
+// requires (Settings.Validate): the check and inventory.IsDevicePluginGPU, the
+// count itself, must agree. Off, any list passes and nothing is said.
+func TestPreflightStackSwitch(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to test scripts/preflight.sh: %v", err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No pool node: check 23 only warns.
+	const stub = `case "$1 $2" in
+"whoami "*) echo admin ;;
+"kustomize "*) cat "$2/rendered.yaml" ;;
+"get resourceslices.resource.k8s.io"|"get nodes") ;;
+*) exit 1 ;;
+esac
+`
+	for name, tt := range map[string]struct {
+		on    string
+		names []string
+	}{
+		"defaults":              {`"true"`, inventory.DevicePluginGPUNames},
+		"MIG profiles":          {`"true"`, []string{"nvidia.com/mig-1g.10gb", "nvidia.com/mig-3g*"}},
+		"the rule off":          {`"true"`, nil},
+		"renamed, among others": {`"true"`, []string{"nvidia.com/gpu", "example.com/gpu", "nvidia.com/gpu*", "nvidia.com/mi*"}},
+		"renamed, switch off":   {`"false"`, []string{"example.com/gpu"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var quoted, uncounted []string
+			for _, n := range tt.names {
+				quoted = append(quoted, `"`+n+`"`)
+				if !inventory.IsDevicePluginGPU(corev1.ResourceName(n)) {
+					uncounted = append(uncounted, `"`+n+`"`)
+				}
+			}
+			slices.Sort(uncounted) // as the records are
+			overlay := t.TempDir()
+			rendered := "apiVersion: v1\ndata:\n  switchGPUStack: " + tt.on + "\nkind: ConfigMap\nmetadata:\n  name: opengpuaas-policy-params\n---\n" +
+				renderedPolicy("["+strings.Join(quoted, ", ")+"]")
+			if err := os.WriteFile(filepath.Join(overlay, "rendered.yaml"), []byte(rendered), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--check", "device-plugin", filepath.ToSlash(overlay))
+			cmd.Dir = t.TempDir()
+			cmd.Env = stubOC(t, stub)
+			b, err := cmd.CombinedOutput()
+			out := strings.ReplaceAll(string(b), "\r\n", "\n")
+			want := "PASS  GPU stack switch: "
+			failed := tt.on == `"true"` && len(uncounted) > 0
+			if failed {
+				want = "FAIL  GPU stack switch: switchGPUStack is true while devicePluginResourceNames lists " + strings.Join(uncounted, ", ") + ":"
+			}
+			if failed != (err != nil) {
+				t.Errorf("exit error %v, want failed=%v:\n%s", err, failed, out)
+			}
+			if on := tt.on == `"true"`; on != strings.Contains(out, "GPU stack switch") || on && !strings.Contains(out, want) {
+				t.Errorf("want %q (only with the switch on) in:\n%s", want, out)
 			}
 		})
 	}

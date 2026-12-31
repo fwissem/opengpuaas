@@ -602,13 +602,19 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 		notReady(cr, refused, "the spec is refused and no earlier spec was applied; nothing was applied")
 		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
-	last := FromSpec(*st.AppliedSpec, r.Images)
+	last, kept := FromSpec(*st.AppliedSpec, r.Images), "the spec is refused; the application is kept in step with the last valid spec"
+	if last.SwitchGPUStack && len(last.uncountedGPUNames()) > 0 {
+		// Applied by a version that accepted it. Refused too, it would end
+		// every repair and leave the controller's switch on.
+		last.SwitchGPUStack = false
+		kept += ", with the GPU stack switch off"
+	}
 	if again, why := check(last); again != "" {
 		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied")
 		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	res, err := r.apply(ctx, cr, last)
-	notReady(cr, refused, "the spec is refused; the application is kept in step with the last valid spec")
+	notReady(cr, refused, kept)
 	if err == nil && (res.RequeueAfter == 0 || res.RequeueAfter > resyncPeriod) {
 		res = ctrl.Result{RequeueAfter: resyncPeriod}
 	}
