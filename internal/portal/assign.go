@@ -1001,8 +1001,8 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	// The shape the pool's mode takes: whole cards (spec.cards) or a size
 	// (spec.memory), each one the form offered and the quota allows.
 	var shape v1alpha1.GPUReservationSpec
-	what, held := "", ""         // for the log, and in the page's words
-	joins, waits := false, false // waits: it may, for its cost (requestCost)
+	what, held := "", "" // for the log, and in the page's words
+	joins := false
 	if page.WholeCard {
 		cards, _ := strconv.ParseInt(in.cards, 10, 32) // 0 or the limit when wrong: never offered
 		n := int(cards)
@@ -1018,7 +1018,6 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		// Not that many whole cards free on one node now: the request joins
 		// the pool's waiting list (Part B; O14 answered 409 before).
 		joins = n > page.FreeTogether
-		waits = joins || page.CardsWaiting > 0 // an older one may go first (decision 83)
 		if joins && !page.joinFits(in.namespace, page.Cards[i].memory, true, resource.Quantity{}) {
 			fail(http.StatusUnprocessableEntity, waitingQuotaMessage)
 			return
@@ -1054,7 +1053,6 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 		// request joins the size's waiting list (Part B; O14 answered 409
 		// before).
 		joins = size.Known && size.Free == 0
-		waits = joins || !size.Known // no device of it now: it waits for one
 		if joins && !page.joinFits(in.namespace, size.quantity, false, size.quantity) {
 			fail(http.StatusUnprocessableEntity, waitingQuotaMessage)
 			return
@@ -1113,7 +1111,7 @@ func (s *Server) handleAssign(w http.ResponseWriter, r *http.Request, id auth.Id
 	if in.lifetime {
 		ga.Spec.Kind = v1alpha1.KindLifetime
 	}
-	if !s.confirmCost(w, r, id, requestCost(in, page, facts, ga, held, waits)) {
+	if !s.confirmCost(w, r, id, requestCost(in, page, facts, ga, held)) {
 		return
 	}
 	if err := s.kube.Create(ctx, ga); err != nil {

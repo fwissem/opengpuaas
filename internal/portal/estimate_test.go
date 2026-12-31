@@ -149,7 +149,6 @@ func TestReserveWithoutAPrice(t *testing.T) {
 	for name, prices := range map[string][]v1alpha1.AppliedPriceWeight{
 		"no price":                  nil,
 		"cost units":                {price(time.Unix(0, 0), "", "3")},
-		"a price after the end":     {price(newFakeClock().Now().Add(1000*time.Hour), "EUR", "1")},
 		"a card price, for a slice": {{EffectiveFrom: metav1.NewTime(time.Unix(0, 0)), Currency: "EUR", CostPerCardHour: "1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -526,18 +525,29 @@ func sizeWithoutDevice(s testServer) {
 	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "40Gi", "80Gi"), gpuPool("pool-b", true)}
 }
 
+// maintenanceSoon plans the maintenance of both cards of pool-a in 6 hours: a
+// longer request waits, though slices are free until then.
+func maintenanceSoon(s testServer) {
+	from := metav1.NewTime(s.clk.Now().Add(6 * time.Hour))
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) {
+		sp.Maintenance = []v1alpha1.CardMaintenance{{Card: "GPU-0", From: from}, {Card: "GPU-1", From: from}}
+	})
+}
+
 // TestCostOfAnUnknownStart: a price that starts later may apply to days whose
 // start is not known, so nothing is written before the user saw that. Only
 // what cannot have a price in a currency is written at once.
 func TestCostOfAnUnknownStart(t *testing.T) {
 	t.Parallel()
 	const atOnce = "" // no page
+	const maybeLater = "About 9.60 EUR for 1 day, at today's price. 20 GB slice in SIM-A 80 GB. This is an estimate: the cost counts the hours you hold the GPU. If you wait for the GPU, a later price may apply."
 	reserve := daysForm("team-b", "pool-a", "20Gi", "1")
 	for name, tt := range map[string]struct {
 		from  string
 		first int // hours from now to the first price in EUR; 0: none
 		// unread: hours from now to a price whose currency is not known; 0: none
 		unread int
+		then   int // hours from now to a higher price in EUR; 0: none
 		units  bool
 		form   url.Values // a new request; nil: a day more for one that waits
 		setup  func(testServer)
@@ -545,31 +555,35 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 	}{
 		// 24 h asked for 18 h ago: the day added is hours 6 to 30 from the
 		// creation, 24 to 48 when the GPU is held now.
-		"add, not valid":                     {from: "Someday", first: 36, want: costUnknown},
-		"add, not valid, much later":         {from: "Someday", first: 480, want: costUnknown},
-		"add, not valid, no price":           {from: "Someday", want: atOnce},
-		"add, not valid, cost units":         {from: "Someday", units: true, want: atOnce},
-		"add, from the hold":                 {from: reservation.DurationFromReserved, first: 36, want: "About 4.80 EUR for 1 day. Time without a price yet (12h) is not counted."},
-		"add, from the hold, later":          {from: reservation.DurationFromReserved, first: 60, want: costUnknown},
-		"add, from the creation":             {from: reservation.DurationFromCreation, first: 36, want: atOnce},
-		"reserve, not valid":                 {from: "Someday", first: -1, form: reserve, want: costUnknown},
-		"reserve, not valid, later":          {from: "Someday", first: 36, form: reserve, want: costUnknown},
-		"reserve, not valid, cost units":     {from: "Someday", units: true, form: reserve, want: atOnce},
-		"reserve, free now":                  {from: reservation.DurationFromReserved, first: 36, form: reserve, want: atOnce},
-		"reserve, none free":                 {from: reservation.DurationFromReserved, first: 36, form: reserve, setup: noFreeSlice, want: costUnknown},
-		"reserve, none free, cost units":     {from: reservation.DurationFromReserved, units: true, form: reserve, setup: noFreeSlice, want: atOnce},
-		"reserve, none free, from creation":  {from: reservation.DurationFromCreation, first: 36, form: reserve, setup: noFreeSlice, want: atOnce},
-		"reserve, none free, in the time":    {from: reservation.DurationFromReserved, first: 12, form: reserve, setup: noFreeSlice, want: "About 4.80 EUR for 1 day. Time without a price yet (12h) is not counted. 20 GB slice in SIM-A 80 GB. This is an estimate: the cost counts the hours you hold the GPU. If you wait for the GPU, a later price may apply."},
-		"reserve, an older one goes first":   {from: reservation.DurationFromReserved, first: 36, form: cardsForm("team-b", "pool-a", "1", "24h"), setup: cardFreeButPromised, want: costUnknown},
-		"reserve, no such device now":        {from: reservation.DurationFromReserved, first: 36, form: daysForm("team-b", "pool-a", "40Gi", "1"), setup: sizeWithoutDevice, want: costUnknown},
-		"reserve, a currency not known":      {from: reservation.DurationFromReserved, unread: 12, form: reserve, want: costUnknown},
-		"reserve, the next one not known":    {from: reservation.DurationFromReserved, first: -1, unread: 12, form: reserve, want: costUnknown},
-		"reserve, not known, after the end":  {from: reservation.DurationFromReserved, unread: 36, form: reserve, want: atOnce},
-		"reserve, none free, not known":      {from: reservation.DurationFromReserved, unread: 36, form: reserve, setup: noFreeSlice, want: costUnknown},
-		"add, a currency not known":          {from: reservation.DurationFromCreation, unread: 12, want: costUnknown},
-		"a Lifetime, the next one not known": {from: reservation.DurationFromReserved, first: -1, unread: 480, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
-		"a Lifetime, free now":               {from: reservation.DurationFromReserved, first: 36, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
-		"a Lifetime, free now, no price yet": {from: reservation.DurationFromReserved, form: with(reserve, fieldLifetime, confirmYes), want: atOnce},
+		"add, not valid":                       {from: "Someday", first: 36, want: costUnknown},
+		"add, not valid, much later":           {from: "Someday", first: 480, want: costUnknown},
+		"add, not valid, no price":             {from: "Someday", want: atOnce},
+		"add, not valid, cost units":           {from: "Someday", units: true, want: atOnce},
+		"add, from the hold":                   {from: reservation.DurationFromReserved, first: 36, want: "About 4.80 EUR for 1 day. Time without a price yet (12h) is not counted."},
+		"add, from the hold, later":            {from: reservation.DurationFromReserved, first: 60, want: costUnknown},
+		"add, from the creation":               {from: reservation.DurationFromCreation, first: 36, want: atOnce},
+		"reserve, not valid":                   {from: "Someday", first: -1, form: reserve, want: costUnknown},
+		"reserve, not valid, later":            {from: "Someday", first: 36, form: reserve, want: costUnknown},
+		"reserve, not valid, cost units":       {from: "Someday", units: true, form: reserve, want: atOnce},
+		"reserve, free now":                    {from: reservation.DurationFromReserved, first: 36, form: reserve, want: costUnknown},
+		"reserve, none free":                   {from: reservation.DurationFromReserved, first: 36, form: reserve, setup: noFreeSlice, want: costUnknown},
+		"reserve, none free, cost units":       {from: reservation.DurationFromReserved, units: true, form: reserve, setup: noFreeSlice, want: atOnce},
+		"reserve, free now, from the creation": {from: reservation.DurationFromCreation, first: 36, form: reserve, want: atOnce},
+		"reserve, another price after the end": {from: reservation.DurationFromReserved, first: -1, then: 36, form: reserve, want: maybeLater},
+		"reserve, not known after a price":     {from: reservation.DurationFromReserved, first: -1, unread: 36, form: reserve, want: maybeLater},
+		"reserve, cards in maintenance":        {from: reservation.DurationFromReserved, first: 36, form: reserve, setup: maintenanceSoon, want: costUnknown},
+		"reserve, none free, from creation":    {from: reservation.DurationFromCreation, first: 36, form: reserve, setup: noFreeSlice, want: atOnce},
+		"reserve, none free, in the time":      {from: reservation.DurationFromReserved, first: 12, form: reserve, setup: noFreeSlice, want: "About 4.80 EUR for 1 day. Time without a price yet (12h) is not counted. 20 GB slice in SIM-A 80 GB. This is an estimate: the cost counts the hours you hold the GPU. If you wait for the GPU, a later price may apply."},
+		"reserve, an older one goes first":     {from: reservation.DurationFromReserved, first: 36, form: cardsForm("team-b", "pool-a", "1", "24h"), setup: cardFreeButPromised, want: costUnknown},
+		"reserve, no such device now":          {from: reservation.DurationFromReserved, first: 36, form: daysForm("team-b", "pool-a", "40Gi", "1"), setup: sizeWithoutDevice, want: costUnknown},
+		"reserve, a currency not known":        {from: reservation.DurationFromReserved, unread: 12, form: reserve, want: costUnknown},
+		"reserve, the next one not known":      {from: reservation.DurationFromReserved, first: -1, unread: 12, form: reserve, want: costUnknown},
+		"reserve, not known, after the end":    {from: reservation.DurationFromReserved, unread: 36, form: reserve, want: costUnknown},
+		"reserve, none free, not known":        {from: reservation.DurationFromReserved, unread: 36, form: reserve, setup: noFreeSlice, want: costUnknown},
+		"add, a currency not known":            {from: reservation.DurationFromCreation, unread: 12, want: costUnknown},
+		"a Lifetime, the next one not known":   {from: reservation.DurationFromReserved, first: -1, unread: 480, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
+		"a Lifetime, free now":                 {from: reservation.DurationFromReserved, first: 36, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
+		"a Lifetime, free now, no price yet":   {from: reservation.DurationFromReserved, form: with(reserve, fieldLifetime, confirmYes), want: atOnce},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -585,6 +599,9 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 			}
 			if tt.first != 0 {
 				prices = append(prices, price(now.Add(time.Duration(tt.first)*time.Hour), "EUR", "0.02"))
+			}
+			if tt.then != 0 {
+				prices = append(prices, price(now.Add(time.Duration(tt.then)*time.Hour), "EUR", "0.04"))
 			}
 			if tt.unread != 0 {
 				p := price(now.Add(time.Duration(tt.unread)*time.Hour), "", "0.2")

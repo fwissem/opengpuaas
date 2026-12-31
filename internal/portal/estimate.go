@@ -336,9 +336,10 @@ func (s *Server) payerOf(ctx context.Context, ns string, lv nsLevel) (payer, err
 	return payer{team: team, level: lv.name, gpuTeams: gts}, err
 }
 
-// requestCost asks to confirm what the request ga costs: held are its words;
-// waits: it may wait for its GPU.
-func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.GPUReservation, held string, waits bool) costQuestion {
+// requestCost asks to confirm what the request ga costs: held are its words.
+// Whether it will wait is not known here, whatever is free: an older request, a
+// planned maintenance or a node may hold it back.
+func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.GPUReservation, held string) costQuestion {
 	form := url.Values{fieldNamespace: {in.namespace}, fieldPool: {p.Pool}}
 	for k, v := range map[string]string{fieldPick: in.pick, fieldSize: in.size, fieldCards: in.cards, fieldDays: in.days, fieldDuration: in.duration, fieldName: in.name} {
 		if v != "" {
@@ -355,7 +356,7 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 		title: "Reserve this GPU?", verb: "Reserve", back: routeAssign + "?" + form.Encode(), active: "assign",
 		pool: p.Pool, what: held + " in " + p.PoolTitle, ga: ga, length: ga.Spec.Duration.Duration,
 		atMost: p.from == reservation.DurationFromCreation, lifetime: in.lifetime,
-		later: in.lifetime || waits && p.from == reservation.DurationFromReserved,
+		later: in.lifetime || p.from == reservation.DurationFromReserved,
 		payer: func(context.Context) (payer, error) {
 			if !p.judged {
 				return payer{}, errLevelUnknown
