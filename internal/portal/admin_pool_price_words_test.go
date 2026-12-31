@@ -44,6 +44,37 @@ func drawnPrices(r *rand.Rand, at time.Time) []v1alpha1.AppliedPriceWeight {
 	return out
 }
 
+// saidPrice is a price among several: its amount, its currency or the one it is
+// counted in, its unit, and what the level "gold" pays of it.
+var saidPrice = regexp.MustCompile(`([0-9.]+)( EUR)? per (GB|card)-hour( counted in EUR while its currency is not known)?(?: \(gold x ([0-9.]+)\))?`)
+
+// lowestSaid is the lowest price in words for a card with memory GiB of a team of level.
+func lowestSaid(t *testing.T, words string, memory int64, level string) *big.Rat {
+	t.Helper()
+	line, _, _ := strings.Cut(words, " From ")
+	var low *big.Rat
+	for _, m := range saidPrice.FindAllStringSubmatch(line, -1) {
+		if (m[2] == "") == (m[4] == "") {
+			t.Fatalf("no currency, or two: %q", m[0])
+		}
+		cost, _ := new(big.Rat).SetString(m[1])
+		if m[3] == "GB" {
+			cost.Mul(cost, big.NewRat(memory, 1))
+		}
+		if level == "gold" && m[5] != "" {
+			factor, _ := new(big.Rat).SetString(m[5])
+			cost.Mul(cost, factor)
+		}
+		if low == nil || cost.Cmp(low) < 0 {
+			low = cost
+		}
+	}
+	if low == nil {
+		t.Fatalf("no price in %q", words)
+	}
+	return low
+}
+
 // TestDrawnPricesReadAsTheyAreBilled holds the words to the bill: "none" when
 // and only when an hour has no price, and an amount is what 1 GiB, or one card,
 // costs, for the level "gold" too.
@@ -71,15 +102,24 @@ func TestDrawnPricesReadAsTheyAreBilled(t *testing.T) {
 		}
 		rat := func(s string) string { x, _ := new(big.Rat).SetString(s); return x.RatString() }
 		cost, priced := bill("")
-		two := strings.HasPrefix(words, "the lower of two prices, for each reservation")
+		several := strings.HasPrefix(words, "the lower of two prices, for each reservation") || strings.HasPrefix(words, "the lowest of ")
 		m := amount.FindStringSubmatch(words)
 		switch {
 		case !priced && !strings.HasPrefix(words, "none"), priced && strings.HasPrefix(words, "none"):
 			t.Fatalf("the bill has a price: %v; the page says %q\n%+v\n%+v", priced, words, gp.Status.AppliedPricing, gp.Status.PricingByServerClock)
 		case !priced:
 			seen["none"]++
-		case two:
-			seen["two"]++
+		case several:
+			seen["several"]++
+			for _, memory := range []int64{1, 80} {
+				for _, level := range []string{"", "gold"} {
+					e := billing.PoolTariff(&gp).Estimate(billing.Holding{Memory: memory << 30, Cards: 1}, billing.Attrs{Level: level}, at, at.Add(time.Hour))
+					if got, want := lowestSaid(t, words, memory, level), e.Amounts["EUR"]; want == nil || got.Cmp(want) != 0 {
+						t.Fatalf("a card of %d GiB, level %q: the bill says %v, the lowest price on the page is %v: %q\n%+v\n%+v",
+							memory, level, want, got, words, gp.Status.AppliedPricing, gp.Status.PricingByServerClock)
+					}
+				}
+			}
 		case m == nil || rat(m[1]) != cost:
 			t.Fatalf("the bill says %s, the page %q\n%+v\n%+v", cost, words, gp.Status.AppliedPricing, gp.Status.PricingByServerClock)
 		default:
@@ -92,7 +132,7 @@ func TestDrawnPricesReadAsTheyAreBilled(t *testing.T) {
 			}
 		}
 	}
-	for _, what := range []string{"none", "two", "amount", "gold"} {
+	for _, what := range []string{"none", "several", "amount", "gold"} {
 		if seen[what] < 50 {
 			t.Errorf("only %d drawn pools of the kind %q: %v", seen[what], what, seen)
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/controller"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
 )
@@ -101,10 +102,12 @@ func effective(applied []v1alpha1.AppliedPriceWeight, from, now time.Time) bool 
 	})
 }
 
-// removable tells whether the entry of gp dated from may still be removed: it is
-// in force by neither clock.
+// removable tells whether the entry of gp dated from may still be removed: the
+// controller has it frozen in neither list, so billing follows the settings.
 func removable(gp *v1alpha1.GPUPool, from, now time.Time) bool {
-	return from.After(now) && !slices.ContainsFunc(priceLists(gp), func(list []v1alpha1.AppliedPriceWeight) bool { return effective(list, from, now) })
+	return from.After(now) && !slices.ContainsFunc(slices.Concat(priceLists(gp)...), func(a v1alpha1.AppliedPriceWeight) bool {
+		return a.From.Time.Equal(from.Truncate(time.Second)) && controller.PriceFrozen(a, now)
+	})
 }
 
 // priceUnit is the unit of a price in currency.
@@ -415,7 +418,8 @@ func (s *Server) confirmPriceRemoval(w http.ResponseWriter, r *http.Request, id 
 		facts: true, seen: ConfirmedPool{Name: gp.Name, UID: gp.UID, Generation: gp.Generation},
 		undo: "It can be planned again until its day begins: add a price for the same day.",
 		effects: []string{
-			"This price is removed before it starts on " + day + ": " + allInWords(&entry, removed.CostPerGBHour, removed.CostPerCardHour) + ".",
+			"This price, which starts on " + day + ", leaves the settings: " + allInWords(&entry, removed.CostPerGBHour, removed.CostPerCardHour) + ".",
+			"The controller decides by its own clock when it applies this: a price that has started by its clock stays, and is billed. Pools and cards then shows it under Applied pricing.",
 			"Price from then on: " + pricesOf(unit.applied(next, now), levels).at(from) + "." + beforeDiscount,
 		}}
 	if unbilled != "" {

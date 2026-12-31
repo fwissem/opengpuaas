@@ -20,6 +20,13 @@ type datedEntry[T any] struct {
 	value           T
 }
 
+// frozen tells whether an entry dated from, stored as effective, no longer follows
+// the spec at now. Effective later than its date it was a first sighting, which
+// happened even if this clock is behind the one that stored it.
+func frozen(from, effective, now time.Time) bool {
+	return !effective.After(now) || effective.After(toSecond(from))
+}
+
 // applyDated is the list of the status after the one of the spec was seen at
 // now: the prices of a pool, the discounts of a team. An entry is effective
 // from the later of its date and the time it is first seen here, so that a
@@ -46,9 +53,7 @@ func applyDated[T any](spec, stored []datedEntry[T], now time.Time, same func(a,
 	}
 	byTime := func(a, b datedEntry[T]) int { return cmp.Or(a.effective.Compare(b.effective), a.from.Compare(b.from)) }
 	for _, a := range stored {
-		// Effective later than its date: a first sighting, which happened
-		// even if this clock is behind the one that stored it.
-		if !a.effective.After(now) || a.effective.After(toSecond(a.from)) {
+		if frozen(a.from, a.effective, now) {
 			out = append(out, a)
 		} // else not in force yet: it follows the spec below
 	}

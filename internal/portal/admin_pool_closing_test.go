@@ -372,6 +372,9 @@ func TestPriceRemovalLooksAgain(t *testing.T) {
 			by := v1alpha1.AppliedPriceWeight{PriceWeight: gp.Spec.Pricing[1], EffectiveFrom: metav1.NewTime(s.clk.Now())}
 			gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{gp.Status.AppliedPricing[0], by}}
 		}, http.StatusUnprocessableEntity, "already applied"},
+		{"started by the controller's clock, which is ahead", func(s testServer) {
+			s.kube.gpuPools[0].Status.AppliedPricing[1].EffectiveFrom = metav1.NewTime(midnight(s, 1).Add(time.Minute))
+		}, http.StatusUnprocessableEntity, "already applied"},
 		{"the price that stays", func(s testServer) { s.kube.gpuPools[0].Status.AppliedPricing[0].Currency = "EUR" }, http.StatusOK, "Changed: Price from then on: 1 EUR per GB-hour."},
 		{"nothing", func(testServer) {}, http.StatusSeeOther, ""},
 	} {
@@ -426,6 +429,75 @@ func TestPriceRemovalLooksAgain(t *testing.T) {
 			t.Errorf("promises another time\n%s", text)
 		}
 	})
+}
+
+// TestPriceTheControllerStartedStays: a price first seen after its date is in force
+// for good, also while the portal's clock is behind that date. The page offers no
+// Remove for it, and a form sent all the same writes nothing. The bill of the hour
+// after it is why: the price is charged with the entry gone from the settings.
+func TestPriceTheControllerStartedStays(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		node, server time.Duration // from the date to when each list has it start; -1: no second list
+		refused      bool
+		bill         string // of 1 GiB, for the hour after both, the entry removed
+	}{
+		{"late in the list of the controller's node", time.Minute, -1, true, "8"},
+		{"late in the list of the API server only", 0, time.Minute, true, "1"}, // the lower of two
+		{"late in both", time.Minute, time.Minute, true, "8"},
+		{"on its date", 0, -1, false, "1"},
+		{"on its date in both", 0, 0, false, "1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := scheduleSite(t, v1alpha1.PoolModeSliced)
+			day := midnight(s, 1)
+			s.clk.Advance(day.Add(-20 * time.Minute).Sub(s.clk.Now()))
+			plan(s, day, "8", "", true)
+			gp := &s.kube.gpuPools[0]
+			list := func(after time.Duration) []v1alpha1.AppliedPriceWeight {
+				out := slices.Clone(gp.Status.AppliedPricing)
+				out[1].EffectiveFrom = metav1.NewTime(day.Add(after))
+				return out
+			}
+			if tc.server >= 0 {
+				gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: list(tc.server)}
+			}
+			gp.Status.AppliedPricing = list(tc.node)
+
+			removed := gp.DeepCopy()
+			removed.Spec.Pricing = removed.Spec.Pricing[:1]
+			at := day.Add(time.Minute)
+			bill := billing.PoolTariff(siteUnit{"", true}.applied(removed, s.clk.Now())).Estimate(billing.Holding{Memory: 1 << 30}, billing.Attrs{}, at, at.Add(time.Hour))
+			if got := bill.Amounts[""]; got == nil || got.RatString() != tc.bill {
+				t.Fatalf("the bill without the entry is %+v, want %s", bill, tc.bill)
+			}
+
+			offered := strings.Contains(s.do("GET", routeAdminPools, "root").Body.String(), `name="removePriceFrom" value="`+day.Format(time.RFC3339)+`"`)
+			if offered == tc.refused {
+				t.Errorf("Remove is offered: %v", offered)
+			}
+			form := unconfirmed(poolSave("7", formPriceAction, priceRemove, formRemovePriceFrom, day.Format(time.RFC3339)))
+			text, fields, code := askPool(t, s, openedPool, form)
+			if !tc.refused {
+				if code != http.StatusOK || !strings.Contains(text, "a price that has started by its clock stays") {
+					t.Fatalf("%d, or the removal is promised\n%s", code, text)
+				}
+				if text, _, code := askPool(t, s, openedPool, fields); code != http.StatusSeeOther || len(s.kube.writes) != 1 {
+					t.Errorf("not removed: %d, %d writes\n%s", code, len(s.kube.writes), text)
+				}
+				return
+			}
+			if code != http.StatusUnprocessableEntity || !strings.Contains(text, "already applied") {
+				t.Errorf("%d\n%s", code, text)
+			}
+			after := s.kube.pool("pool-a")
+			if len(s.kube.writes) != 0 || len(after.Spec.Pricing) != 2 || len(after.Annotations) != len(gp.Annotations) {
+				t.Errorf("%d writes, prices %+v, annotations %v", len(s.kube.writes), after.Spec.Pricing, after.Annotations)
+			}
+		})
+	}
 }
 
 // eur is a price in EUR per GB-hour, applied at from.
@@ -563,6 +635,78 @@ func TestPriceShownIsThePriceBilled(t *testing.T) {
 		gp.Status.AppliedPricing = list{eur("8", h(s, -3)), card("5", -2), unread(card("3", -1))}
 		if text, _, _ := askPool(t, s, openedPool, openForm()); !strings.Contains(text, "Price now: 3 EUR per card-hour.") {
 			t.Errorf("a price that ended is one of two\n%s", text)
+		}
+	})
+	// Which price a card pays depends on its memory, so every price that can win is
+	// said, with its currency: opening a pool, and creating one over settings.
+	t.Run("whole cards, by the GB, then by the card in an unread currency", func(t *testing.T) {
+		t.Parallel()
+		card := func(cost string, at time.Time) v1alpha1.AppliedPriceWeight {
+			a := eur("", at)
+			a.CostPerCardHour = cost
+			return unread(a)
+		}
+		for _, tc := range []struct {
+			perGB, between, bill, says string // bill: of a card of 80 GiB, for an hour
+		}{
+			{"0.01", "", "0.80", "Price now: the lower of two prices, for each reservation: 0.01 EUR per GB-hour, or 6 per card-hour counted in EUR while its currency is not known."},
+			{"0.05", "", "4.00", "Price now: the lower of two prices, for each reservation: 0.05 EUR per GB-hour, or 6 per card-hour counted in EUR while its currency is not known."},
+			{"0.10", "", "6.00", "Price now: the lower of two prices, for each reservation: 0.10 EUR per GB-hour, or 6 per card-hour counted in EUR while its currency is not known."},
+			{"0.10", "0.02", "1.60", "Price now: the lowest of 3 prices, for each reservation: 0.10 EUR per GB-hour, or 0.02 per GB-hour counted in EUR while its currency is not known, or 6 per card-hour counted in EUR while its currency is not known."},
+		} {
+			open, create := closedPoolSite(t), newPoolSite(t)
+			create.kube.gpuPools = []v1alpha1.GPUPool{*openSettings(newPoolNamed, create.clk.Now())}
+			for way, s := range map[string]testServer{"opening": open, "creation": create} {
+				ask := func() (string, url.Values, int) {
+					if way == "opening" {
+						return askPool(t, s, openedPool, openForm())
+					}
+					return askNewPool(t, s, newPoolForm())
+				}
+				again := func(form url.Values) (string, url.Values, int) {
+					if way == "opening" {
+						return askPool(t, s, openedPool, form)
+					}
+					return askNewPool(t, s, form)
+				}
+				s.kube.params.Data[billing.ParamCurrency] = "no currency"
+				gp := &s.kube.gpuPools[0]
+				gp.Spec.Mode = v1alpha1.PoolModeWholeCard
+				gp.Status.AppliedPricing = list{eur("0.03", h(s, -3)), card("6", h(s, -1))}
+				if tc.between != "" {
+					gp.Status.AppliedPricing = slices.Insert(gp.Status.AppliedPricing, 1, unread(eur(tc.between, h(s, -2))))
+				}
+				_, seen, _ := ask()
+				gp.Status.AppliedPricing[0].CostPerGBHour = tc.perGB
+
+				bill := billing.PoolTariff(gp).Estimate(billing.Holding{Memory: 80 << 30, Cards: 1}, billing.Attrs{}, s.clk.Now(), s.clk.Now().Add(time.Hour))
+				if got := bill.Amounts["EUR"]; got == nil || got.FloatString(2) != tc.bill {
+					t.Fatalf("%s: the bill is %+v, want %s", way, bill, tc.bill)
+				}
+				if text, _, _ := ask(); !strings.Contains(text, tc.says) {
+					t.Errorf("%s: lacks %q\n%s", way, tc.says, text)
+				}
+				if text, _, code := again(seen); code != http.StatusOK || len(s.kube.writes) != 0 || !strings.Contains(text, "Changed: "+tc.says) {
+					t.Errorf("%s: another earlier price: %d, %d writes, want it asked again\n%s", way, code, len(s.kube.writes), text)
+				}
+			}
+		}
+	})
+	t.Run("whole cards, two clocks, a pending price in one list", func(t *testing.T) {
+		t.Parallel()
+		s := closedPoolSite(t)
+		gp := &s.kube.gpuPools[0]
+		gp.Spec.Mode = v1alpha1.PoolModeWholeCard
+		card, other := eur("", h(s, -1)), eur("2", h(s, -2))
+		card.CostPerCardHour, other.Currency = "5", "USD"
+		gp.Status.AppliedPricing = list{eur("8", h(s, -3)), unread(card)}
+		gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: list{other}}
+		text, _, _ := askPool(t, s, openedPool, openForm())
+		for _, want := range []string{"the lowest of 8 EUR per GB-hour, or 5 per card-hour counted in EUR while its currency is not known, by the clock of the controller",
+			"2 USD per GB-hour by the clock of the API server", "Two currencies are not compared"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("lacks %q\n%s", want, text)
+			}
 		}
 	})
 	t.Run("whole cards, by the card and by the GB", func(t *testing.T) {

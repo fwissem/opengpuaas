@@ -661,6 +661,12 @@ func applyPricing(obj *v1alpha1.GPUPool, st *v1alpha1.GPUPoolStatus, now time.Ti
 	return waits
 }
 
+// PriceFrozen tells whether the applied price a stays whatever the settings say from
+// now on, by the rule of the publisher: for the portal, which offers no removal of it.
+func PriceFrozen(a v1alpha1.AppliedPriceWeight, now time.Time) bool {
+	return frozen(a.From.Time, a.EffectiveFrom.Time, now)
+}
+
 // WithPricesApplied is a copy of gp with the prices of its settings applied as
 // the publisher applies them at now, to the list by either clock: for the
 // portal, which says what a save does before the publisher has seen it. known

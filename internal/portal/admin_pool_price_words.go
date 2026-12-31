@@ -3,6 +3,7 @@ package portal
 import (
 	"math/big"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,6 +94,9 @@ func (p poolPrices) words(at time.Time) string {
 	if len(lists) == 1 && (node == nil || !node.CurrencyUnread) {
 		return entryInWords(node, whole)
 	}
+	if p.mixed(at) {
+		return p.mixedInWords(at)
+	}
 	line := p.billedAt(at)
 	if len(lists) == 1 {
 		if priceIn(lists[0], at, true) == nil {
@@ -106,41 +110,107 @@ func (p poolPrices) words(at time.Time) string {
 		if a != nil && a.CurrencyUnread {
 			words += ","
 		}
-		return words + " by the clock of " + clock
+		return words + clock
 	}
-	line += ". Two clocks differed when the prices were changed, so an hour costs the lower of two prices: " +
-		by(node, "the controller's node") + "; " + by(server, "the API server")
+	line += twoClocks + by(node, byNodeClock) + "; " + by(server, byServerClock)
 	switch {
 	case node == nil || server == nil:
 		line += ". While one of the two has no price, an hour has none"
 	case !node.CurrencyUnread && !server.CurrencyUnread && node.Currency != server.Currency:
-		line += ". Two currencies are not compared: the older price counts, unless one is 0"
+		line += twoCurrencies
 	}
 	return line
 }
 
-// billedAt is what the bill charges an hour at the instant at, for each service
-// level that pays something else as well. When some of the prices that it chooses
-// from are by the card and others by the GB, which of them is lower depends on
-// the cards.
-func (p poolPrices) billedAt(at time.Time) string {
-	whole, byCard, byGB := p.gp.Spec.IsWholeCard(), false, false
-	for _, list := range priceLists(p.gp) {
-		known := priceIn(list, at, true) // it ends all before it
-		for _, a := range list {
-			if a.EffectiveFrom.After(at) || known != nil && a.EffectiveFrom.Before(&known.EffectiveFrom) {
-				continue
-			}
-			if whole && a.CostPerCardHour != "" {
-				byCard = true
-			} else {
-				byGB = true
-			}
+// How the prices of two lists are said.
+const (
+	twoClocks     = ". Two clocks differed when the prices were changed, so an hour costs the lower of two prices: "
+	byNodeClock   = " by the clock of the controller's node"
+	byServerClock = " by the clock of the API server"
+	twoCurrencies = ". Two currencies are not compared: the older price counts, unless one is 0"
+)
+
+// mixedInWords says every price that an hour can cost while which one is lower
+// depends on the cards (mixed): the amount alone would hide the others.
+func (p poolPrices) mixedInWords(at time.Time) string {
+	lists, whole := priceLists(p.gp), p.gp.Spec.IsWholeCard()
+	node := rivals(lists[0], at)
+	if len(lists) == 1 {
+		line := "the lower of two prices"
+		if len(node) > 2 {
+			line = "the lowest of " + strconv.Itoa(len(node)) + " prices"
+		}
+		return line + ", for each reservation: " + rivalsInWords(node, whole)
+	}
+	server := rivals(lists[1], at)
+	by := func(prices []v1alpha1.AppliedPriceWeight, clock string) string {
+		if len(prices) == 1 {
+			return rivalsInWords(prices, whole) + clock
+		}
+		return "the lowest of " + rivalsInWords(prices, whole) + "," + clock
+	}
+	line := "the lower of two prices, for each reservation" + twoClocks + by(node, byNodeClock) + "; " + by(server, byServerClock)
+	if node[0].Currency != server[0].Currency { // the first is known, and the others are counted in its currency
+		line += twoCurrencies
+	}
+	return line
+}
+
+// rivals are the prices of list of which an hour at the instant at costs the
+// lowest: the last one whose currency is known, which ends all before it, and
+// those since, in time order. Without a known one an hour has no price.
+func rivals(list []v1alpha1.AppliedPriceWeight, at time.Time) []v1alpha1.AppliedPriceWeight {
+	list = slices.DeleteFunc(slices.Clone(list), func(a v1alpha1.AppliedPriceWeight) bool { return a.EffectiveFrom.After(at) })
+	slices.SortStableFunc(list, func(a, b v1alpha1.AppliedPriceWeight) int { return a.EffectiveFrom.Compare(b.EffectiveFrom.Time) })
+	for i := len(list) - 1; i > 0; i-- {
+		if !list[i].CurrencyUnread {
+			return list[i:]
 		}
 	}
-	if byCard && byGB && p.bill.Priced(p.least, "", at).Now {
-		return "the lower of two prices, for each reservation"
+	return list
+}
+
+// rivalsInWords are prices, as rivals gives them: the first one's currency counts for all.
+func rivalsInWords(prices []v1alpha1.AppliedPriceWeight, whole bool) string {
+	said := make([]string, 0, len(prices))
+	for _, a := range prices {
+		said = append(said, rivalInWords(a, prices[0].Currency, whole))
 	}
+	return strings.Join(said, ", or ")
+}
+
+// rivalInWords is a, counted in currency while its own is not known.
+func rivalInWords(a v1alpha1.AppliedPriceWeight, currency string, whole bool) string {
+	perGB, perCard := costsOf(&a, whole)
+	line := costsInWords(perGB, perCard, priceUnit(currency))
+	if a.CurrencyUnread {
+		line = costsInWords(perGB, perCard, "") + " counted in " + priceUnit(currency) + " while its currency is not known"
+	}
+	if factors := factorsInWords(a.LevelFactors); len(factors) > 0 {
+		line += " (" + strings.Join(factors, ", ") + ")"
+	}
+	return line
+}
+
+// mixed tells whether some of the prices that the bill chooses from at the instant
+// at are by the card and others by the GB: which is lower depends on the cards.
+func (p poolPrices) mixed(at time.Time) bool {
+	byCard, byGB := false, false
+	for _, list := range priceLists(p.gp) {
+		for _, a := range rivals(list, at) {
+			card := p.gp.Spec.IsWholeCard() && a.CostPerCardHour != ""
+			byCard, byGB = byCard || card, byGB || !card
+		}
+	}
+	return byCard && byGB && p.bill.Priced(p.least, "", at).Now
+}
+
+// billedAt is what the bill charges an hour at the instant at, for each service
+// level that pays something else as well, when its prices are not mixed.
+func (p poolPrices) billedAt(at time.Time) string {
+	byCard := p.gp.Spec.IsWholeCard() && slices.ContainsFunc(priceLists(p.gp), func(list []v1alpha1.AppliedPriceWeight) bool {
+		return slices.ContainsFunc(rivals(list, at), func(a v1alpha1.AppliedPriceWeight) bool { return a.CostPerCardHour != "" })
+	})
 	hour := func(level string) string {
 		for currency, day := range p.bill.Day(p.least, billing.Attrs{Level: level}, at).Amounts {
 			amount := day.Quo(day, big.NewRat(24, 1))
@@ -168,13 +238,19 @@ func entryInWords(a *v1alpha1.AppliedPriceWeight, whole bool) string {
 	if a == nil {
 		return "none"
 	}
-	perGB, perCard := a.CostPerGBHour, a.CostPerCardHour
-	if !whole {
-		perCard = ""
-	} else if perCard != "" {
-		perGB = ""
-	}
+	perGB, perCard := costsOf(a, whole)
 	return allInWords(a, perGB, perCard)
+}
+
+// costsOf is the cost of a that counts in a pool of slices or of whole cards.
+func costsOf(a *v1alpha1.AppliedPriceWeight, whole bool) (perGB, perCard string) {
+	switch {
+	case !whole:
+		return a.CostPerGBHour, ""
+	case a.CostPerCardHour != "":
+		return "", a.CostPerCardHour
+	}
+	return a.CostPerGBHour, ""
 }
 
 // allInWords are the costs perGB and perCard of a, with its currency and the
@@ -187,11 +263,17 @@ func allInWords(a *v1alpha1.AppliedPriceWeight, perGB, perCard string) string {
 	if a.CurrencyUnread {
 		unit, after = "", ", in a currency not known yet"
 	}
-	var levels []string
-	for _, f := range a.LevelFactors {
-		levels = append(levels, f.Level+" x "+f.Factor)
+	return costsInWords(perGB, perCard, unit) + after + levelPrices(factorsInWords(a.LevelFactors))
+}
+
+// factorsInWords are the factors, each with its service level, in order.
+func factorsInWords(factors []v1alpha1.LevelFactor) []string {
+	out := make([]string, 0, len(factors))
+	for _, f := range factors {
+		out = append(out, f.Level+" x "+f.Factor)
 	}
-	return costsInWords(perGB, perCard, unit) + after + levelPrices(levels)
+	slices.Sort(out)
+	return out
 }
 
 // costsInWords are the costs that are not empty; unit "": not known.

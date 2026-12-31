@@ -275,7 +275,8 @@ func TestMaintenanceIsAskedFirst(t *testing.T) {
 			}
 			text, fields := firstRequest(t, s, openedPool, form())
 			for _, want := range []string{tc.title, "In maintenance from 12 Dec 2026, 10:00 UTC: " + tc.cards + ".",
-				"New reservations and renewals cannot run past this date there. Running reservations continue, and their teams receive a notice.",
+				"New reservations and renewals cannot run past this date there. Running reservations continue, and their teams see the date on My reservations.",
+				"Warn the teams yourself: Teams to warn, in this block of the page, has the text to copy.",
 				"It can be undone: clear the maintenance."} {
 				if !strings.Contains(text, want) {
 					t.Errorf("lacks %q\n%s", want, text)

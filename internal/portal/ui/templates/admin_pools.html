@@ -197,7 +197,7 @@
   <details class="advanced"{{if .Maintenance.Rows}} open{{end}}>
   <summary>Advanced settings: maintenance of {{.Title}}</summary>
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
-  <p class="muted">New reservations and renewals cannot run past the maintenance start. Running reservations continue. Their teams receive a notice. A reservation ending exactly then holds the card through its expiry grace period. Remove the entry after maintenance.</p>
+  <p class="muted">New reservations and renewals cannot run past the maintenance start. Running reservations continue. Their teams see the date on My reservations; warn them yourself with the text under Teams to warn. A reservation ending exactly then holds the card through its expiry grace period. Remove the entry after maintenance.</p>
   {{with .Maintenance}}
   {{if .Rows}}
   <table class="table table-compact">
