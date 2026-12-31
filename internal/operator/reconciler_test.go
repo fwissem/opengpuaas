@@ -171,7 +171,8 @@ func (k *nsKube) Patch(context.Context, client.Object, client.Patch) error      
 // OpenGPUaaS, the operator's own ReplicaSet and Pod do not stop the
 // install; without it, or with the marker of another OpenGPUaaS, any
 // workload does, a Deployment with the operator's label and a rendered name
-// included, and so does a ServiceAccount with a rendered name.
+// included, and so does a ServiceAccount with a name the operator applies now or
+// later, with other settings.
 func TestInstallMarker(t *testing.T) {
 	ctx := context.Background()
 	want, err := Render(FromSpec(baseSpec(), Images{}))
@@ -210,7 +211,7 @@ func TestInstallMarker(t *testing.T) {
 	if ok, use := accept("another-uid", planted); ok || !slices.Equal(use, []string{"Deployment/" + PortalDeployment}) {
 		t.Errorf("with another OpenGPUaaS's marker: accepted %v, %v", ok, use)
 	}
-	for _, name := range want.Names("ServiceAccount") {
+	for _, name := range []string{ControllerSA, PortalSA, "opengpuaas-proxy", MetricsScraperSA, OpenShiftAIName} {
 		sa := "ServiceAccount/" + name
 		for _, marker := range []string{"", "another-uid"} {
 			if ok, use := accept(marker, map[string]map[string]string{sa: managed}); ok || !slices.Equal(use, []string{sa}) {
@@ -219,6 +220,9 @@ func TestInstallMarker(t *testing.T) {
 		}
 		if ok, use := accept("cr-uid", map[string]map[string]string{sa: managed}); !ok || len(use) != 0 {
 			t.Errorf("with the marker, the operator's own %s stops the install: %v", sa, use)
+		}
+		if !slices.Contains(want.Names("ServiceAccount"), name) {
+			continue // applied later, by its own step, which looks at the label
 		}
 		if ok, use := accept("cr-uid", map[string]map[string]string{sa: nil}); ok || !slices.Equal(use, []string{sa}) {
 			t.Errorf("with the marker, unlabelled %s: accepted %v, %v", sa, ok, use)
