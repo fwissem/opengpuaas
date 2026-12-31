@@ -649,6 +649,127 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 	}
 }
 
+// TestCostByTwoClocks: while the lists of prices by two clocks differ, which
+// one counts, so whether the price is in a currency, can depend on the level.
+// It is asked at the level that pays: a free price in a currency is confirmed,
+// cost units are not, and a level not known is said so.
+func TestCostByTwoClocks(t *testing.T) {
+	t.Parallel()
+	const atOnce = "" // no page
+	at := func(hours int, currency, perGBHour string, factors ...v1alpha1.LevelFactor) v1alpha1.AppliedPriceWeight {
+		p := price(time.Time{}.Add(time.Duration(hours)*time.Hour), currency, perGBHour) // moved to now below
+		p.LevelFactors = factors
+		return p
+	}
+	free := v1alpha1.LevelFactor{Level: "default", Factor: "0"} // default is the level of team-b
+	twice := v1alpha1.LevelFactor{Level: "default", Factor: "2"}
+	freeForOthers := v1alpha1.LevelFactor{Level: "gold", Factor: "0"}
+	reserve := url.Values{fieldNamespace: {"team-b"}, fieldPool: {"pool-a"}, fieldSize: {"20Gi"}, fieldDuration: {"24h"}}
+	lifetime := with(reserve, fieldLifetime, confirmYes)
+	flows := map[string]url.Values{"reserve": reserve, "a Lifetime": lifetime, "add": nil}
+	type prices = []v1alpha1.AppliedPriceWeight
+	for name, tt := range map[string]struct {
+		node, server prices // each case also runs with the two exchanged
+		from         string // what durations count from, "": the hold
+		noLevel      bool   // nothing tells the level
+		flows        []string
+		// want begins the page; exchanged is that of the two exchanged, when it
+		// is another one.
+		want      string
+		exchanged *string
+	}{
+		"a free currency, newer": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(-1, "EUR", "0.02", free)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: "No cost"},
+		"a free currency, of the same second": {node: prices{at(-1, "", "1")}, server: prices{at(-1, "EUR", "0.02", free)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: "No cost"},
+		"a currency free for another level": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(-1, "EUR", "0.02", freeForOthers)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: atOnce},
+		"a currency free for another level, of the same second": {node: prices{at(-1, "", "1")}, server: prices{at(-1, "EUR", "0.02", freeForOthers)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: atOnce, exchanged: new("About 9.60 EUR")},
+		"a currency at twice the price": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(-1, "EUR", "0.02", twice)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: atOnce},
+		"free cost units, newer": {node: prices{at(-1000, "EUR", "0.02")}, server: prices{at(-1000, "EUR", "0.02"), at(-1, "", "1", free)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: atOnce},
+		"free cost units, of the same second": {node: prices{at(-1, "EUR", "0.02")}, server: prices{at(-1, "", "1", free)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: atOnce},
+		"cost units free for another level": {node: prices{at(-1000, "EUR", "0.02")}, server: prices{at(-1000, "EUR", "0.02"), at(-1, "", "1", freeForOthers)},
+			flows: []string{"reserve", "a Lifetime", "add"}, want: "About 9.60 EUR"},
+		"a free currency later, while waiting": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(480, "EUR", "0.02", free)},
+			flows: []string{"reserve", "a Lifetime"}, want: costUnknown},
+		"a free currency after the end": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(36, "EUR", "0.02", free)},
+			from: reservation.DurationFromCreation, flows: []string{"reserve", "a Lifetime"}, want: costUnknown},
+		"a currency later, free for another level": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(36, "EUR", "0.02", freeForOthers)},
+			from: reservation.DurationFromCreation, flows: []string{"reserve", "a Lifetime"}, want: atOnce},
+		"a free currency, no level": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(-1, "EUR", "0.02", free)},
+			noLevel: true, flows: []string{"reserve", "add"}, want: costUnknown},
+		"free cost units, no level": {node: prices{at(-1000, "EUR", "0.02")}, server: prices{at(-1000, "EUR", "0.02"), at(-1, "", "1", free)},
+			noLevel: true, flows: []string{"reserve", "add"}, want: costUnknown},
+		"cost units only, no level": {node: prices{at(-1000, "", "1")}, server: prices{at(-1000, "", "1"), at(-1, "", "2", free)},
+			noLevel: true, flows: []string{"reserve", "add"}, want: atOnce},
+	} {
+		for _, exchanged := range []bool{false, true} {
+			node, server, want := tt.node, tt.server, tt.want
+			if exchanged {
+				node, server = server, node
+				if name += ", exchanged"; tt.exchanged != nil {
+					want = *tt.exchanged
+				}
+			}
+			for _, flow := range tt.flows {
+				t.Run(name+", "+flow, func(t *testing.T) {
+					t.Parallel()
+					s := costServer(t)
+					if tt.from != "" {
+						s.kube.params.Data[reservation.ParamDurationFrom] = tt.from
+					}
+					now := s.clk.Now()
+					fromNow := func(list prices) prices {
+						list = slices.Clone(list)
+						for i := range list {
+							list[i].EffectiveFrom = metav1.NewTime(now.Add(list[i].EffectiveFrom.Sub(time.Time{})))
+						}
+						return list
+					}
+					changePool(s, "pool-a", func(gp *v1alpha1.GPUPool) {
+						gp.Status.AppliedPricing = fromNow(node)
+						gp.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: fromNow(server)}
+					})
+					if tt.noLevel {
+						s.srv.cfg.PolicyParams.Name = ""
+					}
+					path, form := routeAssign, flows[flow]
+					if form == nil {
+						ga := idleAssignment(s, "team-b", "long") // 24h
+						if tt.noLevel {                           // the page refuses to add days then: what it would say
+							q := s.srv.addedCost(t.Context(), userFlow(ga), ga, nsLevel{from: reservation.DurationFromReserved}, 1)
+							if lines := s.srv.costLines(t.Context(), q, now); strings.Join(lines, " ") != want {
+								t.Errorf("want %q, lines %q", want, lines)
+							}
+							return
+						}
+						path, form = "/namespaces/team-b/assignments/long/extend", extendForm(ga, "1")
+					}
+					writes := func() int { return len(s.kube.created) + len(s.kube.patches) }
+					rec := s.postForm(t, path, "alice", form, true)
+					text := pageText(rec.Body.String())
+					if want == atOnce {
+						if rec.Code != http.StatusSeeOther || writes() != 1 {
+							t.Errorf("not written at once: %d, %s", rec.Code, text)
+						}
+						return
+					}
+					if writes() != 0 || !strings.Contains(text, want) || want == costUnknown && strings.Contains(text, "EUR") {
+						t.Fatalf("%d writes, want %q: %s", writes(), want, text)
+					}
+					if rec = s.postForm(t, path, "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || writes() != 1 {
+						t.Errorf("the confirmation: %d, %d writes, %s", rec.Code, writes(), pageText(rec.Body.String()))
+					}
+				})
+			}
+		}
+	}
+}
+
 // TestAddDaysAfterAnEarlierEnd: a maintenance, cancelled since, left the end of
 // a reservation of 3 days after 2. A day more moves it to the 4th: both days
 // are asked for, and priced.

@@ -1,6 +1,10 @@
 package billing
 
-import "time"
+import (
+	"maps"
+	"slices"
+	"time"
+)
 
 // Priced tells whether an hour has a price. A price of 0 is one, as is what is
 // left of 100 % off: free is written, a missing price is unknown.
@@ -43,6 +47,17 @@ func (t *Tariff) UnreadWithin(h Holding, from, to time.Time) bool {
 			return false
 		}
 	}
+}
+
+// Levels are those that may pay another price than the rest by either clock,
+// and "", which stands for the rest.
+func (t *Tariff) Levels() []string {
+	levels := map[string]bool{"": true}
+	t.nameLevels(levels)
+	if t.byServer != nil {
+		t.byServer.nameLevels(levels)
+	}
+	return slices.Sorted(maps.Keys(levels))
 }
 
 // LastChange is the last instant after from when a price, or a discount of the

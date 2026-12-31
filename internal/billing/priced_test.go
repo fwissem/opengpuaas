@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -68,6 +69,24 @@ func TestLastChange(t *testing.T) {
 				t.Errorf("last change %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestLevels: those named by either clock, once each, and the rest.
+func TestLevels(t *testing.T) {
+	entry := func(levels ...string) (a v1alpha1.AppliedPriceWeight) {
+		for _, l := range levels {
+			a.LevelFactors = append(a.LevelFactors, v1alpha1.LevelFactor{Level: l, Factor: "0"})
+		}
+		return a
+	}
+	pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: []v1alpha1.AppliedPriceWeight{entry("gold"), entry("silver", "gold")}}}
+	if got, want := PoolTariff(pool).Levels(), []string{"", "gold", "silver"}; !slices.Equal(got, want) {
+		t.Errorf("one clock: %q, want %q", got, want)
+	}
+	pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{entry("bronze", "gold")}}
+	if got, want := PoolTariff(pool).Levels(), []string{"", "bronze", "gold", "silver"}; !slices.Equal(got, want) {
+		t.Errorf("two clocks: %q, want %q", got, want)
 	}
 }
 

@@ -74,7 +74,8 @@ type costQuestion struct {
 	// recorded: the bill of these whole cards has its record, or will have at
 	// once, whose memory counts and not the pool's now.
 	recorded bool
-	// payer is who pays: the team, its level and the GPUTeams.
+	// payer is who pays: the team, its level and the GPUTeams. Without a team
+	// the level is not known either.
 	payer func(context.Context) (payer, error)
 	// inputs are what the user chose: other ones are confirmed again.
 	inputs []string
@@ -186,9 +187,17 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 		from = at
 	}
 	tariff := billing.PoolTariff(&pool)
-	// Whether there is a price in a currency does not depend on who pays.
+	p, payerErr := q.payer(ctx)
+	// Which of the prices by two clocks counts, so whether it is in a currency,
+	// can depend on the level: one not known may be any.
+	levels := []string{p.level}
+	if p.team == "" {
+		levels = tariff.Levels()
+	}
 	pricedUntil := func(end time.Time) bool {
-		return len(currencies(tariff.Estimate(held, billing.Attrs{}, from, end).Costs)) > 0
+		return slices.ContainsFunc(levels, func(level string) bool {
+			return len(currencies(tariff.Estimate(held, billing.Attrs{Level: level}, from, end).Costs)) > 0
+		})
 	}
 	// However late the last price starts, it can apply to hours without an end.
 	priced, longest := pricedUntil(to), tariff.LastChange(from, billing.Attrs{}).Add(time.Second)
@@ -210,10 +219,8 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 		return unknown(q.unknown, nil)
 	case !priced:
 		return unknown("a price starts later, when the GPU may still be held", nil)
-	}
-	p, err := q.payer(ctx)
-	if err != nil {
-		return unknown("the namespace's team cannot be read", err)
+	case payerErr != nil:
+		return unknown("the namespace's team cannot be read", payerErr)
 	}
 	gts := slices.DeleteFunc(slices.Clone(p.gpuTeams), func(gt v1alpha1.GPUTeam) bool { return gt.Spec.Team != p.team })
 	if err := tariff.SetTeam(p.team, gts); err != nil {
