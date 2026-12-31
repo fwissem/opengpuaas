@@ -183,7 +183,7 @@ What you can do with the node then depends on the setting `spec.unmanagedNodes.s
 
 If a check fails, gives an error, or does not agree with another, change nothing on the node. Wait some minutes and do all three again; if it stays so, find the reason first.
 
-**When all three pass, close the node for new pods: `oc adm cordon <node>`. Then do the three checks once more, and start only if they pass again.** Without this a new pod can take a GPU while you work. Do not close the node earlier: pods of reservations that still run could then not start again. When the GPU setup is ready, open the node again: `oc adm uncordon <node>`.
+**When all three pass, look whether the node is still open:** `oc get node <node>` must not say `SchedulingDisabled`. If it does, somebody else closed it: stop, and ask them first. **If it is open, close it for new pods: `oc adm cordon <node>`. Then do the three checks once more, and start only if they pass again.** Without this a new pod can take a GPU while you work. Do not close the node earlier: pods of reservations that still run could then not start again. When the GPU setup is ready, or when you give up before you changed anything, open the node again with `oc adm uncordon <node>`, but only if all of this is true: it was open before, you closed it yourself in this step, nobody else does maintenance on it, and there is no doubt about the state of its GPUs. Otherwise leave it closed and clear that up first.
 
 A pod gets a whole GPU of the node by asking for `nvidia.com/gpu`. In a namespace with a team it is refused. Any namespace without a team can take these GPUs, with no reservation, limit or end date: limit it yourself, for example with a ResourceQuota on `requests.nvidia.com/gpu`.
 
@@ -659,12 +659,12 @@ A request joins its pool's waiting list (no free device of its size, or not enou
 
 ## Limits that protect the platform
 
-Version 0.2.0 fixes the findings of a security scan (see [architecture.md](architecture.md), section 9, "Security scan of 4 December 2026"). This is what an administrator sees of those fixes.
+These limits come from the fixes of a security scan (see [architecture.md](architecture.md), section 9, "Security scan of 4 December 2026").
 
 - **Reservations a namespace may hold.** `reservationsPerNamespace` and `refusedReservationTTL`, and the reservation quota `opengpuaas-reservations` they set, above.
 - **How long a stopped pod keeps the GPU.** At most the stop grace period, `stopGracePeriod` (default `10m`): see "Deletion after expiry". Only the controller's own allocation pod, which carries the label `opengpuaas.io/role=allocation`, is left out of the stop; a pod that only names the reservation as its owner is stopped like any other.
-- **Sizes are quantities.** `spec.memory` of a reservation must be a Kubernetes quantity of at most 64 characters, such as `40Gi`: the CRD and `gpureservation-policy` refuse anything else ("spec.memory is not a quantity, for example 40Gi"). The quotas, lifetime limits and caps of `GPUPool` and `GPUTeam` take the same rule. A reservation stored with a bad value before the upgrade stops every list of reservations: find it with `oc get gpureservations.opengpuaas.io -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,MEMORY:.spec.memory` and delete it with `oc delete` as a cluster administrator.
-- **The allocation pod's name is reserved.** A pod named `gpur-*-alloc` must carry the label `opengpuaas.io/role=allocation`, which only the controller may set; nobody else can create a pod with that name, so nobody can make a pod that cannot be evicted. A pod so named from before the upgrade keeps the old protection until deleted; the install guide's "Upgrade" lists them.
+- **Sizes are quantities.** `spec.memory` of a reservation must be a Kubernetes quantity of at most 64 characters, such as `40Gi`: the CRD and `gpureservation-policy` refuse anything else ("spec.memory is not a quantity, for example 40Gi"). The quotas, lifetime limits and caps of `GPUPool` and `GPUTeam` take the same rule.
+- **The allocation pod's name is reserved.** A pod named `gpur-*-alloc` must carry the label `opengpuaas.io/role=allocation`, which only the controller may set; nobody else can create a pod with that name, so nobody can make a pod that cannot be evicted. A pod so named from before the install cannot be evicted until it is deleted.
 - **Claims that ask for no device.** The claim policies let a ResourceClaim or ResourceClaimTemplate that requests no device through: it names no GPU pool. Before, they refused it with an evaluation error, in every namespace.
 - **The portal's rate limits**, counted by each replica on its own: 10 writes a minute per person; before the fresh token check of a write, 60 a minute per person and 300 a minute in all for tokens the portal has not seen yet; 60 billing pages and files a minute per person. Past a limit the portal answers 429.
 - **The portal's input bounds.** A form or query value longer than 1 KiB is refused with 400, a multipart write with 415, and a path longer than 2 KiB matches no page. The size of the Reserve a GPU form is matched against the sizes the pool offers before it is parsed.
@@ -964,6 +964,21 @@ What they do not see:
 - A deleted Deployment of the login proxy. Its alert counts ready pods with the platform's kube-state-metrics and is silent without them.
 
 If you remove the ServiceMonitors, remove the component's two PrometheusRules too, or the controller and portal alerts fire. If the application namespace is renamed, include `alerts-namespace.yaml` of the example overlay, or the controller and portal alerts fire although all is well and the login alert never fires.
+
+### New sign-ins are refused after a change of the OAuth client
+
+The portal's login uses a cluster object, the `OAuthClient` named `opengpuaas`. If somebody or a tool changes it, OpenShift can refuse new sign-ins, for example with the error `access_denied` when a scope that the login asks for is no longer allowed. This is one possible cause, not the only one.
+
+- **What the operator checks.** At each complete pass it writes its own values into the object: the scopes, the redirect URI and the client secret. It does not watch the object, so a change stays until such a pass, usually within 10 minutes, longer if something holds the operator back. After an install with Kustomize there is no operator, and nothing repairs the object by itself.
+- **What to do.** If a tool or a file of yours made the change, correct it there first, or the change comes back. Then wait for the operator's next pass and sign in again.
+- **What to read.** The conditions `Ready`, `OAuthClientReady` and `PoolLoginReady` of the `OpenGPUaaS`:
+
+  ```sh
+  oc get opengpuaas cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+  ```
+
+  They can be old: they tell what the operator found at its last pass, not what the object holds now. Do not print the `OAuthClient` itself: it holds the client secret.
+- **If `SpecUntrusted` is true, or the condition `Deleting` is there,** change nothing to repair the login. Follow the [install guide](install.md), "Check an existing `OpenGPUaaS`".
 
 ## Events and log lines
 

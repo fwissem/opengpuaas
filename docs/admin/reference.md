@@ -254,6 +254,21 @@ What they do not see:
 
 If you remove the ServiceMonitors, remove the component's two PrometheusRules too, or the controller and portal alerts fire. If the application namespace is renamed, include `alerts-namespace.yaml` of the example overlay, or the controller and portal alerts fire although all is well and the login alert never fires.
 
+### New sign-ins are refused after a change of the OAuth client
+
+The portal's login uses a cluster object, the `OAuthClient` named `opengpuaas`. If somebody or a tool changes it, OpenShift can refuse new sign-ins, for example with the error `access_denied` when a scope that the login asks for is no longer allowed. This is one possible cause, not the only one.
+
+- **What the operator checks.** At each complete pass it writes its own values into the object: the scopes, the redirect URI and the client secret. It does not watch the object, so a change stays until such a pass, usually within 10 minutes, longer if something holds the operator back. After an install with Kustomize there is no operator, and nothing repairs the object by itself.
+- **What to do.** If a tool or a file of yours made the change, correct it there first, or the change comes back. Then wait for the operator's next pass and sign in again.
+- **What to read.** The conditions `Ready`, `OAuthClientReady` and `PoolLoginReady` of the `OpenGPUaaS`:
+
+  ```sh
+  oc get opengpuaas cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
+  ```
+
+  They can be old: they tell what the operator found at its last pass, not what the object holds now. Do not print the `OAuthClient` itself: it holds the client secret.
+- **If `SpecUntrusted` is true, or the condition `Deleting` is there,** change nothing to repair the login. Follow the [install guide](../install.md), "Check an existing `OpenGPUaaS`".
+
 ## Events and log lines
 
 Both binaries log JSON to stderr. Collect it with the cluster's log pipeline for a lasting history; the application keeps no database of its own besides the billing records.
