@@ -1,7 +1,6 @@
 package operator
 
 import (
-	"strings"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -170,7 +169,7 @@ func NextClassStep(s ClassState, m ClassMemory) (ClassDecision, ClassMemory) {
 		return closeFirst(s, d), m
 	case s.Live.DeletionTimestamp != nil:
 		d.Reason = ReasonPoolDeviceClassChanged
-		d.Text = "The DeviceClass of this pool is being deleted and is held by the finalizer " + strings.Join(s.Live.Finalizers, ", ") + ". It is made again when it is gone."
+		d.Text = "The DeviceClass of this pool is being deleted and is held by the finalizer " + pools.NameList(s.Live.Finalizers) + ". It is made again when it is gone."
 		return closeFirst(s, d), m
 	case s.Wanted == nil:
 	default:
