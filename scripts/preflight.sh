@@ -1001,18 +1001,41 @@ check_stack_switch() { # the records of ag_awk
   fi
 }
 
-# The live key of the namespace the overlay installs into: only absent, "false"
+# The live key of the namespace the overlay installs into: that of its
+# controller, as install.sh takes it, whatever other ConfigMap of that name it
+# has; every policy binding must read it there. Only absent, "false"
 # and empty are off, as the controller reads it. The dot behind the value keeps
 # a line break at its end. Without the ConfigMap a controller keeps the value it
 # read last, so that is fine only when there is no controller: a first install.
 check_live_switch() { # ss_bad: the names that the switch does not count
   ls_ns="$(printf '%s\n' "$rendered" | tr -d '\r' | awk '
-    function done() { if (kind == "ConfigMap" && name == "opengpuaas-policy-params" && ns != "") { print ns; found = 1; exit } kind = name = ns = "" }
+    function plain(v) { gsub(/["\047]/, "", v); return v == "" ? "(none)" : v }
+    function add(list, v) { return index(list " ", " " v " ") ? list : list " " v }
+    function done() {
+      if (kind == "Deployment" && name == "opengpuaas-controller") ctrl = add(ctrl, plain(ns))
+      if (kind == "ConfigMap" && name == "opengpuaas-policy-params") cm = add(cm, plain(ns))
+      if (kind == "ValidatingAdmissionPolicyBinding" && pname == "opengpuaas-policy-params") bound = add(bound, plain(pns))
+      kind = name = ns = pname = pns = top = sect = ""
+    }
     /^---/ { done(); next }
-    /^[A-Za-z]/ { top = $1; if (top == "kind:") kind = $2 }
-    top == "metadata:" && /^  name: / { name = $2 }
+    /^[A-Za-z]/ { top = $1; sect = ""; if (top == "kind:") kind = plain($2) }
+    top == "metadata:" && /^  name: / { name = plain($2) }
     top == "metadata:" && /^  namespace: / { ns = $2 }
-    END { if (!found) done() }')"
+    top == "spec:" && /^  [A-Za-z]/ { sect = $1 }
+    top == "spec:" && sect == "paramRef:" && /^    name: / { pname = plain($2) }
+    top == "spec:" && sect == "paramRef:" && /^    namespace: / { pns = $2 }
+    END {
+      done()
+      want = ctrl == "" ? cm : ctrl
+      if (split(want, w, " ") > 1 || (ctrl != "" && !index(cm " ", want " ")) || (bound != "" && bound != want))
+        print "!controller in" (ctrl == "" ? " (none)" : ctrl) ", ConfigMap in" (cm == "" ? " (none)" : cm) ", policy bindings read" (bound == "" ? " (none)" : bound)
+      else if (want != " (none)") print substr(want, 2)
+    }')"
+  case "$ls_ns" in
+    "!"*)
+      fail "GPU stack switch: the controller, the ConfigMap opengpuaas-policy-params and the policy bindings of the overlay do not name one namespace (${ls_ns#!}), so this check cannot tell which key switchGPUStack is in force, while devicePluginResourceNames lists $ss_bad, which the switch does not count. Keep one installation in the overlay and give all three its namespace"
+      return 0 ;;
+  esac
   ls_ns="${ls_ns:-opengpuaas}"
   ls_cm="ConfigMap $ls_ns/opengpuaas-policy-params"
   if ! ls_key="$(oc -n "$ls_ns" get configmap opengpuaas-policy-params --ignore-not-found -o 'jsonpath={.metadata.name}={.data.switchGPUStack}.' 2>/dev/null)"; then

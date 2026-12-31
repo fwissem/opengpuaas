@@ -310,3 +310,91 @@ esac
 		})
 	}
 }
+
+// TestPreflightStackSwitchTwoInstallations: with more than one ConfigMap of
+// the parameters in the overlay, the live key looked at is the one that the
+// controller of the overlay and the policies read, whatever the order of the
+// documents; when they do not name one namespace, the check fails.
+func TestPreflightStackSwitchTwoInstallations(t *testing.T) {
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatalf("bash is needed to test scripts/preflight.sh: %v", err)
+	}
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "preflight.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := func(ns string) string {
+		return "apiVersion: v1\ndata:\n  switchGPUStack: \"false\"\nkind: ConfigMap\nmetadata:\n  name: opengpuaas-policy-params\n  namespace: " + ns + "\n"
+	}
+	controller := func(ns string) string {
+		return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: opengpuaas-controller\n  namespace: " + ns + "\nspec:\n  template:\n    metadata:\n      name: opengpuaas-other\n      namespace: other\n"
+	}
+	binding := func(ns string) string {
+		return "apiVersion: admissionregistration.k8s.io/v1\nkind: ValidatingAdmissionPolicyBinding\nmetadata:\n  name: gpureservation-policy\nspec:\n  paramRef:\n    name: opengpuaas-policy-params\n    namespace: " + ns + "\n    parameterNotFoundAction: Deny\n  policyName: gpureservation-policy\n"
+	}
+	const unclear = "do not name one namespace"
+	for name, tt := range map[string]struct {
+		docs []string
+		live map[string]string // the live key by namespace
+		want string            // "": nothing is said of the switch
+	}{
+		"on where the controller is": {
+			docs: []string{params("used"), params("other"), controller("used"), binding("used")},
+			live: map[string]string{"used": "true", "other": "false"}, want: "ConfigMap used/opengpuaas-policy-params is not off"},
+		"on elsewhere only": {
+			docs: []string{params("used"), params("other"), controller("used"), binding("used")},
+			live: map[string]string{"used": "false", "other": "true"}},
+		"no controller in the overlay": {
+			docs: []string{params("used"), params("other")},
+			live: map[string]string{"used": "false", "other": "false"}, want: unclear},
+		"no controller, a binding": {
+			docs: []string{params("used"), params("other"), binding("used")},
+			live: map[string]string{"used": "false", "other": "false"}, want: unclear},
+		"two controllers": {
+			docs: []string{params("used"), params("other"), controller("used"), controller("other")},
+			live: map[string]string{"used": "false", "other": "false"}, want: unclear},
+		"a binding reads the other": {
+			docs: []string{params("used"), params("other"), controller("used"), binding("used"), binding("other")},
+			live: map[string]string{"used": "false", "other": "false"}, want: unclear},
+		"no parameters beside the controller": {
+			docs: []string{params("other"), controller("used"), binding("used")},
+			live: map[string]string{"used": "false", "other": "false"}, want: unclear},
+		"other parameters without a namespace": {
+			docs: []string{params("used"), strings.Replace(params("x"), "  namespace: x\n", "", 1), controller("used")},
+			live: map[string]string{"used": "false"}},
+		"a controller without a namespace": {
+			docs: []string{params("used"), params("other"), strings.Replace(controller("x"), "  namespace: x\n", "", 1)},
+			live: map[string]string{"used": "false", "other": "false"}, want: unclear},
+	} {
+		for _, order := range []string{"first to last", "last to first"} {
+			t.Run(name+", "+order, func(t *testing.T) {
+				t.Parallel()
+				docs := append(slices.Clone(tt.docs), renderedPolicy(`["nvidia.com/gpu", "example.com/gpu"]`))
+				if order == "last to first" {
+					slices.Reverse(docs)
+				}
+				stub := "case \"$1 $2 $3 $4 $5\" in\n\"whoami \"*) echo admin ;;\n\"kustomize \"*) cat \"$2/rendered.yaml\" ;;\n\"get resourceslices.resource.k8s.io \"*|\"get nodes \"*) ;;\n"
+				for ns, v := range tt.live {
+					stub += `"-n ` + ns + ` get configmap opengpuaas-policy-params") printf '%s' 'opengpuaas-policy-params=` + v + ".' ;;\n"
+				}
+				stub += "*) exit 1 ;;\nesac\n"
+				overlay := t.TempDir()
+				if err := os.WriteFile(filepath.Join(overlay, "rendered.yaml"), []byte(strings.Join(docs, "---\n")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--check", "device-plugin", filepath.ToSlash(overlay))
+				cmd.Dir = t.TempDir()
+				cmd.Env = stubOC(t, stub)
+				b, err := cmd.CombinedOutput()
+				out := string(b)
+				if (tt.want != "") != (err != nil) {
+					t.Errorf("exit error %v:\n%s", err, out)
+				}
+				if tt.want == "" && strings.Contains(out, "GPU stack switch") || !strings.Contains(out, tt.want) {
+					t.Errorf("want %q in:\n%s", tt.want, out)
+				}
+			})
+		}
+	}
+}
