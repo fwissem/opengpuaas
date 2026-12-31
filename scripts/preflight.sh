@@ -2381,5 +2381,22 @@ check_policy_params
 # 25. The OpenShift AI option.
 check_openshift_ai
 
+# 26. The GPU plugin whose DaemonSet install.sh lets the controller read: what
+# scripts/grant-rights.sh finds, without creating anything.
+gr_rc=0
+gr_out="$(OC=oc bash "$(dirname "$0")/grant-rights.sh" --print "$ns" 2>&1)" || gr_rc=$?
+gr_ds="$(printf '%s\n' "$gr_out" | sed -n 's/^GPU plugin: \([^,]*\), .*/\1/p')"
+gr_bad="$(printf '%s\n' "$gr_out" | sed -n '/^Not to be given yet:$/,/^Nothing was created/{/^  /p;}')"
+case "$gr_rc$(printf '%s\n' "$gr_out" | grep '^No pod')" in
+  0)
+    case "$gr_bad" in
+      "" | "  OpenGPUaaS is not installed yet:"*) pass "the GPU plugin's DaemonSet: install.sh lets the controller read $gr_ds, nothing else there" ;;
+      *) warn "the GPU plugin's DaemonSet: install.sh lets the controller read $gr_ds only once this is put right:"$'\n'"$gr_bad" ;;
+    esac ;;
+  3?*) pass "the GPU plugin's DaemonSet: $gr_out" ;;
+  3) warn "the GPU plugin's DaemonSet: install.sh gives the controller no right to read it (scripts/grant-rights.sh). To name one during the installation: install.sh --plugin-daemonset with the value printed here. $gr_out" ;;
+  *) warn "the GPU plugin's DaemonSet: install.sh gives the controller no right to read it (scripts/grant-rights.sh): $gr_out" ;;
+esac
+
 echo "Result: $fails failed, $warns warnings"
 [ "$fails" -eq 0 ]

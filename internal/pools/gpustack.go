@@ -57,6 +57,10 @@ type GPUStackNode struct {
 	// Claims are the ResourceClaims allocated on devices of the node;
 	// UnclearClaims those that may be: their allocation does not say where.
 	Claims, UnclearClaims int
+	// PluginProblem says why the DaemonSet of a plugin of the node is not known
+	// to keep it off, PluginNote what is still awaited of it: the way out
+	// writes nothing guarded then. Read for the last look before a write only.
+	PluginProblem, PluginNote string
 	// StaleMIGState: the controller wrote nvidia.com/mig.config and has not
 	// seen nvidia.com/mig.config.state leave success since, so a success
 	// may be the old layout's.
@@ -137,9 +141,10 @@ func migSingleStrategy(l map[string]string) bool {
 // its pod and slices have been away for the settle time, the layout saved and
 // MIG off, wait for MIG Manager, device plugin on, wait until the node
 // advertises whole GPUs and no MIG device. A guarded write (Guarded) needs
-// the plugin identified by this controller run and no claim that is or may
-// be on the node. The device plugin off needs neither: it takes nothing from
-// a claim, and the two plugins must never serve one node.
+// the plugin identified by this controller run, no claim that is or may be on
+// the node, and the plugin's DaemonSet known to keep it off (PluginProblem).
+// The device plugin off needs none of it: it takes nothing from a claim, and
+// the two plugins must never serve one node.
 func GPUStackOut(n GPUStackNode) GPUStackMove {
 	m := gpuStackOut(n)
 	marked := n.Labels[v1alpha1.LabelGPUStack] == v1alpha1.GPUStackWhole
@@ -159,6 +164,8 @@ func GPUStackOut(n GPUStackNode) GPUStackMove {
 		return GPUStackMove{Step: m.Step, Wait: true, Problem: problemClaims}
 	case n.UnclearClaims > 0:
 		return GPUStackMove{Step: m.Step, Wait: true, Problem: fmt.Sprintf(problemUnclear, n.UnclearClaims)}
+	case n.PluginProblem != "" || n.PluginNote != "":
+		return GPUStackMove{Step: m.Step, Wait: true, Problem: n.PluginProblem, Note: n.PluginNote}
 	}
 	return m
 }

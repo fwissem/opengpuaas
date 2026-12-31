@@ -118,6 +118,17 @@ spec:
     spec:
       serviceAccountName: dra-sim-driver-d
       terminationGracePeriodSeconds: 15
+      # As drivers a and c.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: opengpuaas.io/gpu-stack
+                    operator: NotIn
+                    values: [whole]
+                  - key: dra-sim-driver/only-b
+                    operator: DoesNotExist
       containers:
         - name: plugin
           image: quay.io/example/dra-example-driver:v0.5.0
