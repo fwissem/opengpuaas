@@ -738,6 +738,9 @@ func TestCostNamesEveryLaterPrice(t *testing.T) {
 	t.Parallel()
 	reserve := daysForm("team-b", "pool-a", "20Gi", "1")
 	lifetime := with(reserve, fieldLifetime, confirmYes)
+	fromCreation := func(s testServer) {
+		s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromCreation
+	}
 	// A slice has a price, then for ten days only a card has one.
 	comesBack := func(now time.Time) []v1alpha1.AppliedPriceWeight {
 		return []v1alpha1.AppliedPriceWeight{
@@ -746,12 +749,26 @@ func TestCostNamesEveryLaterPrice(t *testing.T) {
 			price(now.Add(480*time.Hour), "EUR", "0.2"),
 		}
 	}
+	hours := func(now time.Time, n int) time.Time { return now.Add(time.Duration(n) * time.Hour) }
+	const endless = "for up to 3 days. Once approved, it has no end date, and every day you hold the GPU counts."
 	for name, tt := range map[string]struct {
-		form   url.Values
-		setup  func(testServer)
-		prices func(now time.Time) []v1alpha1.AppliedPriceWeight
-		want   string
+		form      url.Values
+		setup     func(testServer)
+		prices    func(now time.Time) []v1alpha1.AppliedPriceWeight
+		want, not string
 	}{
+		"a Lifetime, a later change after it": {form: lifetime, want: "No end date. A later price may apply.", not: "The price changes on",
+			prices: func(now time.Time) []v1alpha1.AppliedPriceWeight {
+				return append(comesBack(now), price(hours(now, 720), "EUR", "0.3"))
+			}},
+		"a Lifetime, no price today": {form: lifetime, want: endless, not: "At most", setup: fromCreation,
+			prices: func(now time.Time) []v1alpha1.AppliedPriceWeight {
+				return []v1alpha1.AppliedPriceWeight{price(hours(now, 12), "EUR", "0.02")}
+			}},
+		"a Lifetime, cost units today": {form: lifetime, want: endless, not: "At most", setup: fromCreation,
+			prices: func(now time.Time) []v1alpha1.AppliedPriceWeight {
+				return []v1alpha1.AppliedPriceWeight{price(hours(now, -1), "", "3"), price(hours(now, 12), "EUR", "0.02")}
+			}},
 		"a Lifetime, the first price still to come": {form: lifetime, want: "Time without a price yet (12h) is not counted. A later price may apply.",
 			prices: func(now time.Time) []v1alpha1.AppliedPriceWeight {
 				return []v1alpha1.AppliedPriceWeight{price(now.Add(12*time.Hour), "EUR", "0.02"), price(now.Add(240*time.Hour), "EUR", "0.2")}
@@ -767,8 +784,8 @@ func TestCostNamesEveryLaterPrice(t *testing.T) {
 				tt.setup(s)
 			}
 			setPrices(s, tt.prices(s.clk.Now())...)
-			if text := pageText(s.postForm(t, routeAssign, "alice", tt.form, true).Body.String()); !strings.Contains(text, tt.want) {
-				t.Errorf("want %q: %s", tt.want, text)
+			if text := pageText(s.postForm(t, routeAssign, "alice", tt.form, true).Body.String()); !strings.Contains(text, tt.want) || tt.not != "" && strings.Contains(text, tt.not) {
+				t.Errorf("want %q, not %q: %s", tt.want, tt.not, text)
 			}
 		})
 	}

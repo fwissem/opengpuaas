@@ -241,17 +241,23 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if !q.lifetime {
 		return []string{first, what + after}
 	}
+	_, next := tariff.At(at, attrs)
 	var changes []time.Time
+	endless := ""
 	if len(currencies(perDay)) > 0 {
 		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
 		changes = tariff.Estimate(held, attrs, at, at.AddDate(100, 0, 0)).Changes
+	} else { // never "At most": approved, it has no end
+		first = periodCost(e, q.length, false, false)
+		endless = " Once approved, it has no end date, and every day you hold the GPU counts."
 	}
-	if len(changes) > 0 {
+	switch {
+	case len(changes) > 0 && changes[0].Equal(next): // a date only when it is the next one
 		first += " The price changes on " + changeDays(changes[:1]) + "."
-	} else if _, next := tariff.At(at, attrs); !next.IsZero() {
+	case !next.IsZero():
 		first += " A later price may apply."
 	}
-	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation." + after}
+	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation." + after + endless}
 }
 
 // sameCosts tells whether a and b are the same amounts.
