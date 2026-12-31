@@ -130,13 +130,19 @@ func TestRouterOwnership(t *testing.T) {
 // "Kind/name" with their labels.
 type nsKube struct {
 	ns        corev1.Namespace
-	workloads map[string]map[string]string
+	workloads map[string]map[string]string // <Kind>/<name>, ServiceAccounts too: labels
 }
 
 func (k *nsKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
 	if n, ok := obj.(*corev1.Namespace); ok && key.Name == k.ns.Name {
 		k.ns.DeepCopyInto(n)
 		return nil
+	}
+	if sa, ok := obj.(*corev1.ServiceAccount); ok {
+		if labels, ok := k.workloads["ServiceAccount/"+key.Name]; ok {
+			sa.Name, sa.Namespace, sa.Labels = key.Name, key.Namespace, labels
+			return nil
+		}
 	}
 	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
@@ -165,7 +171,7 @@ func (k *nsKube) Patch(context.Context, client.Object, client.Patch) error      
 // OpenGPUaaS, the operator's own ReplicaSet and Pod do not stop the
 // install; without it, or with the marker of another OpenGPUaaS, any
 // workload does, a Deployment with the operator's label and a rendered name
-// included.
+// included, and so does a ServiceAccount with a rendered name.
 func TestInstallMarker(t *testing.T) {
 	ctx := context.Background()
 	want, err := Render(FromSpec(baseSpec(), Images{}))
@@ -203,6 +209,20 @@ func TestInstallMarker(t *testing.T) {
 	}
 	if ok, use := accept("another-uid", planted); ok || !slices.Equal(use, []string{"Deployment/" + PortalDeployment}) {
 		t.Errorf("with another OpenGPUaaS's marker: accepted %v, %v", ok, use)
+	}
+	for _, name := range want.Names("ServiceAccount") {
+		sa := "ServiceAccount/" + name
+		for _, marker := range []string{"", "another-uid"} {
+			if ok, use := accept(marker, map[string]map[string]string{sa: managed}); ok || !slices.Equal(use, []string{sa}) {
+				t.Errorf("marker %q, labelled %s: accepted %v, %v", marker, sa, ok, use)
+			}
+		}
+		if ok, use := accept("cr-uid", map[string]map[string]string{sa: managed}); !ok || len(use) != 0 {
+			t.Errorf("with the marker, the operator's own %s stops the install: %v", sa, use)
+		}
+		if ok, use := accept("cr-uid", map[string]map[string]string{sa: nil}); ok || !slices.Equal(use, []string{sa}) {
+			t.Errorf("with the marker, unlabelled %s: accepted %v, %v", sa, ok, use)
+		}
 	}
 	rc := map[string]map[string]string{"ReplicationController/old": nil}
 	if ok, use := accept("", rc); ok || !slices.Equal(use, []string{"ReplicationController/old"}) {

@@ -1174,10 +1174,10 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 }
 
 // unexpectedServiceAccountUse returns, for an existing namespace, the
-// ServiceAccounts with the rendered names that exist without the operator's
-// label (ServiceAccount/<name>) and, until the namespace carries the install
-// marker of this OpenGPUaaS (installed), every Pod and workload controller
-// in it (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod
+// ServiceAccounts with the rendered names (ServiceAccount/<name>) that lack
+// the operator's label or, until the namespace carries the install marker of
+// this OpenGPUaaS (installed), exist at all; and until then every Pod and
+// workload controller in it (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod
 // that names a ServiceAccount the operator creates later is refused until it
 // exists and then receives its tokens, and so do the Pods a controller keeps
 // creating from its template. A Deployment that looks like the operator's
@@ -1195,7 +1195,7 @@ func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string,
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			return nil, err
-		case !IsManaged(sa.Labels):
+		case !installed || !IsManaged(sa.Labels):
 			out = append(out, "ServiceAccount/"+name)
 		}
 	}
