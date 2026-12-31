@@ -378,7 +378,8 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 }
 
 // addedCost asks to confirm what days more of ga cost: the time added only,
-// from its end to the new one. While it waits for its first GPU, that end is
+// from its end to the new one, which is more than those days when that end came
+// earlier than the duration says (a maintenance, cancelled since). While it waits for its first GPU, that end is
 // right only when the time runs from the creation; else the days come after a
 // whole duration that has not begun. Once held, its end never moves.
 func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.GPUReservation, lv nsLevel, days int) costQuestion {
@@ -406,10 +407,18 @@ func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.G
 	// Cancel leads back to the form with the days typed.
 	page, anchor, _ := strings.Cut(f.back, "#")
 	q.back = page + "?" + url.Values{fieldAdd: {anchor}, fieldDays: {strconv.Itoa(days)}}.Encode() + "#" + anchor
+	if end := ga.Status.ExpiresAt; end != nil && end.Time.Before(q.start) {
+		newEnd := q.start.Add(added)
+		q.start, q.length = end.Time, newEnd.Sub(end.Time)
+	}
 	switch {
 	case held || lv.from == reservation.DurationFromCreation:
+		if q.length != added {
+			q.what += ", from " + changeDays([]time.Time{q.start}) + " to " + changeDays([]time.Time{q.start.Add(q.length)})
+		}
 	case lv.from == reservation.DurationFromReserved:
-		q.start, q.after, q.atMost, q.later = time.Time{}, ga.Spec.Duration.Duration, false, true
+		q.start, q.after, q.length = time.Time{}, ga.Spec.Duration.Duration, added
+		q.atMost, q.later = false, true
 	default:
 		q.unknown = originUnknown
 	}

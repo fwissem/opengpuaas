@@ -643,6 +643,53 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 	}
 }
 
+// TestAddDaysAfterAnEarlierEnd: a maintenance, cancelled since, left the end of
+// a reservation of 3 days after 2. A day more moves it to the 4th: both days
+// are asked for, and priced.
+func TestAddDaysAfterAnEarlierEnd(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		from   string
+		waits  bool
+		prices func(now time.Time) []v1alpha1.AppliedPriceWeight
+		want   string
+	}{
+		"held":                     {from: reservation.DurationFromReserved, want: "About 19.20 EUR for 2 days, at today's price. 20 GB slice in SIM-A 80 GB, from "},
+		"waits, from the creation": {from: reservation.DurationFromCreation, waits: true, want: "At most 19.20 EUR for 2 days, at today's price."},
+		"waits, from the hold":     {from: reservation.DurationFromReserved, waits: true, want: "About 9.60 EUR for 1 day, at today's price."},
+		"a price on the day in between": {from: reservation.DurationFromCreation, want: "About 4.80 EUR for 2 days. Time without a price yet (36h) is not counted.",
+			prices: func(now time.Time) []v1alpha1.AppliedPriceWeight {
+				return []v1alpha1.AppliedPriceWeight{price(now.Add(30*time.Hour), "EUR", "0.02"), {EffectiveFrom: metav1.NewTime(now.Add(42 * time.Hour)), Currency: "EUR", CostPerCardHour: "1"}}
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.srv.cfg.ExpiryGrace = 0
+			s.kube.params.Data[reservation.ParamDurationFrom] = tt.from
+			now := s.clk.Now()
+			prices := []v1alpha1.AppliedPriceWeight{price(now.Add(-1000*time.Hour), "EUR", "0.02")}
+			if tt.prices != nil {
+				prices = tt.prices(now)
+			}
+			setPrices(s, prices...)
+			ga := reservedAssignment("team-b", "cut", now.Add(-24*time.Hour), now.Add(24*time.Hour))
+			ga.Spec.Duration = &metav1.Duration{Duration: 72 * time.Hour}
+			if tt.waits {
+				ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending, ExpiresAt: ga.Status.ExpiresAt}
+			}
+			s.kube.put(ga)
+			rec := s.postForm(t, "/namespaces/team-b/assignments/cut/extend", "alice", extendForm(s.kube.get("team-b", "cut"), "1"), true)
+			if text := pageText(rec.Body.String()); len(s.kube.patches) != 0 || !strings.Contains(text, tt.want) {
+				t.Fatalf("%d, %d patches, want %q: %s", rec.Code, len(s.kube.patches), tt.want, text)
+			}
+			if rec = s.postForm(t, "/namespaces/team-b/assignments/cut/extend", "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || len(s.kube.patches) != 1 {
+				t.Errorf("the confirmation: %d, %d patches", rec.Code, len(s.kube.patches))
+			}
+		})
+	}
+}
+
 // TestAddDaysOfCards: whole cards that were held are billed with the card
 // memory of their record, whatever the pool's is now; without a record that
 // can be read there is no amount.
