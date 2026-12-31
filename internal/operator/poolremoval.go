@@ -256,6 +256,10 @@ func (r *Reconciler) refuseManagedNames(ctx context.Context, cr *v1alpha1.OpenGP
 // the same. One that is missing, or whose list nobody understands, also gets the
 // names that every other policy of its kind has (namesOfOthers): the used names
 // may have been lost once.
+//
+// It writes no device-plugin name that the GPU stack switch does not count
+// while the live switch may be on: the names stay those of before, the rest is
+// written, and the error is errStackSwitchOn (countedNames).
 func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unstructured) error {
 	return retryNamed(func() error {
 		live, err := r.getPolicy(ctx, rendered.GetName())
@@ -263,6 +267,10 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 			live = nil
 		} else if err != nil {
 			return err
+		}
+		rendered, on := r.countedNames(ctx, rendered, live)
+		if rendered == nil {
+			return on
 		}
 		list := namePolicies[rendered.GetName()]
 		names, namesErr := r.poolNameLists(ctx)
@@ -310,7 +318,7 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 		if namesErr == nil {
 			r.sawNames(ctx, u.GetName(), sortedNames(old, names[list]), old, false)
 		}
-		return nil
+		return on
 	})
 }
 

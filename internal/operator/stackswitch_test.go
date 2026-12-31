@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
@@ -58,7 +59,7 @@ const renamedGPU = "example.com/gpu"
 // stackSwitchGoesOff is true whether or not the parameters were written yet.
 const (
 	stackSwitchHold = "; the GPU stack switch has to go off: until the key switchGPUStack of the ConfigMap opengpuaas-policy-params is \"false\", " +
-		"bring no node back to OpenGPUaaS (if it stays on, another condition says why)"
+		"bring no node back to OpenGPUaaS"
 	stackSwitchGoesOff = "the spec is refused; the application is kept in step with the last valid spec" + stackSwitchHold
 )
 
@@ -252,58 +253,291 @@ func TestStackSwitchOffFirst(t *testing.T) {
 	}
 }
 
+// extendedPolicy has the device-plugin names of the spec.
+const extendedPolicy = "gpu-extended-resource-protection"
+
+// setParameter writes a parameter as an earlier version left it.
+func (g *passRig) setParameter(key, value string) {
+	g.t.Helper()
+	params := g.objs["ConfigMap/"+PolicyParamsConfigMap].DeepCopy()
+	if err := unstructured.SetNestedField(params.Object, value, "data", key); err != nil {
+		g.t.Fatal(err)
+	}
+	g.store("ConfigMap/"+PolicyParamsConfigMap, params)
+}
+
+// forbiddenPair: the switch is on in the cluster while the policy that is
+// bound there has a name the switch does not count.
+func (g *passRig) forbiddenPair() bool {
+	return g.stackSwitch() != "false" && g.objs[vap+"/"+extendedPolicy] != nil &&
+		strings.Contains(g.variable(extendedPolicy, "devicePluginResourceNames"), renamedGPU)
+}
+
+// switchRefused: every write of the parameters is refused until free is true.
+// It looks at the switch and the list in the cluster at every request.
+func (g *passRig) switchRefused(when string, free func(request string) bool, pairAllowed bool) {
+	freed := false
+	g.before = func(request string) error {
+		if g.forbiddenPair() && !pairAllowed {
+			g.t.Errorf("%s: before %q the switch is on with the renamed GPU in the policy", when, request)
+			pairAllowed = true // say it once
+		}
+		freed = freed || free(request)
+		if !freed && strings.HasSuffix(request, " ConfigMap/"+PolicyParamsConfigMap) && !strings.HasPrefix(request, "get ") {
+			return errors.New("the guard refuses")
+		}
+		return nil
+	}
+}
+
+// stackSwitchStarts are the sites whose switch has to go off. older: the real
+// policy has the renamed GPU already, as an earlier version applied it.
+var stackSwitchStarts = map[string]struct {
+	edit  func(*v1alpha1.OpenGPUaaSSpec)
+	older bool
+}{
+	"a refused edit": {edit: renamed},
+	"a valid edit": {edit: func(s *v1alpha1.OpenGPUaaSSpec) {
+		renamed(s)
+		s.UnmanagedNodes.SwitchGPUStack = false
+	}},
+	"an older installation": {edit: renamed, older: true},
+}
+
+func startedStackSwitch(t *testing.T, name string, held bool) *passRig {
+	t.Helper()
+	g := newPassRig(t)
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.UnmanagedNodes.SwitchGPUStack = true })
+	g.passes("installed")
+	start := stackSwitchStarts[name]
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+		start.edit(&cr.Spec)
+		if start.older {
+			cr.Status.AppliedSpec = cr.Spec.DeepCopy()
+		}
+	})
+	if start.older {
+		g.setVariable(extendedPolicy, "devicePluginResourceNames", celList([]string{renamedGPU}))
+	}
+	if held {
+		g.put(labelledClass("broad", "true", nil))
+	}
+	return g
+}
+
 // TestStackSwitchGuardDamaged: the policy that guards the parameters was
 // changed so that it refuses the operator too. The refused early write does
-// not stop the pass, which repairs the policies and then writes the switch
-// off; while a type check keeps it from that, Ready stays False.
+// not stop the pass: it repairs the policies, writes the switch off as soon as
+// the guard is repaired, and only then writes the renamed GPU into the policy,
+// also when a type check then holds the rest.
 func TestStackSwitchGuardDamaged(t *testing.T) {
 	t.Parallel()
-	const guard = vap + "/policy-params-protection"
-	for name, edit := range map[string]func(*v1alpha1.OpenGPUaaSSpec){
-		"a refused edit": renamed,
-		"a valid edit": func(s *v1alpha1.OpenGPUaaSSpec) {
-			renamed(s)
-			s.UnmanagedNodes.SwitchGPUStack = false
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			g := newPassRig(t)
-			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.UnmanagedNodes.SwitchGPUStack = true })
-			g.passes("installed")
-			g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { edit(&cr.Spec) })
-			// breakGuard: the guard refuses until it is applied again.
-			breakGuard := func() {
-				repaired := false
-				g.before = func(request string) error {
-					repaired = repaired || request == "apply "+guard
-					if !repaired && strings.HasSuffix(request, " ConfigMap/"+PolicyParamsConfigMap) && !strings.HasPrefix(request, "get ") {
-						return errors.New("the guard refuses")
-					}
-					return nil
+	for name, start := range stackSwitchStarts {
+		for _, held := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, pools held %v", name, held), func(t *testing.T) {
+				t.Parallel()
+				g := startedStackSwitch(t, name, held)
+				g.setVariable(userPolicy, "pools", "[]")                 // drift
+				g.kube.types = map[string]map[string]any{userPolicy: {}} // not type-checked
+				g.switchRefused(name, func(request string) bool { return request == "apply "+vap+"/policy-params-protection" }, start.older)
+				g.passes("waits for the type check")
+				if got := g.stackSwitch(); got != "false" {
+					t.Errorf("the switch is %q while the type check waits, want false", got)
 				}
-			}
+				if c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionFor(PartConfiguration)); c == nil || c.Status != metav1.ConditionFalse || strings.Contains(c.Message, "may still be on") {
+					t.Errorf("the switch is off and the parameters wait, but Configuration is %+v", c)
+				}
+				if got := g.variable(extendedPolicy, "devicePluginResourceNames"); strings.Contains(got, renamedGPU) != (name != "a refused edit") {
+					t.Errorf("the policy has the names %s", got)
+				}
+				g.wantPolicies("waits for the type check", []string{"mine"}, nil)
+				g.kube.types = nil
+				g.passes("type-checked")
+				if g.forbiddenPair() || g.stackSwitch() != "false" {
+					t.Errorf("type-checked: the switch is %q", g.stackSwitch())
+				}
+			})
+		}
+	}
+}
 
-			breakGuard()
-			g.kube.types = map[string]map[string]any{userPolicy: {}} // not type-checked
-			g.passes("waits for the type check")
-			conditions := g.cr().Status.Conditions
-			if got := g.stackSwitch(); got != "true" {
-				t.Fatalf("the switch is %q: this case needs it still on", got)
-			}
-			if meta.IsStatusConditionTrue(conditions, ConditionReady) || !meta.IsStatusConditionFalse(conditions, ConditionFor(PartConfiguration)) {
-				t.Errorf("the switch is still on, but the conditions are %+v", conditions)
-			}
-			g.kube.types = nil
+// TestStackSwitchPolicyFails: another policy cannot be written after the guard
+// is repaired. The pass ends there, with the switch off.
+func TestStackSwitchPolicyFails(t *testing.T) {
+	t.Parallel()
+	g := startedStackSwitch(t, "a valid edit", false)
+	g.switchRefused("", func(request string) bool { return request == "apply "+vap+"/policy-params-protection" }, false)
+	before := g.before
+	g.before = func(request string) error {
+		if request == "apply "+vap+"/unmanaged-node-claims" {
+			return errors.New("the API server fails")
+		}
+		return before(request)
+	}
+	if err := g.pass(); err == nil {
+		t.Error("the pass went on")
+	}
+	if got := g.stackSwitch(); got != "false" {
+		t.Errorf("the switch is %q, want false", got)
+	}
+}
 
-			breakGuard()
-			g.setVariable(userPolicy, "pools", "[]") // drift
-			g.passes("repaired")
-			if got := g.stackSwitch(); got != "false" {
-				t.Errorf("the switch is %q, want false", got)
+// TestStackSwitchRefusedForGood: the parameters stay refused after the
+// policies. The renamed GPU does not come into the policy, the rest is
+// repaired, and the status says that the switch may still be on.
+func TestStackSwitchRefusedForGood(t *testing.T) {
+	t.Parallel()
+	for name, start := range stackSwitchStarts {
+		for _, held := range []bool{false, true} {
+			for _, waits := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, pools held %v, type check waits %v", name, held, waits), func(t *testing.T) {
+					t.Parallel()
+					g := startedStackSwitch(t, name, held)
+					g.setVariable(userPolicy, "pools", "[]") // drift
+					if waits {
+						g.kube.types = map[string]map[string]any{userPolicy: {}}
+					}
+					g.switchRefused(name, func(string) bool { return false }, start.older)
+					for range 2 {
+						g.writes = nil
+						if err := g.pass(); (err == nil) != waits {
+							t.Errorf("the pass gave %v", err)
+						}
+						if got := g.stackSwitch(); got != "true" {
+							t.Fatalf("the switch is %q: this case needs it still on", got)
+						}
+						if got := g.variable(extendedPolicy, "devicePluginResourceNames"); strings.Contains(got, renamedGPU) != start.older {
+							t.Errorf("the policy has the names %s", got)
+						}
+						if got := g.variable(userPolicy, "pools"); got != celList([]string{"mine"}) {
+							t.Errorf("the other policies are not repaired: %s", got)
+						}
+						if roles := slices.ContainsFunc(g.writes, func(w string) bool { return strings.HasPrefix(w, "apply ClusterRole/") }); roles == waits {
+							t.Errorf("the roles are repaired: %v", roles)
+						}
+						conditions := g.cr().Status.Conditions
+						if c := meta.FindStatusCondition(conditions, ConditionFor(PartConfiguration)); c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, "the GPU stack switch may still be on") {
+							t.Errorf("Configuration is %+v", c)
+						}
+						ready := "the GPU stack switch may still be on"
+						if name != "a valid edit" {
+							ready = stackSwitchHold
+						}
+						if c := meta.FindStatusCondition(conditions, ConditionReady); c == nil || c.Status != metav1.ConditionFalse || !strings.Contains(c.Message, ready) {
+							t.Errorf("Ready is %+v, want %q", c, ready)
+						}
+					}
+					g.before, g.kube.types = nil, nil
+					g.passes("free again")
+					if got := g.stackSwitch(); got != "false" {
+						t.Errorf("free again: the switch is %q", got)
+					}
+					if got := g.variable(extendedPolicy, "devicePluginResourceNames"); strings.Contains(got, renamedGPU) != (name != "a refused edit") {
+						t.Errorf("free again: the policy has the names %s", got)
+					}
+				})
 			}
-			g.wantPolicies("repaired", []string{"mine"}, nil)
-		})
+		}
+	}
+}
+
+// TestStackSwitchOnlyTheApplyIsAccepted: the one-key write is refused all the
+// time and the apply of the parameters is not: the same pass then writes the
+// renamed GPU into the policy, after the switch.
+func TestStackSwitchOnlyTheApplyIsAccepted(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		g := startedStackSwitch(t, "a valid edit", held)
+		g.switchRefused("", func(request string) bool { return request == "apply ConfigMap/"+PolicyParamsConfigMap }, false)
+		g.passes("applied")
+		if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "false" || !strings.Contains(got, renamedGPU) {
+			t.Errorf("held %v: the switch is %q with the names %s", held, g.stackSwitch(), got)
+		}
+	}
+}
+
+// TestStackSwitchOtherWriters: the look at the classes puts a missing policy
+// back, and an uninstall that waits for the pools repairs all of them, from the
+// spec applied last. With the switch still on, neither writes its renamed GPU.
+func TestStackSwitchOtherWriters(t *testing.T) {
+	t.Parallel()
+	for name, write := range map[string]func(*passRig) error{
+		"the look at the classes": func(g *passRig) error {
+			rules, err := g.r.readClassRules(g.ctx)
+			return errors.Join(err, g.r.putClassRulesBack(g.ctx, rules))
+		},
+		"the uninstall": func(g *passRig) error { return g.r.repairPolicies(g.ctx, g.cr()) },
+	} {
+		for _, missing := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, policy missing %v", name, missing), func(t *testing.T) {
+				t.Parallel()
+				g := startedStackSwitch(t, "a valid edit", false)
+				g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Status.AppliedSpec = cr.Spec.DeepCopy() })
+				if missing {
+					delete(g.objs, vap+"/"+extendedPolicy)
+				} else {
+					g.setVariable(extendedPolicy, "gpuResourceNames", "[]") // damaged
+				}
+				g.switchRefused(name, func(string) bool { return false }, false)
+				if err := write(g); err != nil {
+					t.Fatal(err)
+				}
+				if got := g.variable(extendedPolicy, "gpuResourceNames"); got == "[]" || got == "" {
+					t.Errorf("the policy is not repaired: %q", got)
+				}
+				if got, want := g.variable(extendedPolicy, "devicePluginResourceNames"), "nvidia.com/gpu"; g.forbiddenPair() || !strings.Contains(got, want) {
+					t.Errorf("the switch is %q with the names %s", g.stackSwitch(), got)
+				}
+				g.before = nil
+				g.passes("the next pass")
+				if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "false" || !strings.Contains(got, renamedGPU) {
+					t.Errorf("the next pass: the switch is %q with the names %s", g.stackSwitch(), got)
+				}
+			})
+		}
+	}
+}
+
+// TestStackSwitchNotTurnedOnByTheOption: one edit asks for the default names,
+// the switch on and the OpenShift AI option off. The read of one policy fails,
+// so the application is not applied; the option is still removed, and its write
+// of the parameters changes its own key only.
+func TestStackSwitchNotTurnedOnByTheOption(t *testing.T) {
+	t.Parallel()
+	g := newPassRig(t)
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+		renamed(&cr.Spec)
+		cr.Spec.UnmanagedNodes.SwitchGPUStack = false
+	})
+	g.passes("installed")
+	g.setParameter(hwprofile.ParamProfiles, "true") // the option is installed, with its profiles
+	g.r.openShiftAIRemoved = false
+	want := g.parameters()
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) {
+		cr.Spec.DevicePluginResourceNames = nil
+		cr.Spec.UnmanagedNodes.SwitchGPUStack = true
+		cr.Spec.OpenShiftAI.Enabled = false
+	})
+	g.failOn("get " + vap + "/" + userPolicy)
+	if err := g.pass(); err == nil {
+		t.Fatal("the pass read the policy")
+	}
+	want[hwprofile.ParamProfiles] = "false"
+	if got := g.parameters(); !maps.Equal(got, want) {
+		t.Errorf("the parameters are %q, want %q", got, want)
+	}
+	if got := g.variable(extendedPolicy, "devicePluginResourceNames"); !strings.Contains(got, renamedGPU) {
+		t.Fatalf("the policy has the names %s: this case needs the old ones", got)
+	}
+	g.before = func(request string) error {
+		if g.forbiddenPair() {
+			t.Errorf("before %q the switch is on with the renamed GPU in the policy", request)
+		}
+		return nil
+	}
+	g.passes("read again")
+	if got := g.variable(extendedPolicy, "devicePluginResourceNames"); g.stackSwitch() != "true" || strings.Contains(got, renamedGPU) {
+		t.Errorf("read again: the switch is %q with the names %s", g.stackSwitch(), got)
 	}
 }
 
@@ -316,11 +550,7 @@ func TestStackSwitchUnreadableValue(t *testing.T) {
 			t.Parallel()
 			g := newPassRig(t)
 			g.passes("installed")
-			params := g.objs["ConfigMap/"+PolicyParamsConfigMap].DeepCopy()
-			if err := unstructured.SetNestedField(params.Object, value, "data", pools.ParamSwitchGPUStack); err != nil {
-				t.Fatal(err)
-			}
-			g.store("ConfigMap/"+PolicyParamsConfigMap, params)
+			g.setParameter(pools.ParamSwitchGPUStack, value)
 			g.writes = nil
 			if err := g.r.stackSwitchOff(t.Context(), g.cr().Status.Namespace); err != nil {
 				t.Fatal(err)

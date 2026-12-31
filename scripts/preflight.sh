@@ -775,7 +775,7 @@ check_empty_slices() {
 # protected classes (decision 48): "configmap <name> protected <sorted
 # list>" and "policy <name> protected <sorted list or BAD>". For check 23
 # (decision 55): "policy <name> deviceplugin <sorted list or BAD>", and
-# "configmap <name> gpustack <value>".
+# "configmap <name> gpustack <off, on or unclear>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -822,6 +822,14 @@ function yaml(v) {
   if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
   return v
 }
+# gpustack(v): off only for a quoted false or empty text, as the controller reads
+# it: any other text, a space more included, leaves it at its last value.
+function gpustack(v) {
+  v = trim(v)
+  if (v ~ /^["'][^"']*["'][ \t]+#/) sub(/[ \t]+#.*/, "", v)
+  if (v == dq "false" dq || v == sq "false" sq || v == dq dq || v == sq sq) return "off"
+  return v == dq "true" dq || v == sq "true" sq ? "on" : "unclear"
+}
 function flushitem(   v) {
   if (iname == "pools") {
     v = yaml(iexpr)
@@ -866,7 +874,7 @@ top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml
 top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
 top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
 top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
-top == "data:" && /^  switchGPUStack:/ { rec[++nr] = "configmap @N gpustack " yaml(substr($0, 18)) }
+top == "data:" && /^  switchGPUStack:/ { rec[++nr] = "configmap @N gpustack " gpustack(substr($0, 18)) }
 top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
   v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
   rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
@@ -970,20 +978,24 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 # operator refuses them too (Settings.Validate). A list it does not find or
 # cannot read fails. It reads the overlay alone.
 check_stack_switch() { # the records of ag_awk
-  # Anything but false counts as on, in any object of that name.
-  [ -n "$(printf '%s\n' "$1" | awk '$1 == "configmap" && $2 == "opengpuaas-policy-params" && $3 == "gpustack" && $4 != "" && $4 != "false"')" ] || return 0
+  # Anything but off counts, in any object of that name.
+  case " $(printf '%s\n' "$1" | awk '$1 == "configmap" && $2 == "opengpuaas-policy-params" && $3 == "gpustack" {printf "%s ", $4}')" in
+    *" on "*) ss_is="is true" ;;
+    *" unclear "*) ss_is="may be on (its value is not exactly true or false)" ;;
+    *) return 0 ;;
+  esac
   ss_names="$(printf '%s\n' "$1" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p')"
   if [ -z "$ss_names" ]; then
-    fail "GPU stack switch: switchGPUStack is true and the overlay has no devicePluginResourceNames in the policy gpu-extended-resource-protection, so the names cannot be checked. Put the policy back as deploy/base has it, or set switchGPUStack to false"
+    fail "GPU stack switch: switchGPUStack $ss_is and the overlay has no devicePluginResourceNames in the policy gpu-extended-resource-protection, so the names cannot be checked. Put the policy back as deploy/base has it, or set switchGPUStack to false"
     return 0
   fi
   ss_bad="$(printf '%s\n' "$ss_names" | tr ',' '\n' |
     awk '$0 != "" && $0 != "-" && $0 != "nvidia.com/gpu" && $0 != "nvidia.com/gpu.shared" && index($0, "nvidia.com/mig-") != 1 {
       printf "%s%s", (bad++ ? ", " : ""), ($0 == "BAD" ? "what this check cannot read" : "\"" $0 "\"")}')"
   if [ -n "$ss_bad" ]; then
-    fail "GPU stack switch: switchGPUStack is true while devicePluginResourceNames lists $ss_bad: the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, so it could give a GPU in use to a team. Set switchGPUStack to false; a node in the middle of a switch then stays as it is. To use the switch, first make the device plugin publish only names the switch counts, end every pod that still holds a GPU under another name, and only then correct devicePluginResourceNames: taking a name out of the list alone is not safe (the operator refuses it too)"
+    fail "GPU stack switch: switchGPUStack $ss_is while devicePluginResourceNames lists $ss_bad: the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, so it could give a GPU in use to a team. Set switchGPUStack to false; a node in the middle of a switch then stays as it is. To use the switch, first make the device plugin publish only names the switch counts, end every pod that still holds a GPU under another name, and only then correct devicePluginResourceNames: taking a name out of the list alone is not safe (the operator refuses it too)"
   else
-    pass "GPU stack switch: on, and it counts the pods of every name in devicePluginResourceNames"
+    pass "GPU stack switch: switchGPUStack $ss_is, and the switch counts the pods of every name in devicePluginResourceNames"
   fi
 }
 

@@ -523,6 +523,7 @@ func (r *Reconciler) applyRBAC(ctx context.Context, cr *v1alpha1.OpenGPUaaS, obj
 
 func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p Part, objs []*unstructured.Unstructured) error {
 	incomplete := "" // the first policy whose pool names are not all known
+	var on error     // a policy has the device-plugin names of before (errStackSwitchOn)
 	for _, u := range objs {
 		var err error
 		switch {
@@ -538,6 +539,8 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 			case errors.Is(err, errPoolNames):
 				incomplete = cmp.Or(incomplete, fmt.Sprintf("the policy %s: %v", u.GetName(), err))
 				err = nil // the other policies protect the pools too
+			case errors.Is(err, errStackSwitchOn):
+				on, err = err, nil // the caller turns it off, and comes again
 			case apierrors.IsConflict(err), apierrors.IsAlreadyExists(err):
 				return err // somebody writes it at the same time: the next pass
 			}
@@ -559,6 +562,9 @@ func (r *Reconciler) applyPart(ctx context.Context, cr *v1alpha1.OpenGPUaaS, p P
 		setCondition(cr, ConditionFor(p), false, ReasonPoolNamesUnknown, incomplete)
 		notReady(cr, ReasonPoolNamesUnknown, string(p)+": "+incomplete)
 		return errors.New(incomplete)
+	}
+	if on != nil {
+		return on
 	}
 	setCondition(cr, ConditionFor(p), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
 	return nil
@@ -610,7 +616,7 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 		// not say that the switch is off: apply can stop before it writes that.
 		last.SwitchGPUStack = false
 		hold = "; the GPU stack switch has to go off: until the key " + pools.ParamSwitchGPUStack + " of the ConfigMap " + PolicyParamsConfigMap +
-			" is \"false\", bring no node back to OpenGPUaaS (if it stays on, another condition says why)"
+			" is \"false\", bring no node back to OpenGPUaaS"
 	}
 	if again, why := check(last); again != "" {
 		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied"+hold)
@@ -721,14 +727,15 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		notReady(cr, "ApplyFailed", string(PartNamespace)+": "+msg)
 		return ctrl.Result{}, errors.New(msg)
 	}
+	// The GPU stack switch goes off before the policies, which can wait for
+	// their type check or for the pools. Refused, it does not stop the pass: the
+	// policy that refuses it may be one that this pass repairs (applyPolicies).
+	refused := false
 	if !s.SwitchGPUStack {
-		// Refused, it does not stop the pass: the policy that refuses it may be
-		// one that this pass repairs. The parameters are written again below,
-		// which reports the error if it is refused too.
 		if err := r.stackSwitchOff(ctx, s.Namespace); err != nil {
-			setCondition(cr, ConditionFor(PartConfiguration), false, "ApplyFailed", err.Error())
-			notReady(cr, "ApplyFailed", string(PartConfiguration)+": "+err.Error())
-			log.Error(err, "the GPU stack switch may still be on; the policies are applied first")
+			refused = true
+			reportStackSwitch(cr, err)
+			log.Error(err, "the policies are applied first")
 		}
 	}
 
@@ -742,7 +749,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 			}
 		}
 		kept := heldPolicySettings(carriedLive, st.PolicySettings, desired, likely...)
-		res, err := r.repairGated(ctx, cr, s, want, kept, desired)
+		res, err := r.repairGated(ctx, cr, s, want, kept, desired, refused)
 		if listErr != nil {
 			return ctrl.Result{}, errors.Join(err, listErr)
 		}
@@ -765,7 +772,8 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	// role or binding of the application exists before them. The bindings
 	// only once the API server has type-checked every policy without a
 	// warning (applyPolicies), and nothing after them otherwise.
-	if ok, res, err := r.applyPolicies(ctx, cr, trans[PartPolicies]); err != nil || !ok {
+	ok, on, res, err := r.applyPolicies(ctx, cr, trans[PartPolicies], refused)
+	if err != nil || !ok {
 		return res, err
 	}
 	carried := transitional
@@ -778,7 +786,7 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		return ctrl.Result{}, err
 	}
 	// 4. The parameter ConfigMap, with the transitional settings.
-	if err := r.applyPart(ctx, cr, PartConfiguration, trans[PartConfiguration]); err != nil {
+	if err := r.applyParameters(ctx, cr, trans[PartConfiguration], trans[PartPolicies], on); err != nil {
 		return ctrl.Result{}, err
 	}
 	// 5. Services, NetworkPolicies, ServiceMonitors.
@@ -886,8 +894,8 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	setCondition(cr, ConditionFor(PartDeployments), true, "Available", "the three Deployments are rolled out")
 	// 11. Tighten: the policies and the ConfigMap take the new settings.
 	if inTransition {
-		if ok, res, err := r.applyPolicies(ctx, cr, want[PartPolicies]); err != nil || !ok {
-			return res, err
+		if ok, on, res, err := r.applyPolicies(ctx, cr, want[PartPolicies], false); err != nil || on != nil || !ok {
+			return res, errors.Join(err, on)
 		}
 		carried = desired
 		st.PolicySettings = &carried
@@ -901,25 +909,6 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	}
 	setCondition(cr, ConditionReady, true, "Ready", "the application is installed and rolled out")
 	return ctrl.Result{RequeueAfter: cmp.Or(askAgain, resyncPeriod)}, nil
-}
-
-// stackSwitchOff turns a live GPU stack switch off before the policies are
-// written: they can wait for their type check or for the pools, and the switch
-// must not run meanwhile with a list it does not count. Only that key changes:
-// the other parameters follow the policies.
-func (r *Reconciler) stackSwitchOff(ctx context.Context, namespace string) error {
-	var cm corev1.ConfigMap
-	err := r.Kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: PolicyParamsConfigMap}, &cm)
-	// The controller keeps its last value for one it cannot read.
-	if v := cm.Data[pools.ParamSwitchGPUStack]; err == nil && v != "" && v != "false" {
-		was := cm.DeepCopy()
-		cm.Data[pools.ParamSwitchGPUStack] = "false"
-		err = r.Kube.Patch(ctx, &cm, client.MergeFrom(was))
-	}
-	if client.IgnoreNotFound(err) != nil {
-		return fmt.Errorf("cannot turn the GPU stack switch off (%s in %s): %w", pools.ParamSwitchGPUStack, PolicyParamsConfigMap, err)
-	}
-	return nil
 }
 
 // heldPolicySettings are the settings the policies keep while checkPools
@@ -964,7 +953,7 @@ func heldPolicySettings(carried, recorded *v1alpha1.OpenGPUaaSSettings, desired 
 // (status.routeHost with RouteAdmitted true), since the Route is not
 // checked during the hold. The Deployments and the OAuthClient wait until
 // the DeviceClasses are fixed.
-func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, kept, desired v1alpha1.OpenGPUaaSSettings) (ctrl.Result, error) {
+func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s Settings, want Rendered, kept, desired v1alpha1.OpenGPUaaSSettings, switchRefused bool) (ctrl.Result, error) {
 	applied := want
 	if !SamePolicySettings(kept, desired) {
 		var err error
@@ -975,7 +964,8 @@ func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if err := r.applyPart(ctx, cr, PartNamespace, want[PartNamespace]); err != nil {
 		return ctrl.Result{}, err
 	}
-	if ok, res, err := r.applyPolicies(ctx, cr, applied[PartPolicies]); err != nil || !ok {
+	ok, on, res, err := r.applyPolicies(ctx, cr, applied[PartPolicies], switchRefused)
+	if err != nil || !ok {
 		return res, err
 	}
 	cr.Status.PolicySettings = &kept
@@ -991,7 +981,7 @@ func (r *Reconciler) repairGated(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s
 	if st.RouteHost != "" && (s.RouteHost == "" || s.RouteHost == st.RouteHost) && meta.IsStatusConditionTrue(st.Conditions, ConditionRouteAdmitted) {
 		config = append(slices.Clone(config), PublicURLConfig(s.Namespace, "https://"+st.RouteHost))
 	}
-	if err := r.applyPart(ctx, cr, PartConfiguration, config); err != nil {
+	if err := r.applyParameters(ctx, cr, config, applied[PartPolicies], on); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: waitAssignment}, nil

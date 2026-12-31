@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -165,7 +166,19 @@ func splitPolicies(objs []*unstructured.Unstructured) (policies, bindings []*uns
 // binding with parameters to a policy that does not exist yet (the
 // operator may not get every resource), so on a fresh install, where there
 // is no old policy to keep in force, it follows the policy.
-func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs []*unstructured.Unstructured) (ok bool, res ctrl.Result, err error) {
+//
+// refused: the GPU stack switch has to go off and that was refused. It is
+// written again as soon as the policies are, before their type check: the one
+// that guards the parameters may have been repaired. on is not nil when the
+// switch may be on all the same (errStackSwitchOn), and the conditions say so:
+// the policies are applied, but the device-plugin names stay those of before
+// (applyParameters).
+func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs []*unstructured.Unstructured, refused bool) (ok bool, on error, res ctrl.Result, err error) {
+	defer func() {
+		if on != nil {
+			reportStackSwitch(cr, on)
+		}
+	}()
 	var first, last []*unstructured.Unstructured
 	var updates *unstructured.Unstructured
 	for _, u := range objs {
@@ -180,9 +193,9 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS,
 		}
 	}
 	_, allBindings := splitPolicies(objs)
-	n, ok, res, err := r.applyPolicyStage(ctx, cr, first, allBindings)
+	n, ok, on, res, err := r.applyPolicyStage(ctx, cr, first, allBindings, refused)
 	if !ok || err != nil {
-		return ok, res, err
+		return ok, on, res, err
 	}
 	policies := n
 	if updates != nil {
@@ -191,21 +204,21 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS,
 		case apierrors.IsNotFound(err):
 			last = append(last, updates)
 		case err != nil:
-			return false, ctrl.Result{}, err
+			return false, on, ctrl.Result{}, err
 		default:
 			if err := r.applyPart(ctx, cr, PartPolicies, []*unstructured.Unstructured{updates}); err != nil {
-				return false, ctrl.Result{}, err
+				return false, on, ctrl.Result{}, err
 			}
 		}
 	}
-	n, ok, res, err = r.applyPolicyStage(ctx, cr, last, allBindings)
+	n, ok, _, res, err = r.applyPolicyStage(ctx, cr, last, allBindings, false)
 	if !ok || err != nil {
-		return ok, res, err
+		return ok, on, res, err
 	}
 	policies += n
 	setCondition(cr, ConditionPoliciesTypeChecked, true, ReasonTypeChecked, fmt.Sprintf("the API server type-checked the %d policies without warnings", policies))
 	setCondition(cr, ConditionFor(PartPolicies), true, "Applied", fmt.Sprintf("%d objects applied", len(objs)))
-	return true, ctrl.Result{}, nil
+	return true, on, ctrl.Result{}, nil
 }
 
 // applyPolicyStage applies the policies of objs, waits for their type
@@ -213,10 +226,27 @@ func (r *Reconciler) applyPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS,
 // type-checks. It returns the number of policies; ok is false when nothing
 // after them may be applied. allBindings are the bindings of every stage:
 // a policy bound by one of them denies requests as soon as it is applied.
-func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs, allBindings []*unstructured.Unstructured) (n int, ok bool, res ctrl.Result, err error) {
+// refused and on are those of applyPolicies.
+func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUaaS, objs, allBindings []*unstructured.Unstructured, refused bool) (n int, ok bool, on error, res ctrl.Result, err error) {
 	policies, bindings := splitPolicies(objs)
-	if err := r.applyPart(ctx, cr, PartPolicies, policies); err != nil {
-		return 0, false, ctrl.Result{}, err
+	err = r.applyPart(ctx, cr, PartPolicies, policies)
+	kept := errors.Is(err, errStackSwitchOn)
+	if kept {
+		err = nil
+	}
+	if kept || refused { // also when another policy failed: the guard may be repaired
+		if on = r.stackSwitchOff(ctx, cr.Status.Namespace); on == nil {
+			setCondition(cr, ConditionFor(PartConfiguration), false, "Waiting", "the GPU stack switch is off; the other parameters wait for the policies")
+			if kept {
+				err = r.applyPart(ctx, cr, PartPolicies, extendedPolicyOf(policies))
+			}
+		}
+	}
+	if errors.Is(err, errStackSwitchOn) { // turned on again meanwhile
+		on, err = err, nil
+	}
+	if err != nil {
+		return 0, false, on, ctrl.Result{}, err
 	}
 	names := make([]string, 0, len(policies))
 	for _, u := range policies {
@@ -224,7 +254,7 @@ func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUa
 	}
 	pending, warnings, err := r.typeCheck(ctx, names)
 	if err != nil {
-		return 0, false, ctrl.Result{}, err
+		return 0, false, on, ctrl.Result{}, err
 	}
 	if len(warnings) > 0 {
 		// Bound counts across every policy with a warning: the first bound
@@ -238,7 +268,7 @@ func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUa
 			checked[x.Policy] = true
 			b, err := r.policyBound(ctx, x.Policy, allBindings)
 			if err != nil {
-				return 0, false, ctrl.Result{}, err
+				return 0, false, on, ctrl.Result{}, err
 			}
 			if b {
 				w, bound = x, true
@@ -260,7 +290,7 @@ func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUa
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonExpressionError, msg)
 		setCondition(cr, ConditionFor(PartPolicies), false, ReasonExpressionError, msg)
 		notReady(cr, ReasonExpressionError, msg)
-		return 0, false, ctrl.Result{RequeueAfter: waitAssignment}, nil
+		return 0, false, on, ctrl.Result{RequeueAfter: waitAssignment}, nil
 	}
 	if len(pending) > 0 {
 		msg := "the API server has not type-checked the current generation of " + strings.Join(pending, ", ") + " yet; the policy bindings and everything after them wait for it. " +
@@ -268,10 +298,10 @@ func (r *Reconciler) applyPolicyStage(ctx context.Context, cr *v1alpha1.OpenGPUa
 		setCondition(cr, ConditionPoliciesTypeChecked, false, ReasonTypeCheckPending, msg)
 		setCondition(cr, ConditionFor(PartPolicies), false, ReasonTypeCheckPending, msg)
 		notReady(cr, ReasonTypeCheckPending, msg)
-		return 0, false, ctrl.Result{RequeueAfter: waitShort}, nil
+		return 0, false, on, ctrl.Result{RequeueAfter: waitShort}, nil
 	}
 	if err := r.applyPart(ctx, cr, PartPolicies, bindings); err != nil {
-		return 0, false, ctrl.Result{}, err
+		return 0, false, on, ctrl.Result{}, err
 	}
-	return len(policies), true, ctrl.Result{}, nil
+	return len(policies), true, on, ctrl.Result{}, nil
 }

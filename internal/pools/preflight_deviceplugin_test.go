@@ -151,6 +151,22 @@ esac
 		noList bool
 		before string // another document of the overlay
 	}{
+		"single quotes, off": {on: `'false'`, names: []string{"example.com/gpu"}},
+		"empty":              {on: `""`, names: []string{"example.com/gpu"}},
+		"off, a comment":     {on: `"false" # not here`, names: []string{"example.com/gpu"}},
+		// Anything but false and empty may be on: the controller keeps its last
+		// value for one it cannot read.
+		"a space after":             {on: `"false "`, names: []string{"example.com/gpu"}},
+		"a space before":            {on: `" false"`, names: []string{"example.com/gpu"}},
+		"two words":                 {on: `"false x"`, names: []string{"example.com/gpu"}},
+		"a space":                   {on: `" "`, names: []string{"example.com/gpu"}},
+		"a capital":                 {on: `"True"`, names: []string{"example.com/gpu"}},
+		"a block":                   {on: "|\n    false", names: []string{"example.com/gpu"}},
+		"a folded block":            {on: ">-\n    true", names: []string{"example.com/gpu"}},
+		"an escape":                 {on: `"fals\x65"`, names: []string{"example.com/gpu"}},
+		"no value":                  {on: ``, names: []string{"example.com/gpu"}},
+		"a space, counted":          {on: `"false "`, names: inventory.DevicePluginGPUNames},
+		"a space after, no list":    {on: `"false "`, noList: true},
 		"defaults":                  {on: `"true"`, names: inventory.DevicePluginGPUNames},
 		"MIG profiles":              {on: `"true"`, names: []string{"nvidia.com/mig-1g.10gb", "nvidia.com/mig-3g*"}},
 		"the rule off":              {on: `"true"`},
@@ -177,23 +193,31 @@ esac
 			if err := os.WriteFile(filepath.Join(overlay, "rendered.yaml"), []byte(rendered), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.CommandContext(t.Context(), bash, filepath.ToSlash(script), "--check", "device-plugin", filepath.ToSlash(overlay))
-			cmd.Dir = t.TempDir()
-			cmd.Env = stubOC(t, stub)
-			b, err := cmd.CombinedOutput()
-			out := strings.ReplaceAll(string(b), "\r\n", "\n")
-			want := "PASS  GPU stack switch: "
-			failed := tt.on == `"true"` && (tt.noList || len(uncounted) > 0)
+			off := slices.Contains([]string{`"false"`, `'false'`, `""`, `"false" # not here`}, tt.on)
+			is := "is true"
+			if tt.on != `"true"` {
+				is = "may be on (its value is not exactly true or false)"
+			}
+			want := "PASS  GPU stack switch: switchGPUStack " + is
+			failed := !off && (tt.noList || len(uncounted) > 0)
 			if failed && tt.noList {
-				want = "FAIL  GPU stack switch: switchGPUStack is true and "
+				want = "FAIL  GPU stack switch: switchGPUStack " + is + " and "
 			} else if failed {
-				want = "FAIL  GPU stack switch: switchGPUStack is true while devicePluginResourceNames lists " + strings.Join(uncounted, ", ") + ":"
+				want = "FAIL  GPU stack switch: switchGPUStack " + is + " while devicePluginResourceNames lists " + strings.Join(uncounted, ", ") + ":"
 			}
-			if failed != (err != nil) {
-				t.Errorf("exit error %v, want failed=%v:\n%s", err, failed, out)
-			}
-			if on := tt.on == `"true"`; on != strings.Contains(out, "GPU stack switch") || on && !strings.Contains(out, want) {
-				t.Errorf("want %q (only with the switch on) in:\n%s", want, out)
+			// The whole preflight fails on this stub for other reasons.
+			for _, args := range [][]string{{"--check", "device-plugin"}, nil} {
+				cmd := exec.CommandContext(t.Context(), bash, append(append([]string{filepath.ToSlash(script)}, args...), filepath.ToSlash(overlay))...)
+				cmd.Dir = t.TempDir()
+				cmd.Env = stubOC(t, stub)
+				b, err := cmd.CombinedOutput()
+				out := strings.ReplaceAll(string(b), "\r\n", "\n")
+				if args != nil && failed != (err != nil) {
+					t.Errorf("exit error %v, want failed=%v:\n%s", err, failed, out)
+				}
+				if off == strings.Contains(out, "GPU stack switch") || !off && !strings.Contains(out, want) {
+					t.Errorf("%v: want %q (only when the switch may be on) in:\n%s", args, want, out)
+				}
 			}
 		})
 	}
