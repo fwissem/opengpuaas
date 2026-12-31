@@ -124,6 +124,10 @@ func run(m *testing.M) int {
 		return 1
 	}
 
+	if err := sweepStackSwitch(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
+		return 1
+	}
 	if err := checkPoolsAtDefaults(); err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1

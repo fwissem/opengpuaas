@@ -29,6 +29,16 @@ spec:
     spec:
       serviceAccountName: dra-sim-driver-b # pool
       terminationGracePeriodSeconds: 15
+      # Off a node switched to whole cards, as docs/install.md asks of
+      # NVIDIA's plugin.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: opengpuaas.io/gpu-stack
+                    operator: NotIn
+                    values: [whole]
       containers:
         - name: plugin
           image: quay.io/example/dra-example-driver:v0.5.0

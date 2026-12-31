@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -183,4 +184,23 @@ func namesDriver(c *corev1.Container, driver string) bool {
 	return driver == NVIDIADriver && slices.ContainsFunc(slices.Concat(c.Command, c.Args), func(s string) bool {
 		return slices.ContainsFunc(strings.Fields(s), func(word string) bool { return path.Base(word) == "gpu-kubelet-plugin" })
 	})
+}
+
+// StaysOff tells whether ds cannot place its pod on a node labelled
+// opengpuaas.io/gpu-stack=whole: it requires a node affinity, and every term
+// of it, any of which is enough to place a pod, excludes that label. A rule
+// that would do so in another way counts as missing.
+func StaysOff(ds *appsv1.DaemonSet) bool {
+	a := ds.Spec.Template.Spec.Affinity
+	if a == nil || a.NodeAffinity == nil || a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return false
+	}
+	terms := a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	open := func(t corev1.NodeSelectorTerm) bool {
+		return !slices.ContainsFunc(t.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool {
+			return r.Key == v1alpha1.LabelGPUStack && (r.Operator == corev1.NodeSelectorOpDoesNotExist ||
+				r.Operator == corev1.NodeSelectorOpNotIn && slices.Contains(r.Values, v1alpha1.GPUStackWhole))
+		})
+	}
+	return len(terms) > 0 && !slices.ContainsFunc(terms, open)
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -184,6 +185,8 @@ type stackLook struct {
 	plugins         map[string][]inventory.PluginOwner
 	gpuPods         int
 	claims, unclear int
+	// what holds the way out about the plugins' DaemonSets (pluginHold)
+	pluginProblem, pluginNote string
 }
 
 // lookAtNode reads the node's pods and slices from the API server; plugins is
@@ -228,6 +231,46 @@ func (l stackLook) identified(drivers []string, known map[string]inventory.Plugi
 	return out
 }
 
+// What pluginHold says of a plugin's DaemonSet, namespace/name.
+const (
+	problemNoRight = "OpenGPUaaS is not allowed to read the GPU plugin's DaemonSet %s, so it cannot check that the plugin stays off this node. " +
+		"Nothing more is written. A cluster administrator runs scripts/grant-rights.sh (docs/install.md); the switch then goes on by itself. " +
+		"Or bring the node back to OpenGPUaaS."
+	problemNoRule = "The GPU plugin's DaemonSet %s can start the plugin again on this node: a required node affinity term does not exclude " +
+		"opengpuaas.io/gpu-stack=whole. Nothing more is written. Add the rule to every term (docs/install.md); the switch then goes on by itself. " +
+		"Or bring the node back to OpenGPUaaS."
+	problemPluginGone = "The GPU plugin's DaemonSet %s was deleted or installed again. Nothing more is written. " +
+		"Bring the node back to OpenGPUaaS, then take it out again."
+	notePluginChanged = "The GPU plugin's DaemonSet %s was just changed: the switch waits until Kubernetes has applied the change."
+)
+
+// pluginHold reads the DaemonSet of each plugin the node has, or had, and
+// says why the way out may not write on: a problem, or a note while the
+// DaemonSet controller has not taken a change up yet; both empty: every one
+// keeps its plugin off. The name comes from the pod's owner, never from the
+// Role (scripts/grant-rights.sh): a missing or stale right is only a refusal.
+func (p *SizesPublisher) pluginHold(ctx context.Context, plugins map[string]inventory.PluginOwner) (problem, note string, err error) {
+	for _, d := range slices.Sorted(maps.Keys(plugins)) {
+		o := plugins[d]
+		name := o.Namespace + "/" + o.Name
+		var ds appsv1.DaemonSet
+		err := p.nodeReader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Name}, &ds)
+		switch {
+		case apierrors.IsForbidden(err):
+			return fmt.Sprintf(problemNoRight, name), "", nil
+		case err != nil && !apierrors.IsNotFound(err):
+			return "", "", fmt.Errorf("get the DaemonSet %s: %w", name, err)
+		case err != nil || ds.UID != o.UID || !ds.DeletionTimestamp.IsZero():
+			return fmt.Sprintf(problemPluginGone, name), "", nil //nolint:nilerr // not found is the node's reason to wait, not a failure of this call
+		case !inventory.StaysOff(&ds):
+			return fmt.Sprintf(problemNoRule, name), "", nil
+		case ds.Status.ObservedGeneration < ds.Generation:
+			note = cmp.Or(note, fmt.Sprintf(notePluginChanged, name))
+		}
+	}
+	return "", note, nil
+}
+
 // gpuStackOffMessage is the entry of a node the switch had touched while the
 // setting is off (owner decision, section 13: paused by configuration).
 const gpuStackOffMessage = "the GPU stack switch is off (the setting switchGPUStack): the node stays as it is and " +
@@ -264,8 +307,9 @@ type stackState struct {
 // pods, the claims or a pool's inventory are unknown, the published step is
 // kept and nothing is written (E13); a node that is gone is dropped (E14).
 // A guarded write (pools.GPUStackMove.Guarded) is decided again on what is
-// then read live, for that node alone: its pods and slices, every claim, the
-// node last. Each write is a merge patch of the Node's labels and
+// then read live, for that node alone: its pods and slices, every claim, on
+// the way out the DaemonSets of its plugins (pluginHold), the node last. The
+// way back never reads a DaemonSet. Each write is a merge patch of the Node's labels and
 // annotations only, for the node as read, checked by pools.GPUStackOut and
 // GPUStackBack; the policy gpu-stack-node-writes fences them. It returns the
 // state of each node it handled.
@@ -423,7 +467,7 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 		if hold == "" && m.Guarded() {
 			// The last look before a write: every claim, read live for this
 			// node (the cache holds the controller's own claims only, trimmed),
-			// then the node.
+			// on the way out the plugins' DaemonSets, then the node.
 			var list resourcev1.ResourceClaimList
 			if err := p.nodeReader.List(ctx, &list); err != nil {
 				logf.FromContext(ctx).Error(err, "list the claims for the GPU stack switch; the node is not switched this time", "node", node)
@@ -432,6 +476,19 @@ func (p *SizesPublisher) switchGPUStacks(ctx context.Context, entries, stored ma
 				continue
 			}
 			look.claims, look.unclear = claimsOnNode(list.Items, look.slices, drivers, node)
+			if !back {
+				plugins := f.plugins
+				if plugins == nil { // the label is still to be written
+					plugins = look.identified(drivers, nil)
+				}
+				var err error
+				if look.pluginProblem, look.pluginNote, err = p.pluginHold(ctx, plugins); err != nil {
+					logf.FromContext(ctx).Error(err, "read a DaemonSet for the GPU stack switch; the node is not switched this time", "node", node)
+					keep(node)
+					retry = true
+					continue
+				}
+			}
 			uid := obj.UID
 			if obj, ok = read(); !ok {
 				continue
@@ -553,7 +610,8 @@ func (p *SizesPublisher) stackNode(obj *corev1.Node, look stackLook, f *stackFac
 		Published:        nodePublished(look.slices, drivers, node, p.opts),
 		PluginPod:        len(look.plugins) > 0,
 		GPUPods:          look.gpuPods,
-		Claims:           look.claims, UnclearClaims: look.unclear}
+		Claims:           look.claims, UnclearClaims: look.unclear,
+		PluginProblem: look.pluginProblem, PluginNote: look.pluginNote}
 	if n.Labels == nil {
 		n.Labels = map[string]string{}
 	}
