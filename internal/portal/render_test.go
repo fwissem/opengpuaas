@@ -314,12 +314,14 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["root settings mig after"] = applied.do(http.MethodGet, "/admin/settings", "root", "Cookie", flashCookie+"=mig-dynamic").Body.String()
 
 	// The node switch (decision 91): a node outside on Pools and cards, the
-	// confirmation of taking one out with a reservation left, and the
-	// refused switch back with the pods that use its whole GPUs.
+	// confirmation of taking one out with a reservation left, that of bringing
+	// one back, and the refused switch back with the pods that use its GPUs.
 	nd, nf := newNodeServer(t)
 	heldOn(nd, "team-b", "held", "node-a", nd.clk.Now().Add(2*time.Hour))
 	outside(nd, "node-b", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged})
+	outside(nd, "node-c", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-c", Phase: v1alpha1.NodePhaseUnmanaged})
 	nf.gpus["node-b"], nf.pods["node-b"] = 4, []string{"ml/train-1"}
+	pages["root node back confirm"] = nd.do(http.MethodGet, "/admin/nodes/node-c/managed?managed=true", "root").Body.String()
 	pages["root nodes /admin/pools"] = nd.do(http.MethodGet, routeAdminPools, "root").Body.String()
 	pages["root node off confirm"] = nd.do(http.MethodGet, "/admin/nodes/node-a/managed?managed=false", "root").Body.String()
 	pages["root node back refused"] = nd.do(http.MethodGet, "/admin/nodes/node-b/managed?managed=true", "root").Body.String()
@@ -378,6 +380,18 @@ func renderPagesToDir(t *testing.T, dir string) {
 	off := newTestServerPublicURL(t, "")
 	pages["alice writes off /inventory"] = off.do(http.MethodGet, routeInventory, "alice").Body.String()
 	pages["alice writes off refused"] = off.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true).Body.String()
+
+	// A refusal page in their place would pass the accessibility check unseen.
+	for name, want := range map[string]string{
+		"root nodes /admin/pools": `id="node-node-c"`,
+		"root node off confirm":   "Take out of OpenGPUaaS</button>",
+		"root node back confirm":  "Bring back to OpenGPUaaS</button>",
+		"root node back refused":  `id="node-refused"`,
+	} {
+		if !strings.Contains(pages[name], want) {
+			t.Fatalf("the page %q lacks %s", name, want)
+		}
+	}
 
 	if err := os.RemoveAll(filepath.Join(dir, "static")); err != nil {
 		t.Fatal(err)
