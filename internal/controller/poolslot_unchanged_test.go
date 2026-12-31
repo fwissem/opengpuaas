@@ -226,7 +226,7 @@ func wrongWrites(writes []sentWrite) (wrong []string) {
 	replaced := map[string]bool{} // versions an accepted write started from
 	race := func(i int) bool {
 		w := writes[i]
-		if w.code != http.StatusConflict || !replaced[w.version] {
+		if w.code != http.StatusConflict || !replaced[w.version] || slices.Contains(steps, stepRemoved) {
 			return false
 		}
 		if w.step == stepLate {
@@ -363,6 +363,7 @@ func TestWrongWrites(t *testing.T) {
 	check("a conflict of a pod", with(3, call{"POST", "pods", `{}`, 409}), 1)
 	check("not a conflict", with(4, pending(422, "3")), 1)
 	check("not found after the removal", with(13, root(404, "7", remove)), 1)
+	check("a conflict after the removal", with(13, root(409, "7", remove)), 1)
 	check("no answer", with(4, pending(-1, "3")), 1)
 
 	// One accepted write more or less, or in another order.
