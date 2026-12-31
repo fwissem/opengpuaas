@@ -3,6 +3,23 @@
 # exactly the expected tests, and for nothing else. Run by make scripts-check.
 set -u
 cd "$(dirname "$0")/.." || exit 1
+# Each case starts many small programs, slow on Windows: eight copies of this
+# script (its argument: which one), each with its own folder, share the cases.
+# set -m: without it a program in the background ignores the interrupt of one case.
+shard="${1:-}"
+[[ $shard =~ ^[0-7]?$ ]] || { echo "e2e-managedpool-test: no copy $shard, it would run no case"; exit 1; }
+if [ -z "$shard" ]; then
+  set -m
+  pids=() bad=0
+  for shard in 0 1 2 3 4 5 6 7; do bash hack/e2e-managedpool-test.sh "$shard" & pids+=("$!"); done
+  for p in "${pids[@]}"; do wait "$p" || bad=1; done
+  [ "$bad" -eq 0 ] || { echo "e2e-managedpool-test: failed"; exit 1; }
+  echo "e2e-managedpool-test: ok"
+  exit 0
+fi
+turn=0 ran=no
+# mine counts the case, and says whether this copy runs it.
+mine() { turn=$((turn + 1)); ran=no; [ $((turn % 8)) -eq "$shard" ] && ran=yes; }
 dir="$(mktemp -d)" || exit 1
 trap 'rm -rf "$dir"' EXIT
 cat > "$dir/go" <<'GO'
@@ -25,7 +42,8 @@ for tool in tee tr sed sort date cat mktemp ln; do
   real="$(command -v "$tool")" || exit 1
   cat > "$dir/broken/$tool" <<TOOL
 #!/bin/bash
-[ "\${STUB_BROKEN:-} $tool" != "ln ln" ] || exit 1
+[ "\${STUB_BROKEN_FIRST:-} $tool" != "ln ln" ] || exit 1
+[ "\${STUB_BROKEN:-} $tool" != "ln ln" ] || [ ! -e "\$STUB_ARGS" ] || exit 1
 "$real" "\$@" || exit
 [ "\${STUB_BROKEN_FIRST:-}" != $tool ] || exit 1
 [ "\${STUB_BROKEN:-}" != $tool ] || [ ! -e "\$STUB_ARGS" ]
@@ -47,7 +65,8 @@ three="    --- PASS: TestManagedPool/a_second_pool_closes_nothing (270.40s)"
 all="--- PASS: TestManagedPool (900.00s)"
 failures=0
 # check <what> <exit code wanted> <exit code of go test> <its lines>...
-check() {
+check() { mine || return 0; run_case "$@"; }
+run_case() {
   local what="$1" want="$2" rc path="$PATH"
   [ -z "${STUB_BROKEN:-}${STUB_BROKEN_FIRST:-}" ] || path="$dir/broken:$PATH"
   STUB_RC="$3"
@@ -63,7 +82,7 @@ check() {
 }
 
 check "all passed" 0 0 "$all" "$one" "$two" "$three" PASS
-grep -q -- "-tags e2e,managedpool .*-run ^TestManagedPool " "$STUB_ARGS" || { echo "FAIL: go was asked: $(cat "$STUB_ARGS")"; failures=$((failures + 1)); }
+[ "$ran" = no ] || grep -q -- "-tags e2e,managedpool .*-run ^TestManagedPool " "$STUB_ARGS" || { echo "FAIL: go was asked: $(cat "$STUB_ARGS")"; failures=$((failures + 1)); }
 check "nothing ran" 1 0 "testing: warning: no tests to run" PASS
 check "one did not run" 1 0 "$all" "$one" "$two" PASS
 check "one was skipped" 1 0 "$all" "$one" "$two" "${three/PASS/SKIP}" PASS
@@ -130,6 +149,7 @@ export E2E_OC=oc E2E_RESULT_FILE="$dir/result.json"
 # record <what> <exit code wanted> <is go test started: yes|no> [VAR=value]...
 # runs a whole pass with one answer changed; a file may be there only at exit code 0.
 record() {
+  mine || return 0
   local v what="$1" want="$2" starts="$3" image="quay.io/example/app@$digest" got=no
   shift 3
   rm -rf "$STUB_ARGS" "$STUB_SLEPT" "$E2E_RESULT_FILE"
@@ -139,7 +159,7 @@ record() {
     STUB_CHANGED="" STUB_TREE=$tree STUB_IMAGE_TREE=$tree STUB_TWO="$two" \
     STUB_LOG='{"level":"INFO","msg":"starting operator","version":"v0.3.0-1-gabc1234 (commit abc1234)","namespace":"x"}'
   for v in "$@"; do export "${v?}"; done
-  check "$what" "$want" 0 "$all" "$one" "$STUB_TWO" "$three" PASS
+  run_case "$what" "$want" 0 "$all" "$one" "$STUB_TWO" "$three" PASS
   [ -e "$STUB_ARGS" ] && got=yes
   [ "$got" = "$starts" ] || { echo "FAIL $what: go test started: $got, want $starts"; failures=$((failures + 1)); }
   [ -z "$(compgen -G "$dir/result.json.*")" ] || { echo "FAIL $what: it left a part of a result"; failures=$((failures + 1)); rm -f "$dir"/result.json.*; }
@@ -148,7 +168,7 @@ record() {
 }
 record "a whole pass is recorded" 0 yes
 want="^\\{\"tree\":\"$tree\",\"image\":\"$digest\",\"cluster\":\"$cluster\",\"finished\":\"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\",\"result\":\"managed pools: 4 of 4 expected tests passed, 0 failed, 0 skipped\"\\}\$"
-grep -qE "$want" "$E2E_RESULT_FILE" || { echo "FAIL: the result file: $(cat "$E2E_RESULT_FILE" 2>&1)"; failures=$((failures + 1)); }
+[ "$ran" = no ] || grep -qE "$want" "$E2E_RESULT_FILE" || { echo "FAIL: the result file: $(cat "$E2E_RESULT_FILE" 2>&1)"; failures=$((failures + 1)); }
 record "a skipped test is not recorded" 1 yes STUB_TWO="${two/PASS/SKIP}"
 record "a start line that is gone after the test" 0 yes STUB_LOG_LOST=yes
 record "a changed worktree" 1 no STUB_CHANGED=" M go.mod"
@@ -156,7 +176,7 @@ record "an image of another tree" 1 no STUB_IMAGE_TREE=9990000000000000000000000
 record "an image of a changed worktree" 1 no STUB_LOG='{"msg":"starting operator","version":"v0.3.0-1-gabc1234-dirty (commit abc1234)"}'
 record "no start line in the operator's log" 1 no STUB_LOG=""
 record "a commit that is not in this clone" 1 no STUB_LOG='{"msg":"starting operator","version":"v0.3.0-1-gdef5678 (commit def5678)"}'
-grep -q "or its commit is not in this clone" "$dir/said" || { echo "FAIL: it does not say that the commit may be missing: $(cat "$dir/said")"; failures=$((failures + 1)); }
+[ "$ran" = no ] || grep -q "or its commit is not in this clone" "$dir/said" || { echo "FAIL: it does not say that the commit may be missing: $(cat "$dir/said")"; failures=$((failures + 1)); }
 record "the controller has another image" 1 no STUB_CONTROLLER="$other"
 record "the operator has another image" 1 no STUB_OPERATOR="$other"
 record "the portal has another image" 1 no STUB_PORTAL="$other"
@@ -167,6 +187,9 @@ for v in "${cluster^^}" "$cluster " " $cluster" "${cluster//-/}" "0a0000000-000-
   record "a cluster named '$v'" 1 no STUB_CLUSTER="$v"
 done
 record "another image after the test" 1 yes STUB_LATER="$other"
+record "a place inside the repository" 1 no E2E_RESULT_FILE=hack/result.json
+ln -s "$PWD/hack" "$dir/way-in" || exit 1
+record "a place inside the repository, through a link" 1 no E2E_RESULT_FILE="$dir/way-in/result.json"
 record "a folder that is not there" 1 no E2E_RESULT_FILE="$dir/none/result.json"
 E2E_RESULT_FILE="$dir/result.json"
 rm -f "$STUB_ARGS"
@@ -177,6 +200,7 @@ check "a result file that is there already" 1 0 "$all" "$one" "$two" "$three" PA
 
 # What another run put there in the meantime stays, and so does a link to nothing.
 stays() { # <what> <true when it is as it was>...
+  [ "$ran" = yes ] || return 0
   local what="$1"
   shift
   "$@" || { echo "FAIL $what: it was not left alone"; failures=$((failures + 1)); }
@@ -198,6 +222,7 @@ stays "what a link that is there names" [ ! -e "$STUB_NOWHERE" ]
 # A command that fails after a good answer.
 for v in tee tr sed sort date mktemp cat ln; do record "$v fails after the test" 1 yes STUB_BROKEN="$v"; done
 record "sed fails before the test" 1 no STUB_BROKEN_FIRST=sed
+record "a folder without hard links" 1 no STUB_BROKEN_FIRST=ln
 for v in "status --porcelain" "HEAD^{tree}" "{.spec.namespace}" "rollout status deployment/opengpuaas-portal" "get deployment opengpuaas-controller" \
   "get namespace kube-system" "minimumDuration}" "get configmap" "get validatingadmissionpolicybindings" "get namespaces" "get gpupoolclasses" "get deviceclasses"; do
   record "a failed '$v' after the test" 1 yes STUB_FAILS_LATER="$v"
@@ -229,5 +254,4 @@ record "the test is interrupted, and go test says ok" 130 yes STUB_SIGNAL=INT
 stays "the name of the test's namespace and pools" grep -qF 'newTestNamespace(t, "managed")' test/e2e/managedpool_test.go
 stays "the name of the suite's own namespace" grep -qF 'name := "min-probe-" + ' test/e2e/main_test.go
 
-[ "$failures" -eq 0 ] || { echo "e2e-managedpool-test: $failures failed"; exit 1; }
-echo "e2e-managedpool-test: ok"
+[ "$failures" -eq 0 ]

@@ -92,7 +92,14 @@ if [ -n "$record" ]; then
   wait="${E2E_RECOVERY_WAIT:-900}"
   [[ $wait =~ ^(0|[1-9][0-9]{0,3})$ ]] || no_record "E2E_RECOVERY_WAIT is not a number of seconds: $wait"
   [ ! -e "$record" ] && [ ! -L "$record" ] || no_record "$record is there already, give each run a new file"
-  [ -d "$(dirname "$record")" ] || no_record "the folder of $record is not there"
+  folder="$(cd "$(dirname "$record")" 2> /dev/null && pwd -P)" || no_record "the folder of $record is not there"
+  # Each folder above it is compared as a folder: Windows spells one in many ways.
+  while [ ! "$folder" -ef . ] && [ "$folder" != / ]; do folder="${folder%/*}" folder="${folder:-/}"; done
+  [ ! "$folder" -ef . ] || no_record "$record is inside the repository, which is public"
+  # The end needs a hard link: a file system without them is found now, not after the test.
+  own="$(mktemp -- "$record.XXXXXXXX")" || no_record "cannot write beside $record"
+  ln -T -- "$own" "$own.link" || { rm -f -- "$own"; no_record "cannot make a hard link in the folder of $record"; }
+  rm -f -- "$own" "$own.link" || no_record "cannot remove $own again"
   before="$(candidate)" || exit 1
   built_here
   left="$(not_as_left)" || exit 1
@@ -140,4 +147,4 @@ echo "$result" > "$own" || no_record "cannot write $own"
 written="$(cat -- "$own")" || no_record "cannot read $own again"
 [ "$written" = "$result" ] || no_record "$own is not what was written"
 ln -T -- "$own" "$record" || no_record "cannot put the result at $record; what is there was left alone"
-echo "the result for the release check: $record"
+echo "the result for the release check: $record. It counts only once the lab is recovered, stopped and released: this script does not see that"
