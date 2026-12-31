@@ -1091,7 +1091,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	}
 	cr.Status.UnexpectedRoleBindings = unexpected
 	if len(unexpected) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. Only cluster administrators may hold rights in the application namespace: remove them", ns, strings.Join(unexpected, ", "))
+		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. Only cluster administrators may hold rights in the application namespace: remove them", ns, pools.NameList(unexpected))
 		setCondition(cr, cond, false, "UnexpectedRoleBindings", msg)
 		notReady(cr, "UnexpectedRoleBindings", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -1109,7 +1109,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	if len(use) > 0 {
 		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s. "+
 			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
-			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, InstallMarkerAnnotation, strings.Join(use, ", "))
+			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, InstallMarkerAnnotation, pools.NameList(use))
 		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
 		notReady(cr, "UnexpectedServiceAccounts", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -1631,10 +1631,10 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 		}
 		var msg string
 		if len(r) > 0 {
-			msg = fmt.Sprintf("; the pools %s are being removed: delete or disable the DeviceClass %s first (or list it as a pool)", strings.Join(r, ", "), strings.Join(r, ", "))
+			msg = fmt.Sprintf("; the pools %s are being removed: delete or disable the DeviceClass %s first (or list it as a pool)", pools.NameList(r), pools.NameList(r))
 		}
 		if len(u) > 0 {
-			msg += fmt.Sprintf("; the protected classes %s are being removed: delete or disable the DeviceClass %s first (or keep it in spec.protectedDeviceClasses)", strings.Join(u, ", "), strings.Join(u, ", "))
+			msg += fmt.Sprintf("; the protected classes %s are being removed: delete or disable the DeviceClass %s first (or keep it in spec.protectedDeviceClasses)", pools.NameList(u), pools.NameList(u))
 		}
 		return msg
 	}
@@ -1646,7 +1646,7 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 	drivers, unknown := pools.PoolDrivers(classes.Items, poolNames)
 	if len(unknown) > 0 {
 		return hold(ReasonPoolDriverUnknown, fmt.Sprintf("the driver of the pool DeviceClasses %s cannot be determined, so the classes that bypass their pools cannot be found: "+
-			"give each a selector device.driver == \"<driver>\"; nothing is applied until then", strings.Join(unknown, ", ")))
+			"give each a selector device.driver == \"<driver>\"; nothing is applied until then", pools.NameList(unknown)))
 	}
 	var all []pools.Bypass
 	found := "no pool is made by hand"
@@ -1659,28 +1659,28 @@ func (r *Reconciler) checkPools(ctx context.Context, cr *v1alpha1.OpenGPUaaS, s 
 	// The exemptions in force, and those refused, stay visible.
 	var notes string
 	if len(s.ProtectedDeviceClasses) > 0 {
-		notes += "; protected: " + strings.Join(s.ProtectedDeviceClasses, ", ")
+		notes += "; protected: " + pools.NameList(s.ProtectedDeviceClasses)
 	}
 	if len(acked) > 0 {
-		notes += "; acknowledged: " + strings.Join(acked, ", ")
+		notes += "; acknowledged: " + pools.NameList(acked)
 	}
 	if len(ignored) > 0 {
-		notes += "; acknowledgement ignored, pinned to a pool driver: " + strings.Join(ignored, ", ")
+		notes += "; acknowledgement ignored, pinned to a pool driver: " + pools.NameList(ignored)
 	}
 	if len(bypass) > 0 {
 		return hold(ReasonUnprotectedDeviceClasses, fmt.Sprintf("the DeviceClasses %s are not pools and no selector pins them to a driver other than the pools' drivers, so claims through them may bypass the GPU portal's write protection, quotas and expiry: "+
 			"list them in spec.protectedDeviceClasses when they are a driver's or operator's own broad classes (users and the controller can then claim nothing through them), "+
 			"list them in spec.pools, disable them in the driver's installation, pin them with a selector device.driver == \"<driver>\" to another driver, "+
 			"or, if they are pinned to no driver and cannot select a pool driver's devices, list them in spec.acknowledgedDeviceClasses (docs/architecture.md, section 5); nothing is applied until then%s",
-			strings.Join(pools.Classes(bypass), ", "), removal(pools.Classes(bypass))+notes))
+			pools.NameList(pools.Classes(bypass)), removal(pools.Classes(bypass))+notes))
 	}
 	if len(missing) > 0 {
 		if outside := pools.Outside(classes.Items, poolNames, s.ProtectedDeviceClasses, ack); len(outside) > 0 {
 			return hold(ReasonDeviceClassMissingUnprotected, fmt.Sprintf("no DeviceClass for the pools %s: their drivers are unknown, so the bypass check is incomplete and the DeviceClasses %s cannot be proved safe; "+
 				"create the pools' DeviceClasses (or acknowledge those classes in spec.acknowledgedDeviceClasses); nothing is applied until then%s",
-				strings.Join(missing, ", "), strings.Join(outside, ", "), removal(outside)+notes))
+				pools.NameList(missing), pools.NameList(outside), removal(outside)+notes))
 		}
-		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+strings.Join(missing, ", ")+notes)
+		setCondition(cr, ConditionPoolsAvailable, false, ReasonDeviceClassMissing, "no DeviceClass for the pools "+pools.NameList(missing)+notes)
 		return true, nil
 	}
 	setCondition(cr, ConditionPoolsAvailable, true, "Found", found+notes)
