@@ -134,8 +134,8 @@ func readSample(t *testing.T, name string, obj any) {
 // TestDRAPluginsRealPod: the rule finds NVIDIA's plugin in its real pod, only
 // there, and by nothing but its DaemonSet, its hostPath and its program.
 func TestDRAPluginsRealPod(t *testing.T) {
-	var real corev1.Pod
-	readSample(t, "nvidia-plugin-pod.yaml", &real)
+	var sample corev1.Pod
+	readSample(t, "nvidia-plugin-pod.yaml", &sample)
 	owner := []PluginOwner{{Namespace: "gpu", Name: "dra", UID: "dra-uid"}}
 	tests := []struct {
 		name   string
@@ -154,7 +154,7 @@ func TestDRAPluginsRealPod(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			p := real.DeepCopy()
+			p := sample.DeepCopy()
 			tt.change(p)
 			got := DRAPlugins([]corev1.Pod{*p}, []string{NVIDIADriver, "gpu-a.example.com"})
 			if !slices.Equal(got[NVIDIADriver], tt.want) || len(got["gpu-a.example.com"]) != 0 {
@@ -167,16 +167,16 @@ func TestDRAPluginsRealPod(t *testing.T) {
 // TestStaysOffRealDaemonSet: the guide's expression in each of the chart's
 // terms counts; without it in any one of them, the rule is missing.
 func TestStaysOffRealDaemonSet(t *testing.T) {
-	var real appsv1.DaemonSet
-	readSample(t, "nvidia-plugin-daemonset.yaml", &real)
-	if !StaysOff(&real) {
+	var sample appsv1.DaemonSet
+	readSample(t, "nvidia-plugin-daemonset.yaml", &sample)
+	if !StaysOff(&sample) {
 		t.Error("the real DaemonSet with the guide's rule is not recognised")
 	}
 	terms := func(ds *appsv1.DaemonSet) []corev1.NodeSelectorTerm {
 		return ds.Spec.Template.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
 	}
-	for i := range terms(&real) {
-		ds := real.DeepCopy()
+	for i := range terms(&sample) {
+		ds := sample.DeepCopy()
 		term := &terms(ds)[i]
 		term.MatchExpressions = slices.DeleteFunc(term.MatchExpressions, func(r corev1.NodeSelectorRequirement) bool { return r.Key == v1alpha1.LabelGPUStack })
 		if StaysOff(ds) {
