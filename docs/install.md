@@ -561,7 +561,7 @@ oc get resourceclaimtemplates,resourceclaims -A           # check 20: none for a
 scripts/preflight.sh --check policy-params                # check 24, after step 4: the parameter ConfigMap and its guard
 ```
 
-**The time limit of the API server.** Pools that the operator manages (those with a `GPUPoolClass`) need a Kubernetes API server whose `--request-timeout` is 60 seconds or less. A longer limit is not supported with them. Before the operator makes or deletes the `DeviceClass` of such a pool, and before the last count of a pool being removed, it allows 60 seconds for a request that the API server had already let in. With a longer limit such a request could be stored after the last check. OpenGPUaaS does not check the limit.
+**The time limit of the API server.** Pools that the operator manages (those with a `GPUPoolClass`) need a Kubernetes API server whose `--request-timeout` is 60 seconds or less. A longer limit is not supported with them. Before the operator makes the `DeviceClass` of such a pool, or replaces one that was changed, and before the last count of a pool being removed, it allows 60 seconds for a request that the API server had already let in. With a longer limit such a request could be stored after the last check. OpenGPUaaS does not check the limit.
 
 Before you make the first `GPUPoolClass`, have positive proof that every API server that serves the cluster runs now with a limit from 1 to 60 seconds. A setting that you do not find, the value of one server only, or a configuration that may be old is no proof. This guide has no tested command for it yet: ask whoever runs the control plane. **If the limit is unknown, or the servers differ, make no `GPUPoolClass`.** Pools made by hand do not use this wait.
 

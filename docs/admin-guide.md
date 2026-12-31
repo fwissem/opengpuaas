@@ -183,7 +183,7 @@ What you can do with the node then depends on the setting `spec.unmanagedNodes.s
 
 If a check fails, gives an error, or does not agree with another, change nothing on the node. Wait some minutes and do all three again; if it stays so, find the reason first.
 
-**When all three pass, look whether the node is still open:** `oc get node <node>` must not say `SchedulingDisabled`. If it does, somebody else closed it: stop, and ask them first. **If it is open, close it for new pods: `oc adm cordon <node>`. Then do the three checks once more, and start only if they pass again.** Without this a new pod can take a GPU while you work. Do not close the node earlier: pods of reservations that still run could then not start again. When the GPU setup is ready, or when you give up before you changed anything, open the node again with `oc adm uncordon <node>`, but only if all of this is true: it was open before, you closed it yourself in this step, nobody else does maintenance on it, and there is no doubt about the state of its GPUs. Otherwise leave it closed and clear that up first.
+**When all three pass, look whether the node is still open:** `oc get node <node>` must not say `SchedulingDisabled`. If it does, the node was closed before: stop, and first find out who closed it and why. **If it is open, close it for new pods: `oc adm cordon <node>`. Then do the three checks once more, and start only if they pass again.** Without this a new pod can take a GPU while you work. Do not close the node earlier: pods of reservations that still run could then not start again. When the GPU setup is ready, or when you give up before you changed anything, open the node again with `oc adm uncordon <node>`, but only if all of this is true: it was open before, you closed it yourself in this step, nobody else does maintenance on it, and there is no doubt about the state of its GPUs. Otherwise leave it closed and clear that up first.
 
 A pod gets a whole GPU of the node by asking for `nvidia.com/gpu`. In a namespace with a team it is refused. Any namespace without a team can take these GPUs, with no reservation, limit or end date: limit it yourself, for example with a ResourceQuota on `requests.nvidia.com/gpu`.
 
@@ -970,7 +970,7 @@ If you remove the ServiceMonitors, remove the component's two PrometheusRules to
 The portal's login uses a cluster object, the `OAuthClient` named `opengpuaas`. If somebody or a tool changes it, OpenShift can refuse new sign-ins, for example with the error `access_denied` when a scope that the login asks for is no longer allowed. This is one possible cause, not the only one.
 
 - **What the operator checks.** At each complete pass it writes its own values into the object: the scopes, the redirect URI and the client secret. It does not watch the object, so a change stays until such a pass, usually within 10 minutes, longer if something holds the operator back. After an install with Kustomize there is no operator, and nothing repairs the object by itself.
-- **What to do.** If a tool or a file of yours made the change, correct it there first, or the change comes back. Then wait for the operator's next pass and sign in again.
+- **What to do.** If a tool or a file of yours made the change, correct it there first, or the change comes back. Then, if the operator installed OpenGPUaaS, wait for its next pass and sign in again.
 - **What to read.** The conditions `Ready`, `OAuthClientReady` and `PoolLoginReady` of the `OpenGPUaaS`:
 
   ```sh
