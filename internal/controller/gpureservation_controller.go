@@ -2028,8 +2028,7 @@ func (r *GPUReservationReconciler) unknownSize(ga *v1alpha1.GPUReservation, pool
 // pool publishes no device at all (decision 50).
 func noDevicePublishedMessage(pool string) string {
 	return fmt.Sprintf("pool %s: its DeviceClass matches no published device right now (a GPU node down or restarting, "+
-		"or a class selector that matches nothing); the reservation waits until a matching device is published, "+
-		"and its time runs while it waits", pool)
+		"or a class selector that matches nothing); the reservation waits until a matching device is published", pool)
 }
 
 // noDeviceNowMessage is the NoCapacity message of a member of the waiting
@@ -2037,7 +2036,7 @@ func noDevicePublishedMessage(pool string) string {
 // naming the sizes it publishes now, if any, for a re-cut that is for good.
 func noDeviceNowMessage(pool string, size resource.Quantity, published []string) string {
 	msg := fmt.Sprintf(pools.NoDeviceNowMessage+" No %s device is published (a GPU node down or restarting, or its cards re-cut); "+
-		"the reservation keeps its place and waits until the driver publishes one again, and its time runs while it waits",
+		"the reservation keeps its place and waits until the driver publishes one again",
 		pool, size.String())
 	if len(published) == 0 {
 		return msg
@@ -2055,13 +2054,13 @@ func (r *GPUReservationReconciler) noDevicePublished(ga *v1alpha1.GPUReservation
 	msg := noDevicePublishedMessage(ga.Spec.Pool)
 	if n := len(pool.Unmanaged); n > 0 {
 		msg = fmt.Sprintf("pool %s: every node of the pool is outside OpenGPUaaS (%s on nodes labelled %s=%s); "+
-			"the reservation waits until one of them is managed again, and its time runs while it waits",
+			"the reservation waits until one of them is managed again",
 			ga.Spec.Pool, cardsText(n), v1alpha1.LabelManaged, v1alpha1.LabelManagedFalse)
 	}
 	if len(pool.Unlisted) > 0 {
 		// A pool of chosen nodes: the driver may publish cards elsewhere.
 		msg = fmt.Sprintf("pool %s: none of the nodes chosen for the pool offers a GPU right now (a node down, restarting or outside OpenGPUaaS); "+
-			"the reservation waits until one does, and its time runs while it waits", ga.Spec.Pool)
+			"the reservation waits until one does", ga.Spec.Pool)
 	}
 	if reservedReason(ga) != v1alpha1.ReasonNoDevicePublished {
 		r.recorder.Event(ga, corev1.EventTypeWarning, v1alpha1.ReasonNoDevicePublished, msg)

@@ -1,0 +1,39 @@
+# The kubelet plugin's pod of NVIDIA's DRA driver v0.5.1 (its own Helm chart),
+# as read on 30 Dec 2026 on a node with a real A100, reduced to what the rules
+# read. Names and UIDs are the tests' own. "withheld" stands for text that was
+# not kept: gpu-kubelet-plugin is one word of the only argument, a shell
+# script (nvidiaArgs in plugins_test.go). Not kept either: labels, annotations,
+# environment, node, affinity, account, tolerations, security context,
+# resources, resource claims and the API token's volume.
+apiVersion: v1
+kind: Pod
+metadata:
+  namespace: gpu
+  name: dra-abcde
+  ownerReferences:
+    - {apiVersion: apps/v1, kind: DaemonSet, name: dra, uid: dra-uid, controller: true}
+spec:
+  initContainers:
+    - name: init-container
+      image: dra-driver-nvidia-gpu:v0.5.1
+      command: [withheld, withheld]
+      volumeMounts:
+        - {name: driver-root-parent, mountPath: /driver-root-parent}
+  containers:
+    - name: gpus
+      image: dra-driver-nvidia-gpu:v0.5.1
+      command: [withheld, withheld]
+      args: [withheld gpu-kubelet-plugin]
+      volumeMounts:
+        - {name: plugins-registry, mountPath: /var/lib/kubelet/plugins_registry}
+        - {name: plugins, mountPath: /var/lib/kubelet/plugins}
+        - {name: cdi, mountPath: /var/run/cdi}
+        - {name: driver-root, mountPath: /driver-root}
+  volumes:
+    - {name: plugins-registry, hostPath: {path: /var/lib/kubelet/plugins_registry}}
+    - {name: plugins, hostPath: {path: /var/lib/kubelet/plugins}}
+    - {name: cdi, hostPath: {path: /var/run/cdi}}
+    - {name: driver-root-parent, hostPath: {path: /run/nvidia}}
+    - {name: driver-root, hostPath: {path: /run/nvidia/driver}}
+status:
+  phase: Running
