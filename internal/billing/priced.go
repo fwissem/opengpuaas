@@ -31,6 +31,20 @@ func (t *Tariff) Priced(h Holding, level string, at time.Time) Priced {
 	return p
 }
 
+// UnreadWithin tells whether, from from to to, a price of h is in force whose
+// currency is not known yet. Until it is, an hour has no price or the lower one
+// before (settled); then it counts in full: what h costs cannot be said.
+func (t *Tariff) UnreadWithin(h Holding, from, to time.Time) bool {
+	for at := from; ; {
+		if t.unreadFor(h, at) {
+			return true
+		}
+		if _, at = t.At(at, Attrs{}); at.IsZero() || !at.Before(to) {
+			return false
+		}
+	}
+}
+
 // unreadFor tells whether, by either clock, the price in force at the instant at
 // would price h, and only its currency is missing.
 func (t *Tariff) unreadFor(h Holding, at time.Time) bool {

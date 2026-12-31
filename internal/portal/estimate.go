@@ -190,11 +190,15 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	pricedUntil := func(end time.Time) bool {
 		return len(currencies(tariff.Estimate(held, billing.Attrs{}, from, end).Costs)) > 0
 	}
-	priced := pricedUntil(to)
+	priced, longest := pricedUntil(to), from.AddDate(10, 0, 0)
+	known := to // a price after it does not count, or is said to be left out
+	if q.lifetime || !priced && (q.later || q.unknown != "") {
+		known = longest
+	}
 	switch {
-	case tariff.Priced(held, "", from).Unread:
+	case tariff.UnreadWithin(held, from, known):
 		return unknown("the currency of the price is not known yet", nil)
-	case !priced && (!q.later && q.unknown == "" || !pricedUntil(from.AddDate(10, 0, 0))):
+	case !priced && !pricedUntil(known):
 		return nil
 	case noMemory != "":
 		return unknown(noMemory, memoryErr)
@@ -216,6 +220,10 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	what := q.what + ". This is an estimate: the cost counts the hours you hold the GPU."
 	if q.atMost {
 		what += " Waiting is free."
+	}
+	if q.later && !q.lifetime && (e.Unpriced > 0 || tariff.UnreadWithin(held, from, longest) ||
+		len(tariff.Estimate(held, attrs, from, longest).Changes) > 0) {
+		what += " If you wait for the GPU, a later price may apply."
 	}
 	perDay := tariff.Day(held, attrs, at)
 	first := periodCost(e, q.length, q.atMost, sameCosts(perDay, tariff.Day(held, attrs, from)))
@@ -329,8 +337,8 @@ func (s *Server) payerOf(ctx context.Context, ns string, lv nsLevel) (payer, err
 }
 
 // requestCost asks to confirm what the request ga costs: held are its words;
-// joins: it goes on a waiting list.
-func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.GPUReservation, held string, joins bool) costQuestion {
+// waits: it may wait for its GPU.
+func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.GPUReservation, held string, waits bool) costQuestion {
 	form := url.Values{fieldNamespace: {in.namespace}, fieldPool: {p.Pool}}
 	for k, v := range map[string]string{fieldPick: in.pick, fieldSize: in.size, fieldCards: in.cards, fieldDays: in.days, fieldDuration: in.duration, fieldName: in.name} {
 		if v != "" {
@@ -347,7 +355,7 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 		title: "Reserve this GPU?", verb: "Reserve", back: routeAssign + "?" + form.Encode(), active: "assign",
 		pool: p.Pool, what: held + " in " + p.PoolTitle, ga: ga, length: ga.Spec.Duration.Duration,
 		atMost: p.from == reservation.DurationFromCreation, lifetime: in.lifetime,
-		later: in.lifetime || joins && p.from == reservation.DurationFromReserved,
+		later: in.lifetime || waits && p.from == reservation.DurationFromReserved,
 		payer: func(context.Context) (payer, error) {
 			if !p.judged {
 				return payer{}, errLevelUnknown

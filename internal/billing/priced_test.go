@@ -106,6 +106,12 @@ func TestPriced(t *testing.T) {
 			}
 		})
 	}
+	later := PoolTariff(&v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: list{entry(1, "2", ""), entry(20, "3", ""), unread(entry(28, "2", ""))}}})
+	for to, want := range map[int]bool{27: false, 28: false, 29: true} {
+		if got := later.UnreadWithin(slice, day(2), day(to)); got != want {
+			t.Errorf("a currency not known from the 28th, up to the %d: %v", to, got)
+		}
+	}
 	if got := (&Tariff{}).Priced(slice, "", time.Time{}); got != (Priced{}) {
 		t.Errorf("no tariff: %+v", got)
 	}

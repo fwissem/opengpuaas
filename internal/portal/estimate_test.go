@@ -507,6 +507,25 @@ func noFreeSlice(s testServer) {
 	}
 }
 
+// cardFreeButPromised makes pool-a a whole-card pool with one card free and an
+// older request for two waiting: in strict order it goes first.
+func cardFreeButPromised(s testServer) {
+	setPoolSpec(s, "pool-a", func(sp *v1alpha1.GPUPoolSpec) { sp.Mode, sp.StrictOrder = v1alpha1.PoolModeWholeCard, true })
+	older := assignment("older", "pool-a", "", "", v1alpha1.PhasePending)
+	older.Spec.Memory, older.Spec.Cards = nil, new(int32(2))
+	older.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: "False", Reason: v1alpha1.ReasonNoCapacity}}
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	s.invr.assignments = []v1alpha1.GPUReservation{assignment("held", "pool-a", "node-a", "card-0-full", v1alpha1.PhaseReserved), older}
+}
+
+// sizeWithoutDevice makes pool-a offer 40Gi, of which it has no device now.
+func sizeWithoutDevice(s testServer) {
+	s.invr.mu.Lock()
+	defer s.invr.mu.Unlock()
+	s.invr.gpuPools = []v1alpha1.GPUPool{gpuPool("pool-a", true, "20Gi", "40Gi", "80Gi"), gpuPool("pool-b", true)}
+}
+
 // TestCostOfAnUnknownStart: a price that starts later may apply to days whose
 // start is not known, so nothing is written before the user saw that. Only
 // what cannot have a price in a currency is written at once.
@@ -517,10 +536,12 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 	for name, tt := range map[string]struct {
 		from  string
 		first int // hours from now to the first price in EUR; 0: none
-		units bool
-		form  url.Values // a new request; nil: a day more for one that waits
-		full  bool       // no free slice
-		want  string
+		// unread: hours from now to a price whose currency is not known; 0: none
+		unread int
+		units  bool
+		form   url.Values // a new request; nil: a day more for one that waits
+		setup  func(testServer)
+		want   string
 	}{
 		// 24 h asked for 18 h ago: the day added is hours 6 to 30 from the
 		// creation, 24 to 48 when the GPU is held now.
@@ -535,9 +556,18 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 		"reserve, not valid, later":          {from: "Someday", first: 36, form: reserve, want: costUnknown},
 		"reserve, not valid, cost units":     {from: "Someday", units: true, form: reserve, want: atOnce},
 		"reserve, free now":                  {from: reservation.DurationFromReserved, first: 36, form: reserve, want: atOnce},
-		"reserve, none free":                 {from: reservation.DurationFromReserved, first: 36, form: reserve, full: true, want: costUnknown},
-		"reserve, none free, cost units":     {from: reservation.DurationFromReserved, units: true, form: reserve, full: true, want: atOnce},
-		"reserve, none free, from creation":  {from: reservation.DurationFromCreation, first: 36, form: reserve, full: true, want: atOnce},
+		"reserve, none free":                 {from: reservation.DurationFromReserved, first: 36, form: reserve, setup: noFreeSlice, want: costUnknown},
+		"reserve, none free, cost units":     {from: reservation.DurationFromReserved, units: true, form: reserve, setup: noFreeSlice, want: atOnce},
+		"reserve, none free, from creation":  {from: reservation.DurationFromCreation, first: 36, form: reserve, setup: noFreeSlice, want: atOnce},
+		"reserve, none free, in the time":    {from: reservation.DurationFromReserved, first: 12, form: reserve, setup: noFreeSlice, want: "About 4.80 EUR for 1 day. Time without a price yet (12h) is not counted. 20 GB slice in SIM-A 80 GB. This is an estimate: the cost counts the hours you hold the GPU. If you wait for the GPU, a later price may apply."},
+		"reserve, an older one goes first":   {from: reservation.DurationFromReserved, first: 36, form: cardsForm("team-b", "pool-a", "1", "24h"), setup: cardFreeButPromised, want: costUnknown},
+		"reserve, no such device now":        {from: reservation.DurationFromReserved, first: 36, form: daysForm("team-b", "pool-a", "40Gi", "1"), setup: sizeWithoutDevice, want: costUnknown},
+		"reserve, a currency not known":      {from: reservation.DurationFromReserved, unread: 12, form: reserve, want: costUnknown},
+		"reserve, the next one not known":    {from: reservation.DurationFromReserved, first: -1, unread: 12, form: reserve, want: costUnknown},
+		"reserve, not known, after the end":  {from: reservation.DurationFromReserved, unread: 36, form: reserve, want: atOnce},
+		"reserve, none free, not known":      {from: reservation.DurationFromReserved, unread: 36, form: reserve, setup: noFreeSlice, want: costUnknown},
+		"add, a currency not known":          {from: reservation.DurationFromCreation, unread: 12, want: costUnknown},
+		"a Lifetime, the next one not known": {from: reservation.DurationFromReserved, first: -1, unread: 480, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
 		"a Lifetime, free now":               {from: reservation.DurationFromReserved, first: 36, form: with(reserve, fieldLifetime, confirmYes), want: costUnknown},
 		"a Lifetime, free now, no price yet": {from: reservation.DurationFromReserved, form: with(reserve, fieldLifetime, confirmYes), want: atOnce},
 	} {
@@ -546,15 +576,22 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 			s := newTestServer(t)
 			s.kube.params.Data[reservation.ParamDurationFrom] = tt.from
 			now := s.clk.Now()
-			switch {
-			case tt.units:
-				setPrices(s, price(now.Add(-time.Hour), "", "3"))
-			case tt.first != 0:
-				setPrices(s, price(now.Add(time.Duration(tt.first)*time.Hour), "EUR", "0.02"))
+			if tt.setup != nil {
+				tt.setup(s)
 			}
-			if tt.full {
-				noFreeSlice(s)
+			var prices []v1alpha1.AppliedPriceWeight
+			if tt.units {
+				prices = append(prices, price(now.Add(-time.Hour), "", "3"))
 			}
+			if tt.first != 0 {
+				prices = append(prices, price(now.Add(time.Duration(tt.first)*time.Hour), "EUR", "0.02"))
+			}
+			if tt.unread != 0 {
+				p := price(now.Add(time.Duration(tt.unread)*time.Hour), "", "0.2")
+				p.CurrencyUnread = true
+				prices = append(prices, p)
+			}
+			setPrices(s, prices...)
 			path, form := routeAssign, tt.form
 			if form == nil {
 				ga := reservedAssignment("team-b", "late", now.Add(-18*time.Hour), now.Add(6*time.Hour))
