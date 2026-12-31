@@ -49,7 +49,7 @@ installed() {
 # candidate prints what the result is about: "tree":..,"image":..,"cluster":..
 candidate() {
   local changed tree image cluster
-  changed="$(git status --porcelain)" || no_record "git status failed"
+  changed="$(git status --porcelain --untracked-files=all)" || no_record "git status failed"
   [ -z "$changed" ] || no_record "the worktree has changes"
   tree="$(git rev-parse --verify 'HEAD^{tree}')" || no_record "the tree of HEAD is not known"
   image="$(installed)" || exit 1
@@ -96,8 +96,10 @@ not_as_left() {
   done
 }
 
-# Its own files, named here before they are made: whatever ends the script takes
-# them away. The names in the trial folder are fixed, so nothing else goes.
+# Its own files, which clean takes away whatever ends the script. The trial folder
+# is named before it is made, and the names in it are fixed, so nothing else goes.
+# mktemp names the other two: a stop at that very moment leaves an empty file,
+# never at the place of the result.
 out="" # what the test says
 own="" # the result while it is being written
 trial="" # a folder to try a hard link in

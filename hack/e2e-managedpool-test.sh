@@ -6,9 +6,10 @@ set -u
 # wrapper, the suite (TestMain) and their clients read from the environment goes
 # first: E2E_* with E2E_USER_PASSWORD, E2E_MANAGED_MODELS, E2E_MANAGED_MEMORY,
 # E2E_OC, E2E_BASH, E2E_RESULT_FILE, E2E_RECOVERY_WAIT and E2E_TIMEOUT; the
-# client configuration, also the one of a pod; and what makes bash read another
-# file or folder first.
-unset "${!E2E_@}" KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT BASH_ENV CDPATH
+# client configuration, also the one of a pod, and the address that a client takes
+# without one (KUBERNETES_MASTER); and what makes bash read another file or folder
+# first.
+unset "${!E2E_@}" KUBERNETES_MASTER KUBERNETES_SERVICE_HOST KUBERNETES_SERVICE_PORT BASH_ENV CDPATH
 export KUBECONFIG=/dev/null
 cd "$(dirname "$0")/.." || exit 1
 # Each case starts many small programs, slow on Windows: eight copies of this
@@ -34,12 +35,21 @@ turn=0 ran=no
 mine() { turn=$((turn + 1)); ran=no; [[ $shard = ready || $((turn % 8)) = "$shard" ]] && ran=yes; }
 dir="$(mktemp -d)" || exit 1
 trap 'rm -rf "$dir"' EXIT
-no_stand_in() { echo "FAIL: the stand-in for $1 is not ready, so no case is run"; exit 1; }
+# With a trap bash waits for the wrapper to end, and only then goes and takes the
+# stand-ins away. Without one it goes at once, and the wrapper calls the real tools.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+no_stand_in() { echo "FAIL: the stand-in for $1 is not ready, so no further case is run"; exit 1; }
 : > "$dir/kubeconfig" || no_stand_in "the client configuration"
 export KUBECONFIG="$dir/kubeconfig" STUB_KUBECONFIG="$dir/kubeconfig"
+# Each stand-in answers to stand-in, which shows that it works, and notes every other
+# call in one list.
 cat > "$dir/go" <<'GO' || no_stand_in go
 #!/usr/bin/env bash
-[ "$KUBECONFIG" = "$STUB_KUBECONFIG" ] && [ -z "${E2E_USER_PASSWORD+set}${E2E_MANAGED_MODELS+set}${KUBERNETES_SERVICE_HOST+set}" ] || { echo "live settings reached go test"; exit 1; }
+[ "$*" != stand-in ] || { echo "go is a stand-in"; exit; }
+echo "go $*" >> "$STUB_CALLS"
+[ "$KUBECONFIG" = "$STUB_KUBECONFIG" ] && [ -z "${E2E_USER_PASSWORD+set}${E2E_MANAGED_MODELS+set}${KUBERNETES_SERVICE_HOST+set}${KUBERNETES_MASTER+set}" ] || { echo "live settings reached go test"; exit 1; }
 echo "$*" > "$STUB_ARGS"
 cat "$STUB_OUT"
 case "${STUB_APPEARS:-}" in # what another run puts at the place of the result
@@ -68,11 +78,15 @@ TOOL
 done
 cat > "$dir/sleep" <<'SLEEP' || no_stand_in sleep
 #!/usr/bin/env bash
+[ "$*" != stand-in ] || { echo "sleep is a stand-in"; exit; }
+echo "sleep $*" >> "$STUB_CALLS"
 touch "$STUB_SLEPT" # it only notes that it was asked
 SLEEP
 # An oc and a git that answer from the variables of record, below.
 cat > "$dir/oc" <<'OC' || no_stand_in oc
 #!/usr/bin/env bash
+[ "$*" != stand-in ] || { echo "oc is a stand-in"; exit; }
+echo "oc $*" >> "$STUB_CALLS"
 # Once go test has run: STUB_LATER is the image of all three, and STUB_LOG_LOST
 # takes the operator's start line away.
 [ -z "$STUB_LOG_LOST" ] || [ ! -e "$STUB_ARGS" ] || STUB_LOG=""
@@ -102,10 +116,13 @@ esac
 OC
 cat > "$dir/git" <<'GIT' || no_stand_in git
 #!/usr/bin/env bash
+[ "$*" != stand-in ] || { echo "git is a stand-in"; exit; }
+echo "git $*" >> "$STUB_CALLS"
 # As git does: with GIT_DIR it speaks of that checkout, here one with another tree.
 [ -z "${GIT_DIR:-}" ] || STUB_TREE="$STUB_OTHER_TREE" STUB_IMAGE_TREE="$STUB_OTHER_TREE"
 case "$*" in
-  "status --porcelain") printf '%s' "$STUB_CHANGED" ;;
+  "status --porcelain") printf '%s' "$STUB_CHANGED" ;; # a new file may be hidden by a setting
+  "status --porcelain --untracked-files=all") printf '%s' "$STUB_CHANGED$STUB_HIDDEN" ;;
   "rev-parse --verify HEAD^{tree}") echo "$STUB_TREE" ;;
   "rev-parse --verify abc1234^{tree}") echo "$STUB_IMAGE_TREE" ;;
   *) echo "git was asked: $*" >&2; exit 1 ;;
@@ -119,10 +136,12 @@ done
 unset STUB_APPEARS STUB_SIGNAL STUB_BROKEN STUB_BROKEN_FIRST
 # A link to nothing must be a link in Git Bash too, not a copy.
 export MSYS="${MSYS:-} winsymlinks:lnk" CYGWIN="${CYGWIN:-} winsymlinks:lnk"
-export STUB_ARGS="$dir/args" STUB_OUT="$dir/out" STUB_SLEPT="$dir/slept" STUB_NOWHERE="$dir/nowhere" STUB_RC=0
+export STUB_CALLS="$dir/calls" STUB_ARGS="$dir/args" STUB_OUT="$dir/out" STUB_SLEPT="$dir/slept" STUB_NOWHERE="$dir/nowhere" STUB_RC=0
 # The wrapper calls by name what comes first on the PATH, and a file that is not
 # there, cannot be run, or is in a folder that the PATH cannot name is passed over
-# for the real tool. So each must be found, and be the own one, before any case.
+# for the real tool. So each must be found, be the own one and answer before any case,
+# and be there again before each. One that goes in the middle of a case is not seen:
+# then the settings that are cleared above are what keeps a real tool from a cluster.
 is_first() { # <folder> <tool>: with that folder first on the PATH
   local PATH="$1:$PATH"
   [ -f "$1/$2" ] && [ -x "$1/$2" ] && [ "$(command -v "$2")" = "$1/$2" ] || no_stand_in "$2"
@@ -130,7 +149,9 @@ is_first() { # <folder> <tool>: with that folder first on the PATH
 for tool in go oc git sleep; do is_first "$dir" "$tool"; done
 for tool in tee tr sed sort date cat mktemp ln; do is_first "$dir/broken" "$tool"; done
 path="$PATH" # as it came
+pause="$(command -v sleep)" || exit 1 # the real one
 export PATH="$dir:$PATH"
+for tool in go oc git sleep; do [ "$("$tool" stand-in)" = "$tool is a stand-in" ] || no_stand_in "$tool"; done
 
 one="    --- PASS: TestManagedPool/its_DeviceClass_is_nobody_else's (2.10s)"
 two="    --- PASS: TestManagedPool/a_binding_that_is_taken_away_comes_back (31.00s)"
@@ -140,11 +161,12 @@ failures=0
 # check <what> <exit code wanted> <exit code of go test> <its lines>...
 check() { mine || return 0; run_case "$@"; }
 run_case() {
-  local what="$1" want="$2" rc first=""
+  local what="$1" want="$2" rc first="" tool
   [ -z "${STUB_BROKEN:-}${STUB_BROKEN_FIRST:-}" ] || first="$dir/broken:"
   STUB_RC="$3"
   shift 3
   printf '%s\n' "=== RUN   TestManagedPool" "$@" > "$STUB_OUT"
+  for tool in go oc git sleep; do is_first "$dir" "$tool"; done
   { PATH="$first$PATH" TMPDIR="$dir/tmp" bash hack/e2e-managedpool.sh > "$dir/said" 2>&1; } 2> /dev/null # no word about a stopped one
   rc=$?
   [ -z "$(ls -A "$dir/tmp")" ] || { echo "FAIL $what: it left its temporary file"; failures=$((failures + 1)); rm -f "$dir/tmp"/*; }
@@ -174,7 +196,26 @@ case "\$SPOILED" in
   failed*) exit 1 ;;
 esac
 CHMOD
-  chmod +x "$fakes/chmod" || exit 1
+  # ls comes after each case: here it takes one stand-in away, before the next.
+  cat > "$fakes/ls" <<LS || exit 1
+#!/bin/bash
+PATH=/usr/bin:/bin
+[ "\${SPOILED% *}" != vanished ] || rm -f "\${KUBECONFIG%/*}/\${SPOILED#* }"
+ls "\$@"
+LS
+  # mktemp without an argument is the wrapper's, just before it calls go: here the
+  # copy that waits for this wrapper gets a signal, and time to go away.
+  cat > "$fakes/mktemp" <<MKTEMP || exit 1
+#!/bin/bash
+PATH=/usr/bin:/bin
+if [ "\$#" -eq 0 ] && [ "\${SPOILED% *}" = stopped ]; then
+  kill -s "\${SPOILED#* }" "\$(cat "$dir/pid")"
+  sleep 1
+  export TMPDIR="$dir"
+fi
+mktemp "\$@"
+MKTEMP
+  chmod +x "$fakes"/* || exit 1
   # spoiled <what is spoiled> <argument for this script> <folder for its files>
   spoiled() {
     local rc
@@ -199,10 +240,22 @@ CHMOD
   fi
   mkdir "$dir/a:b" || exit 1
   spoiled "nothing, but a folder that the PATH cannot name" 1 "$dir/a:b"
+  for tool in go oc git; do spoiled "vanished $tool" 1 "$dir/tmp"; done
+  # A copy that is stopped while its wrapper runs keeps its stand-ins until that ends.
+  for v in "HUP 129" "INT 130" "TERM 143"; do
+    [[ $(trap -p "${v% *}") != *"''"* ]] || continue # ignored since the start (nohup): it stops no copy
+    rm -f "$dir/called"
+    PATH="$fakes:$behind:$path" SPOILED="stopped ${v% *}" TMPDIR="$dir/tmp" bash -c 'echo $$ > "$1/pid"; exec bash hack/e2e-managedpool-test.sh ready' - "$dir" > "$dir/said" 2>&1
+    rc=$?
+    "$pause" 3 # a wrapper that was left behind would call go by now
+    [ "$rc" -eq "${v#* }" ] || { echo "FAIL a copy stopped by $v: exit code $rc: $(head -n 5 "$dir/said")"; failures=$((failures + 1)); }
+    [ ! -e "$dir/called" ] || { echo "FAIL a copy stopped by $v: what is behind was called: $(head -n 5 "$dir/called")"; failures=$((failures + 1)); }
+    [ -d "$dir/tmp" ] && [ -z "$(ls -A "$dir/tmp")" ] || { echo "FAIL a copy stopped by $v: it left its folder"; failures=$((failures + 1)); }
+  done
   # The control: nothing spoiled, and live settings that must not get through.
   rm -f "$dir/called"
   PATH="$fakes:$behind:$path" SPOILED="" TMPDIR="$dir/tmp" E2E_RESULT_FILE="$dir/result.json" E2E_USER_PASSWORD=live E2E_MANAGED_MODELS=a,b \
-    KUBERNETES_SERVICE_HOST=live KUBECONFIG="$dir/live" bash hack/e2e-managedpool-test.sh ready > "$dir/said" 2>&1 || { echo "FAIL the control: $(cat "$dir/said")"; failures=$((failures + 1)); }
+    KUBERNETES_SERVICE_HOST=live KUBERNETES_MASTER=live KUBECONFIG="$dir/live" bash hack/e2e-managedpool-test.sh ready > "$dir/said" 2>&1 || { echo "FAIL the control: $(cat "$dir/said")"; failures=$((failures + 1)); }
   [ ! -e "$dir/called" ] || { echo "FAIL the control: what is behind was called: $(cat "$dir/called")"; failures=$((failures + 1)); }
   [ "$failures" -eq 0 ]
   exit
@@ -231,7 +284,7 @@ digest="sha256:$(printf '1%.0s' {1..64})"
 other="quay.io/example/app@sha256:$(printf '2%.0s' {1..64})"
 cluster=0a000000-0000-4000-8000-000000000001
 binding="gpu-claim-write-protection Deny "
-export E2E_OC=oc E2E_RESULT_FILE="$dir/result.json"
+export E2E_OC="$dir/oc" E2E_RESULT_FILE="$dir/result.json"
 # record <what> <exit code wanted> <is go test started: yes|no> [VAR=value]...
 # runs a whole pass with one answer changed; a file may be there only at exit code 0.
 record() {
@@ -242,7 +295,7 @@ record() {
   export STUB_ROLLOUT=0 STUB_NAMESPACE=opengpuaas STUB_CLUSTER=$cluster STUB_OPERATOR="$image" STUB_CONTROLLER="$image" STUB_PORTAL="$image" STUB_LATER="" STUB_LOG_LOST="" \
     STUB_ASKED=1s STUB_MINIMUM=1s STUB_BINDING="$binding" STUB_NAMESPACES="default kube-system managed-by-hand end" STUB_POOLS=" end" STUB_CLASSES="sim-a end" \
     STUB_AFTER="" STUB_BACK="" STUB_FAILS="" STUB_FAILS_LATER="" STUB_APPEARS="" STUB_SIGNAL="" STUB_BROKEN="" STUB_BROKEN_FIRST="" E2E_RECOVERY_WAIT=0 \
-    STUB_CHANGED="" STUB_TREE=$tree STUB_IMAGE_TREE=$tree STUB_TWO="$two" \
+    STUB_CHANGED="" STUB_HIDDEN="" STUB_TREE=$tree STUB_IMAGE_TREE=$tree STUB_TWO="$two" \
     STUB_LOG='{"level":"INFO","msg":"starting operator","version":"v0.3.0-1-gabc1234 (commit abc1234)","namespace":"x"}'
   for v in "$@"; do export "${v?}"; done
   run_case "$what" "$want" 0 "$all" "$one" "$STUB_TWO" "$three" PASS
@@ -262,6 +315,7 @@ unset GIT_DIR GIT_WORK_TREE
 record "a skipped test is not recorded" 1 yes STUB_TWO="${two/PASS/SKIP}"
 record "a start line that is gone after the test" 0 yes STUB_LOG_LOST=yes
 record "a changed worktree" 1 no STUB_CHANGED=" M go.mod"
+record "a new file that a git setting hides" 1 no STUB_HIDDEN="?? test/e2e/new_test.go"
 record "an image of another tree" 1 no STUB_IMAGE_TREE=9990000000000000000000000000000000000000
 record "an image of a changed worktree" 1 no STUB_LOG='{"msg":"starting operator","version":"v0.3.0-1-gabc1234-dirty (commit abc1234)"}'
 record "no start line in the operator's log" 1 no STUB_LOG=""
@@ -289,7 +343,6 @@ echo "an earlier result" > "$E2E_RESULT_FILE"
 check "a result file that is there already" 1 0 "$all" "$one" "$two" "$three" PASS
 [ ! -e "$STUB_ARGS" ] && [ "$(cat "$E2E_RESULT_FILE")" = "an earlier result" ] || { echo "FAIL: an earlier result file is not left alone"; failures=$((failures + 1)); }
 
-
 # What another run put there in the meantime stays, and so does a link to nothing.
 stays() { # <what> <true when it is as it was>...
   [ "$ran" = yes ] || return 0
@@ -303,7 +356,8 @@ record "a link that appears during the test" 1 yes STUB_APPEARS=link
 stays "a link that appears" [ -L "$E2E_RESULT_FILE" ]
 stays "what that link names" [ ! -e "$STUB_NOWHERE" ]
 record "a folder that appears during the test" 1 yes STUB_APPEARS=folder
-stays "a folder that appears" [ -z "$(ls -A "$E2E_RESULT_FILE")" ]
+stays "a folder that appears" [ -d "$E2E_RESULT_FILE" ]
+stays "what is in that folder" [ -z "$(ls -A "$E2E_RESULT_FILE")" ]
 rm -rf "$E2E_RESULT_FILE" "$STUB_ARGS"
 ln -s "$STUB_NOWHERE" "$E2E_RESULT_FILE" || exit 1
 STUB_APPEARS="" check "a link to nothing that is there already" 1 0 "$all" "$one" "$two" "$three" PASS
@@ -347,4 +401,5 @@ record "the test is interrupted, and go test says ok" 130 yes STUB_SIGNAL=INT
 stays "the name of the test's namespace and pools" grep -qF 'newTestNamespace(t, "managed")' test/e2e/managedpool_test.go
 stays "the name of the suite's own namespace" grep -qF 'name := "min-probe-" + ' test/e2e/main_test.go
 
+echo "copy $shard: answered by its stand-ins: go $(grep -c '^go ' "$STUB_CALLS"), oc $(grep -c '^oc ' "$STUB_CALLS"), git $(grep -c '^git ' "$STUB_CALLS"), sleep $(grep -c '^sleep ' "$STUB_CALLS")"
 [ "$failures" -eq 0 ]
