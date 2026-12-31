@@ -455,7 +455,7 @@ func TestWaitingListSurvivesNodeLoss(t *testing.T) {
 	// Nothing published: no list of sizes in the message.
 	away := "Pool " + testPoolB + " has no device of this size online at the moment. No 40Gi device is published " +
 		"(a GPU node down or restarting, or its cards re-cut); the reservation keeps its place and waits until " +
-		"the driver publishes one again, and its time runs while it waits"
+		"the driver publishes one again"
 	waitKeptPlace(t, w1, away, 1, 2)
 	waitKeptPlace(t, w2, away, 2, 2)
 	release() // a 40Gi device frees while the node is away
@@ -495,7 +495,7 @@ func TestWaitingListSurvivesSizeGone(t *testing.T) {
 	stayOnList(t, "40Gi no longer published: kept on the list", w1)
 	waitKeptPlace(t, w1, "Pool "+testPoolB+" has no device of this size online at the moment. No 40Gi device is published "+
 		"(a GPU node down or restarting, or its cards re-cut); the reservation keeps its place and waits until "+
-		"the driver publishes one again, and its time runs while it waits. Sizes published now: 80Gi; "+
+		"the driver publishes one again. Sizes published now: 80Gi; "+
 		"if the cards were re-cut for good, delete it and request one of those", 1, 1)
 	assertNoClaim(t, w1)
 }
