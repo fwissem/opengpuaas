@@ -970,17 +970,20 @@ func transitionalMessage(transitional, desired v1alpha1.OpenGPUaaSSettings) stri
 // protected DeviceClasses.
 func settingsDescription(carried, desired v1alpha1.OpenGPUaaSSettings) string {
 	var parts []string
+	// During a change the lists hold the old names and the new ones. No blank
+	// after the comma: the parts are set apart by one.
+	list := func(names []string) string { return strings.ReplaceAll(pools.NameList(names), ", ", ",") }
 	if !slices.Equal(carried.Pools, desired.Pools) {
-		parts = append(parts, "pools "+strings.Join(carried.Pools, ","))
+		parts = append(parts, "pools "+list(carried.Pools))
 	}
 	if carried.AllocationPodImage != desired.AllocationPodImage {
 		parts = append(parts, "allocation pod image "+carried.AllocationPodImage)
 	}
 	if !slices.Equal(carried.AllocationPodTolerationKeys, desired.AllocationPodTolerationKeys) {
-		parts = append(parts, "allocation pod toleration keys "+strings.Join(carried.AllocationPodTolerationKeys, ","))
+		parts = append(parts, "allocation pod toleration keys "+list(carried.AllocationPodTolerationKeys))
 	}
 	if !slices.Equal(carried.ProtectedDeviceClasses, desired.ProtectedDeviceClasses) {
-		parts = append(parts, "protected DeviceClasses "+strings.Join(carried.ProtectedDeviceClasses, ","))
+		parts = append(parts, "protected DeviceClasses "+list(carried.ProtectedDeviceClasses))
 	}
 	switch len(parts) {
 	case 0:
@@ -1091,7 +1094,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	}
 	cr.Status.UnexpectedRoleBindings = unexpected
 	if len(unexpected) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s. Only cluster administrators may hold rights in the application namespace: remove them", ns, pools.NameList(unexpected))
+		msg := fmt.Sprintf("the namespace %s holds RoleBindings the operator did not render: %s (status.unexpectedRoleBindings names them all). Only cluster administrators may hold rights in the application namespace: remove them", ns, pools.NameList(unexpected))
 		setCondition(cr, cond, false, "UnexpectedRoleBindings", msg)
 		notReady(cr, "UnexpectedRoleBindings", msg)
 		return false, ctrl.Result{RequeueAfter: waitAssignment}, nil
@@ -1107,7 +1110,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 	}
 	cr.Status.UnexpectedServiceAccountUse = use
 	if len(use) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s. "+
+		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s (status.unexpectedServiceAccountUse names them all). "+
 			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
 			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, InstallMarkerAnnotation, pools.NameList(use))
 		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
