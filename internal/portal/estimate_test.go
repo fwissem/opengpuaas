@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/reservation"
+	"github.com/fwissem/opengpuaas/internal/teams"
 )
 
 // price is a price in currency ("" for cost units) of a GB-hour from at on.
@@ -98,8 +100,21 @@ func TestReserveShowsTheCost(t *testing.T) {
 	s := costServer(t)
 	now := s.clk.Now()
 	setPrices(s, price(now.Add(-time.Hour), "EUR", "0.02"))
+	openToAI(s, "true", "pool-a")
 	form := with(daysForm("team-b", "pool-a", "20Gi", "3"), fieldName, "my-gpu")
-	rec := s.postForm(t, routeAssign, "alice", form, true)
+	rec := s.postForm(t, routeAssign, "alice", with(form, fieldLifetime, confirmYes, fieldOpenShiftAI, confirmYes), true)
+	back := regexp.MustCompile(`href="(/assign\?[^"]*)">Cancel`).FindStringSubmatch(rec.Body.String())
+	if back == nil {
+		t.Fatal("Cancel does not lead to the form")
+	}
+	again := s.do("GET", html.UnescapeString(back[1]), "alice").Body.String()
+	for _, want := range []string{`name="days" value="3"`, `name="name" value="my-gpu"`, `<option value="pool-a/20Gi" selected`,
+		`name="lifetime" value="yes" checked`, `name="openshiftai" value="yes" checked`} {
+		if !strings.Contains(again, want) {
+			t.Errorf("Cancel loses the choice %s", want)
+		}
+	}
+	rec = s.postForm(t, routeAssign, "alice", form, true)
 	text := pageText(rec.Body.String())
 	for _, want := range []string{"Reserve this GPU?", "About 28.80 EUR for 3 days, at today's price.",
 		"20 GB slice in ", "This is an estimate: the cost counts the hours you hold the GPU."} {
@@ -113,16 +128,6 @@ func TestReserveShowsTheCost(t *testing.T) {
 	body := mainContent(rec.Body.String())
 	if strings.Contains(body, "btn-danger") || strings.Contains(body, "alert-warning") {
 		t.Error("a reservation is confirmed as something destructive")
-	}
-	back := regexp.MustCompile(`href="(/assign\?[^"]*)">Cancel`).FindStringSubmatch(body)
-	if back == nil {
-		t.Fatal("Cancel does not lead to the form")
-	}
-	again := s.do("GET", html.UnescapeString(back[1]), "alice").Body.String()
-	for _, want := range []string{`name="days" value="3"`, `name="name" value="my-gpu"`, `<option value="pool-a/20Gi" selected`} {
-		if !strings.Contains(again, want) {
-			t.Errorf("Cancel loses the choice %s", want)
-		}
 	}
 	s.clk.Advance(2 * time.Minute)
 	yes := confirmed(t, rec.Body.String())
@@ -180,7 +185,11 @@ func TestCostWords(t *testing.T) {
 		"a price change after the end": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), eur(72, "0.04")},
 			want: []string{"About 28.80 EUR for 3 days, at today's price."}, not: []string{"changes"}},
 		"a first price inside": {prices: []v1alpha1.AppliedPriceWeight{eur(24, "0.02")},
-			want: []string{"About 19.20 EUR for 3 days. 1 day has no price yet and is not counted."}},
+			want: []string{"About 19.20 EUR for 3 days. Time without a price yet (1 day) is not counted."}},
+		"a first price at an odd time": {prices: []v1alpha1.AppliedPriceWeight{price(now.Add(9*time.Hour+23*time.Minute+17*time.Second), "EUR", "0.02")},
+			want: []string{"Time without a price yet (9h23m) is not counted."}},
+		"two currencies, one free": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0"), price(at(24), "USD", "0.02")},
+			want: []string{"About 19.20 USD for 3 days"}, not: []string{"0.00"}},
 		"two currencies": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), price(at(48), "USD", "0.02")},
 			want: []string{"About 19.20 EUR and 9.60 USD for 3 days, at today's price. The price changes on " + on(48)}, not: []string{"28.80"}},
 		"cost units, then money": {prices: []v1alpha1.AppliedPriceWeight{price(at(-1), "", "9"), eur(24, "0.02")},
@@ -193,8 +202,16 @@ func TestCostWords(t *testing.T) {
 		"a Lifetime": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), eur(24, "0.04")}, form: url.Values{fieldLifetime: {confirmYes}},
 			want: []string{"About 9.60 EUR a day, at today's price. No end date. The price changes on " + on(24) + ".",
 				"Until an administrator approves, it ends after 3 days like any reservation."}, not: []string{"48.00"}},
+		"a Lifetime, a later price": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02"), eur(240, "0.9"), eur(480, "0.8")}, form: url.Values{fieldLifetime: {confirmYes}},
+			want: []string{"No end date. The price changes on " + on(240) + "."}, not: []string{on(480)}},
+		"a team not judged yet": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02")}, prepare: func(s testServer) {
+			// Two GPUTeams could name this team: which counts is not published.
+			setDiscount(s, "team-b", "50")
+			s.kube.gpuTeams[0].Spec.Team = "Team_B"
+			s.kube.namespaces["team-b"].Labels[teams.DefaultTeamKey] = "Team_B"
+		}, want: []string{costUnknown}, not: []string{"28.80", "14.40"}},
 		"a Lifetime before its first price": {prices: []v1alpha1.AppliedPriceWeight{eur(24, "0.02")}, form: url.Values{fieldLifetime: {confirmYes}},
-			want: []string{"About 19.20 EUR for 3 days. 1 day has no price yet and is not counted."}},
+			want: []string{"About 19.20 EUR for 3 days. Time without a price yet (1 day) is not counted."}},
 		"time from the creation": {prices: []v1alpha1.AppliedPriceWeight{eur(-1, "0.02")}, prepare: func(s testServer) {
 			s.kube.mu.Lock()
 			defer s.kube.mu.Unlock()
@@ -252,6 +269,18 @@ func TestCostOfCards(t *testing.T) {
 	}
 }
 
+// TestCostOfUnknownCards: cards whose memory is not known have no amount,
+// and are not taken for free.
+func TestCostOfUnknownCards(t *testing.T) {
+	t.Parallel()
+	s := wholeCardServer(t)
+	setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.01"))
+	rec := s.postForm(t, routeAssign, "alice", cardsForm("team-b", "pool-a", "1", "24h"), true)
+	if text := pageText(rec.Body.String()); !strings.Contains(text, costUnknown) || strings.Contains(text, "EUR") || len(s.kube.created) != 0 {
+		t.Errorf("%d created: %s", len(s.kube.created), text)
+	}
+}
+
 // TestCostIsConfirmedAgain: what the user agreed to is what is written. A
 // price, a discount or a choice that changed since, a form made by hand and
 // an old page all show the page again.
@@ -267,8 +296,11 @@ func TestCostIsConfirmedAgain(t *testing.T) {
 		"the discount":          {change: func(s testServer) { setDiscount(s, "team-b", "50") }, want: "About 14.40 EUR"},
 		"the cost is not known": {change: func(s testServer) { s.kube.poolGetErr = errors.New("no answer") }, want: costUnknown},
 		"the days":              {form: []string{fieldDays, "4"}, want: "About 38.40 EUR for 4 days"},
+		"the box":               {form: []string{fieldOpenShiftAI, confirmYes}, change: func(s testServer) { openToAI(s, "true", "pool-a") }, want: "About 28.80 EUR"},
+		"the Lifetime":          {form: []string{fieldLifetime, confirmYes}, want: "About 9.60 EUR a day"},
 		"the name":              {form: []string{fieldName, "other"}, want: "About 28.80 EUR"},
 		"no page seen":          {form: []string{fieldSeen, ""}, want: "About 28.80 EUR"},
+		"not confirmed":         {form: []string{fieldConfirm, ""}, want: "About 28.80 EUR"},
 		"a forged page":         {form: []string{fieldSeen, "1.00"}, want: "About 28.80 EUR"},
 		"an old page":           {change: func(s testServer) { s.clk.Advance(2 * time.Hour) }, want: "About 28.80 EUR"},
 	} {
@@ -380,6 +412,76 @@ func TestAddDaysShowsTheCost(t *testing.T) {
 	}
 	if rec = s.postForm(t, path, "alice", yes, true); rec.Code != http.StatusSeeOther || len(s.kube.patches) != 1 || !strings.Contains(s.kube.patches[0], `"duration":"72h0m0s"`) {
 		t.Fatalf("the confirmation: %d %v %s", rec.Code, s.kube.patches, pageText(rec.Body.String()))
+	}
+}
+
+// TestAddDaysWhileWaiting: without its GPU the end shown is not when the
+// days added are held. When the time runs from the hold, they come after the
+// whole duration, from now at the earliest; when it runs already, those gone
+// by cost nothing.
+func TestAddDaysWhileWaiting(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		from string
+		held bool // it had its GPU, and lost it
+		want string
+		not  string
+	}{
+		"from the hold":           {from: reservation.DurationFromReserved, want: "About 288.00 EUR for 3 days, at today's price.", not: "changes"},
+		"from the creation":       {from: reservation.DurationFromCreation, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+		"from the hold, GPU lost": {from: reservation.DurationFromReserved, held: true, want: "At most 48.00 EUR for 3 days, at today's price.", not: "changes"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			s.kube.params.Data[reservation.ParamDurationFrom] = tt.from
+			now := s.clk.Now()
+			// 24 h asked for 84 h ago: the end is 60 h ago, 12 h are left of 3 days more.
+			ga := reservedAssignment("team-b", "late", now.Add(-84*time.Hour), now.Add(-60*time.Hour))
+			ga.Spec.Duration = &metav1.Duration{Duration: 24 * time.Hour}
+			ga.Status = v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhasePending}
+			if tt.held {
+				at := metav1.NewTime(now.Add(-84 * time.Hour))
+				ga.Status.ReservedAt = &at
+			}
+			s.kube.put(ga)
+			setPrices(s, price(now.Add(-1000*time.Hour), "EUR", "0.02"), price(now.Add(-time.Hour), "EUR", "0.2"))
+			rec := s.postForm(t, "/namespaces/team-b/assignments/late/extend", "alice", extendForm(s.kube.get("team-b", "late"), "3"), true)
+			if text := pageText(rec.Body.String()); !strings.Contains(text, tt.want) || strings.Contains(text, tt.not) {
+				t.Errorf("want %q: %s", tt.want, text)
+			}
+		})
+	}
+}
+
+// TestAddDaysPayerUnknown: what decides the team's price is not known, or the
+// pool did not take the reservation yet: no amount, never the full price.
+func TestAddDaysPayerUnknown(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		change func(testServer, *v1alpha1.GPUReservation)
+		judged bool
+		known  bool
+	}{
+		"all known":                  {judged: true, known: true},
+		"the level not judged":       {},
+		"the namespace not read":     {judged: true, change: func(s testServer, _ *v1alpha1.GPUReservation) { delete(s.kube.namespaces, "team-b") }},
+		"the reservation not judged": {judged: true, change: func(_ testServer, ga *v1alpha1.GPUReservation) { ga.Status = v1alpha1.GPUReservationStatus{} }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t)
+			ga := idleAssignment(s, "team-b", "long")
+			setPrices(s, price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0.02"))
+			if tt.change != nil {
+				tt.change(s, ga)
+			}
+			q := s.srv.addedCost(t.Context(), userFlow(ga), ga, nsLevel{name: "default", judged: tt.judged}, 2)
+			lines := s.srv.costLines(t.Context(), q, s.clk.Now())
+			if tt.known != (len(lines) == 2) || !tt.known && !slices.Equal(lines, []string{costUnknown}) {
+				t.Errorf("lines %q", lines)
+			}
+		})
 	}
 }
 

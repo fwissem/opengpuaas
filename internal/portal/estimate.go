@@ -49,10 +49,12 @@ type costQuestion struct {
 	// reservation, whose spec alone is read.
 	what string
 	ga   *v1alpha1.GPUReservation
-	// start is when the time priced begins, zero: now; length how long it is.
-	start  time.Time
-	length time.Duration
-	// atMost: the time runs while the request waits, so less may be held.
+	// start is when the time priced begins, zero: after from now; length how
+	// long it is.
+	start         time.Time
+	after, length time.Duration
+	// atMost: the time runs while the request waits, so less may be held, and
+	// what is gone is not.
 	atMost bool
 	// lifetime: a Lifetime is asked for, which has no end once approved.
 	lifetime bool
@@ -74,8 +76,8 @@ type payer struct {
 // stands for is read and computed again.
 func (s *Server) confirmCost(w http.ResponseWriter, r *http.Request, id auth.Identity, q costQuestion) bool {
 	seen := r.PostForm.Get(fieldSeen)
-	read := func(at time.Time) (lines []string, is string) {
-		if lines = s.costLines(r.Context(), q, at); lines == nil && seen != "" {
+	read := func(ctx context.Context, at time.Time) (lines []string, is string) {
+		if lines = s.costLines(ctx, q, at); lines == nil && seen != "" {
 			lines = []string{costGone}
 		}
 		return lines, seenCost(at, slices.Concat(lines, q.inputs))
@@ -84,11 +86,11 @@ func (s *Server) confirmCost(w http.ResponseWriter, r *http.Request, id auth.Ide
 	// choice that changed makes it another cost, not the time spent reading.
 	now := s.now()
 	if at, ok := seenAt(seen, now); ok && r.PostForm.Get(fieldConfirm) == confirmYes {
-		if _, is := read(at); is == seen {
+		if _, is := read(r.Context(), at); is == seen {
 			return true
 		}
 	}
-	lines, is := read(now)
+	lines, is := read(r.Context(), now)
 	if lines == nil {
 		return true
 	}
@@ -148,9 +150,12 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	}
 	from := q.start
 	if from.IsZero() {
-		from = at
+		from = at.Add(q.after)
 	}
 	to := from.Add(q.length)
+	if q.atMost && from.Before(at) {
+		from = at
+	}
 	tariff := billing.PoolTariff(&pool)
 	// Whether there is a price in a currency does not depend on who pays.
 	switch {
@@ -179,8 +184,8 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	first := periodCost(e, q.length, q.atMost)
 	if perDay := tariff.Day(held, attrs, at); len(currencies(perDay)) > 0 {
 		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
-		if len(e.Changes) > 0 {
-			first += " The price changes on " + changeDays(e.Changes) + "."
+		if next := tariff.Estimate(held, attrs, at, at.AddDate(10, 0, 0)).Changes; len(next) > 0 {
+			first += " The price changes on " + changeDays(next[:1]) + "."
 		}
 	}
 	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation."}
@@ -199,11 +204,7 @@ func periodCost(e billing.Estimate, length time.Duration, atMost bool) string {
 	}
 	s += "."
 	if e.Unpriced > 0 {
-		has, is := " have", " are"
-		if e.Unpriced == day {
-			has, is = " has", " is"
-		}
-		s += " " + daysText(e.Unpriced) + has + " no price yet and" + is + " not counted."
+		s += " Time without a price yet (" + daysText(max(e.Unpriced.Truncate(time.Minute), time.Minute)) + ") is not counted."
 	}
 	if units {
 		s += " Hours counted in cost units are not in this amount."
@@ -227,21 +228,20 @@ func currencies(c billing.Costs) []string {
 }
 
 // costWords are the amounts of c, one by currency and never added, after
-// about. An amount that rounds to nothing is not said to be nothing.
+// about. A free part is left out beside another; an amount that rounds to
+// nothing is not said to be nothing.
 func costWords(c billing.Costs, about string) string {
 	cent := big.NewRat(1, 100)
-	list := currencies(c)
-	if len(list) == 1 {
-		switch a := c.Amounts[list[0]]; {
-		case a.Sign() == 0:
-			return "No cost"
-		case a.Cmp(cent) < 0:
-			return "Less than 0.01 " + list[0]
-		}
+	list := slices.DeleteFunc(currencies(c), func(cur string) bool { return c.Amounts[cur].Sign() == 0 })
+	switch {
+	case len(list) == 0:
+		return "No cost"
+	case len(list) == 1 && c.Amounts[list[0]].Cmp(cent) < 0:
+		return "Less than 0.01 " + list[0]
 	}
 	words := make([]string, 0, len(list))
 	for _, cur := range list {
-		if a := c.Amounts[cur]; a.Sign() > 0 && a.Cmp(cent) < 0 {
+		if a := c.Amounts[cur]; a.Cmp(cent) < 0 {
 			words = append(words, "less than 0.01 "+cur)
 		} else {
 			words = append(words, billing.Cents(a)+" "+cur)
@@ -304,7 +304,9 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 }
 
 // addedCost asks to confirm what days more of ga cost: the time added only,
-// from its end to the new one.
+// from its end to the new one. While it waits for its GPU, that end is right
+// only when the time runs already; else the days come after a whole duration
+// that has not begun.
 func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.GPUReservation, lv nsLevel, days int) costQuestion {
 	size := ga.Spec.SliceSize()
 	what := gb(size) + " slice"
@@ -312,12 +314,22 @@ func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.G
 		what = cardsWords(int(n))
 	}
 	added := time.Duration(days) * day
-	return costQuestion{
+	waits, runs := ga.Status.Device == "", ga.Status.ReservedAt != nil || lv.from == reservation.DurationFromCreation
+	q := costQuestion{
 		title: "Add " + daysText(added) + "?", verb: "Add days", back: f.back, active: f.active,
 		pool: ga.Spec.Pool, what: what + " in " + poolTitle(s.catalog(ctx), ga.Spec.Pool), ga: ga,
 		start: reservation.DurationAnchor(ga).Add(ga.Spec.Duration.Duration), length: added,
-		atMost: ga.Status.Device == "" && lv.from == reservation.DurationFromCreation,
-		payer:  func(ctx context.Context) (payer, error) { return s.payerOf(ctx, ga.Namespace, lv) },
+		atMost: waits && runs,
+		payer: func(ctx context.Context) (payer, error) {
+			if ga.Status.Phase == "" {
+				return payer{}, errors.New("the controller has not judged the reservation yet: its pool may be closed to the team")
+			}
+			return s.payerOf(ctx, ga.Namespace, lv)
+		},
 		inputs: []string{string(ga.UID), strconv.FormatInt(ga.Generation, 10), strconv.Itoa(days)},
 	}
+	if waits && !runs {
+		q.start, q.after = time.Time{}, ga.Spec.Duration.Duration
+	}
+	return q
 }
