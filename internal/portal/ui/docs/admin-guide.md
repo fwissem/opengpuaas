@@ -73,7 +73,7 @@ Without a source none of these is shown, and a release already scheduled is with
 ### What is billed, and to whom
 
 - What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), and also card-hours for reservations in a whole-card pool (a slice the size of a card counts in GB-hours only). A card is normally not billed while it is unhealthy (see [Billing while a card is unhealthy](#billing-while-a-card-is-unhealthy)).
-- The hours are priced with the pool's price weight in force at the time: in the currency of that price, or in cost units, which are not money, when it has none.
+- The hours are priced with the pool's price weight in force at the time: in the currency of that price, or in cost units, which are not money, when it has none. A service level can have [its own price](#give-a-service-level-its-own-price), and a team [a discount](#give-a-team-a-discount).
 - The bill goes to the namespace's team, and to its organisation when the organisation label is set. The GPU activity is shown beside it and never billed.
 
 ### What the platform never does
@@ -146,6 +146,35 @@ The body (`Content-Type: application/json`, version `v1`): `id`, `event` (`sched
 Delivery: a 2xx is sent. 408, 429, 5xx or no answer is tried again after 10 s, 30 s and 90 s (each try at most 10 s); any other answer, a redirect included, fails at once. After the last try the GPUPool gets a Warning event `MaintenanceWebhookFailed` (without the address). Targets on loopback, link-local (169.254.0.0/16 with cloud metadata, fe80::/10), 0.0.0.0/8, broadcast or multicast addresses and the metadata addresses `fd00:ec2::254`, `100.100.100.200` and `168.63.129.16` are refused whatever DNS returns, also when written inside a NAT64 (`64:ff9b::/96`), 6to4 or IPv4-compatible IPv6 address; private ranges and cluster Services are allowed. No proxy is used. Logs give only the scheme and host of the address, and for a try with no answer the network error, which can name the address dialed: never the path or query, where many receivers carry a secret. Watch `opengpuaas_maintenance_webhook_deliveries_total{event,result}` (`sent`, `failed`, `dropped` when 256 warnings already wait, `refused` for a configuration or address refused) and `opengpuaas_maintenance_webhook_queue_length`.
 
 Who can change it: whoever may write Secrets in the application namespace (cluster administrators, and holders of a cluster-wide `edit` or `admin` binding) can change the address and read the keys; only cluster administrators and the operator may change `spec.maintenanceWebhook` (a portal token may not). A portal administrator can trigger warnings by setting maintenance, but cannot read or change the address.
+
+### Nodes outside OpenGPUaaS
+
+Every GPU node is in OpenGPUaaS until you take it out. A node outside is in no pool and gets no new reservation: you keep it for other applications. The portal changes the node with your own cluster rights: you need the right to change nodes, which a cluster administrator has.
+
+To take a node out:
+
+1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**.
+2. Press the switch. Nothing changes yet: the page that opens names the reservations still on the node, when each ends, and what happens to the GPU setup of the node.
+3. Reservations on the node run to their end. One without an end date holds the node until it is deleted: use **Delete now** beside it.
+4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed".
+
+What you can do with the node then depends on the setting `spec.unmanagedNodes.switchGPUStack` of the `OpenGPUaaS`:
+
+- **Off (the default)**: OpenGPUaaS changes nothing on the node. Its GPU setup stays as it is, MIG slices included. A cluster administrator prepares it for the other applications.
+- **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". A pod then asks for `nvidia.com/gpu`, in a namespace without a team: in one with a team it is refused. Before you turn the setting on, prepare the cluster as the [install guide](install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch".
+
+While OpenGPUaaS changes the GPU setup, the node shows the step:
+
+- "GPU setup switch **stopped** while ..." gives the reason. Do what it says. After a restart of the controller that can be: bring the node back, then take it out again.
+- "GPU setup switch **paused** while ..." means that the setting was turned off meanwhile. Nothing changes on the node until it is on again.
+
+To bring a node back:
+
+1. Stop the pods that use the GPUs of the node. While there is one, the portal refuses and lists them. It also refuses when it cannot read the pods with your rights.
+2. Press the switch, read the page, and press **Bring back to OpenGPUaaS**.
+3. If OpenGPUaaS had changed the GPU setup, it puts the MIG layout back first, which can need one more reboot. The setting must be on for this: while it is off, the cards do not return to their pools. The node says "Coming back" until it is done.
+
+Without the portal it is a label of the node: see [The same from the portal, the API and Git](#the-same-from-the-portal-the-api-and-git), also for the checks that you then make yourself.
 
 ### Observe the fleet and solve its problems
 
@@ -276,6 +305,46 @@ To correct a price with the wrong currency:
 - **It is in force**: add a new price from now on. The hours before keep the wrong currency in the product; correct them in your own billing system, from the export.
 
 While the currency cannot be read, or is not valid, a price that you add or edit has no currency yet: the pool has the condition `PricingApplied` False with reason `CurrencyUnread`. If its date comes meanwhile, an hour costs the lower of the price before and the new one, both in the currency of the price before, so nobody pays more than with a valid currency. Hours without a price before stay without one. Once the currency is valid the new price counts in full, from then on, in that currency; the hours before keep what they cost. A change from a currency of small units to one of large units, for example from JPY to EUR, makes those hours very cheap: set the currency first, then the prices.
+
+### Give a service level its own price
+
+A price of a pool can have a **factor** for a service level. An hour of a namespace of that level costs the price times the factor: 0.5 is half the price, 2 is double, 0 is free. A level without a factor pays the price as it is.
+
+No page sets a factor. A price that you add on **Pools and cards** has none: from its date every level pays the same.
+
+1. Run `oc edit gpupool <pool>`. This takes the right to write `gpupools` (see [The same from the portal, the API and Git](#the-same-from-the-portal-the-api-and-git), note 1).
+2. In `spec.pricing`, add an entry with its date `from`, its costs, and `levelFactors`: at most 8 levels, each with its `level` and its `factor`. The factor goes from 0 to 999.999999, in quotes.
+3. Check what counts, and from when (`effectiveFrom`): `oc get gpupool <pool> -o jsonpath='{range .status.appliedPricing[*]}{.effectiveFrom} {.costPerGBHour} {.costPerCardHour} {.levelFactors}{"\n"}{end}'`.
+
+- The factors belong to their price and start with it. Once the price is in force they stay: an edit is ignored, and the condition `PricingApplied` of the pool is False with reason `AppliedWeightChanged`. Add a new entry with a later date instead.
+- A factor for a level that is not configured does nothing. The condition then has the reason `PriceOfUnknownLevel`.
+- When the level of a namespace changes during a reservation, the factor of the new level counts from when the controller sees the change.
+
+### Give a team a discount
+
+A discount takes a percentage off every price for one team, from a date on. It comes after the factor: with a price of 2, a factor of 0.5 and 10 % off, an hour costs 0.9.
+
+No page sets or shows a discount. A change saved on the page of the team keeps it.
+
+1. Run `oc edit gputeam <team>`. This takes the right to write `gputeams` (note 1, as above). A team without this object gets it with the first change saved on its page.
+2. In `spec.discounts`, add an entry with its date `from` and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries.
+3. Check what counts, and from when (`effectiveFrom`): `oc get gputeam <team> -o jsonpath='{range .status.appliedDiscounts[*]}{.effectiveFrom} {.percent}{"\n"}{end}'`.
+
+- A discount never changes hours that are past: with a date in the past it counts from when the controller first sees it.
+- Discounts are not added up: from its date on, an entry replaces the one before.
+- Once in force it stays: an edit or a removal is ignored, and the condition `DiscountsApplied` of the team is False with reason `AppliedDiscountChanged`. Add an entry with a later date instead. **To end a discount, add an entry of 0.**
+- When a namespace moves to another team, its hours have the discount of the new team from when the controller sees the move.
+- When the discounts are changed while the clock of the controller's node and that of the API server differ by more than a minute, the team has the larger of the discounts by the two clocks.
+
+**A Git tool that deletes the `GPUTeam` and makes it again interrupts the discount.** From when the controller sees the deletion until it has read the new object, the team pays the price without a discount, also when the date in the file is in the past. The product does not correct these hours later: do it in your own billing system. Let the tool update the object, not replace it.
+
+**Before you delete a `GPUTeam`, end its discount** with an entry of 0. Delete the object after that date, while the controller runs. If it is deleted while no controller runs, a date shortly before can be lost: the hours after it are then billed as if it had not come.
+
+Who can see a discount:
+
+- **Users** do not see it as such. Their bill and their files have what an hour costs, all included, and `price_from` says since when. Whoever knows the price of the pool can work the discount out.
+- **Administrators** see it in the files of **Usage and billing**: beside the price of the pool, each interval has `level_factor`, `discount_percent` and `discount_from`.
+- **Whoever may read the `GPUTeam` objects or the billing records** (`GPUUsageRecord`) with `oc` sees it too. The role `opengpuaas-admin` may. Where OLM installed the product, so may whoever has the role `view`, `edit` or `admin` over the whole cluster, because OLM adds the objects of the product to these roles; with `edit` or `admin` they can also change the discounts. Give these roles over the whole cluster only to people who may know them.
 
 ### Billing while a card is unhealthy
 

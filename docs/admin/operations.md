@@ -52,6 +52,46 @@ To correct a price with the wrong currency:
 
 While the currency cannot be read, or is not valid, a price that you add or edit has no currency yet: the pool has the condition `PricingApplied` False with reason `CurrencyUnread`. If its date comes meanwhile, an hour costs the lower of the price before and the new one, both in the currency of the price before, so nobody pays more than with a valid currency. Hours without a price before stay without one. Once the currency is valid the new price counts in full, from then on, in that currency; the hours before keep what they cost. A change from a currency of small units to one of large units, for example from JPY to EUR, makes those hours very cheap: set the currency first, then the prices.
 
+### Give a service level its own price
+
+A price of a pool can have a **factor** for a service level. An hour of a namespace of that level costs the price times the factor: 0.5 is half the price, 2 is double, 0 is free. A level without a factor pays the price as it is.
+
+No page sets a factor. A price that you add on **Pools and cards** has none: from its date every level pays the same.
+
+1. Run `oc edit gpupool <pool>`. This takes the right to write `gpupools` (see [The same from the portal, the API and Git](../admin-guide.md#the-same-from-the-portal-the-api-and-git), note 1).
+2. In `spec.pricing`, add an entry with its date `from`, its costs, and `levelFactors`: at most 8 levels, each with its `level` and its `factor`. The factor goes from 0 to 999.999999, in quotes.
+3. Check what counts, and from when (`effectiveFrom`): `oc get gpupool <pool> -o jsonpath='{range .status.appliedPricing[*]}{.effectiveFrom} {.costPerGBHour} {.costPerCardHour} {.levelFactors}{"\n"}{end}'`.
+
+- The factors belong to their price and start with it. Once the price is in force they stay: an edit is ignored, and the condition `PricingApplied` of the pool is False with reason `AppliedWeightChanged`. Add a new entry with a later date instead.
+- A factor for a level that is not configured does nothing. The condition then has the reason `PriceOfUnknownLevel`.
+- When the level of a namespace changes during a reservation, the factor of the new level counts from when the controller sees the change.
+
+### Give a team a discount
+
+A discount takes a percentage off every price for one team, from a date on. It comes after the factor: with a price of 2, a factor of 0.5 and 10 % off, an hour costs 0.9.
+
+No page sets or shows a discount. A change saved on the page of the team keeps it.
+
+1. Run `oc edit gputeam <team>`. This takes the right to write `gputeams` (note 1, as above). A team without this object gets it with the first change saved on its page.
+2. In `spec.discounts`, add an entry with its date `from` and its `percent`: 0 to 100, at most 2 decimals, in quotes and without the sign %. A team can have 12 entries.
+3. Check what counts, and from when (`effectiveFrom`): `oc get gputeam <team> -o jsonpath='{range .status.appliedDiscounts[*]}{.effectiveFrom} {.percent}{"\n"}{end}'`.
+
+- A discount never changes hours that are past: with a date in the past it counts from when the controller first sees it.
+- Discounts are not added up: from its date on, an entry replaces the one before.
+- Once in force it stays: an edit or a removal is ignored, and the condition `DiscountsApplied` of the team is False with reason `AppliedDiscountChanged`. Add an entry with a later date instead. **To end a discount, add an entry of 0.**
+- When a namespace moves to another team, its hours have the discount of the new team from when the controller sees the move.
+- When the discounts are changed while the clock of the controller's node and that of the API server differ by more than a minute, the team has the larger of the discounts by the two clocks.
+
+**A Git tool that deletes the `GPUTeam` and makes it again interrupts the discount.** From when the controller sees the deletion until it has read the new object, the team pays the price without a discount, also when the date in the file is in the past. The product does not correct these hours later: do it in your own billing system. Let the tool update the object, not replace it.
+
+**Before you delete a `GPUTeam`, end its discount** with an entry of 0. Delete the object after that date, while the controller runs. If it is deleted while no controller runs, a date shortly before can be lost: the hours after it are then billed as if it had not come.
+
+Who can see a discount:
+
+- **Users** do not see it as such. Their bill and their files have what an hour costs, all included, and `price_from` says since when. Whoever knows the price of the pool can work the discount out.
+- **Administrators** see it in the files of **Usage and billing**: beside the price of the pool, each interval has `level_factor`, `discount_percent` and `discount_from`.
+- **Whoever may read the `GPUTeam` objects or the billing records** (`GPUUsageRecord`) with `oc` sees it too. The role `opengpuaas-admin` may. Where OLM installed the product, so may whoever has the role `view`, `edit` or `admin` over the whole cluster, because OLM adds the objects of the product to these roles; with `edit` or `admin` they can also change the discounts. Give these roles over the whole cluster only to people who may know them.
+
 ### Billing while a card is unhealthy
 
 With `spec.billing.pauseWhileCardUnhealthy` on (the 0.3 default) a card that turns unhealthy during a reservation is not billed until it is healthy again.

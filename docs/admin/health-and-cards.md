@@ -22,6 +22,36 @@ The body (`Content-Type: application/json`, version `v1`): `id`, `event` (`sched
 Delivery: a 2xx is sent. 408, 429, 5xx or no answer is tried again after 10 s, 30 s and 90 s (each try at most 10 s); any other answer, a redirect included, fails at once. After the last try the GPUPool gets a Warning event `MaintenanceWebhookFailed` (without the address). Targets on loopback, link-local (169.254.0.0/16 with cloud metadata, fe80::/10), 0.0.0.0/8, broadcast or multicast addresses and the metadata addresses `fd00:ec2::254`, `100.100.100.200` and `168.63.129.16` are refused whatever DNS returns, also when written inside a NAT64 (`64:ff9b::/96`), 6to4 or IPv4-compatible IPv6 address; private ranges and cluster Services are allowed. No proxy is used. Logs give only the scheme and host of the address, and for a try with no answer the network error, which can name the address dialed: never the path or query, where many receivers carry a secret. Watch `opengpuaas_maintenance_webhook_deliveries_total{event,result}` (`sent`, `failed`, `dropped` when 256 warnings already wait, `refused` for a configuration or address refused) and `opengpuaas_maintenance_webhook_queue_length`.
 
 Who can change it: whoever may write Secrets in the application namespace (cluster administrators, and holders of a cluster-wide `edit` or `admin` binding) can change the address and read the keys; only cluster administrators and the operator may change `spec.maintenanceWebhook` (a portal token may not). A portal administrator can trigger warnings by setting maintenance, but cannot read or change the address.
+
+### Nodes outside OpenGPUaaS
+
+Every GPU node is in OpenGPUaaS until you take it out. A node outside is in no pool and gets no new reservation: you keep it for other applications. The portal changes the node with your own cluster rights: you need the right to change nodes, which a cluster administrator has.
+
+To take a node out:
+
+1. Open **Pools and cards** in the Administration menu and go to **Nodes**. Each GPU node has the switch **Managed by OpenGPUaaS**.
+2. Press the switch. Nothing changes yet: the page that opens names the reservations still on the node, when each ends, and what happens to the GPU setup of the node.
+3. Reservations on the node run to their end. One without an end date holds the node until it is deleted: use **Delete now** beside it.
+4. Press **Take out of OpenGPUaaS**. The node says "Leaving OpenGPUaaS" with the number of reservations left, then "Not managed".
+
+What you can do with the node then depends on the setting `spec.unmanagedNodes.switchGPUStack` of the `OpenGPUaaS`:
+
+- **Off (the default)**: OpenGPUaaS changes nothing on the node. Its GPU setup stays as it is, MIG slices included. A cluster administrator prepares it for the other applications.
+- **On**: once the last reservation has ended, OpenGPUaaS turns MIG off and offers the whole GPUs of the node. On some clouds this needs one reboot of the node. Wait until the node says, for example, "Not managed - 4 whole GPUs for other applications". A pod then asks for `nvidia.com/gpu`, in a namespace without a team: in one with a team it is refused. Before you turn the setting on, prepare the cluster as the [install guide](../install.md) says under "Nodes outside OpenGPUaaS: the GPU stack switch".
+
+While OpenGPUaaS changes the GPU setup, the node shows the step:
+
+- "GPU setup switch **stopped** while ..." gives the reason. Do what it says. After a restart of the controller that can be: bring the node back, then take it out again.
+- "GPU setup switch **paused** while ..." means that the setting was turned off meanwhile. Nothing changes on the node until it is on again.
+
+To bring a node back:
+
+1. Stop the pods that use the GPUs of the node. While there is one, the portal refuses and lists them. It also refuses when it cannot read the pods with your rights.
+2. Press the switch, read the page, and press **Bring back to OpenGPUaaS**.
+3. If OpenGPUaaS had changed the GPU setup, it puts the MIG layout back first, which can need one more reboot. The setting must be on for this: while it is off, the cards do not return to their pools. The node says "Coming back" until it is done.
+
+Without the portal it is a label of the node: see [The same from the portal, the API and Git](../admin-guide.md#the-same-from-the-portal-the-api-and-git), also for the checks that you then make yourself.
+
 <!-- part 220 -->
 ### What each alert means and what to do
 

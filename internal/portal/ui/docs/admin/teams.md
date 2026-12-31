@@ -31,7 +31,7 @@
 ### What is billed, and to whom
 
 - What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), and also card-hours for reservations in a whole-card pool (a slice the size of a card counts in GB-hours only). A card is normally not billed while it is unhealthy (see [Billing while a card is unhealthy](../admin-guide.md#billing-while-a-card-is-unhealthy)).
-- The hours are priced with the pool's price weight in force at the time: in the currency of that price, or in cost units, which are not money, when it has none.
+- The hours are priced with the pool's price weight in force at the time: in the currency of that price, or in cost units, which are not money, when it has none. A service level can have [its own price](../admin-guide.md#give-a-service-level-its-own-price), and a team [a discount](../admin-guide.md#give-a-team-a-discount).
 - The bill goes to the namespace's team, and to its organisation when the organisation label is set. The GPU activity is shown beside it and never billed.
 
 <!-- part 82 -->
