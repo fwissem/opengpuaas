@@ -41,23 +41,30 @@ concurrency:
 
 permissions:
   contents: read
-  pull-requests: read # gitleaks lists the pull request commits
 
+# Three jobs in parallel, then "verify", the only check the merge rules read: it is green
+# only when all three succeeded. The jobs share the checks of make verify through
+# FULL_CHECKS; hack/release-check/workflow_test.go fails when one is lost or runs twice.
 jobs:
-  verify:
+  checks: # about 20 minutes
     # A skipped run is not a passed run: the merge rules ask for a successful one.
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: &ready github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
-    # A full run takes about 25 minutes; a hung one stops here instead of using the budget.
-    timeout-minutes: 60
+    # A hung job stops at its limit instead of using the budget.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read # gitleaks lists the pull request commits
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           # Third-party code runs in later steps: keep the job token out of .git/config.
           # Nothing after this pushes or fetches; gitleaks gets its token from env.
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           # Exact patch release, the same as the toolchain line of go.mod, so every
           # build (workstation, WSL, CI) uses it. The image build stage sets
@@ -66,14 +73,31 @@ jobs:
           cache: true
       - run: go version
       - run: make tools
-      # make verify in two steps: the quick checks fail in minutes; each check's
-      # duration goes to the job summary.
+      # The quick checks fail in minutes; each check's duration goes to the job summary.
       - name: make fast
-        id: fast
         run: make fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
+      - name: make verify-after-fast, all but test-envtest
+        run: make verify-after-fast FULL_CHECKS="govulncheck test-unit test-openshift-ai" TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  journeys: # about 8 minutes
+    if: *ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - *checkout
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          # The jobs would share one cache key and this one ends first: it would save a
+          # cache without the tools and the race builds the other two need.
+          cache: false
+      - run: go version
       - name: Portal journeys
         id: journeys
-        if: ${{ !cancelled() && steps.fast.outcome == 'success' }}
         timeout-minutes: 15
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -116,10 +140,30 @@ jobs:
           path: |
             ${{ runner.temp }}/journeys/**/workflows-report.json
             ${{ runner.temp }}/journeys/**/*.png
-      - name: make verify-after-fast
-        if: ${{ !cancelled() && steps.fast.outcome == 'success' }}
-        run: make verify-after-fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
-      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
-        if: ${{ !cancelled() }}
+
+  envtest: # about 31 minutes, the longest
+    if: *ready
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *go
+      - run: go version
+      - run: make tools
+      - name: make verify-after-fast, test-envtest only
+        run: make verify-after-fast FULL_CHECKS="test-envtest" TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
+
+  verify:
+    needs: [checks, journeys, envtest]
+    # always(): without it a failed job would leave this one skipped, not failed.
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Every job succeeded
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "job results: $RESULTS"
+          [ "$RESULTS" = "success success success" ]
