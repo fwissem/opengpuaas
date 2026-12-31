@@ -144,15 +144,21 @@ func TestPreflightStackSwitch(t *testing.T) {
 *) exit 1 ;;
 esac
 `
+	const other = "apiVersion: v1\ndata:\n  switchGPUStack: \"false\"\nkind: ConfigMap\nmetadata:\n  name: another\n---\n"
 	for name, tt := range map[string]struct {
-		on    string
-		names []string
+		on     string
+		names  []string
+		noList bool
+		before string // another document of the overlay
 	}{
-		"defaults":              {`"true"`, inventory.DevicePluginGPUNames},
-		"MIG profiles":          {`"true"`, []string{"nvidia.com/mig-1g.10gb", "nvidia.com/mig-3g*"}},
-		"the rule off":          {`"true"`, nil},
-		"renamed, among others": {`"true"`, []string{"nvidia.com/gpu", "example.com/gpu", "nvidia.com/gpu*", "nvidia.com/mi*"}},
-		"renamed, switch off":   {`"false"`, []string{"example.com/gpu"}},
+		"defaults":                  {on: `"true"`, names: inventory.DevicePluginGPUNames},
+		"MIG profiles":              {on: `"true"`, names: []string{"nvidia.com/mig-1g.10gb", "nvidia.com/mig-3g*"}},
+		"the rule off":              {on: `"true"`},
+		"renamed, among others":     {on: `"true"`, names: []string{"nvidia.com/gpu", "example.com/gpu", "nvidia.com/gpu*", "nvidia.com/mi*"}},
+		"renamed, switch off":       {on: `"false"`, names: []string{"example.com/gpu"}},
+		"no list":                   {on: `"true"`, noList: true},
+		"no list, switch off":       {on: `"false"`, noList: true},
+		"the key in another object": {on: `"true"`, names: []string{"example.com/gpu"}, before: other},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var quoted, uncounted []string
@@ -164,8 +170,10 @@ esac
 			}
 			slices.Sort(uncounted) // as the records are
 			overlay := t.TempDir()
-			rendered := "apiVersion: v1\ndata:\n  switchGPUStack: " + tt.on + "\nkind: ConfigMap\nmetadata:\n  name: opengpuaas-policy-params\n---\n" +
-				renderedPolicy("["+strings.Join(quoted, ", ")+"]")
+			rendered := tt.before + "apiVersion: v1\ndata:\n  switchGPUStack: " + tt.on + "\nkind: ConfigMap\nmetadata:\n  name: opengpuaas-policy-params\n"
+			if !tt.noList {
+				rendered += "---\n" + renderedPolicy("["+strings.Join(quoted, ", ")+"]")
+			}
 			if err := os.WriteFile(filepath.Join(overlay, "rendered.yaml"), []byte(rendered), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -175,8 +183,10 @@ esac
 			b, err := cmd.CombinedOutput()
 			out := strings.ReplaceAll(string(b), "\r\n", "\n")
 			want := "PASS  GPU stack switch: "
-			failed := tt.on == `"true"` && len(uncounted) > 0
-			if failed {
+			failed := tt.on == `"true"` && (tt.noList || len(uncounted) > 0)
+			if failed && tt.noList {
+				want = "FAIL  GPU stack switch: switchGPUStack is true and "
+			} else if failed {
 				want = "FAIL  GPU stack switch: switchGPUStack is true while devicePluginResourceNames lists " + strings.Join(uncounted, ", ") + ":"
 			}
 			if failed != (err != nil) {

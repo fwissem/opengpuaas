@@ -967,14 +967,21 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
 # pod uses a device-plugin GPU, and counts the pods by NVIDIA's names only
 # (internal/inventory DevicePluginGPUNames). With another name in the list, a
 # GPU in use could go to a team, so the two settings do not go together; the
-# operator refuses them too (Settings.Validate). It reads the overlay alone.
+# operator refuses them too (Settings.Validate). A list it does not find or
+# cannot read fails. It reads the overlay alone.
 check_stack_switch() { # the records of ag_awk
-  [ "$(printf '%s\n' "$1" | awk '$1 == "configmap" && $3 == "gpustack" {print $4; exit}')" = true ] || return 0
-  ss_bad="$(printf '%s\n' "$1" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1 | tr ',' '\n' |
+  # Anything but false counts as on, in any object of that name.
+  [ -n "$(printf '%s\n' "$1" | awk '$1 == "configmap" && $2 == "opengpuaas-policy-params" && $3 == "gpustack" && $4 != "" && $4 != "false"')" ] || return 0
+  ss_names="$(printf '%s\n' "$1" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p')"
+  if [ -z "$ss_names" ]; then
+    fail "GPU stack switch: switchGPUStack is true and the overlay has no devicePluginResourceNames in the policy gpu-extended-resource-protection, so the names cannot be checked. Put the policy back as deploy/base has it, or set switchGPUStack to false"
+    return 0
+  fi
+  ss_bad="$(printf '%s\n' "$ss_names" | tr ',' '\n' |
     awk '$0 != "" && $0 != "-" && $0 != "nvidia.com/gpu" && $0 != "nvidia.com/gpu.shared" && index($0, "nvidia.com/mig-") != 1 {
       printf "%s%s", (bad++ ? ", " : ""), ($0 == "BAD" ? "what this check cannot read" : "\"" $0 "\"")}')"
   if [ -n "$ss_bad" ]; then
-    fail "GPU stack switch: switchGPUStack is true while devicePluginResourceNames lists $ss_bad: the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, so it could give a GPU in use to a team. Set switchGPUStack to false, or let the device plugin publish those names and list no other (the operator refuses it too)"
+    fail "GPU stack switch: switchGPUStack is true while devicePluginResourceNames lists $ss_bad: the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, so it could give a GPU in use to a team. Set switchGPUStack to false; a node in the middle of a switch then stays as it is. To use the switch, first make the device plugin publish only names the switch counts, end every pod that still holds a GPU under another name, and only then correct devicePluginResourceNames: taking a name out of the list alone is not safe (the operator refuses it too)"
   else
     pass "GPU stack switch: on, and it counts the pods of every name in devicePluginResourceNames"
   fi

@@ -445,8 +445,10 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	if s.SwitchGPUStack && len(s.uncountedGPUNames()) > 0 {
 		add("unmanagedNodes.switchGPUStack cannot be true while devicePluginResourceNames lists %s: "+
 			"the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, "+
-			"so it could give a GPU in use to a team; set switchGPUStack to false, "+
-			"or let the device plugin publish those names and list no other", strings.Join(s.uncountedGPUNames(), ", "))
+			"so it could give a GPU in use to a team. Set switchGPUStack to false; a node in the middle of a switch then stays as it is. "+
+			"To use the switch, first make the device plugin publish only names the switch counts, "+
+			"end every pod that still holds a GPU under another name, and only then correct devicePluginResourceNames: "+
+			"taking a name out of the list alone is not safe", strings.Join(s.uncountedGPUNames(), ", "))
 	}
 	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
 		add("allocationPod.tolerationKeys: %v", err)

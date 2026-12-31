@@ -602,7 +602,9 @@ replacements:
 # ConfigMap opengpuaas-policy-params to "true" (deploy/base sets "false").
 # The NVIDIA DRA driver's kubelet plugin DaemonSet must first get the node
 # affinity opengpuaas.io/gpu-stack NotIn [whole] (docs/install.md, "Nodes
-# outside OpenGPUaaS").
+# outside OpenGPUaaS"). Never with a GPU resource name other than
+# nvidia.com/gpu, nvidia.com/gpu.shared and nvidia.com/mig-*: the switch does
+# not count a pod with another name, and its GPU could go to a team.
 # patches:
 #   - target:
 #       kind: ConfigMap

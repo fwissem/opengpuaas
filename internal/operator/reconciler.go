@@ -602,19 +602,22 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 		notReady(cr, refused, "the spec is refused and no earlier spec was applied; nothing was applied")
 		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
-	last, kept := FromSpec(*st.AppliedSpec, r.Images), "the spec is refused; the application is kept in step with the last valid spec"
-	if last.SwitchGPUStack && len(last.uncountedGPUNames()) > 0 {
-		// Applied by a version that accepted it. Refused too, it would end
-		// every repair and leave the controller's switch on.
+	last, hold := FromSpec(*st.AppliedSpec, r.Images), ""
+	if last.SwitchGPUStack && len(last.uncountedGPUNames())+len(s.uncountedGPUNames()) > 0 {
+		// A name the switch does not count, in the spec applied by a version
+		// that accepted it (refused too, it would end every repair) or in the
+		// refused one: the device plugin may publish it already. The text does
+		// not say that the switch is off: apply can stop before it writes that.
 		last.SwitchGPUStack = false
-		kept += ", with the GPU stack switch off"
+		hold = "; the GPU stack switch has to go off: until the key " + pools.ParamSwitchGPUStack + " of the ConfigMap " + PolicyParamsConfigMap +
+			" is \"false\", bring no node back to OpenGPUaaS (if it stays on, another condition says why)"
 	}
 	if again, why := check(last); again != "" {
-		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied")
+		notReady(cr, refused, "the spec is refused and the last applied spec is no longer valid ("+why+"); nothing was applied"+hold)
 		return ctrl.Result{RequeueAfter: resyncPeriod}, namesErr
 	}
 	res, err := r.apply(ctx, cr, last)
-	notReady(cr, refused, kept)
+	notReady(cr, refused, "the spec is refused; the application is kept in step with the last valid spec"+hold)
 	if err == nil && (res.RequeueAfter == 0 || res.RequeueAfter > resyncPeriod) {
 		res = ctrl.Result{RequeueAfter: resyncPeriod}
 	}
@@ -717,6 +720,13 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 		setCondition(cr, ConditionFor(PartNamespace), false, "MarkFailed", msg)
 		notReady(cr, "ApplyFailed", string(PartNamespace)+": "+msg)
 		return ctrl.Result{}, errors.New(msg)
+	}
+	if !s.SwitchGPUStack {
+		if err := r.stackSwitchOff(ctx, s.Namespace); err != nil {
+			setCondition(cr, ConditionFor(PartConfiguration), false, "ApplyFailed", err.Error())
+			notReady(cr, "ApplyFailed", string(PartConfiguration)+": "+err.Error())
+			return ctrl.Result{}, err
+		}
 	}
 
 	desired := s.PolicySettings()
@@ -888,6 +898,25 @@ func (r *Reconciler) applyApplication(ctx context.Context, cr *v1alpha1.OpenGPUa
 	}
 	setCondition(cr, ConditionReady, true, "Ready", "the application is installed and rolled out")
 	return ctrl.Result{RequeueAfter: cmp.Or(askAgain, resyncPeriod)}, nil
+}
+
+// stackSwitchOff turns a live GPU stack switch off before the policies are
+// written: they can wait for their type check or for the pools, and the switch
+// must not run meanwhile with a list it does not count. Only that key changes:
+// the other parameters follow the policies.
+func (r *Reconciler) stackSwitchOff(ctx context.Context, namespace string) error {
+	var cm corev1.ConfigMap
+	err := r.Kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: PolicyParamsConfigMap}, &cm)
+	// The controller keeps its last value for one it cannot read.
+	if v := cm.Data[pools.ParamSwitchGPUStack]; err == nil && v != "" && v != "false" {
+		was := cm.DeepCopy()
+		cm.Data[pools.ParamSwitchGPUStack] = "false"
+		err = r.Kube.Patch(ctx, &cm, client.MergeFrom(was))
+	}
+	if client.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("cannot turn the GPU stack switch off (%s in %s): %w", pools.ParamSwitchGPUStack, PolicyParamsConfigMap, err)
+	}
+	return nil
 }
 
 // heldPolicySettings are the settings the policies keep while checkPools

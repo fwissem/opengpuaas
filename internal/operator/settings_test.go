@@ -71,13 +71,13 @@ func TestValidate(t *testing.T) {
 		"unqualified ext res":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
 		"unqualified device-plugin name": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"gpu"}
-		}, "devicePluginResourceNames"},
+		}, "is not a domain-qualified resource name or such a prefix"},
 		"device-plugin star inside": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"nvidia.com/mig-*.shared"}
-		}, "devicePluginResourceNames"},
+		}, "is not a domain-qualified resource name or such a prefix"},
 		"device-plugin star alone": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"*"}
-		}, "devicePluginResourceNames"},
+		}, "is not a domain-qualified resource name or such a prefix"},
 		"device-plugin name twice": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"nvidia.com/gpu", "nvidia.com/gpu"}
 		}, "listed twice"},
