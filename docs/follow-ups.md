@@ -8,6 +8,10 @@ Known gaps and improvements recorded for after release 0.1.0, and, in the last s
 
 Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) and the release checks of the same day. The unit tests of `internal/auth`, `internal/portal`, `internal/inventory`, `internal/placement` and `internal/metricsauth` now run in parallel; tests that share a server or a package counter stay serial, each with a `// serial:` comment, and the envtest suites stay serial on their one API server.
 
+## The cost before the user confirms, 31 Dec 2026
+
+- **Request Lifetime on an existing reservation shows no cost** [Low, open, owner decision: no] Reserve says what a day of a Lifetime costs; the same request on My reservations goes out without a page of the cost (decision 127). Nothing is added before an administrator approves. Recommendation: show the cost of a day there too, after 0.3.
+
 ## A refused request, 25 Dec 2026
 
 - **A refused request kept the pool rules of its wait** [Medium, fixed, owner decision: no] A request that waited and was then refused kept `PoolAccess` and `WithinQuota` as an earlier reconcile wrote them, for good: the portal could say that a pool is closed to the team, or that access cannot be checked, on a request refused for another reason. Found by TestWholeCardTooManyCards, which failed when its request met a controller that had just started. The write of a refusal now removes both (TestRefusedCarriesNoPoolRules, TestRunningWhileBehind). Recommendation: none.

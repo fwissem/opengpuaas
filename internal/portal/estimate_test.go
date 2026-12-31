@@ -575,7 +575,7 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 		"reserve, held after the end":             {from: reservation.DurationFromCreation, first: -1, form: reserve, want: "Waiting is free. After the end date the GPU still counts until you release it, for up to 3 days."},
 		"reserve, held a day after the end":       {from: reservation.DurationFromCreation, first: -1, form: reserve, setup: func(s testServer) { s.srv.cfg.ExpiryGrace = 24 * time.Hour }, want: "you release it, for up to 1 day."},
 		"reserve, deleted at the end":             {from: reservation.DurationFromCreation, first: -1, form: reserve, setup: func(s testServer) { s.srv.cfg.ExpiryGrace = 0 }, want: "Waiting is free. Reserve"},
-		"a Lifetime has no end date":              {from: reservation.DurationFromCreation, first: -1, form: with(reserve, fieldLifetime, confirmYes), want: "Waiting is free. Until an administrator approves"},
+		"a Lifetime, from the creation":           {from: reservation.DurationFromCreation, first: -1, form: with(reserve, fieldLifetime, confirmYes), want: "Waiting is free. Until an administrator approves"},
 		"reserve, another price after the end":    {from: reservation.DurationFromReserved, first: -1, then: 36, form: reserve, want: maybeLater},
 		"reserve, not known after a price":        {from: reservation.DurationFromReserved, first: -1, unread: 36, form: reserve, want: maybeLater},
 		"reserve, cards in maintenance":           {from: reservation.DurationFromReserved, first: 36, form: reserve, setup: maintenanceSoon, want: costUnknown},
@@ -685,6 +685,48 @@ func TestAddDaysAfterAnEarlierEnd(t *testing.T) {
 			}
 			if rec = s.postForm(t, "/namespaces/team-b/assignments/cut/extend", "alice", confirmed(t, rec.Body.String()), true); rec.Code != http.StatusSeeOther || len(s.kube.patches) != 1 {
 				t.Errorf("the confirmation: %d, %d patches", rec.Code, len(s.kube.patches))
+			}
+		})
+	}
+}
+
+// TestCostAfterTheEndDate: the days after the end date are not in the amount,
+// but a price that starts in them is named, on Add days, Reserve and a Lifetime.
+func TestCostAfterTheEndDate(t *testing.T) {
+	t.Parallel()
+	const counts, later = " After the end date the GPU still counts until you release it, for up to 3 days.", " A later price may apply then."
+	reserve := daysForm("team-b", "pool-a", "20Gi", "1")
+	for name, tt := range map[string]struct {
+		first, then int    // hours from now to the first price in EUR and to a higher one
+		currency    string // of the higher one; "": not known
+		form        url.Values
+		want, not   string
+	}{
+		"add, higher from the new end":      {first: -1000, then: 47, currency: "EUR", want: counts + later},
+		"add, not known after the new end":  {first: -1000, then: 60, want: counts + later},
+		"add, higher after those days":      {first: -1000, then: 47 + 72, currency: "EUR", want: counts, not: later},
+		"reserve, higher after the end":     {first: -1000, then: 30, currency: "EUR", form: reserve, want: counts + later},
+		"a Lifetime, first price today":     {first: 12, form: with(reserve, fieldLifetime, confirmYes), want: "it ends after 1 day like any reservation." + counts, not: later},
+		"a Lifetime, higher after that end": {first: -1000, then: 30, currency: "EUR", form: with(reserve, fieldLifetime, confirmYes), want: "it ends after 1 day like any reservation." + counts + later},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestServer(t) // the time counts from the creation
+			now := s.clk.Now()
+			prices := []v1alpha1.AppliedPriceWeight{price(now.Add(time.Duration(tt.first)*time.Hour), "EUR", "0.02")}
+			if tt.then != 0 {
+				p := price(now.Add(time.Duration(tt.then)*time.Hour), tt.currency, "0.2")
+				p.CurrencyUnread = tt.currency == ""
+				prices = append(prices, p)
+			}
+			setPrices(s, prices...)
+			path, form := routeAssign, tt.form
+			if form == nil { // held for an hour, of 24
+				path, form = "/namespaces/team-b/assignments/long/extend", extendForm(idleAssignment(s, "team-b", "long"), "1")
+			}
+			text := pageText(s.postForm(t, path, "alice", form, true).Body.String())
+			if !strings.Contains(text, tt.want) || tt.not != "" && strings.Contains(text, tt.not) {
+				t.Errorf("want %q, not %q: %s", tt.want, tt.not, text)
 			}
 		})
 	}

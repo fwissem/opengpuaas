@@ -190,7 +190,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	pricedUntil := func(end time.Time) bool {
 		return len(currencies(tariff.Estimate(held, billing.Attrs{}, from, end).Costs)) > 0
 	}
-	priced, longest := pricedUntil(to), from.AddDate(10, 0, 0)
+	priced, longest := pricedUntil(to), from.AddDate(100, 0, 0)
 	known := to // a price after it does not count, or is said to be left out
 	switch {
 	case q.lifetime || !priced && (q.later || q.unknown != ""):
@@ -228,21 +228,26 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 		len(tariff.Estimate(held, attrs, from, longest).Changes) > 0) {
 		what += " If you wait for the GPU, a later price may apply."
 	}
-	if s.cfg.ExpiryGrace > 0 && !q.lifetime {
-		what += " After the end date the GPU still counts until you release it, for up to " + daysText(s.cfg.ExpiryGrace) + "."
+	after := ""
+	if grace := s.cfg.ExpiryGrace; grace > 0 {
+		after = " After the end date the GPU still counts until you release it, for up to " + daysText(grace) + "."
+		// A second earlier: a price that starts at the end is one too.
+		if _, next := tariff.At(to.Add(-time.Second), attrs); !next.IsZero() && next.Before(to.Add(grace)) {
+			after += " A later price may apply then."
+		}
 	}
 	perDay := tariff.Day(held, attrs, at)
 	first := periodCost(e, q.length, q.atMost, sameCosts(perDay, tariff.Day(held, attrs, from)))
 	if !q.lifetime {
-		return []string{first, what}
+		return []string{first, what + after}
 	}
 	if len(currencies(perDay)) > 0 {
 		first = costWords(perDay, "About ") + " a day, at today's price. No end date."
-		if next := tariff.Estimate(held, attrs, at, at.AddDate(10, 0, 0)).Changes; len(next) > 0 {
+		if next := tariff.Estimate(held, attrs, at, at.AddDate(100, 0, 0)).Changes; len(next) > 0 {
 			first += " The price changes on " + changeDays(next[:1]) + "."
 		}
 	}
-	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation."}
+	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation." + after}
 }
 
 // sameCosts tells whether a and b are the same amounts.
@@ -379,7 +384,8 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 
 // addedCost asks to confirm what days more of ga cost: the time added only,
 // from its end to the new one, which is more than those days when that end came
-// earlier than the duration says (a maintenance, cancelled since). While it waits for its first GPU, that end is
+// earlier than the duration says (a maintenance, cancelled since, or time given
+// up in a managed pool). While it waits for its first GPU, that end is
 // right only when the time runs from the creation; else the days come after a
 // whole duration that has not begun. Once held, its end never moves.
 func (s *Server) addedCost(ctx context.Context, f assignmentFlow, ga *v1alpha1.GPUReservation, lv nsLevel, days int) costQuestion {
