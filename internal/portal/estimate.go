@@ -362,7 +362,7 @@ func requestCost(in assignInput, p *assignPage, facts *teamFacts, ga *v1alpha1.G
 		title: "Reserve this GPU?", verb: "Reserve", back: routeAssign + "?" + form.Encode(), active: "assign",
 		pool: p.Pool, what: held + " in " + p.PoolTitle, ga: ga, length: ga.Spec.Duration.Duration,
 		atMost: p.from == reservation.DurationFromCreation, lifetime: in.lifetime,
-		later: in.lifetime || p.from == reservation.DurationFromReserved,
+		later: p.from == reservation.DurationFromReserved,
 		payer: func(context.Context) (payer, error) {
 			if !p.judged {
 				return payer{}, errLevelUnknown
