@@ -49,7 +49,9 @@ check "one failed" 1 1 "${all/PASS/FAIL}" "$one" "${two/PASS/FAIL}" "$three" FAI
 # image, tree and cluster, and in no other case.
 cat > "$dir/oc" <<'OC'
 #!/usr/bin/env bash
-# STUB_LATER: the image of all three once go test has run.
+# Once go test has run: STUB_LATER is the image of all three, and STUB_LOG_LOST
+# takes the operator's start line away.
+[ -z "$STUB_LOG_LOST" ] || [ ! -e "$STUB_ARGS" ] || STUB_LOG=""
 [ -z "$STUB_LATER" ] || [ ! -e "$STUB_ARGS" ] || STUB_OPERATOR="$STUB_LATER" STUB_CONTROLLER="$STUB_LATER" STUB_PORTAL="$STUB_LATER"
 case "$*" in
   *"rollout status"*) exit "$STUB_ROLLOUT" ;;
@@ -83,7 +85,7 @@ record() {
   local v what="$1" want="$2" starts="$3" image="quay.io/example/app@$digest" got=no
   shift 3
   rm -f "$STUB_ARGS" "$E2E_RESULT_FILE"
-  export STUB_ROLLOUT=0 STUB_CLUSTER=$cluster STUB_OPERATOR="$image" STUB_CONTROLLER="$image" STUB_PORTAL="$image" STUB_LATER="" \
+  export STUB_ROLLOUT=0 STUB_CLUSTER=$cluster STUB_OPERATOR="$image" STUB_CONTROLLER="$image" STUB_PORTAL="$image" STUB_LATER="" STUB_LOG_LOST="" \
     STUB_CHANGED="" STUB_TREE=$tree STUB_IMAGE_TREE=$tree STUB_TWO="$two" \
     STUB_LOG='{"level":"INFO","msg":"starting operator","version":"v0.3.0-1-gabc1234 (commit abc1234)","namespace":"x"}'
   for v in "$@"; do export "${v?}"; done
@@ -96,10 +98,13 @@ record "a whole pass is recorded" 0 yes
 want="^\\{\"tree\":\"$tree\",\"image\":\"$digest\",\"cluster\":\"$cluster\",\"finished\":\"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\",\"result\":\"managed pools: 4 of 4 expected tests passed, 0 failed, 0 skipped\"\\}\$"
 grep -qE "$want" "$E2E_RESULT_FILE" || { echo "FAIL: the result file: $(cat "$E2E_RESULT_FILE" 2>&1)"; failures=$((failures + 1)); }
 record "a skipped test is not recorded" 1 yes STUB_TWO="${two/PASS/SKIP}"
+record "a start line that is gone after the test" 0 yes STUB_LOG_LOST=yes
 record "a changed worktree" 1 no STUB_CHANGED=" M go.mod"
 record "an image of another tree" 1 no STUB_IMAGE_TREE=9990000000000000000000000000000000000000
 record "an image of a changed worktree" 1 no STUB_LOG='{"msg":"starting operator","version":"v0.3.0-1-gabc1234-dirty (commit abc1234)"}'
 record "no start line in the operator's log" 1 no STUB_LOG=""
+record "a commit that is not in this clone" 1 no STUB_LOG='{"msg":"starting operator","version":"v0.3.0-1-gdef5678 (commit def5678)"}'
+grep -q "or its commit is not in this clone" "$dir/said" || { echo "FAIL: it does not say that the commit may be missing: $(cat "$dir/said")"; failures=$((failures + 1)); }
 record "the controller has another image" 1 no STUB_CONTROLLER="$other"
 record "the operator has another image" 1 no STUB_OPERATOR="$other"
 record "the portal has another image" 1 no STUB_PORTAL="$other"
@@ -107,6 +112,8 @@ record "an image without a digest" 1 no STUB_OPERATOR=quay.io/example/app:v1 STU
 record "a Deployment that is not rolled out" 1 no STUB_ROLLOUT=1
 record "a cluster that does not answer" 1 no STUB_CLUSTER=""
 record "another image after the test" 1 yes STUB_LATER="$other"
+record "a folder that is not there" 1 no E2E_RESULT_FILE="$dir/none/result.json"
+E2E_RESULT_FILE="$dir/result.json"
 rm -f "$STUB_ARGS"
 echo "an earlier result" > "$E2E_RESULT_FILE"
 check "a result file that is there already" 1 0 "$all" "$one" "$two" "$three" PASS

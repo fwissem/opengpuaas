@@ -38,24 +38,33 @@ installed() {
 
 # candidate prints what the result is about: "tree":..,"image":..,"cluster":..
 candidate() {
-  local changed tree image version cluster
+  local changed tree image cluster
   changed="$(git status --porcelain)" || no_record "git status failed"
   [ -z "$changed" ] || no_record "the worktree has changes"
   tree="$(git rev-parse --verify 'HEAD^{tree}')" || no_record "the tree of HEAD is not known"
   image="$(installed)" || exit 1
-  # The operator says at its start from which commit its image was built.
-  version="$("$oc" -n opengpuaas-operator logs deployment/opengpuaas-operator | sed -n 's/.*"msg":"starting operator","version":"\([^"]*\)".*/\1/p' | head -n 1)"
-  [[ $version =~ ^[^\ ]+\ \(commit\ ([0-9a-f]{7,64})\)$ && $version != *-dirty* ]] ||
-    no_record "the operator's log does not say from which commit its image was built: ${version:-no start line, restart the operator}"
-  [ "$(git rev-parse --verify "${BASH_REMATCH[1]}^{tree}")" = "$tree" ] || no_record "the image was built from another tree: $version"
   cluster="$("$oc" get namespace kube-system -o 'jsonpath={.metadata.uid}')"
   [[ $cluster =~ ^[0-9a-f-]{36}$ ]] || no_record "the cluster does not say which one it is"
   printf '"tree":"%s","image":"%s","cluster":"%s"' "$tree" "$image" "$cluster"
 }
 
+# built_here refuses an image that was not built from this tree. The operator says
+# at its start from which commit it was. Asked once: the digest is compared later.
+built_here() {
+  local version built
+  version="$("$oc" -n opengpuaas-operator logs deployment/opengpuaas-operator | sed -n 's/.*"msg":"starting operator","version":"\([^"]*\)".*/\1/p' | head -n 1)"
+  [[ $version =~ ^[^\ ]+\ \(commit\ ([0-9a-f]{7,64})\)$ && $version != *-dirty* ]] ||
+    no_record "the operator's log does not say from which commit its image was built: ${version:-no start line, restart the operator}"
+  built="$(git rev-parse --verify "${BASH_REMATCH[1]}^{tree}")"
+  [ -n "$built" ] && [[ $before == "\"tree\":\"$built\","* ]] ||
+    no_record "the image was not built from this tree, or its commit is not in this clone: $version"
+}
+
 if [ -n "$record" ]; then
   [ ! -e "$record" ] || no_record "$record is there already, give each run a new file"
+  [ -d "$(dirname "$record")" ] || no_record "the folder of $record is not there"
   before="$(candidate)" || exit 1
+  built_here
 fi
 out="$(mktemp)" || exit 1
 trap 'rm -f "$out"' EXIT
