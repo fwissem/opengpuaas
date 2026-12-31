@@ -192,8 +192,11 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	}
 	priced, longest := pricedUntil(to), from.AddDate(10, 0, 0)
 	known := to // a price after it does not count, or is said to be left out
-	if q.lifetime || !priced && (q.later || q.unknown != "") {
+	switch {
+	case q.lifetime || !priced && (q.later || q.unknown != ""):
 		known = longest
+	case !priced:
+		known = to.Add(s.cfg.ExpiryGrace) // it is held, and billed, until its deletion
 	}
 	switch {
 	case tariff.UnreadWithin(held, from, known):
@@ -224,6 +227,9 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if q.later && !q.lifetime && (e.Unpriced > 0 || tariff.UnreadWithin(held, from, longest) ||
 		len(tariff.Estimate(held, attrs, from, longest).Changes) > 0) {
 		what += " If you wait for the GPU, a later price may apply."
+	}
+	if s.cfg.ExpiryGrace > 0 && !q.lifetime {
+		what += " After the end date the GPU still counts until you release it, for up to " + daysText(s.cfg.ExpiryGrace) + "."
 	}
 	perDay := tariff.Day(held, attrs, at)
 	first := periodCost(e, q.length, q.atMost, sameCosts(perDay, tariff.Day(held, attrs, from)))
