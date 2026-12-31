@@ -4,17 +4,145 @@ All notable changes to OpenGPUaaS. Versions follow the OLM bundle version in `ha
 
 ## 0.3.0 (unreleased)
 
-Version 0.3 is for fresh install only.
+**Version 0.3 is for fresh install only.** There is no upgrade from 0.2 or 0.1: uninstall the earlier version first, then install 0.3. The billing records of an earlier version are not carried over, so export them before you uninstall.
 
-- The GPU stack switch takes a node out only while it can read that the GPU plugin's DaemonSet stays off a switched node. `scripts/install.sh` finds NVIDIA's DaemonSet and gives the controller the right to read that one; after an installation with the operator, `scripts/grant-rights.sh` does. When it cannot prove which DaemonSet is NVIDIA's, it creates nothing and prints the command that names one. `scripts/uninstall.sh` takes it away first.
+Version 0.3 is not released. It is tested with the simulated driver on OpenShift 4.22. On a real GPU, only the GPU stack switch and the reservations made during that test are proven in 0.3 so far, on one A100 80GB. Read "Tested on" and "Known limits" at the end of this section.
 
-- The portal no longer logs unverified usernames or upstream authentication errors and rejects credential headers as username sources. In 0.2.0 and 0.2.1, the portal could log credentials if an administrator manually set `--user-header` to `Authorization`, `Proxy-Authorization` or `Cookie`. It could also log error text from a failed token review.
+What is off until an administrator turns it on: the OpenShift AI option, the GPU stack switch of nodes outside OpenGPUaaS, reservation notices, prices in a currency, factors per service level, discounts per team, and the alerts component. Two defaults are now on: the billing pause for unhealthy cards, and durations that count from the first GPU hold (see "Changed").
 
-- The billing pause is now on by default: a card that becomes unhealthy during a reservation is not billed until it is healthy again. The reservation keeps its end date. Timed durations and level limits now count from the first GPU hold by default. A request still waiting expires at creation plus its duration. Existing holds keep their end dates.
-- To set the initial billing pause to Off and count waiting time, set `spec.billing.pauseWhileCardUnhealthy: false` and `spec.reservations.durationFrom: Creation`. For a manifest install, set `billingPauseWhileCardUnhealthy: "false"` and `reservationDurationFrom: Creation` in the policy parameters.
-- With the billing pause on, only the unhealthy cards of a reservation of several whole cards are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and memory that were billed, and the reservation's message names the unhealthy cards. Not yet checked on real GPUs. (decision 113)
-- A pod that takes a GPU of a pool or protected class through a ResourceClaimTemplate no longer starts, also when the template is older than the install or the pool: it stays pending, with the reason in its events. Before, it got a GPU without a reservation, a quota or a bill. Templates of other classes and drivers work as before. (decision 118)
-- Reservation notices, off by default: a reservation that ends soon, pods stopped at the stop time, a waiting request that got its GPU, an idle reservation. They show on My reservations and go, signed, to the webhook of the maintenance warnings. An administrator chooses them in Settings, with a test message. The metric `opengpuaas_maintenance_webhook_deliveries_total` has the new events and the result `withdrawn`.
+### Added
+
+For users:
+
+- **Simpler pages.** A reservation reads in three lines: its name and one status, the GPU with its size and pool, the dates with the actions. The rest is under History. Reserve a GPU has one list with every size and how many are free. A pool with no card online is greyed "offline". No page shows a technical class name; administrators find those in a folded part. A refused Lifetime request is a grey note, not an error. (#257, #261, #265, #266, #300)
+- **Guides by topic.** The user guide and the administrator guide are split into linked topics. The user guide has a search. The old addresses and bookmarks still work. (#276, #277)
+- **Reservation notices, off by default.** Four notices: a reservation that ends soon, pods stopped at the stop time, a waiting request that got its GPU, an idle reservation. They show on My reservations and go, signed, to the webhook of the maintenance warnings. A notice names the team and the pool, never the user, the namespace or the price. No email. An administrator chooses them in Settings, or with `spec.notifications` (`notificationEvents` and `expiryNoticeHours` in the policy parameters). Webhook delivery needs a signing key. The metric `opengpuaas_maintenance_webhook_deliveries_total` has the new events and the result `withdrawn`. (#318)
+
+For administrators:
+
+- **Observe.** A new entry in the Administration menu, read only: an overview of the cards, one row per card, one page per card, a list of problems with what to do, and 30 days of use and demand per pool. Every table has a CSV file. "No data" is said with its reason and is never shown as 0. A card shows the code of its last Xid error, not a number of errors. Usage figures need the activity source, which is `none` by default. (#279, #280, #281, #283, #286, #287, #292, #293)
+- **Nodes outside OpenGPUaaS.** An administrator takes a node out of every pool on Pools and cards, after a confirmation page, or with the node label `opengpuaas.io/managed=false`. Reservations already on the node run to their end; no new one is placed there. A node does not come back from the portal while pods use its GPUs. (#257)
+- **GPU stack switch, off by default, classic route only.** With `spec.unmanagedNodes.switchGPUStack: true` (`switchGPUStack` in the policy parameters), the controller turns the cards of such a node into whole GPUs for other applications once no reservation is left on it, and back when the node returns. Before MIG goes off or the device plugin goes on, it waits until the DRA plugin, its slices and every allocated claim have been gone for one minute. To use it, an administrator adds one node rule to the DRA driver's DaemonSet, sets the `mixed` MIG strategy, and gives the controller the right to read that DaemonSet ([docs/install.md](docs/install.md), "Nodes outside OpenGPUaaS: the GPU stack switch"). `scripts/install.sh` finds NVIDIA's DaemonSet and gives this right; after an installation with the operator, `scripts/grant-rights.sh` does. When it cannot prove which DaemonSet is NVIDIA's, it creates nothing and prints the command that names one. Without the right the switch takes no node out and says why. `scripts/uninstall.sh` takes the right away first. (#257, #328, #331)
+- **Managed pools, only on an installation by the operator.** A cluster administrator writes one `GPUPoolClass` with the card model and the nodes, all of them or a list of names. The operator makes the DeviceClass, keeps its protections in place and removes it at the end. A new pool is ready after about five minutes and starts closed: nobody can reserve there until an administrator opens it. A pool that is deleted takes no new request, and its running work goes on to its end. Its name can never be used again. There is no portal page for this yet: use `oc` or Git. Pools made by hand work as before. (#302, #319, #320, #322, #325, #326, #327)
+- **Prices in a currency.** `spec.billing.currency` takes a code such as `EUR`; without it prices stay in cost units. Set the currency before the first price: a price keeps for good the currency it was first seen with. Amounts in two currencies are never added up. New metric `opengpuaas_billing_amount` with the label `currency`. (#307)
+- **Factors and discounts, set with `oc` or from Git.** A price can have a factor per service level (`GPUPool.spec.pricing[].levelFactors`: 0.5 is half, 0 is free). A team can have a discount in percent from a date (`GPUTeam.spec.discounts`). Past hours keep the factor and the discount they were billed with. A user's file shows what his hours cost, without naming the discount. (#314, #315)
+- **Hours that cannot be right are not charged.** A bill with more hours than the reservation can have held is flagged for the administrator and costs 0. Usage and billing shows the hours recorded and the hours possible; the administrator settles them. (#295)
+- **Backup and restore of the billing records.** The administrator guide has the commands. A restore only adds records that are missing. (#301)
+- **OpenShift AI option, off by default.** A workbench or a model server that names a reservation's hardware profile gets the GPU of that reservation. It needs OpenShift AI 3.5 or later. An administrator turns on `spec.openshiftAI.enabled` (or adds the component `deploy/components/openshift-ai`), then opens each pool with `GPUPool.spec.openshiftAI`. A reservation is offered when it is marked with `spec.openshiftAI: true`; the mark is set with `oc` or from Git, there is no box in the portal. It is an offer, not a lock: a claim written by hand still works in every pool. (#284, #291, #297)
+- **Layout planning (Technology Preview, guide only, not for production).** A `GPUNodeLayout` shows the cards of a node, who holds them and what a new slice layout would change. It only estimates. This version cannot apply a layout, and "Ready" does not say that the card accepts it. There is no portal page. It needs the activity source `prometheus`. (#304, #323)
+- **The same from the portal, the API and Git.** The administrator guide has a table that names, for each portal action, the object and the fields that do the same. (#294)
+- **Policy check before an installation.** `scripts/install.sh --typecheck-only` lets the API server check the admission policies before anything is installed. It may create the CRDs that are missing, nothing else that stays. (#262, #299)
+
+### Alerts
+
+The alerts component (`deploy/components/alerts`) is optional. An installation with the operator does not include it: apply its two files by hand. New alerts:
+
+| Alert | Severity | When |
+|---|---|---|
+| `OpenGPUaaSControllerDown`, `OpenGPUaaSPortalDown`, `OpenGPUaaSLoginDown` | critical | The controller, the portal or the login has stopped for about 5 minutes. (#282) |
+| `OpenGPUaaSRequestsHeld` | critical | The controller places no new reservation, because its copy of the cluster is behind. (#306) |
+| `OpenGPUaaSPoolRequestsHeld` | warning | A managed pool places no new reservation. (#322) |
+| `OpenGPUaaSBillingClockWrong` | warning | The clock of the controller's node differs from the API server's by more than a minute. (#295) |
+| `OpenGPUaaSBillNotCharged` | warning | New hours were flagged and not charged. (#295) |
+| `OpenGPUaaSOpenShiftAIHelperDown` | critical | The helper of the OpenShift AI option has stopped. (#291) |
+
+### Changed
+
+- **Billing pause, now on by default.** A card that becomes unhealthy during a reservation is not billed until it is healthy again. The reservation keeps its end date. Of several whole cards only the unhealthy ones are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and the memory that were billed. (#310, #312, decision 113)
+- **Durations, now counted from the first GPU hold by default.** Waiting no longer shortens a reservation. A request still waiting expires at its creation plus its duration. Existing holds keep their end dates. (#312)
+- To go back to the 0.2 defaults, set `spec.billing.pauseWhileCardUnhealthy: false` and `spec.reservations.durationFrom: Creation`. For a manifest install, set `billingPauseWhileCardUnhealthy: "false"` and `reservationDurationFrom: Creation` in the policy parameters.
+- **Each held hour keeps the price of that hour,** also when the price changed, or was removed, while the controller was down. A price that has been in force stays in the pool's status, and the same date cannot be used again with another cost. A price date must be a date the controller can read. (#285)
+- **Export files have more last columns.** Interval files: `flag`, `recorded_hours`, `possible_hours`. Report files: `not_charged_gb_hours`, `not_charged_card_hours`. With a currency, `currency` and `amount` follow; an administrator's interval file can also have `level_factor`, `discount_percent` and `discount_from`. A report line in two currencies is two rows, with the hours on the first only. Check the programs that read these files. (#295, #307, #314, #315)
+- **Reserved comes 1 to 3 seconds later.** A reservation is Reserved only once the controller's short-lived pod has let go of the GPU claim. This avoids a user's pod that stays stuck when it starts in the same second. (#324)
+- **After a restart, the controller waits for a complete copy of the cluster** before it places or refuses a request. Before, a team could get more GPUs than its quota, or be refused a request that fits. Releases, renewals and expiry go on meanwhile. (#306)
+- **Names in the menu.** Inventory is now Free GPUs, My namespaces is now My reservations. A request the controller refuses reads "Refused"; "Failed" stays for a real failure. The addresses are the same. The oldest five Lifetime requests that wait are at the top of the Reservations page. (#265, #266)
+- **Charts moved.** The capacity and demand charts are now in Observe, Over time. `/admin/overview` leads there, and `/admin/fragmentation` leads to the Cards page of Observe. (#286, #292)
+- **Faster and safer pages.** The billing report of an old month no longer reads every later record. The Reservations page reads events in small pages, so one team's events can no longer exhaust the portal's memory. (#288, #290)
+
+### Removed
+
+- The table of teammates on My reservations. (#266)
+- The demand of all pools added up over 30 days: it is now per pool. The last 24 hours still have a line for all pools. (#292)
+
+### Security
+
+- **Credentials in the portal's log.** The portal no longer logs unverified usernames or upstream authentication errors, and it rejects credential headers as username sources. In 0.2.0 and 0.2.1, the portal could log credentials if an administrator manually set `--user-header` to `Authorization`, `Proxy-Authorization` or `Cookie`. It could also log error text from a failed token review. (#321)
+- **GPUs through an old claim template.** A pod that takes a GPU of a pool or protected class through a ResourceClaimTemplate no longer starts, also when the template is older than the install or the pool: it stays pending, with the reason in its events. Before, it got a GPU without a reservation, a quota or a bill. Templates of other classes and drivers work as before. (#320, decision 118)
+- **Nobody decides his own Lifetime request,** also with `oc` or from Git. The requester of a reservation can no longer be changed. A reservation without a requester is decided by nobody, and one can no longer be created already approved. The rule compares user names, not people. (#296)
+- **An administrator's own token stays with the API server.** The portal follows no redirect with it, and sends a change once. When the cluster is too busy, the page says so at once. (#317)
+- **A team's status holds money, so only the controller and cluster administrators may write it.** (#315)
+- New admission policies: `managed-label-protection`, `managed-node-delete-protection`, `unmanaged-node-claims` and `gpu-stack-node-writes` (nodes), `chosen-node-claims` (managed pools), `gpunodelayout-write-protection` (layout planning). The operator adds `gpupoolclass-write-protection`, `managed-deviceclass-protection`, `pool-editor-binding-guard` and `operator-restrictions-webhook`. The OpenShift AI option adds four of its own.
+- `SECURITY.md` says how to report a vulnerability in private. (#271)
+
+### New rights
+
+RBAC cannot narrow some of these rights; the policy named with them does.
+
+| Who | New right | Limited by |
+|---|---|---|
+| Controller | List, watch and patch nodes | `gpu-stack-node-writes`: three labels and one annotation, only on nodes outside OpenGPUaaS |
+| Controller | Read `GPUPoolClass` and `GPUNodeLayout`, write their status; read one admission policy and its binding by name | `gpupoolclass-write-protection`, `gpunodelayout-write-protection` |
+| Controller, only if an administrator gives it | Read NVIDIA's one DaemonSet, by name | The Role itself |
+| Controller, only with the OpenShift AI option | Read, create and update OpenShift AI's hardware profiles | `controller-restrictions-profiles` |
+| Portal | List nodes; read one `GPUPoolClass` by name | Read only |
+| The portal's token of a signed-in administrator | Read and patch nodes, list pods | That administrator's own rights; `namespace-label-fence`: the label `opengpuaas.io/managed` only |
+| Operator | Create and delete DeviceClasses | `managed-deviceclass-protection`: those of its own pools |
+| Operator | Create webhook configurations; change and delete its one, by name | `operator-restrictions-webhook`: that one, with its exact content |
+| Operator | List role bindings of the cluster and `DataScienceCluster`; the rights above that it gives to the controller and the portal; its new policies, by name | Its policies |
+| OpenShift AI helper, only with the option | List reservations in every namespace, and the two reviews that guard its metrics | No write |
+
+The operator's package also has the role `opengpuaas-pool-editor`. It only limits the portal's tokens. Never bind it to anybody.
+
+### Tested on
+
+- **OpenShift 4.22 (Kubernetes 1.35), simulated driver:** the end-to-end suite and the browser journeys. The last run, on the code of 31 December 2026, passed 145 scenarios and all 68 journeys. Three scenarios do not run there: the installation through OLM, and two with unhealthy cards, which need a Kubernetes feature that 4.22 does not serve. The portal refuses Dynamic MIG there, as it should, so the scenario of the mode switch cannot pass on 4.22.
+- **OpenShift 5.0, simulated driver:** the MIG mode switch from the portal, and the checks of managed pools during their development. The whole suite has not run on OpenShift 5 for 0.3.
+- **One real A100 80GB** (OpenShift 4.22, static MIG, classic route, DRA driver 0.5.1, one node with one card): the GPU stack switch out and back, with reservations of 10, 20 and 40 GB slices.
+- OpenShift 4.21 is accepted by the preflight and is not tested.
+
+### Known limits
+
+Installation and versions:
+
+- Fresh install only. Static MIG is the default; Dynamic MIG is a Technology Preview, not for production.
+- The MIG mode can be switched to Dynamic from the portal only on OpenShift 5 (Kubernetes 1.36 or later).
+- The operator's OLM packaging is experimental: never installed through OLM on a cluster. Managed pools need the operator.
+- The controller, the portal and the login run as one copy each: a restart is a short outage. Running pods keep their GPU.
+- The default monitoring is still the platform's. User workload monitoring stays an install option.
+
+Not proven on real GPUs:
+
+- Everything that needs two cards or two GPU nodes: the billing pause of one card among several, strict order, a pool of chosen nodes.
+- Observe, notices, prices, the OpenShift AI option and layout planning ran with the simulated driver only.
+- The GPU stack switch with a pod outside OpenGPUaaS that uses the GPU while the node goes out: unit tests only. A pod that stays Terminating during a switch has no proven recovery; the install guide says what to collect.
+- A size limit. No test with many cards was completed for 0.3.
+
+Managed pools:
+
+- When a pool is made or removed, the operator waits 190 seconds for every API server to follow the new rules. This was seen only on clusters with one API server. If one is later than that, a GPU could be used without a reservation, a quota or a bill. Run `scripts/preflight.sh` after each removal: check 20 lists such a claim.
+- For a pool made by hand, a claim that is older than the pool gets a GPU when the DeviceClass appears. The preflight lists it.
+- Keep the operator's namespace closed to everybody but cluster administrators: with its access, somebody could delete every DeviceClass of the cluster.
+
+Billing:
+
+- Hours come from the clock of the controller's node. When it is wrong, hours can be missing from a bill. They are added only if this clock and the API server's are both wrong at the same moment. A closed amount is corrected in your own billing system.
+- After about 63 faults in one reservation of several cards, nothing more of it is billed, its healthy cards included.
+- What is not in the last backup is lost. Reservations and charts are not restored. The restore was tried against a local API server, not yet on a cluster.
+- The portal shows no price before a reservation is made and no cost so far, and it has no page for factors and discounts. Team budgets are not in 0.3.
+- Whoever has the role `view` over the whole cluster can read the discounts where OLM adds the product's objects to that role.
+
+Observe and alerts:
+
+- Usage history is kept for 512 cards at most; the pages say how many cards have none. Uncorrected memory errors show only if the GPU exporter publishes them.
+- Two slices of the same size on one card show no usage and are never released as idle.
+- The alerts for a stopped controller, portal or login were checked with the Prometheus engine on made-up data, not yet on a cluster.
+
+OpenShift AI:
+
+- Tested with stand-ins for its objects, not yet with the real product. An `LLMInferenceService` is not served, and a project that Kueue manages gets no profile.
+- When the option is turned off, running work keeps its GPU until the reservation ends.
+
+The other open findings are in [docs/follow-ups.md](docs/follow-ups.md), and the issues of the NVIDIA stack in [docs/known-issues.md](docs/known-issues.md).
 
 ## 0.2.1 (unreleased)
 
