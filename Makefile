@@ -208,9 +208,10 @@ endif
 	go test $(RACE) -count=1 -timeout 20m $$(go list ./... | grep -v -e /internal/controller)
 
 # Gate before a tag, run by a script (hack/release-check): open follow-ups above Low, known limits
-# above Low without the owner's acceptance, CI not green for the dev tree, tag commit not the gated tree.
+# above Low without the owner's acceptance, CI not green for the dev tree, tag commit not the gated tree,
+# no pass of make e2e-managedpool on two clusters with that tree and the image to release.
 .PHONY: release-check
-release-check: ## Gate before a tag. SKIP_CI=1 offline; TAG_COMMIT=<sha> GATED_TREE=<tree id> (read from the environment) check the tag commit.
+release-check: ## Gate before a tag. SKIP_CI=1 offline; TAG_COMMIT=<sha> GATED_TREE=<tree id> MANAGEDPOOL_RESULTS=<file>,<file> RELEASE_IMAGE=<digest> (read from the environment) check the tag commit.
 	go run ./hack/release-check $(if $(filter 1,$(SKIP_CI)),-skip-ci)
 
 # Run the portal against local test doubles. The browser is supplied by the
@@ -275,6 +276,7 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 
 # The managed pools need an application installed by the operator, so they are
 # not in the suite above. Green only when every expected test ran and passed.
+# A release needs it on two clusters: E2E_RESULT_FILE=<new file> keeps the pass for release-check.
 .PHONY: e2e-managedpool
 e2e-managedpool: ## Run the managed-pool scenario against the cluster in KUBECONFIG (needs E2E_MANAGED_MODELS, see test/e2e/managedpool_test.go).
 	bash hack/e2e-managedpool.sh

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func writeDocs(t *testing.T, followUps, knownIssues, changelog string) []string {
@@ -37,6 +38,11 @@ func TestRun(t *testing.T) {
 	t.Parallel()
 	green := devAnswers(`[{"databaseId":1,"headSha":"`+devSHA+`","conclusion":"success","event":"pull_request"}]`, nil)
 	red := devAnswers(`[{"databaseId":2,"headSha":"`+devSHA+`","conclusion":"failure","event":"pull_request"}]`, nil)
+	tagAnswers := withAnswers(green, map[string]any{
+		"git rev-parse --verify " + tagSHA + "^{commit}": tagSHA + "\n",
+		"git rev-parse --verify " + tagSHA + "^{tree}":   devTree + "\n",
+	})
+	poolsPassed := writeResults(t, record(devTree, releaseImage, clusterOne, time.Now(), allPassed), record(devTree, releaseImage, clusterTwo, time.Now(), allPassed))
 	const openMedium = "- **Bad** [Medium, open, owner decision: no] x. Recommendation: y."
 	tests := []struct {
 		name       string
@@ -52,29 +58,28 @@ func TestRun(t *testing.T) {
 	}{
 		{
 			name: "everything passes offline", followUps: goodItem, extra: []string{"-skip-ci"},
-			wantCode: 0, wantOut: "release-check: OK (CI check skipped; tag tree not checked)\n",
+			wantCode: 0, wantOut: "release-check: OK (CI check skipped; tag tree and managed pools not checked)\n",
 		},
 		{
 			name: "everything passes with a green CI", followUps: goodItem, answers: green,
-			wantCode: 0, wantOut: "release-check: OK (tag tree not checked)\n",
+			wantCode: 0, wantOut: "release-check: OK (tag tree and managed pools not checked)\n",
 		},
 		{
 			name: "everything checked prints a bare OK", followUps: goodItem,
-			answers: withAnswers(green, map[string]any{
-				"git rev-parse --verify " + tagSHA + "^{commit}": tagSHA + "\n",
-				"git rev-parse --verify " + tagSHA + "^{tree}":   devTree + "\n",
-			}),
-			extra:    []string{"-tag-commit", tagSHA, "-gated-tree", devTree},
+			answers:  tagAnswers,
+			extra:    []string{"-tag-commit", tagSHA, "-gated-tree", devTree, "-managedpool-results", poolsPassed, "-release-image", releaseImage},
 			wantCode: 0, wantOut: "release-check: OK\n",
 		},
 		{
 			name: "tag commit and tree from the environment", followUps: goodItem,
-			answers: withAnswers(green, map[string]any{
-				"git rev-parse --verify " + tagSHA + "^{commit}": tagSHA + "\n",
-				"git rev-parse --verify " + tagSHA + "^{tree}":   devTree + "\n",
-			}),
-			env:      map[string]string{"TAG_COMMIT": tagSHA, "GATED_TREE": devTree},
+			answers:  tagAnswers,
+			env:      map[string]string{"TAG_COMMIT": tagSHA, "GATED_TREE": devTree, "MANAGEDPOOL_RESULTS": poolsPassed, "RELEASE_IMAGE": releaseImage},
 			wantCode: 0, wantOut: "release-check: OK\n",
+		},
+		{
+			name: "a tag without the managed pools' results is refused", followUps: goodItem, answers: tagAnswers,
+			env:      map[string]string{"TAG_COMMIT": tagSHA, "GATED_TREE": devTree, "RELEASE_IMAGE": releaseImage},
+			wantCode: 1, wantErrHas: []string{"release-check: FAIL: managed pools: want the results of 2 clusters, got 0"},
 		},
 		{
 			name: "tag commit from the environment without a gated tree", followUps: goodItem,
@@ -84,7 +89,7 @@ func TestRun(t *testing.T) {
 		{
 			name: "gated tree alone does not count as a tag check", followUps: goodItem,
 			extra: []string{"-skip-ci", "-gated-tree", devTree}, wantCode: 0,
-			wantOut: "release-check: OK (CI check skipped; tag tree not checked)\n",
+			wantOut: "release-check: OK (CI check skipped; tag tree and managed pools not checked)\n",
 		},
 		{
 			name: "positional argument", followUps: goodItem, extra: []string{"-skip-ci", "stray"},

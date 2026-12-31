@@ -12,6 +12,7 @@ cat "$STUB_OUT"
 exit "$STUB_RC"
 GO
 chmod +x "$dir/go"
+unset E2E_RESULT_FILE
 export STUB_ARGS="$dir/args" STUB_OUT="$dir/out" STUB_RC=0 PATH="$dir:$PATH"
 
 one="    --- PASS: TestManagedPool/its_DeviceClass_is_nobody_else's (2.10s)"
@@ -42,6 +43,74 @@ check "one more was skipped" 1 0 "$all" "$one" "$two" "$three" "--- SKIP: TestMa
 check "one that is not listed" 1 0 "$all" "$one" "$two" "$three" "--- PASS: TestManagedPoolMore (0.00s)" PASS
 check "go test failed after all passed" 1 1 "$all" "$one" "$two" "$three" FAIL
 check "one failed" 1 1 "${all/PASS/FAIL}" "$one" "${two/PASS/FAIL}" "$three" FAIL
+
+# The result file for make release-check (E2E_RESULT_FILE), with an oc and a git
+# that answer from the variables below: written after a whole pass, about a known
+# image, tree and cluster, and in no other case.
+cat > "$dir/oc" <<'OC'
+#!/usr/bin/env bash
+# STUB_LATER: the image of all three once go test has run.
+[ -z "$STUB_LATER" ] || [ ! -e "$STUB_ARGS" ] || STUB_OPERATOR="$STUB_LATER" STUB_CONTROLLER="$STUB_LATER" STUB_PORTAL="$STUB_LATER"
+case "$*" in
+  *"rollout status"*) exit "$STUB_ROLLOUT" ;;
+  "get namespace kube-system "*) printf '%s' "$STUB_CLUSTER" ;;
+  "get opengpuaas cluster "*) printf '%s' opengpuaas ;;
+  *"logs deployment/opengpuaas-operator") printf '%s\n' '{"level":"INFO","msg":"other"}' "$STUB_LOG" ;;
+  "-n opengpuaas-operator get deployment opengpuaas-operator "*) printf '%s' "$STUB_OPERATOR" ;;
+  "-n opengpuaas get deployment opengpuaas-controller "*) printf '%s' "$STUB_CONTROLLER" ;;
+  "-n opengpuaas get deployment opengpuaas-portal "*) printf '%s' "$STUB_PORTAL" ;;
+  *) echo "oc was asked: $*" >&2; exit 1 ;;
+esac
+OC
+cat > "$dir/git" <<'GIT'
+#!/usr/bin/env bash
+case "$*" in
+  "status --porcelain") printf '%s' "$STUB_CHANGED" ;;
+  "rev-parse --verify HEAD^{tree}") echo "$STUB_TREE" ;;
+  "rev-parse --verify abc1234^{tree}") echo "$STUB_IMAGE_TREE" ;;
+  *) echo "git was asked: $*" >&2; exit 1 ;;
+esac
+GIT
+chmod +x "$dir/oc" "$dir/git"
+tree=7ee0000000000000000000000000000000000000
+digest="sha256:$(printf '1%.0s' {1..64})"
+other="quay.io/example/app@sha256:$(printf '2%.0s' {1..64})"
+cluster=0a000000-0000-4000-8000-000000000001
+export E2E_OC=oc E2E_RESULT_FILE="$dir/result.json"
+# record <what> <exit code wanted> <is go test started: yes|no> [VAR=value]...
+# runs a whole pass with one answer changed; a file may be there only at exit code 0.
+record() {
+  local v what="$1" want="$2" starts="$3" image="quay.io/example/app@$digest" got=no
+  shift 3
+  rm -f "$STUB_ARGS" "$E2E_RESULT_FILE"
+  export STUB_ROLLOUT=0 STUB_CLUSTER=$cluster STUB_OPERATOR="$image" STUB_CONTROLLER="$image" STUB_PORTAL="$image" STUB_LATER="" \
+    STUB_CHANGED="" STUB_TREE=$tree STUB_IMAGE_TREE=$tree STUB_TWO="$two" \
+    STUB_LOG='{"level":"INFO","msg":"starting operator","version":"v0.3.0-1-gabc1234 (commit abc1234)","namespace":"x"}'
+  for v in "$@"; do export "${v?}"; done
+  check "$what" "$want" 0 "$all" "$one" "$STUB_TWO" "$three" PASS
+  [ -e "$STUB_ARGS" ] && got=yes
+  [ "$got" = "$starts" ] || { echo "FAIL $what: go test started: $got, want $starts"; failures=$((failures + 1)); }
+  if [ "$want" -ne 0 ] && [ -e "$E2E_RESULT_FILE" ]; then echo "FAIL $what: it left a result file"; failures=$((failures + 1)); fi
+}
+record "a whole pass is recorded" 0 yes
+want="^\\{\"tree\":\"$tree\",\"image\":\"$digest\",\"cluster\":\"$cluster\",\"finished\":\"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z\",\"result\":\"managed pools: 4 of 4 expected tests passed, 0 failed, 0 skipped\"\\}\$"
+grep -qE "$want" "$E2E_RESULT_FILE" || { echo "FAIL: the result file: $(cat "$E2E_RESULT_FILE" 2>&1)"; failures=$((failures + 1)); }
+record "a skipped test is not recorded" 1 yes STUB_TWO="${two/PASS/SKIP}"
+record "a changed worktree" 1 no STUB_CHANGED=" M go.mod"
+record "an image of another tree" 1 no STUB_IMAGE_TREE=9990000000000000000000000000000000000000
+record "an image of a changed worktree" 1 no STUB_LOG='{"msg":"starting operator","version":"v0.3.0-1-gabc1234-dirty (commit abc1234)"}'
+record "no start line in the operator's log" 1 no STUB_LOG=""
+record "the controller has another image" 1 no STUB_CONTROLLER="$other"
+record "the operator has another image" 1 no STUB_OPERATOR="$other"
+record "the portal has another image" 1 no STUB_PORTAL="$other"
+record "an image without a digest" 1 no STUB_OPERATOR=quay.io/example/app:v1 STUB_CONTROLLER=quay.io/example/app:v1 STUB_PORTAL=quay.io/example/app:v1
+record "a Deployment that is not rolled out" 1 no STUB_ROLLOUT=1
+record "a cluster that does not answer" 1 no STUB_CLUSTER=""
+record "another image after the test" 1 yes STUB_LATER="$other"
+rm -f "$STUB_ARGS"
+echo "an earlier result" > "$E2E_RESULT_FILE"
+check "a result file that is there already" 1 0 "$all" "$one" "$two" "$three" PASS
+[ ! -e "$STUB_ARGS" ] && [ "$(cat "$E2E_RESULT_FILE")" = "an earlier result" ] || { echo "FAIL: an earlier result file is not left alone"; failures=$((failures + 1)); }
 
 [ "$failures" -eq 0 ] || { echo "e2e-managedpool-test: $failures failed"; exit 1; }
 echo "e2e-managedpool-test: ok"
