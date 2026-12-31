@@ -49,6 +49,9 @@ func TestCheckManagedPools(t *testing.T) {
 	second := func(tree, image string, finished time.Time, result string) []string {
 		return []string{one, record(tree, image, clusterTwo, finished, result)}
 	}
+	ofCluster := func(uid string) []string {
+		return []string{one, record(devTree, releaseImage, uid, hourAgo, allPassed)}
+	}
 	tests := []struct {
 		name   string
 		bodies []string
@@ -81,6 +84,26 @@ func TestCheckManagedPools(t *testing.T) {
 			name: "a test was skipped", image: releaseImage, want: "is not a whole pass",
 			bodies: second(devTree, releaseImage, hourAgo, "managed pools: 4 of 4 expected tests passed, 0 failed, 1 skipped"),
 		},
+		{
+			name: "one test of one", image: releaseImage, want: "is not a whole pass",
+			bodies: second(devTree, releaseImage, hourAgo, "managed pools: 1 of 1 expected tests passed, 0 failed, 0 skipped"),
+		},
+		{
+			name: "one test fewer than the list", image: releaseImage, want: "is not a whole pass",
+			bodies: second(devTree, releaseImage, hourAgo, "managed pools: 3 of 3 expected tests passed, 0 failed, 0 skipped"),
+		},
+		{
+			name: "one test more than the list", image: releaseImage, want: "is not a whole pass",
+			bodies: second(devTree, releaseImage, hourAgo, "managed pools: 5 of 5 expected tests passed, 0 failed, 0 skipped"),
+		},
+		{name: "a blank cluster", bodies: ofCluster(" "), image: releaseImage, want: "names no cluster"},
+		{name: "a malformed cluster", bodies: ofCluster("lab-two"), image: releaseImage, want: "names no cluster"},
+		{name: "the first cluster in capitals", bodies: ofCluster(strings.ToUpper(clusterOne)), image: releaseImage, want: "names no cluster"},
+		{name: "the first cluster and a space", bodies: ofCluster(clusterOne + " "), image: releaseImage, want: "names no cluster"},
+		{name: "the first cluster and a line end", bodies: ofCluster(clusterOne + "\n"), image: releaseImage, want: "names no cluster"},
+		{name: "the first cluster without separators", bodies: ofCluster(strings.ReplaceAll(clusterOne, "-", "")), image: releaseImage, want: "names no cluster"},
+		{name: "separators at other places", bodies: ofCluster("0a0000000-000-4000-8000-000000000001"), image: releaseImage, want: "names no cluster"},
+		{name: "separators only", bodies: ofCluster(strings.Repeat("-", 36)), image: releaseImage, want: "names no cluster"},
 		{name: "an empty file", bodies: []string{one, ""}, image: releaseImage, want: "cannot read"},
 		{name: "a cut file", bodies: []string{one, two[:60]}, image: releaseImage, want: "cannot read"},
 		{name: "no cluster", bodies: []string{one, record(devTree, releaseImage, "", hourAgo, allPassed)}, image: releaseImage, want: "names no cluster"},
@@ -117,4 +140,36 @@ func TestCheckManagedPoolsWithoutATree(t *testing.T) {
 	now := time.Now()
 	files := writeResults(t, record("", releaseImage, clusterOne, now, allPassed), record("", releaseImage, clusterTwo, now, allPassed))
 	assertContains(t, checkManagedPools(now, files, releaseImage, ""), []string{"is of the tree"})
+}
+
+func TestCheckManagedPoolsBlankEntries(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	files := writeResults(t, record(devTree, releaseImage, clusterOne, now, allPassed), record(devTree, releaseImage, clusterTwo, now, allPassed))
+	if got := checkManagedPools(now, files, releaseImage, devTree); len(got) != 0 {
+		t.Fatalf("want no problems without a blank entry, got %v", got)
+	}
+	for _, list := range []string{files + ",", "," + files, strings.Replace(files, ",", ",,", 1), strings.Replace(files, ",", ", ,", 1), ",", " "} {
+		got := checkManagedPools(now, list, releaseImage, devTree)
+		if len(got) != 1 || !strings.Contains(got[0], "blank entry") {
+			t.Errorf("%q: want one problem about a blank entry, got %v", list, got)
+		}
+	}
+}
+
+// The number of tests a whole pass has is that of the list in the script.
+func TestManagedPoolsTestsIsTheScriptsList(t *testing.T) {
+	t.Parallel()
+	script, err := os.ReadFile(filepath.Join("..", "e2e-managedpool.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, list, begins := strings.Cut(string(script), "\nexpected=\"")
+	list, _, ends := strings.Cut(list, "\"\n")
+	if !begins || !ends {
+		t.Fatal("no list of the expected tests in hack/e2e-managedpool.sh")
+	}
+	if n := len(strings.Split(list, "\n")); n != managedPoolsTests {
+		t.Errorf("the script expects %d tests, the release check %d", n, managedPoolsTests)
+	}
 }

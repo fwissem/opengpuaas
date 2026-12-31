@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -12,9 +13,13 @@ import (
 // managedPoolsMaxAge is how long a result counts: the clusters change too.
 const managedPoolsMaxAge = 14 * 24 * time.Hour
 
+// managedPoolsTests is how many tests hack/e2e-managedpool.sh lists.
+const managedPoolsTests = 4
+
 var (
 	imageDigestRe = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	poolsPassedRe = regexp.MustCompile(`^managed pools: ([1-9]\d*) of (\d+) expected tests passed, 0 failed, 0 skipped$`)
+	// clusterUIDRe is the one spelling in which Kubernetes gives a UID.
+	clusterUIDRe = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 )
 
 // managedPoolsResult is the file hack/e2e-managedpool.sh writes after a run
@@ -32,8 +37,13 @@ type managedPoolsResult struct {
 // long ago, for the gated tree and the image to release. No other gate runs it.
 // The files are the caller's word, as the gated tree is.
 func checkManagedPools(now time.Time, files, image, gated string) []string {
-	paths := strings.FieldsFunc(files, func(r rune) bool { return r == ',' })
+	var paths []string
+	if files != "" {
+		paths = strings.Split(files, ",")
+	}
 	switch {
+	case slices.ContainsFunc(paths, func(p string) bool { return strings.TrimSpace(p) == "" }):
+		return []string{fmt.Sprintf("managed pools: MANAGEDPOOL_RESULTS %q has a blank entry", files)}
 	case len(paths) != 2:
 		return []string{fmt.Sprintf("managed pools: want the results of 2 clusters, got %d (MANAGEDPOOL_RESULTS=<file>,<file> of make e2e-managedpool)", len(paths))}
 	case !imageDigestRe.MatchString(image):
@@ -65,8 +75,8 @@ func checkManagedPools(now time.Time, files, image, gated string) []string {
 // problems says why the result does not count for this tree and image.
 func (r managedPoolsResult) problems(now time.Time, image, gated string) []string {
 	var problems []string
-	if m := poolsPassedRe.FindStringSubmatch(r.Result); m == nil || m[1] != m[2] {
-		problems = append(problems, fmt.Sprintf("is not a whole pass: %q", r.Result))
+	if want := fmt.Sprintf("managed pools: %[1]d of %[1]d expected tests passed, 0 failed, 0 skipped", managedPoolsTests); r.Result != want {
+		problems = append(problems, fmt.Sprintf("is not a whole pass: %q, want %q", r.Result, want))
 	}
 	if r.Tree == "" || r.Tree != gated {
 		problems = append(problems, fmt.Sprintf("is of the tree %s, not of the gated tree %s", r.Tree, gated))
@@ -74,8 +84,8 @@ func (r managedPoolsResult) problems(now time.Time, image, gated string) []strin
 	if r.Image != image {
 		problems = append(problems, fmt.Sprintf("ran on the image %s, not on the image to release %s", r.Image, image))
 	}
-	if r.Cluster == "" {
-		problems = append(problems, "names no cluster")
+	if !clusterUIDRe.MatchString(r.Cluster) {
+		problems = append(problems, fmt.Sprintf("names no cluster by its UID: %q", r.Cluster))
 	}
 	switch age := now.Sub(r.Finished); {
 	case age > managedPoolsMaxAge:
