@@ -263,7 +263,7 @@ func (p *SizesPublisher) syncGPUPools(ctx context.Context, list []v1alpha1.GPUPo
 			stored[name] = obj.Status.UnmanagedNodes
 		}
 	}
-	stacks := p.switchGPUStacks(ctx, entries, stored, invs, gpuPods)
+	stacks := p.switchGPUStacks(ctx, entries, stored, invs)
 	// The setting is read once per pass, and only when a pool that is not
 	// managed is missing.
 	var newDefault, known, read bool

@@ -192,12 +192,15 @@ type SizesPublisher struct {
 	// off. stackWaits are, by node, the switch's current waits, migWritten
 	// when the switch wrote a node's nvidia.com/mig.config, kept until the
 	// state is seen leaving success or migSettle passes; stopStackPoll stops
-	// the refresh armed while a switch waits (decision 90). Only the publish
-	// loop uses them.
+	// the refresh armed while a switch waits (decision 90). stackFacts is, by
+	// node, what this run knows of a switch, settle the settle time
+	// (pluginSettle). Only the publish loop uses them.
 	gpuStackOn    func() bool
 	stackWaits    map[string]stackWait
 	migWritten    map[string]time.Time
 	stopStackPoll func()
+	stackFacts    map[string]*stackFacts
+	settle        time.Duration
 	// stopWake stops the one-shot refresh armed at the earliest future
 	// date (wakeAtDates).
 	stopWake func()
@@ -277,6 +280,7 @@ func NewSizesPublisher(c cache.Cache, writer client.Client, cfg Config) *SizesPu
 		unknownLogged: map[string]string{},
 		seen:          map[string]bool{},
 		startupGrace:  sizesStartupGrace,
+		settle:        pluginSettle,
 		now:           time.Now,
 		armGrace: func(d time.Duration, f func()) func() {
 			t := time.AfterFunc(d, f)

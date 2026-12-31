@@ -3,12 +3,14 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -127,4 +129,58 @@ func requestsGPU(p *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// NVIDIADriver is the name of NVIDIA's DRA driver, fixed in its program.
+const NVIDIADriver = "gpu.nvidia.com"
+
+// PluginOwner is the DaemonSet that made a pod of a DRA driver's kubelet plugin.
+type PluginOwner struct {
+	Namespace, Name string
+	UID             types.UID
+}
+
+// DRAPlugins returns, by driver of drivers, the DaemonSets whose pods among
+// pods are that driver's kubelet plugin: a DaemonSet controls the pod, and
+// one container both mounts a hostPath and names the driver (namesDriver).
+// Any phase counts. A heuristic, not an identity check: the caller holds on
+// anything unclear.
+func DRAPlugins(pods []corev1.Pod, drivers []string) map[string][]PluginOwner {
+	out := map[string][]PluginOwner{}
+	for i := range pods {
+		p := &pods[i]
+		ds := metav1.GetControllerOf(p)
+		if ds == nil || ds.Kind != "DaemonSet" || !strings.HasPrefix(ds.APIVersion, "apps/") {
+			continue
+		}
+		hostPaths := map[string]bool{}
+		for _, v := range p.Spec.Volumes {
+			hostPaths[v.Name] = v.HostPath != nil
+		}
+		owner := PluginOwner{Namespace: p.Namespace, Name: ds.Name, UID: ds.UID}
+		for _, c := range p.Spec.Containers {
+			if !slices.ContainsFunc(c.VolumeMounts, func(m corev1.VolumeMount) bool { return hostPaths[m.Name] }) {
+				continue
+			}
+			for _, d := range drivers {
+				if namesDriver(&c, d) && !slices.Contains(out[d], owner) {
+					out[d] = append(out[d], owner)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// namesDriver tells whether the container runs driver's kubelet plugin: its
+// DRIVER_NAME is driver (the simulated driver), or, for NVIDIA's, its
+// command runs gpu-kubelet-plugin, in a shell script or not. Both are fixed
+// by the program; the chart's names and paths are not.
+func namesDriver(c *corev1.Container, driver string) bool {
+	if slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "DRIVER_NAME" && e.Value == driver }) {
+		return true
+	}
+	return driver == NVIDIADriver && slices.ContainsFunc(slices.Concat(c.Command, c.Args), func(s string) bool {
+		return slices.ContainsFunc(strings.Fields(s), func(word string) bool { return path.Base(word) == "gpu-kubelet-plugin" })
+	})
 }
