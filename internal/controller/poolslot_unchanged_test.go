@@ -2,7 +2,6 @@ package controller
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,10 +9,10 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,16 +33,16 @@ type requestLog struct {
 	classes int
 }
 
-// sentWrite is one write: verb and resource, what it does to a reservation
-// (statusWrite, finalizerWrite) and the answer (0: none yet, -1: none came).
+// sentWrite is one write: verb and resource, the step of a reservation it
+// stores (reservationStep) and the answer (0: none yet, -1: none came).
 type sentWrite struct {
-	what, detail string
-	code         int
+	what, step string
+	code       int
 }
 
-func (w sentWrite) String() string { return fmt.Sprintf("%d %s", w.code, w.kind()) }
-
-func (w sentWrite) kind() string { return strings.TrimSpace(w.what + " " + w.detail) }
+func (w sentWrite) String() string {
+	return strings.TrimSpace(fmt.Sprintf("%d %s %s", w.code, w.what, w.step))
+}
 
 // roundTripper is a function as an http.RoundTripper.
 type roundTripper func(*http.Request) (*http.Response, error)
@@ -57,7 +56,7 @@ func (l *requestLog) wrap(next http.RoundTripper) http.RoundTripper {
 		if w.what == "" {
 			return next.RoundTrip(req)
 		}
-		if w.what == patchOfFinalizer || w.what == patchOfStatus {
+		if w.what == patchReservation || w.what == patchStatus {
 			body, err := io.ReadAll(req.Body)
 			_ = req.Body.Close()
 			if err != nil {
@@ -65,11 +64,7 @@ func (l *requestLog) wrap(next http.RoundTripper) http.RoundTripper {
 			}
 			req = req.Clone(req.Context())
 			req.Body = io.NopCloser(bytes.NewReader(body))
-			if w.what == patchOfStatus {
-				w.detail = statusWrite(body)
-			} else {
-				w.detail = finalizerWrite(body)
-			}
+			w.step = reservationStep(w.what, body)
 		}
 		l.mu.Lock()
 		i := len(l.writes) // its place is the order sent, not answered
@@ -106,124 +101,113 @@ func (l *requestLog) writeOf(req *http.Request) string {
 	return req.Method + " " + p[0]
 }
 
-// finalizerWrite tells whether a patch of a reservation adds the finalizer or
-// removes it: the controller patches nothing else outside the status.
-func finalizerWrite(body []byte) string {
-	var patch struct {
-		Metadata struct{ Finalizers []string }
-	}
-	if err := json.Unmarshal(body, &patch); err != nil {
-		return "unreadable patch"
-	}
-	if len(patch.Metadata.Finalizers) > 0 {
-		return "finalizer added"
-	}
-	return "finalizer removed"
-}
-
-// statusWrite tells one status write of a reservation without its names: what
-// the patch sets of the phase, the reason of condition Reserved ("none": it
-// sets the conditions without that one) and the number of consumers ("-": it
-// leaves it).
-func statusWrite(body []byte) string {
-	var patch struct {
-		Status struct {
-			Phase      string
-			Conditions []metav1.Condition
-			Consumers  json.RawMessage
+// answers returns the writes once each has its answer, or after wait: the
+// answer to the last write can come after its effect was seen.
+func (l *requestLog) answers(wait time.Duration) []sentWrite {
+	for end := time.Now().Add(wait); ; time.Sleep(pollEvery) {
+		l.mu.Lock()
+		writes := slices.Clone(l.writes)
+		l.mu.Unlock()
+		open := slices.ContainsFunc(writes, func(w sentWrite) bool { return w.code == 0 })
+		if !open || time.Now().After(end) {
+			return writes
 		}
 	}
-	if err := json.Unmarshal(body, &patch); err != nil {
-		return "unreadable patch"
-	}
-	reason, consumers := "-", "-"
-	if c := meta.FindStatusCondition(patch.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
-		reason = c.Reason
-	} else if len(patch.Status.Conditions) > 0 {
-		reason = "none"
-	}
-	if raw := patch.Status.Consumers; raw != nil { // null: cleared
-		var names []string
-		_ = json.Unmarshal(raw, &names)
-		consumers = strconv.Itoa(len(names))
-	}
-	return fmt.Sprintf("phase=%s reason=%s consumers=%s", cmp.Or(patch.Status.Phase, "-"), reason, consumers)
 }
 
 const (
-	patchOfFinalizer = "PATCH gpureservations"
-	patchOfStatus    = "PATCH gpureservations/status"
-	// startWrite is the one status write more of a controller that has just
-	// started and whose copy of the cluster is behind (copyBehind): it stores
-	// what it knows and places nothing yet.
-	startWrite = "phase=- reason=none consumers=-"
-	// mostStatusWrites bounds the status writes, accepted and refused: the
-	// five accepted ones of such a start and two races.
-	mostStatusWrites = 7
+	patchReservation = "PATCH gpureservations"
+	patchStatus      = "PATCH gpureservations/status"
+	// stepStart is stored by a controller that has just started and whose copy
+	// of the cluster is behind (copyBehind): it places nothing yet.
+	stepStart = "start"
 )
 
-// acceptedWrites are the controller's writes for one reservation from its
-// creation to its release that the API server accepts, as before the slot of
-// the managed pools existed. startWrite comes on top.
-var acceptedWrites = map[string]int{
+// reservationSteps are the accepted writes of one reservation from its
+// creation to its release, in order. stepStart can come after the first.
+var reservationSteps = []string{"finalizer added", "Pending", "Reserved", "Releasing", "Released", "finalizer removed"}
+
+// otherWrites are the other writes of one reservation.
+var otherWrites = map[string]int{
 	"POST resourceclaims":         1,
 	"PATCH resourceclaims/status": 3, // reserved, the allocation pod's entry pruned, released
 	"DELETE resourceclaims":       1,
 	"POST pods":                   1,
 	"DELETE pods":                 1,
-	patchOfFinalizer:              2,
-	patchOfStatus:                 4, // Pending, Reserved, Releasing, Released
 }
 
-// refusedWrites are the writes that the API server may refuse, each once: a
-// pass that starts before the controller's copy shows its own last write sends
-// one from an old version, gets a 409 and starts again. Every kind here was
-// seen; twice the same would be a loop, not a race.
-var refusedWrites = map[string]int{
-	"409 " + patchOfFinalizer + " finalizer added":                                    1,
-	"409 " + patchOfFinalizer + " finalizer removed":                                  1,
-	"409 " + patchOfStatus + " " + startWrite:                                         1,
-	"409 " + patchOfStatus + " phase=Pending reason=WaitingForAllocation consumers=-": 1,
-	"409 " + patchOfStatus + " phase=- reason=- consumers=-":                          1, // follows a refused "finalizer removed"
+// reservationStep tells which step a patch of a reservation stores, by the
+// fields it sets. Any other patch is told by the names of its fields.
+func reservationStep(what string, body []byte) string {
+	var patch struct {
+		Metadata struct{ Finalizers []string }
+		Status   map[string]json.RawMessage
+	}
+	var set struct {
+		Status struct {
+			Phase      string
+			Conditions []metav1.Condition
+		}
+	}
+	if json.Unmarshal(body, &patch) != nil || json.Unmarshal(body, &set) != nil {
+		return "unreadable"
+	}
+	if what == patchReservation {
+		if len(patch.Metadata.Finalizers) > 0 {
+			return "finalizer added"
+		}
+		return "finalizer removed"
+	}
+	fields := strings.Join(slices.Sorted(maps.Keys(patch.Status)), " ")
+	reserved := ""
+	if c := meta.FindStatusCondition(set.Status.Conditions, v1alpha1.ConditionReserved); c != nil {
+		reserved = c.Reason
+	}
+	switch phase := set.Status.Phase; {
+	case fields == "claimName conditions expiresAt observedGeneration team" && reserved == "":
+		return stepStart
+	case phase == "Pending" && reserved == v1alpha1.ReasonWaitingForAllocation,
+		phase == "Reserved" && reserved == v1alpha1.ReasonReserved,
+		phase == "Releasing" && reserved == v1alpha1.ReasonWaitingForClaimDeletion:
+		return phase
+	case fields == "conditions pendingCloses" && string(patch.Status["pendingCloses"]) == "null" &&
+		meta.FindStatusCondition(set.Status.Conditions, v1alpha1.ConditionReleased) != nil:
+		return "Released"
+	}
+	return "other: " + fields
 }
 
-// wrongWrites tells what is wrong with the writes of one reservation.
-func wrongWrites(writes []sentWrite) []string {
-	accepted, refused, status := map[string]int{}, map[string]int{}, 0
-	want := maps.Clone(acceptedWrites)
+// wrongWrites tells what is wrong with the writes of one reservation. What the
+// API server accepts is exact. A pass that starts before the controller's copy
+// shows its own last write sends one from an old version, gets a 409 and
+// starts again: the most of those are the most seen with slowed watches.
+func wrongWrites(writes []sentWrite) (wrong []string) {
+	var steps []string
+	others, refused := map[string]int{}, map[string]int{}
 	for _, w := range writes {
-		if w.what == patchOfStatus {
-			status++
-		}
-		if w.code/100 != 2 {
-			refused[w.String()]++
-			continue
-		}
-		accepted[w.what]++
-		if w.what == patchOfStatus && w.detail == startWrite {
-			want[patchOfStatus] = acceptedWrites[patchOfStatus] + 1 // once, however often it comes
-		}
-	}
-	var wrong []string
-	for what, n := range accepted {
-		if n != want[what] {
-			wrong = append(wrong, fmt.Sprintf("%s: accepted %d times, want %d", what, n, want[what]))
+		switch accepted := w.code/100 == 2; {
+		case accepted && w.step != "":
+			steps = append(steps, w.step)
+		case accepted:
+			others[w.what]++
+		case w.code == http.StatusConflict && w.step != "":
+			refused[w.what]++
+		default:
+			wrong = append(wrong, "neither accepted nor a race: "+w.String())
 		}
 	}
-	for what := range want {
-		if accepted[what] == 0 {
-			wrong = append(wrong, what+": never accepted")
-		}
+	if len(steps) > 1 && steps[1] == stepStart {
+		steps = slices.Delete(steps, 1, 2)
 	}
-	for what, n := range refused {
-		if most := refusedWrites[what]; n > most {
-			wrong = append(wrong, fmt.Sprintf("refused, %s: %d times, want at most %d", what, n, most))
-		}
+	if !slices.Equal(steps, reservationSteps) {
+		wrong = append(wrong, fmt.Sprintf("accepted steps %q, want %q", steps, reservationSteps))
 	}
-	if status > mostStatusWrites {
-		wrong = append(wrong, fmt.Sprintf("%d status writes, want at most %d", status, mostStatusWrites))
+	if !maps.Equal(others, otherWrites) {
+		wrong = append(wrong, fmt.Sprintf("other writes %v, want %v", others, otherWrites))
 	}
-	slices.Sort(wrong)
+	if r, s := refused[patchReservation], refused[patchStatus]; r > 2 || s > 4 || r+s > 5 {
+		wrong = append(wrong, fmt.Sprintf("refused: %d of the reservation, %d of its status; want at most 2, 4 and 5 together", r, s))
+	}
 	return wrong
 }
 
@@ -234,95 +218,142 @@ func TestRequestLog(t *testing.T) {
 	sent, code := "", 0
 	send := log.wrap(roundTripper(func(req *http.Request) (*http.Response, error) {
 		b, err := io.ReadAll(req.Body)
-		if sent = string(b); code == 0 {
+		if sent = string(b); code < 0 {
 			return nil, io.ErrUnexpectedEOF
 		}
 		return &http.Response{StatusCode: code, Body: http.NoBody}, err
 	}))
 	const one = "gpureservations/private"
+	status := func(fields string) string { return `{"metadata":{"resourceVersion":"1"},"status":{` + fields + `}}` }
+	condition := func(kind, reason string) string {
+		return `"conditions":[{"type":"` + kind + `","reason":"` + reason + `","message":"private"}]`
+	}
 	for _, r := range []struct {
 		method, path, body string
 		code               int
 		want               string
 	}{
-		{"PATCH", one + "/status", `{"status":{"phase":"Reserved","claimName":"private","consumers":["private"],"conditions":[{"type":"Reserved","status":"True","reason":"Reserved","message":"private"}]}}`,
-			200, "200 PATCH gpureservations/status phase=Reserved reason=Reserved consumers=1"},
-		{"PATCH", one + "/status", `{"status":{"consumers":null}}`, 409, "409 PATCH gpureservations/status phase=- reason=- consumers=0"},
-		{"PATCH", one + "/status", `{"status":{"claimName":"private","conditions":[{"type":"TeamAccess"}]}}`, 200, "200 PATCH gpureservations/status " + startWrite},
-		{"PATCH", one + "/status", `{"status":{"pendingCloses":null}}`, 0, "-1 PATCH gpureservations/status phase=- reason=- consumers=-"},
 		{"PATCH", one, `{"metadata":{"finalizers":["private"]}}`, 200, "200 PATCH gpureservations finalizer added"},
 		{"PATCH", one, `{"metadata":{"finalizers":null}}`, 409, "409 PATCH gpureservations finalizer removed"},
+		{"PATCH", one + "/status", status(`"claimName":"private","expiresAt":"private","observedGeneration":1,"team":"private",` + condition("TeamAccess", "TeamMember")),
+			200, "200 PATCH gpureservations/status start"},
+		{"PATCH", one + "/status", status(`"phase":"Pending",` + condition("Reserved", "WaitingForAllocation")), 409, "409 PATCH gpureservations/status Pending"},
+		{"PATCH", one + "/status", status(`"phase":"Reserved","device":"private",` + condition("Reserved", "Reserved")), 200, "200 PATCH gpureservations/status Reserved"},
+		{"PATCH", one + "/status", status(`"phase":"Releasing",` + condition("Reserved", "WaitingForClaimDeletion")), 200, "200 PATCH gpureservations/status Releasing"},
+		{"PATCH", one + "/status", status(`"pendingCloses":null,` + condition("Released", "WaitingForClaimDeletion")), 200, "200 PATCH gpureservations/status Released"},
+		{"PATCH", one + "/status", status(`"pendingCloses":null`), 200, "200 PATCH gpureservations/status other: pendingCloses"},
+		{"PATCH", one + "/status", status(`"consumers":["private"]`), 500, "500 PATCH gpureservations/status other: consumers"},
+		{"PATCH", one + "/status", `private`, -1, "-1 PATCH gpureservations/status unreadable"},
 		{"POST", "pods", `{}`, 201, "201 POST pods"},
 		{"POST", "events", `{}`, 201, ""},
 		{"GET", one, "", 200, ""},
+		{"GET", "gpupoolclasses", "", 200, ""},
 	} {
 		req, err := http.NewRequestWithContext(t.Context(), r.method, "http://x/apis/g/v1/namespaces/ns/"+r.path, strings.NewReader(r.body))
 		if err != nil {
 			t.Fatal(err)
 		}
-		before := len(log.writes)
-		code = r.code
+		log.writes, code = nil, r.code
 		res, err := send.RoundTrip(req)
 		if err == nil {
 			_ = res.Body.Close()
 		}
-		if (err != nil) != (r.code == 0) || sent != r.body {
+		if (err != nil) != (r.code < 0) || sent != r.body {
 			t.Errorf("%s %s: sent %q (%v), want %q", r.method, r.path, sent, err, r.body)
 		}
-		got := ""
-		if len(log.writes) > before {
-			got = log.writes[before].String()
-		}
-		if got != r.want {
+		if got := strings.Trim(fmt.Sprint(log.writes), "[]"); got != r.want {
 			t.Errorf("%s %s: logged %q, want %q", r.method, r.path, got, r.want)
 		}
 	}
+	if log.classes != 1 {
+		t.Errorf("%d requests on GPUPoolClasses, want 1", log.classes)
+	}
 }
 
-// TestWrongWrites: a race is no fault, one more or one less accepted write is.
+// TestRequestLogAnswers: a late answer is waited for; without one the write
+// stays open, which wrongWrites tells.
+func TestRequestLogAnswers(t *testing.T) {
+	for late, want := range map[time.Duration]string{time.Second: "[200 DELETE pods]", time.Hour: "[0 DELETE pods]"} {
+		synctest.Test(t, func(t *testing.T) {
+			log := &requestLog{namespace: "ns"}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, "http://x/api/v1/namespaces/ns/pods/p", http.NoBody)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				res, err := log.wrap(roundTripper(func(*http.Request) (*http.Response, error) {
+					time.Sleep(late)
+					return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+				})).RoundTrip(req)
+				if err == nil {
+					_ = res.Body.Close()
+				}
+			}()
+			synctest.Wait()
+			if got := fmt.Sprint(log.answers(time.Minute)); got != want {
+				t.Errorf("an answer after %s: %s, want %s", late, got, want)
+			}
+			time.Sleep(late)
+		})
+	}
+}
+
+// TestWrongWrites: a race is no fault; one accepted write more, less or out of
+// its order is.
 func TestWrongWrites(t *testing.T) {
-	const pending, reserved = "phase=Pending reason=WaitingForAllocation consumers=-", "phase=Reserved reason=Reserved consumers=-"
-	const last = "phase=- reason=- consumers=-"
-	status := func(code int, detail string) sentWrite { return sentWrite{patchOfStatus, detail, code} }
-	finalizer := func(code int, detail string) sentWrite {
-		return sentWrite{patchOfFinalizer, "finalizer " + detail, code}
+	step := func(code int, step string) sentWrite {
+		what := patchStatus
+		if strings.HasPrefix(step, "finalizer") {
+			what = patchReservation
+		}
+		return sentWrite{what, step, code}
 	}
-	claim := sentWrite{"PATCH resourceclaims/status", "", 200}
-	healthy := []sentWrite{
-		finalizer(200, "added"), {"POST resourceclaims", "", 201}, {"POST pods", "", 201}, status(200, pending),
-		claim, {"DELETE pods", "", 200}, claim, status(200, reserved),
-		status(200, "phase=Releasing reason=WaitingForClaimDeletion consumers=-"), claim, {"DELETE resourceclaims", "", 200},
-		status(200, "phase=- reason=WaitingForClaimDeletion consumers=-"), finalizer(200, "removed"),
+	var healthy []sentWrite
+	for _, s := range reservationSteps {
+		healthy = append(healthy, step(200, s))
 	}
-	start := status(200, startWrite)
+	for what, n := range otherWrites {
+		healthy = append(healthy, slices.Repeat([]sentWrite{{what: what, code: 200}}, n)...)
+	}
+	start, last := step(200, stepStart), step(409, "other: pendingCloses")
+	pending, removed := step(409, "Pending"), step(409, "finalizer removed")
 	for _, c := range []struct {
-		name string
-		more []sentWrite
-		want []string
+		name  string
+		at    int // where more is put
+		more  []sentWrite
+		wrong int
 	}{
-		{"healthy", nil, nil},
-		{"seven: a start and two races", []sentWrite{start, status(409, pending), finalizer(409, "removed"), status(409, last)}, nil},
-		{"both finalizer writes refused once", []sentWrite{finalizer(409, "added"), finalizer(409, "removed"), status(409, last)}, nil},
-		{"one real status write more", []sentWrite{status(200, reserved)}, []string{patchOfStatus + ": accepted 5 times, want 4"}},
-		{"one more after a start", []sentWrite{start, status(200, reserved)}, []string{patchOfStatus + ": accepted 6 times, want 5"}},
-		{"two starts", []sentWrite{start, start}, []string{patchOfStatus + ": accepted 6 times, want 5"}},
-		{"one real finalizer write more", []sentWrite{finalizer(200, "added")}, []string{patchOfFinalizer + ": accepted 3 times, want 2"}},
-		{"an unknown write", []sentWrite{{"PUT pods", "", 200}}, []string{"PUT pods: accepted 1 times, want 0"}},
-		{"the same race twice", []sentWrite{status(409, pending), status(409, pending)},
-			[]string{"refused, 409 " + patchOfStatus + " " + pending + ": 2 times, want at most 1"}},
-		{"another write refused", []sentWrite{status(409, reserved)}, []string{"refused, 409 " + patchOfStatus + " " + reserved + ": 1 times, want at most 0"}},
-		{"not a conflict", []sentWrite{status(422, pending)}, []string{"refused, 422 " + patchOfStatus + " " + pending + ": 1 times, want at most 0"}},
-		{"no answer", []sentWrite{status(-1, pending)}, []string{"refused, -1 " + patchOfStatus + " " + pending + ": 1 times, want at most 0"}},
-		{"eight status writes", []sentWrite{start, status(409, startWrite), status(409, pending), status(409, last)}, []string{"8 status writes, want at most 7"}},
+		{"healthy", 0, nil, 0},
+		{"a start and two races, seven status writes", 1, []sentWrite{start, pending, removed, last}, 0},
+		{"the most conflicts", 1, []sentWrite{start, pending, pending, pending, last, removed}, 0},
+		{"three conflicts of the reservation", 1, []sentWrite{removed, removed, removed}, 1},
+		{"five of its status", 1, []sentWrite{pending, pending, pending, pending, last}, 1},
+		{"six together", 1, []sentWrite{pending, pending, pending, last, removed, removed}, 1},
+		{"only pendingCloses, accepted", 1, []sentWrite{step(200, "other: pendingCloses")}, 1},
+		{"the same after a start", 2, []sentWrite{start, step(200, "other: pendingCloses")}, 1},
+		{"a step twice", 2, []sentWrite{step(200, "Pending")}, 1},
+		{"a start twice", 1, []sentWrite{start, start}, 1},
+		{"a late start", 2, []sentWrite{start}, 1},
+		{"a claim write more", 0, []sentWrite{{what: "PATCH resourceclaims/status", code: 200}}, 1},
+		{"an unknown write", 0, []sentWrite{{what: "PUT gpureservations", code: 200}}, 1},
+		{"not a conflict", 1, []sentWrite{step(422, "Pending")}, 1},
+		{"a conflict of another kind", 0, []sentWrite{{what: "POST pods", code: 409}}, 1},
+		{"no answer came", 1, []sentWrite{step(-1, "Pending")}, 1},
+		{"no answer yet", 1, []sentWrite{step(0, "Pending")}, 1},
 	} {
-		if got := wrongWrites(append(slices.Clone(healthy), c.more...)); !slices.Equal(got, c.want) {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		if got := wrongWrites(slices.Insert(slices.Clone(healthy), c.at, c.more...)); len(got) != c.wrong {
+			t.Errorf("%s: %d faults %q, want %d", c.name, len(got), got, c.wrong)
 		}
 	}
 	for i, w := range healthy {
-		if len(wrongWrites(slices.Delete(slices.Clone(healthy), i, i+1))) == 0 {
-			t.Errorf("without %s: nothing is wrong", w)
+		if len(wrongWrites(slices.Delete(slices.Clone(healthy), i, i+1))) != 1 {
+			t.Errorf("without %s: not told", w)
 		}
+	}
+	swapped := slices.Clone(healthy)
+	swapped[2], swapped[3] = swapped[3], swapped[2]
+	if len(wrongWrites(swapped)) != 1 {
+		t.Error("Releasing before Reserved: not told")
 	}
 }
 
@@ -364,22 +395,17 @@ func TestReservationRequestsWithoutManagedPools(t *testing.T) {
 		_, err := getAssignment(ctx, ga)
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
-	// The answer to the last write can come after its effect was seen.
-	eventually(t, waitTimeout, "every write answered", func(context.Context) (bool, string) {
-		log.mu.Lock()
-		defer log.mu.Unlock()
-		return !slices.ContainsFunc(log.writes, func(w sentWrite) bool { return w.code == 0 }), fmt.Sprint(log.writes)
-	})
-	log.mu.Lock()
-	defer log.mu.Unlock()
-	for _, wrong := range wrongWrites(log.writes) {
+	writes := log.answers(waitTimeout)
+	for _, wrong := range wrongWrites(writes) {
 		t.Error(wrong)
 	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
 	if log.classes != 0 {
 		t.Errorf("%d requests on GPUPoolClasses, want none", log.classes)
 	}
-	t.Logf("%d writes of one reservation:", len(log.writes))
-	for _, w := range log.writes {
+	t.Logf("%d writes of one reservation:", len(writes))
+	for _, w := range writes {
 		t.Log(w)
 	}
 }
