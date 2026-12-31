@@ -3,7 +3,7 @@
 <!-- part 70 -->
 ### What the platform never does
 
-- It never writes to nodes and, in this release, never cuts a card: the slice layout is changed outside the product.
+- It changes no node by itself. Two things that an administrator starts do change one: the switch **Managed by OpenGPUaaS** writes a label on the node, with the rights of who presses it; and with the setting `spec.unmanagedNodes.switchGPUStack` on (it is off by default) the controller turns MIG off on a node that was taken out, and back on when it returns, which can reboot the node. See [Nodes outside OpenGPUaaS](../admin-guide.md#nodes-outside-opengpuaas). It cuts no card of a pool in this release: that slice layout is changed outside the product.
 - It never stops a running reservation because a rule changed. A lowered quota, level or maximum, a team switched off or a namespace that lost its team applies to new requests and extensions; what runs keeps running to its end date. The one exception is your own confirmed **Reclaim now** (below), never a rule.
 - It never deploys the users' workloads, and never sets the team or level labels by itself.
 
