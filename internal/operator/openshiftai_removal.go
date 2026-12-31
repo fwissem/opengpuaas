@@ -15,6 +15,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // The removal of the OpenShift AI option asks one question of every object
@@ -396,7 +397,7 @@ func (r *Reconciler) offeredProfiles(ctx context.Context, found optionRemoval) (
 	}
 	if len(lost) > 0 {
 		out = append(out, "OpenShift AI offers hardware profiles that no reservation names any more: set the annotation "+
-			hwprofile.DisabledAnnotation+`="true" on `+strings.Join(lost, ", "))
+			hwprofile.DisabledAnnotation+`="true" on `+pools.NameList(lost))
 	}
 	return strings.Join(out, "; "), nil
 }
