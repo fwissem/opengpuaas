@@ -435,19 +435,44 @@ func TestCostNamesNoChangeThatIsNone(t *testing.T) {
 			setPrices(s, was, is)
 		}
 	}
+	zeros := func(first string) func(testServer) { // "": no price for a day
+		return func(s testServer) {
+			list := []v1alpha1.AppliedPriceWeight{price(s.clk.Now().Add(24*time.Hour), "USD", "0")}
+			if first != "" {
+				list = append([]v1alpha1.AppliedPriceWeight{price(s.clk.Now().Add(-time.Hour), first, "0")}, list...)
+			}
+			setPrices(s, list...)
+		}
+	}
+	allOff := func(s testServer) {
+		setPrices(s, price(s.clk.Now().Add(24*time.Hour), "EUR", "0.02"))
+		setDiscount(s, "team-b", "100")
+	}
+	paidAfter := func(s testServer) {
+		setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0"), price(s.clk.Now().Add(72*time.Hour+30*time.Minute), "EUR", "0.02"))
+	}
 	for name, tt := range map[string]struct {
 		form  url.Values
+		held  bool // the time starts when the GPU is held
 		setup func(testServer)
 		first string
 		named string // "": no later price at all
 	}{
-		"free, another discount":           {form: reserve, setup: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0")); discounts(s) }, first: "No cost for 3 days"},
-		"free, another card price":         {form: reserve, setup: cards("0", 24*time.Hour), first: "No cost for 3 days"},
-		"another card price":               {form: reserve, setup: cards("0.02", 24*time.Hour), first: "About 28.80 EUR for 3 days"},
-		"another card price after the end": {form: reserve, setup: cards("0.02", 80*time.Hour), first: "About 28.80 EUR for 3 days"},
-		"none free, another card price":    {form: reserve, setup: func(s testServer) { noFreeSlice(s); cards("0.02", 24*time.Hour)(s) }, first: "About 28.80 EUR for 3 days"},
-		"a Lifetime, another card price":   {form: with(reserve, fieldLifetime, confirmYes), setup: cards("0.02", 24*time.Hour), first: "About 9.60 EUR a day"},
-		"another discount":                 {form: reserve, setup: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02")); discounts(s) }, first: "About ", named: "If you confirm later, a later price may apply."},
+		"free, free in another currency":                {form: reserve, setup: zeros("EUR"), first: "No cost for 3 days"},
+		"waiting, free, free in another currency":       {form: reserve, held: true, setup: zeros("EUR"), first: "No cost for 3 days"},
+		"no price, then free":                           {form: reserve, setup: zeros(""), first: "No cost for 3 days"},
+		"waiting, no price, then free":                  {form: reserve, held: true, setup: zeros(""), first: "No cost for 3 days"},
+		"no price, then all of it off":                  {form: reserve, setup: allOff, first: "No cost for 3 days"},
+		"waiting, no price, then all of it off":         {form: reserve, held: true, setup: allOff, first: "No cost for 3 days"},
+		"waiting, free, then a price":                   {form: reserve, held: true, setup: paidAfter, first: "No cost for 3 days", named: "If you wait for the GPU, a later price may apply."},
+		"free, then a price half an hour after the end": {form: reserve, setup: paidAfter, first: "No cost for 3 days", named: "If you confirm later, you may be charged."},
+		"free, another discount":                        {form: reserve, setup: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0")); discounts(s) }, first: "No cost for 3 days"},
+		"free, another card price":                      {form: reserve, setup: cards("0", 24*time.Hour), first: "No cost for 3 days"},
+		"another card price":                            {form: reserve, setup: cards("0.02", 24*time.Hour), first: "About 28.80 EUR for 3 days"},
+		"another card price after the end":              {form: reserve, setup: cards("0.02", 80*time.Hour), first: "About 28.80 EUR for 3 days"},
+		"none free, another card price":                 {form: reserve, setup: func(s testServer) { noFreeSlice(s); cards("0.02", 24*time.Hour)(s) }, first: "About 28.80 EUR for 3 days"},
+		"a Lifetime, another card price":                {form: with(reserve, fieldLifetime, confirmYes), setup: cards("0.02", 24*time.Hour), first: "About 9.60 EUR a day"},
+		"another discount":                              {form: reserve, setup: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02")); discounts(s) }, first: "About ", named: "If you confirm later, a later price may apply."},
 		"higher half an hour after the grace": {form: reserve, setup: func(s testServer) {
 			setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02"), price(s.clk.Now().Add(6*24*time.Hour+30*time.Minute), "EUR", "0.2"))
 		}, first: "About 28.80 EUR for 3 days", named: "for up to 3 days. A later price may apply then."},
@@ -459,6 +484,9 @@ func TestCostNamesNoChangeThatIsNone(t *testing.T) {
 			t.Parallel()
 			s := costServer(t)
 			s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromCreation
+			if tt.held {
+				s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromReserved
+			}
 			tt.setup(s)
 			text := pageText(s.postForm(t, routeAssign, "alice", tt.form, true).Body.String())
 			if !strings.Contains(text, tt.first) || !strings.Contains(text, tt.named) ||

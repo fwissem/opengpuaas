@@ -241,9 +241,11 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	// turns: an hour of this GPU costs something else later in the period. Not
 	// At, which also gives the dates that change nothing for it; a price after
 	// hours without one is a later one too, and one whose currency is not known.
+	// Only zeros in the period: nothing changes, whatever their currency.
 	turns := func(from, to time.Time) bool {
 		e := tariff.Estimate(held, attrs, from, to)
-		return len(e.Changes) > 0 || e.Unpriced > 0 && len(e.Amounts) > 0 || tariff.UnreadWithin(held, from, to)
+		paid := slices.ContainsFunc(slices.Collect(maps.Values(e.Amounts)), func(a *big.Rat) bool { return a.Sign() > 0 })
+		return paid && (len(e.Changes) > 0 || e.Unpriced > 0) || tariff.UnreadWithin(held, from, to)
 	}
 	if q.later && !q.lifetime && turns(from, tariff.LastChange(from, attrs).Add(time.Second)) {
 		what += " If you wait for the GPU, a later price may apply."
