@@ -369,7 +369,7 @@ func TestCostWhenConfirmedLater(t *testing.T) {
 // after its end, as at the end of a free trial, can count: it is said.
 func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
 	t.Parallel()
-	const later = "If you confirm later, a later price may apply."
+	const charged, later = "If you confirm later, you may be charged.", "If you confirm later, a later price may apply."
 	for name, tt := range map[string]struct {
 		from  string
 		after time.Duration // from the end of the day asked for to the price
@@ -395,8 +395,13 @@ func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
 			}
 			setPrices(s, price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0"), price(end.Add(tt.after), "EUR", "0.02"))
 			text := pageText(s.postForm(t, path, "alice", form, true).Body.String())
-			if !strings.Contains(text, "No cost for 1 day, at ") || strings.Contains(text, later) != tt.named {
-				t.Errorf("named %v: %s", tt.named, text)
+			if !strings.Contains(text, "No cost for 1 day, at ") || strings.Contains(text, charged) != tt.named || strings.Contains(text, later) {
+				t.Errorf("free, named %v: %s", tt.named, text)
+			}
+			setPrices(s, price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0.01"), price(end.Add(tt.after), "EUR", "0.02"))
+			text = pageText(s.postForm(t, path, "alice", form, true).Body.String())
+			if !strings.Contains(text, "About 4.80 EUR for 1 day, at ") || strings.Contains(text, later) != tt.named || strings.Contains(text, charged) {
+				t.Errorf("with a price, named %v: %s", tt.named, text)
 			}
 		})
 	}

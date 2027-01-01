@@ -238,7 +238,11 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	}
 	// The time of a request starts when it is confirmed, up to seenFor later.
 	if _, next := tariff.At(to.Add(-time.Second), attrs); q.start.IsZero() && !q.lifetime && !next.IsZero() && !next.After(to.Add(seenFor)) {
-		what += " If you confirm later, a later price may apply."
+		if costWords(e.Costs, "") == "No cost" {
+			what += " If you confirm later, you may be charged."
+		} else {
+			what += " If you confirm later, a later price may apply."
+		}
 	}
 	after := ""
 	if grace := s.cfg.ExpiryGrace; grace > 0 {
