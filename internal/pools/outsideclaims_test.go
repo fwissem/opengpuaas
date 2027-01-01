@@ -28,6 +28,14 @@ func TestOutsideClaims(t *testing.T) {
 	other := removalReservation("r1", v1alpha1.PhaseReserved, func(ga *v1alpha1.GPUReservation) { ga.Spec.Pool = "pool-b" })
 	refused := removalReservation("r1", v1alpha1.PhaseFailed, func(ga *v1alpha1.GPUReservation) { ga.Status.ClaimName = "" })
 	ending := removalReservation("r1", v1alpha1.PhaseReleasing, deleted)
+	overQuota := removalReservation("r1", v1alpha1.PhaseFailed, nil) // the claim name is noted before the quota is looked at
+	waiting := removalReservation("r1", v1alpha1.PhasePending, nil)
+	let := removalReservation("r1", v1alpha1.PhaseReleasing, func(ga *v1alpha1.GPUReservation) {
+		deleted(ga)
+		ga.Finalizers = []string{"example.com/somebody"} // released, but somebody else keeps the object
+	})
+	unadmitted := removalReservation("r1", "", func(ga *v1alpha1.GPUReservation) { ga.Finalizers, ga.Status.ClaimName = nil, "" })
+	noLabel := func(c *resourcev1.ResourceClaim) { ownedBy("r1")(c); c.Labels = nil }
 	const early = "ns-a/gpur-r1"
 	for name, tc := range map[string]struct {
 		claim        resourcev1.ResourceClaim
@@ -39,14 +47,21 @@ func TestOutsideClaims(t *testing.T) {
 		"with admin access": {claim: removalClaim("r1", func(c *resourcev1.ResourceClaim) {
 			c.Spec.Devices.Requests[0].Exactly.AdminAccess = new(true)
 		}, exactly(removalPool)), want: early},
-		"an alternative":                {claim: removalClaim("r1", nil, exactly("nic"), firstAvailable("nic", removalPool)), want: early},
-		"another class":                 {claim: removalClaim("r1", nil, exactly("nic"))},
-		"no request":                    {claim: removalClaim("r1", nil)},
-		"the reservation's":             {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{noted}},
-		"its name not noted yet":        {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{fresh}},
-		"being released":                {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{ending}},
-		"of a refused reservation":      {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{refused}, want: early},
-		"a second claim, no name noted": {claim: removalClaim("r1", both(ownedBy("r1"), named("second")), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{fresh}, want: "ns-a/second"},
+		"an alternative":                     {claim: removalClaim("r1", nil, exactly("nic"), firstAvailable("nic", removalPool)), want: early},
+		"another class":                      {claim: removalClaim("r1", nil, exactly("nic"))},
+		"no request":                         {claim: removalClaim("r1", nil)},
+		"the reservation's":                  {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{noted}},
+		"its name not noted yet":             {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{fresh}},
+		"being released":                     {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{ending}},
+		"of a refused reservation":           {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{refused}, want: early},
+		"a second claim, no name noted":      {claim: removalClaim("r1", both(ownedBy("r1"), named("second")), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{fresh}, want: "ns-a/second"},
+		"of one refused with the name noted": {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{overQuota}, want: early},
+		"of one that waits, no label":        {claim: removalClaim("r1", noLabel, exactly(removalPool)), reservations: []v1alpha1.GPUReservation{waiting}, want: early},
+		"put in the place of a running one":  {claim: removalClaim("r1", noLabel, exactly(removalPool)), reservations: []v1alpha1.GPUReservation{noted}, want: early},
+		"of one that was let go":             {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{let}, want: early},
+		"of one not admitted yet": {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)),
+			reservations: []v1alpha1.GPUReservation{unadmitted}, want: early},
+		"with another pool beside its own": {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool), exactly("pool-b")), reservations: []v1alpha1.GPUReservation{noted}, want: early},
 		"only the label": {claim: removalClaim("r1", func(c *resourcev1.ResourceClaim) {
 			c.Labels = map[string]string{"app.kubernetes.io/part-of": "opengpuaas"}
 		}, exactly(removalPool)), reservations: []v1alpha1.GPUReservation{noted}, want: early},

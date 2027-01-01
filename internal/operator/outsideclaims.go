@@ -19,6 +19,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 const (
@@ -28,8 +29,8 @@ const (
 	ConditionPoolClaimsReserved = "PoolClaimsReserved"
 	// ReasonNoConfirmedReservation: for some nothing confirms it. Most were made
 	// before the pool was protected, and hold or get a GPU without a reservation.
-	// But a reservation that failed notes no claim, also when only its allocation
-	// pod met a name conflict: then the claim named here is its own.
+	// But a reservation that failed confirms no claim, also when only its
+	// allocation pod met a name conflict: then the claim named here is its own.
 	ReasonNoConfirmedReservation = "NoConfirmedReservation"
 
 	// ReasonNotProtectedYet: the last look found none, but one can still have
@@ -80,7 +81,7 @@ type claimsState struct {
 // whether anything was changed meanwhile.
 func (r *Reconciler) seeClaimGuards(ctx context.Context, cr *v1alpha1.OpenGPUaaS, names []string) (bool, error) {
 	want, err := r.appliedLast(cr)
-	if err != nil || want == nil {
+	if err != nil {
 		return false, err
 	}
 	version := ""
@@ -134,6 +135,7 @@ func (r *Reconciler) reportOutsideClaims(ctx context.Context, cr *v1alpha1.OpenG
 		inForce, err := r.seeClaimGuards(ctx, cr, names)
 		if err != nil {
 			ctrl.LoggerFrom(ctx).Error(err, "cannot read the policies that refuse the claims outside every reservation")
+			again = waitAssignment // or the look that is due could be missed
 		}
 		if inForce {
 			left := r.claimGuards.since.Add(classProtected).Sub(began)
@@ -163,7 +165,7 @@ func (r *Reconciler) reportOutsideClaims(ctx context.Context, cr *v1alpha1.OpenG
 			" no confirmed reservation and may hold or get a GPU without one: " + pools.NameList(outside) +
 			". This list can be some minutes old, and a platform component may need a claim: a cluster administrator looks at each one before deleting it. " +
 			"oc -n <namespace> get resourceclaim <name> -o yaml shows its owner and, in status.reservedFor, the pods that use it. " +
-			"A claim can still be a reservation's own when its owner is a GPUReservation that exists and it is called gpur-<reservation>, a long name shortened. One cause is another pod with the name of the allocation pod. " +
+			"A claim can still be a reservation's own when it has the label " + reservation.LabelPartOf + "=" + reservation.PartOfValue + ", its owner is a GPUReservation that exists and it is called gpur-<reservation>, a long name shortened. One cause is another pod with the name of the allocation pod. " +
 			"Then look at the reservation first: being in this list is no reason to delete the claim. Only when it is nobody's, stop its pods, then delete it. " +
 			"Check 20 of scripts/preflight.sh gives a list with no limit of length, but leaves out a claim that carries the label and the owner of a reservation"
 		if err != nil || !known {
@@ -182,9 +184,9 @@ func (r *Reconciler) reportOutsideClaims(ctx context.Context, cr *v1alpha1.OpenG
 	case !known:
 		setCondition(cr, ConditionPoolClaimsReserved, false, "PoolsUnknown", "cannot tell whether every ResourceClaim for a pool made by hand belongs to a reservation: the operator has not written the settings of the policies yet, so another pool may be in force")
 	case !state.settled:
-		setCondition(cr, ConditionPoolClaimsReserved, false, ReasonNotProtectedYet, "cannot tell yet whether every ResourceClaim for a pool made by hand belongs to a reservation: the last look found none that does not, but the policies that refuse such claims are not known to be in force for all these pools, unchanged, for "+classProtected.String()+". Until then one can still be made. The operator looks again by itself")
+		setCondition(cr, ConditionPoolClaimsReserved, false, ReasonNotProtectedYet, "cannot tell yet whether every ResourceClaim for a pool made by hand belongs to a reservation: the last look found none that does not, but the policies that refuse such claims are not known to be in force for all these pools, unchanged, for "+classProtected.String()+", or cannot be read (see the log of the operator). Until then one can still be made. The operator looks again by itself")
 	default:
-		setCondition(cr, ConditionPoolClaimsReserved, true, "Reserved", "at the last look, which can be some minutes old, every ResourceClaim for a pool made by hand belonged to a reservation")
+		setCondition(cr, ConditionPoolClaimsReserved, true, "Reserved", "at the last look, which can be some minutes old, every ResourceClaim for a pool made by hand belonged to a reservation, by its label, owner, name and pool. Whether it asks for what was reserved is for the controller to check")
 	}
 	return again
 }

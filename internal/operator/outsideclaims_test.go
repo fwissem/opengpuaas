@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 // pagesKube serves claims and reservations as the API server does: no more
@@ -37,8 +38,10 @@ type pagesKube struct {
 	hangAt string
 	after  func(read string)
 	reads  []string
-	// policies are those that refuse the claims of others, as applied.
-	policies Rendered
+	// policies are those that refuse the claims of others, as applied, and
+	// unchecked is the status of one in place of a finished type check.
+	policies  Rendered
+	unchecked map[string]map[string]any
 }
 
 func (k *pagesKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
@@ -51,6 +54,9 @@ func (k *pagesKube) Get(_ context.Context, key client.ObjectKey, obj client.Obje
 	u.SetUID(types.UID("uid-" + key.Name))
 	u.SetGeneration(1)
 	u.Object["status"] = map[string]any{"observedGeneration": int64(1), "typeChecking": map[string]any{}}
+	if status, ok := k.unchecked[key.Name]; ok && kindOf(obj) == vap {
+		u.Object["status"] = status
+	}
 	return nil
 }
 
@@ -110,9 +116,10 @@ func poolClaim(ns, name, class string) resourcev1.ResourceClaim {
 // reserved is a reservation of the pool mine and its claim.
 func reserved(i int) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
 	name := fmt.Sprintf("r%d", i)
-	ga := v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name, UID: types.UID("uid-" + name)}}
+	ga := v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name, UID: types.UID("uid-" + name), Finalizers: []string{reservation.Finalizer}}}
 	ga.Spec.Pool, ga.Status.ClaimName = "mine", "gpur-"+name
 	claim := poolClaim("team-a", "gpur-"+name, "mine")
+	claim.Labels = map[string]string{reservation.LabelPartOf: reservation.PartOfValue}
 	claim.OwnerReferences = []metav1.OwnerReference{{Kind: "GPUReservation", Name: name, UID: ga.UID, Controller: new(true)}}
 	return ga, claim
 }
@@ -614,6 +621,11 @@ func TestPassNamesOutsideClaimsWhenTheHoldEnds(t *testing.T) {
 	t.Parallel()
 	g := newClaimsPassRig(t)
 	g.pass()
+	// So that no wait for the policies hides what the held pass says.
+	g.later(classProtected)
+	if _, c := g.pass(); c.Reason != "Reserved" {
+		t.Fatalf("before the change: %+v", c)
+	}
 	g.put(labelledClass("other", `device.driver == "gpu.example.com"`, nil))
 	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = append(cr.Spec.Pools, "new") })
 	_, c := g.pass()
@@ -735,10 +747,21 @@ func TestPassLooksAgainAfterAGap(t *testing.T) {
 		t.Parallel()
 		g := newClaimsPassRig(t)
 		g.pass()
+		g.later(time.Minute)
+		g.failOn("get " + vapBinding + "/" + userPolicy)
+		if again, c := g.pass(); c.Reason != ReasonNotProtectedYet || again > waitAssignment {
+			t.Errorf("not read in the first minutes, the next pass in %s: %+v", again, c)
+		}
+		g.failOn()
+		for range 2 { // the second one says the same again, and still asks for the look
+			if again, c := g.pass(); c.Reason != ReasonNotProtectedYet || again != classProtected-time.Minute {
+				t.Errorf("read again, the next pass in %s: %+v", again, c)
+			}
+		}
 		g.later(classProtected)
 		g.pass()
 		g.failOn("get " + vapBinding + "/" + userPolicy)
-		if _, c := g.pass(); c.Reason != ReasonNotProtectedYet {
+		if _, c := g.pass(); c.Reason != ReasonNotProtectedYet || !strings.Contains(c.Message, "see the log of the operator") {
 			t.Errorf("not read: %+v", c)
 		}
 		g.failOn()
@@ -771,4 +794,96 @@ func TestPassLooksAgainAfterAGap(t *testing.T) {
 		_, c := g.pass()
 		g.names("it is back", c)
 	})
+}
+
+// TestPassNamesTheClaimOfAnIdleReservation: in a gap a user makes the claim of
+// his own reservation, which gets none from the controller: it was refused with
+// the claim name noted, or waits. The controller sees no claim without its
+// label, so nobody would ever judge this one.
+func TestPassNamesTheClaimOfAnIdleReservation(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		phase  v1alpha1.GPUReservationPhase
+		reason string
+	}{
+		"over quota":   {v1alpha1.PhaseFailed, v1alpha1.ReasonOverQuota},
+		"unknown size": {v1alpha1.PhaseFailed, v1alpha1.ReasonUnknownSize},
+		"waiting":      {v1alpha1.PhasePending, v1alpha1.ReasonNoCapacity},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newClaimsPassRig(t)
+			ga, claim := reserved(1)
+			ga.Status.Phase = tc.phase
+			ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: tc.reason}}
+			claim.Labels = nil
+			g.put(&ga)
+			g.pass()
+			g.later(classProtected)
+			if _, c := g.pass(); c.Reason != "Reserved" {
+				t.Fatalf("before the gap: %+v", c)
+			}
+			delete(g.objs, vapBinding+"/"+userPolicy)
+			g.put(&claim)
+			for range 3 {
+				if _, c := g.pass(); c.Reason != ReasonNoConfirmedReservation || !strings.Contains(c.Message, "team-a/gpur-r1") || !strings.Contains(c.Message, "it has the label "+reservation.LabelPartOf+"="+reservation.PartOfValue) {
+					t.Errorf("%+v", c)
+				}
+				g.later(claimsEvery)
+			}
+		})
+	}
+}
+
+// TestPassNeedsEveryClaimPolicy: while the spec is untrusted nothing is put
+// back, so a policy or binding that no longer refuses stays as it is. Then
+// nothing says that all is reserved, whichever of them it is.
+func TestPassNeedsEveryClaimPolicy(t *testing.T) {
+	t.Parallel()
+	ignoreFailures := func(spec map[string]any) { spec["failurePolicy"] = "Ignore" }
+	for policy, list := range namePolicies {
+		if list != managedNamesList {
+			continue
+		}
+		for key, change := range map[string]func(map[string]any){vap + "/" + policy: ignoreFailures, vapBinding + "/" + policy: warnOnly} {
+			t.Run(key, func(t *testing.T) {
+				t.Parallel()
+				g := newClaimsPassRig(t)
+				g.pass()
+				g.later(classProtected)
+				if _, c := g.pass(); c.Reason != "Reserved" {
+					t.Fatalf("%+v", c)
+				}
+				g.changeSpec(key, change)
+				delete(g.objs, vap+"/"+WriteProtectionPolicy) // so the spec is untrusted
+				for range 3 {
+					g.later(claimsEvery)
+					if _, c := g.pass(); c.Reason != ReasonNotProtectedYet {
+						t.Errorf("%+v", c)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestReportOutsideClaimsTypeCheck: a policy that the API server has not checked,
+// or warns about, is not known to refuse anything.
+func TestReportOutsideClaimsTypeCheck(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]map[string]any{
+		"not checked": {},
+		"a warning": {"observedGeneration": int64(1), "typeChecking": map[string]any{
+			"expressionWarnings": []any{map[string]any{"fieldRef": "spec.validations[0].expression", "warning": "undeclared reference"}}}},
+	} {
+		k := &pagesKube{}
+		r, cr := newClaimsRig(t, k, "mine")
+		if c := poolClaims(t, r, cr); c.Reason != "Reserved" {
+			t.Fatalf("%s: before: %+v", name, c)
+		}
+		k.unchecked = map[string]map[string]any{userPolicy: status}
+		if c := poolClaims(t, r, cr); c.Reason != ReasonNotProtectedYet {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 )
 
 const removalPool = "pool-a"
@@ -17,7 +18,7 @@ const removalPool = "pool-a"
 // claim named gpur-<name>, as removalClaim names it.
 func removalReservation(name string, phase v1alpha1.GPUReservationPhase, change func(*v1alpha1.GPUReservation)) v1alpha1.GPUReservation {
 	ga := v1alpha1.GPUReservation{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: name, UID: types.UID("uid-" + name)},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ns-a", Name: name, UID: types.UID("uid-" + name), Finalizers: []string{reservation.Finalizer}},
 		Spec:       v1alpha1.GPUReservationSpec{Pool: removalPool},
 		Status:     v1alpha1.GPUReservationStatus{Phase: phase, ClaimName: "gpur-" + name},
 	}
@@ -54,6 +55,7 @@ func firstAvailable(classes ...string) resourcev1.DeviceRequest {
 func ownedBy(name string) func(*resourcev1.ResourceClaim) {
 	yes := true
 	return func(c *resourcev1.ResourceClaim) {
+		c.Labels = map[string]string{reservation.LabelPartOf: reservation.PartOfValue}
 		c.OwnerReferences = []metav1.OwnerReference{{
 			APIVersion: v1alpha1.GroupVersion.String(), Kind: "GPUReservation",
 			Name: name, UID: types.UID("uid-" + name), Controller: &yes,

@@ -13,6 +13,16 @@ const MaxNameLength = 63
 // NamePrefix starts the name of every object the controller creates.
 const NamePrefix = "gpur-"
 
+const (
+	// Finalizer is on a reservation from before its claim is made until that
+	// claim is gone: without it the controller does not look at either.
+	Finalizer = "opengpuaas.io/release"
+	// LabelPartOf, with PartOfValue, marks every object the controller creates;
+	// it looks at no claim without it.
+	LabelPartOf = "app.kubernetes.io/part-of"
+	PartOfValue = "opengpuaas"
+)
+
 // BoundedName returns base+suffix when it fits in MaxNameLength. Otherwise it
 // truncates base and appends a hash of the full base, so that two long names
 // with a common prefix still map to different results.
