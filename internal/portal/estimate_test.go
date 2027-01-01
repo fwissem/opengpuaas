@@ -417,6 +417,58 @@ func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
 	}
 }
 
+// TestCostNamesNoChangeThatIsNone: a date from which an hour of this GPU costs
+// the same is not a later price: a team's discount on a free pool, or a price
+// of whole cards for a slice.
+func TestCostNamesNoChangeThatIsNone(t *testing.T) {
+	t.Parallel()
+	reserve := daysForm("team-b", "pool-a", "20Gi", "3")
+	discounts := func(s testServer) {
+		setDiscount(s, "team-b", "10")
+		applied := &s.kube.gpuTeams[len(s.kube.gpuTeams)-1].Status.AppliedDiscounts
+		*applied = append(*applied, v1alpha1.AppliedTeamDiscount{TeamDiscount: v1alpha1.TeamDiscount{Percent: "20"}, EffectiveFrom: metav1.NewTime(s.clk.Now().Add(24 * time.Hour))})
+	}
+	cards := func(perGBHour string, in time.Duration) func(testServer) {
+		return func(s testServer) {
+			was, is := price(s.clk.Now().Add(-time.Hour), "EUR", perGBHour), price(s.clk.Now().Add(in), "EUR", perGBHour)
+			was.CostPerCardHour, is.CostPerCardHour = "1", "2"
+			setPrices(s, was, is)
+		}
+	}
+	for name, tt := range map[string]struct {
+		form  url.Values
+		setup func(testServer)
+		first string
+		named string // "": no later price at all
+	}{
+		"free, another discount":           {form: reserve, setup: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0")); discounts(s) }, first: "No cost for 3 days"},
+		"free, another card price":         {form: reserve, setup: cards("0", 24*time.Hour), first: "No cost for 3 days"},
+		"another card price":               {form: reserve, setup: cards("0.02", 24*time.Hour), first: "About 28.80 EUR for 3 days"},
+		"another card price after the end": {form: reserve, setup: cards("0.02", 80*time.Hour), first: "About 28.80 EUR for 3 days"},
+		"none free, another card price":    {form: reserve, setup: func(s testServer) { noFreeSlice(s); cards("0.02", 24*time.Hour)(s) }, first: "About 28.80 EUR for 3 days"},
+		"a Lifetime, another card price":   {form: with(reserve, fieldLifetime, confirmYes), setup: cards("0.02", 24*time.Hour), first: "About 9.60 EUR a day"},
+		"another discount":                 {form: reserve, setup: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02")); discounts(s) }, first: "About ", named: "If you confirm later, a later price may apply."},
+		"higher half an hour after the grace": {form: reserve, setup: func(s testServer) {
+			setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02"), price(s.clk.Now().Add(6*24*time.Hour+30*time.Minute), "EUR", "0.2"))
+		}, first: "About 28.80 EUR for 3 days", named: "for up to 3 days. A later price may apply then."},
+		"higher an hour after the grace": {form: reserve, setup: func(s testServer) {
+			setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0.02"), price(s.clk.Now().Add(6*24*time.Hour+time.Hour), "EUR", "0.2"))
+		}, first: "About 28.80 EUR for 3 days"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := costServer(t)
+			s.kube.params.Data[reservation.ParamDurationFrom] = reservation.DurationFromCreation
+			tt.setup(s)
+			text := pageText(s.postForm(t, routeAssign, "alice", tt.form, true).Body.String())
+			if !strings.Contains(text, tt.first) || !strings.Contains(text, tt.named) ||
+				tt.named == "" && (strings.Contains(text, "later price may apply") || strings.Contains(text, "you may be charged")) {
+				t.Errorf("want %q and %q: %s", tt.first, tt.named, text)
+			}
+		})
+	}
+}
+
 // TestCostConfirmedLaterIsNotAbove: for a price that starts at any time near the
 // day asked for, whenever the bill of that day, confirmed later, is above the
 // amount of the page, the page says that this can be.

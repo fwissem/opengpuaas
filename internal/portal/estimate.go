@@ -238,11 +238,17 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if q.atMost {
 		what += " Waiting is free."
 	}
-	// At, not Changes: a price after hours without one is a later one too.
-	if _, next := tariff.At(from, attrs); q.later && !q.lifetime && !next.IsZero() {
+	// turns: an hour of this GPU costs something else later in the period. Not
+	// At, which also gives the dates that change nothing for it; a price after
+	// hours without one is a later one too, and one whose currency is not known.
+	turns := func(from, to time.Time) bool {
+		e := tariff.Estimate(held, attrs, from, to)
+		return len(e.Changes) > 0 || e.Unpriced > 0 && len(e.Amounts) > 0 || tariff.UnreadWithin(held, from, to)
+	}
+	if q.later && !q.lifetime && turns(from, tariff.LastChange(from, attrs).Add(time.Second)) {
 		what += " If you wait for the GPU, a later price may apply."
 	}
-	if _, next := tariff.At(from, attrs); late > 0 && !q.lifetime && !next.IsZero() && !next.After(to.Add(late)) {
+	if late > 0 && !q.lifetime && turns(from, to.Add(late+time.Second)) {
 		if costWords(e.Costs, "") == "No cost" {
 			what += " If you confirm later, you may be charged."
 		} else {
@@ -253,7 +259,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if grace := s.cfg.ExpiryGrace; grace > 0 {
 		after = " After the end date the GPU still counts until you release it, normally for up to " + daysText(grace) + "."
 		// A second earlier: a price that starts at the end is one too.
-		if _, next := tariff.At(to.Add(-time.Second), attrs); !next.IsZero() && next.Before(to.Add(grace+late)) {
+		if turns(to.Add(-time.Second), to.Add(grace+late)) {
 			after += " A later price may apply then."
 		}
 	}
@@ -275,7 +281,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	switch {
 	case len(changes) > 0 && changes[0].Equal(next): // a date only when it is the next one
 		first += " The price changes on " + changeDays(changes[:1]) + "."
-	case !next.IsZero():
+	case turns(at, tariff.LastChange(at, attrs).Add(time.Second)):
 		first += " A later price may apply."
 	}
 	return []string{first, what, "Until an administrator approves, it ends after " + daysText(q.length) + " like any reservation." + after + endless}
