@@ -1868,7 +1868,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 // A tenant can write neither, but can name the reservation as the owner of a
 // claim of their own.
 func hasOurMark(ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) bool {
-	return claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0
+	return markedFor(claim, ga.UID)
+}
+
+func markedFor(claim *resourcev1.ResourceClaim, reservation types.UID) bool {
+	return claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, reservation) >= 0
 }
 
 // quotaUnsureText is what a request is told that is over its quota only

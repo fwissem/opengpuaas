@@ -884,6 +884,9 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 			if claim != nil || err != nil || n.ga.Status.Phase != v1alpha1.PhaseFailed || reservedReason(n.ga) != v1alpha1.ReasonNameConflict {
 				t.Errorf("claim taken %t, error %v, phase %s, reason %s; want a name conflict", claim != nil, err, n.ga.Status.Phase, reservedReason(n.ga))
 			}
+			if made := n.queues.pool(slotModelPool).created; len(made) != 0 {
+				t.Errorf("the pool's queue counts %v as made by the controller", made)
+			}
 		})
 	}
 
