@@ -4,7 +4,10 @@
 # default edit and admin roles grant these writes and RBAC has no deny rule,
 # so this policy is what stops a user from holding a GPU outside a
 # GPUReservation.
-# Claims for other device classes are not this policy's business.
+# A stored claim with the project label is the controller's as well, whatever
+# its class: only the controller sets that label (claim-label-protection), so
+# the claims of a pool removed from the settings stay protected. Other claims
+# for other device classes are not this policy's business.
 #
 # Only v1 is matched: a request through another served version is converted
 # to v1 first (matchPolicy Equivalent), so the device class is always found
@@ -129,8 +132,14 @@ spec:
             has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))) &&
         authorizer.group("admissionregistration.k8s.io").resource("validatingadmissionpolicies")
           .name("gpu-claim-write-protection").check("update").allowed()
+    # A stored claim of the controller, whatever pools are listed now.
+    - name: ownClaim
+      expression: >-
+        request.operation != "CREATE" && has(oldObject.metadata.labels) &&
+        "app.kubernetes.io/part-of" in oldObject.metadata.labels &&
+        oldObject.metadata.labels["app.kubernetes.io/part-of"] == "opengpuaas"
   validations:
-    - expression: request.userInfo.username == variables.controllerServiceAccount || !variables.requestsGPU || variables.breakGlass
+    - expression: request.userInfo.username == variables.controllerServiceAccount || !(variables.requestsGPU || variables.ownClaim) || variables.breakGlass
       message: "GPU claims and their reservations are managed by the GPU portal controller"
       messageExpression: >-
         "GPU claims and their reservations are managed by the GPU portal controller (GPU pools: " +
