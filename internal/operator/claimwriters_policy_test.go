@@ -81,6 +81,52 @@ func TestKubernetesWritersMakeNoGPUClaims(t *testing.T) {
 	}
 }
 
+// A stored claim with the project label is the controller's, whatever pools the
+// settings list; a claim of a managed name is one too, listed or not. No other
+// claim is judged by its label. The break-glass is tested on an API server
+// (TestStoredClaimProtection): here nobody holds the right it asks for.
+func TestStoredClaimIsJudgedByItsLabel(t *testing.T) {
+	t.Parallel()
+	const label, retired = "app.kubernetes.io/part-of", "retired.example.com"
+	claims := newPolicyJudge(t, embeddedPolicy(t, "gpu-claim-write-protection", map[string][]string{"pools": {}, "managedNames": {retired}}))
+	claim := func(class string, metadata object) object {
+		return object{"metadata": metadata, "spec": object{"devices": object{"requests": []any{
+			object{"name": "r", "exactly": object{"deviceClassName": class}}}}}}
+	}
+	ours := object{"labels": object{label: "opengpuaas"}}
+	const controller, system = "system:serviceaccount:opengpuaas:opengpuaas-controller", "system:serviceaccount:kube-system:"
+	for name, tc := range map[string]struct {
+		who, class string
+		metadata   object
+		refused    bool
+	}{
+		"ours":                       {"somebody", "other", ours, true},
+		"of a managed name":          {"somebody", retired, object{}, true},
+		"no labels":                  {"somebody", "other", object{}, false},
+		"empty labels":               {"somebody", "other", object{"labels": object{}}, false},
+		"another label":              {"somebody", "other", object{"labels": object{"a": "opengpuaas"}}, false},
+		"another value":              {"somebody", "other", object{"labels": object{label: "other"}}, false},
+		"ours, the controller":       {controller, "other", ours, false},
+		"ours, the claim controller": {system + "resource-claim-controller", "other", ours, false},
+		"ours, the collector":        {system + "generic-garbage-collector", "other", ours, false},
+		"ours, the namespace":        {system + "namespace-controller", "other", ours, false},
+	} {
+		stored := claim(tc.class, tc.metadata)
+		for operation, in := range map[string]object{
+			"UPDATE": {"object": claim(tc.class, object{}), "oldObject": stored},
+			"DELETE": {"oldObject": stored},
+		} {
+			in["request"] = requestBy(tc.who, operation)
+			if got := claims.judge(in); (len(got.refusals) > 0) != tc.refused {
+				t.Errorf("%s: %s: refusals %q, want refused %t", name, operation, got.refusals, tc.refused)
+			}
+		}
+	}
+	if got := claims.judge(object{"request": requestBy("somebody", "CREATE"), "object": claim("other", ours)}); len(got.refusals) > 0 {
+		t.Errorf("a create is not judged by the label here: refusals %q", got.refusals)
+	}
+}
+
 // The tests of internal/controller make GPU claims by hand as an identity that
 // only their own copy of the two policies lets through.
 func TestSuiteWriterIsNotShipped(t *testing.T) {

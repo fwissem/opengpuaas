@@ -305,6 +305,20 @@ func TestUserCannotWriteGPUClaims(t *testing.T) {
 		}}}},
 	}
 	wantPolicyDenial(t, "labelled claim create", alice.Create(ctx, labelled, client.DryRunAll), claimLabelDenial)
+	// A stored one is the controller's, whatever its class: made here by the
+	// administrator, who may also delete it.
+	if err := k8sClient.Create(ctx, labelled); err != nil {
+		t.Fatalf("create a labelled claim as the administrator: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := k8sClient.Delete(context.Background(), labelled); client.IgnoreNotFound(err) != nil {
+			t.Errorf("delete the labelled claim: %v", err)
+		}
+	})
+	unlabelled := labelled.DeepCopy()
+	unlabelled.Labels = nil
+	wantPolicyDenial(t, "labelled claim update", alice.Update(ctx, unlabelled, client.DryRunAll), claimDenial)
+	wantPolicyDenial(t, "labelled claim delete", alice.Delete(ctx, labelled, client.DryRunAll), claimDenial)
 
 	// The edit role lets alice request a GPU the declarative way.
 	ga := newAssignment(ns, "alice-edit")
