@@ -172,6 +172,26 @@ func (n *nodesWorld) otherOwner(t *testing.T, labelled bool) {
 	n.put(c)
 }
 
+// tenants gives the name of the request's claim to what a tenant can make: a
+// claim with the request as its controlling owner, without our label; with pod
+// also a pod made like the allocation pod, in its place.
+func (n *nodesWorld) tenants(t *testing.T, pod bool) {
+	t.Helper()
+	c := n.claim.DeepCopy()
+	c.Labels, c.UID = nil, "a-tenants"
+	n.put(c)
+	if !pod {
+		return
+	}
+	p := n.pod(t)
+	n.drop(p)
+	p.Labels, p.UID = nil, "a-tenants-pod"
+	if isAllocationPod(p, n.ga) || !selfBoundedPod(p, n.ga) {
+		t.Fatal("not the pod of a tenant that is taken for one of ours")
+	}
+	n.put(p)
+}
+
 func givenGPU(c *resourcev1.ResourceClaim) {
 	c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
 		Results: []resourcev1.DeviceRequestAllocationResult{{Request: RequestName, Driver: slotModelPool, Pool: "a", Device: "gpu-0"}}}}
@@ -464,14 +484,21 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 		phase   v1alpha1.GPUReservationPhase
 		want    string
 	}{
-		"the end has passed":               {ended, on, nil, v1alpha1.PhaseExpired, v1alpha1.ReasonUnknownPool},
-		"the team is off":                  {func(*nodesWorld) {}, off, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
-		"the namespace cannot be read":     {func(*nodesWorld) {}, teamAccessState{status: metav1.ConditionUnknown, err: errors.New("x")}, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
-		"the settings cannot be read":      {func(*nodesWorld) {}, on, errors.New("x"), v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
-		"it was refused":                   {refused, on, nil, v1alpha1.PhaseFailed, v1alpha1.ReasonOverQuota},
-		"it was refused and has ended":     {func(n *nodesWorld) { refused(n); ended(n) }, on, nil, v1alpha1.PhaseExpired, v1alpha1.ReasonUnknownPool},
-		"the claim of its name is not it":  {func(n *nodesWorld) { n.otherOwner(t, true) }, on, nil, v1alpha1.PhaseFailed, v1alpha1.ReasonNameConflict},
-		"another has the name, unlabelled": {func(n *nodesWorld) { n.otherOwner(t, false) }, on, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"the end has passed":                                      {ended, on, nil, v1alpha1.PhaseExpired, v1alpha1.ReasonUnknownPool},
+		"the team is off":                                         {func(*nodesWorld) {}, off, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"the namespace cannot be read":                            {func(*nodesWorld) {}, teamAccessState{status: metav1.ConditionUnknown, err: errors.New("x")}, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"the settings cannot be read":                             {func(*nodesWorld) {}, on, errors.New("x"), v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"it was refused":                                          {refused, on, nil, v1alpha1.PhaseFailed, v1alpha1.ReasonOverQuota},
+		"it was refused and has ended":                            {func(n *nodesWorld) { refused(n); ended(n) }, on, nil, v1alpha1.PhaseExpired, v1alpha1.ReasonUnknownPool},
+		"the claim of its name is not it":                         {func(n *nodesWorld) { n.otherOwner(t, true) }, on, nil, v1alpha1.PhaseFailed, v1alpha1.ReasonNameConflict},
+		"another has the name, unlabelled":                        {func(n *nodesWorld) { n.otherOwner(t, false) }, on, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"a tenant's claim has the name and names us as its owner": {func(n *nodesWorld) { n.tenants(t, false) }, on, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"a tenant's claim and pod have the names":                 {func(n *nodesWorld) { n.tenants(t, true) }, on, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"a hold, and a tenant's claim has the name": {func(n *nodesWorld) {
+			n.tenants(t, false)
+			n.ga.Status.Phase = v1alpha1.PhaseReserved
+			setCondition(n.ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "x")
+		}, on, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
 	} {
 		t.Run("no claim, "+name, func(t *testing.T) {
 			n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
@@ -492,6 +519,9 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 				}
 				if i == 0 && (res.RequeueAfter == 0 || res.RequeueAfter > shortRequeue) {
 					t.Errorf("look again in %s, want it soon: the pod may have changed", res.RequeueAfter)
+				}
+				if i == 1 && res.RequeueAfter != 0 && res.RequeueAfter <= shortRequeue {
+					t.Errorf("look again in %s, want no short timer once the pod is gone", res.RequeueAfter)
 				}
 			}
 			if n.pod(t) != nil || (n.stored(t) != nil) != there || n.ga.Status.Phase != tt.phase || reservedReason(n.ga) != tt.want {
@@ -540,6 +570,25 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a hold whose claim lost our label", func(t *testing.T) {
+		n := unlistedWorld(t, false, givenGPU)
+		for range 2 {
+			if _, err := n.look(t); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := n.decide(t.Context()); err != nil || !isReserved(n.ga) {
+			t.Fatalf("%v, reserved %t", err, isReserved(n.ga))
+		}
+		c := n.stored(t)
+		c.Labels, c.Status.ReservedFor = nil, []resourcev1.ResourceClaimConsumerReference{reservationEntry(n.ga)}
+		n.put(c)
+		n.copy.drop(c)
+		if _, err := n.look(t); err != nil || !isReserved(n.ga) || len(n.ga.Status.PendingCloses) != 0 {
+			t.Errorf("%v, reserved %t, ended holds %v; want the hold and its bill to go on by our entry", err, isReserved(n.ga), n.ga.Status.PendingCloses)
+		}
+	})
 
 	t.Run("no claim, and that cannot be read", func(t *testing.T) {
 		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})

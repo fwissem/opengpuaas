@@ -1455,11 +1455,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		removed := poolErr == nil && rules.poolRemoved
 		if removed || !r.cfg.offersPool(ga.Spec.Pool) {
 			// A claim that runs may be missing in the copy only: go on with
-			// the one the API server has, as after a create that finds it.
+			// the one the API server has, as after a create that finds it. Our
+			// label or our entry tells it: a tenant can write neither, but can
+			// name the reservation as the owner of a claim of their own.
 			if isReserved(ga) {
 				if err := r.apiReader.Get(ctx, key, claim); client.IgnoreNotFound(err) != nil {
 					return nil, false, 0, fmt.Errorf("get claim %s: %w", key, err)
-				} else if err == nil && metav1.IsControlledBy(claim, ga) {
+				} else if err == nil && metav1.IsControlledBy(claim, ga) &&
+					(claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0) {
 					return claim, false, 0, nil
 				}
 			}
@@ -2368,6 +2371,7 @@ func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha
 // and whose claim is gone or going, whoever deleted it: nothing else would look
 // for the pod. It stays, and after is when to look again, beside a claim of ours
 // that only the copy does not show, and beside one that a user's pod still uses.
+// Our label tells that it is ours: the owner reference a tenant can write too.
 func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1.GPUReservation) (after time.Duration, err error) {
 	pod, err := r.allocationPodNow(ctx, ga)
 	if err != nil {
@@ -2381,7 +2385,7 @@ func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1
 	if client.IgnoreNotFound(err) != nil {
 		return 0, fmt.Errorf("get claim %s: %w", ClaimName(ga.Name), err)
 	}
-	if err == nil && metav1.IsControlledBy(claim, ga) &&
+	if err == nil && claim.Labels[LabelPartOf] == PartOfValue && metav1.IsControlledBy(claim, ga) &&
 		(claim.DeletionTimestamp.IsZero() || len(podConsumers(claim.Status.ReservedFor, pod.UID)) > 0) {
 		return shortRequeue, nil
 	}
