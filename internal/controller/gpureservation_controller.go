@@ -1459,6 +1459,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			}
 			return nil, false, 0, nil
 		}
+		// Before the switch and the access: neither can bring a GPU of a pool
+		// that has left the settings.
+		if !r.cfg.offersPool(ga.Spec.Pool) {
+			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+			return nil, false, 0, nil
+		}
 		// A pool switched off takes no new reservation; the GPUPool watch
 		// requeues the assignment when it is switched on again. An unreadable
 		// GPUPool holds it too: PoolEnabled says so and the reconcile

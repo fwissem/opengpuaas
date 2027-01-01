@@ -150,10 +150,12 @@ func (n *nodesWorld) trimmed(t *testing.T) {
 	}
 }
 
+// look is a reconcile, with the access a team has to the pool by default: none
+// once the pool is not listed.
 func (n *nodesWorld) look(t *testing.T) (ctrl.Result, error) {
 	t.Helper()
 	return n.reconcileActive(t.Context(), n.ga, teamAccessState{status: metav1.ConditionTrue}, true, v1alpha1.PoolModeSliced, nil,
-		&poolRulesState{access: pools.Access{Open: true}})
+		&poolRulesState{access: pools.Access{Open: n.cfg.offersPool(n.ga.Spec.Pool)}})
 }
 
 func givenGPU(c *resourcev1.ResourceClaim) {
