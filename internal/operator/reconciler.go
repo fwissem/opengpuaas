@@ -1087,7 +1087,8 @@ func pinNamespace(obj *unstructured.Unstructured, observed metav1.Object) (bool,
 // carry ApplicationNamespaceLabel=true, which only a cluster administrator
 // can set, and hold no RoleBinding the operator did not render but
 // OpenShift's defaults and the adoption grant. Until it carries this
-// OpenGPUaaS's install marker, it must hold no Pod or workload controller. Otherwise the operator would
+// OpenGPUaaS's install marker, it must hold no Pod or workload controller, nor
+// a ServiceAccount with one of the application's names. Otherwise the operator would
 // take over a namespace whose administrators could mint tokens of the
 // controller's ServiceAccount. A namespace it creates carries the marker
 // from the start; apply writes it on an accepted one before anything else.
@@ -1163,7 +1164,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 		return false, ctrl.Result{}, err
 	}
 	if len(use) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s (status.unexpectedServiceAccountUse names them all). "+
+		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that lack the operator's label, or, before it carries this resource's install marker (annotation %s), any such ServiceAccount, Pod or workload controller: %s (status.unexpectedServiceAccountUse names them all). "+
 			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
 			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, InstallMarkerAnnotation, pools.NameList(use))
 		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
@@ -1174,11 +1175,11 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 }
 
 // unexpectedServiceAccountUse returns, for an existing namespace, the
-// ServiceAccounts with the rendered names that exist without the operator's
-// label (ServiceAccount/<name>) and, until the namespace carries the install
-// marker of this OpenGPUaaS (installed), every Pod and workload controller
-// in it (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod
-// that names a ServiceAccount the operator creates later is refused until it
+// ServiceAccounts with the rendered names (ServiceAccount/<name>) that lack
+// the operator's label. Until the namespace carries the install marker of
+// this OpenGPUaaS (installed), it returns every ServiceAccount with a name the
+// operator applies with any settings, and every Pod and workload controller
+// (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod that names a ServiceAccount the operator creates later is refused until it
 // exists and then receives its tokens, and so do the Pods a controller keeps
 // creating from its template. A Deployment that looks like the operator's
 // is no exception: server-side apply takes over only the fields the
@@ -1188,14 +1189,21 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 // these names.
 func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string, installed bool, want Rendered) ([]string, error) {
 	var out []string
-	for _, name := range want.Names("ServiceAccount") {
+	names := want.Names("ServiceAccount")
+	if !installed {
+		// Applied later, with other settings: OpenShift AI, monitoring.
+		names = append(names, MetricsScraperSA, OpenShiftAIName)
+		slices.Sort(names)
+		names = slices.Compact(names)
+	}
+	for _, name := range names {
 		var sa corev1.ServiceAccount
 		err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sa)
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			return nil, err
-		case !IsManaged(sa.Labels):
+		case !installed || !IsManaged(sa.Labels):
 			out = append(out, "ServiceAccount/"+name)
 		}
 	}
