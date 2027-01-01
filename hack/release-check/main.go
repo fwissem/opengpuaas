@@ -1,7 +1,8 @@
 // Command release-check is the gate before a tag (make release-check): it
 // fails, one line per reason, while an open follow-up above Low remains, a
 // known limit above Low lacks the owner's acceptance, the verify workflow is
-// not green for the dev tree, or the commit to tag is not the gated tree.
+// not green for the dev tree, the commit to tag is not the gated tree, or the
+// managed pools did not pass on two clusters with the image to release.
 package main
 
 import (
@@ -39,8 +40,8 @@ func execRun(ctx context.Context, name string, args ...string) (string, error) {
 }
 
 // run returns the exit code: 0 all checks pass, 1 at least one failed, 2 bad usage.
-// getenv supplies the defaults of -tag-commit and -gated-tree (TAG_COMMIT, GATED_TREE),
-// so that make passes them without putting them on a shell command line.
+// getenv supplies the defaults of the flags about the tag (TAG_COMMIT, GATED_TREE,
+// MANAGEDPOOL_RESULTS, RELEASE_IMAGE), so that make passes them without putting them on a shell command line.
 func run(ctx context.Context, args []string, getenv func(string) string, stdout, stderr io.Writer, rn runner) int {
 	fs := flag.NewFlagSet("release-check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -51,6 +52,8 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 	devRef := fs.String("dev-ref", "origin/dev", "The ref of the dev head.")
 	tagCommit := fs.String("tag-commit", getenv("TAG_COMMIT"), "The commit about to be tagged (default: $TAG_COMMIT).")
 	gatedTree := fs.String("gated-tree", getenv("GATED_TREE"), "The tree id the gates ran on, needed with -tag-commit (default: $GATED_TREE).")
+	poolsResults := fs.String("managedpool-results", getenv("MANAGEDPOOL_RESULTS"), "The two result files of make e2e-managedpool, comma-separated, needed with -tag-commit (default: $MANAGEDPOOL_RESULTS).")
+	releaseImage := fs.String("release-image", getenv("RELEASE_IMAGE"), "The digest of the image to release, needed with -tag-commit (default: $RELEASE_IMAGE).")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -83,7 +86,9 @@ func run(ctx context.Context, args []string, getenv func(string) string, stdout,
 		problems = append(problems, checkCI(ctx, rn, *devRef)...)
 	}
 	if *tagCommit == "" {
-		skipped = append(skipped, "tag tree not checked")
+		skipped = append(skipped, "tag tree and managed pools not checked")
+	} else {
+		problems = append(problems, checkManagedPools(time.Now(), *poolsResults, *releaseImage, *gatedTree)...)
 	}
 	problems = append(problems, checkTag(ctx, rn, *tagCommit, *gatedTree)...)
 
