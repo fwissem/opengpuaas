@@ -870,7 +870,7 @@ With a Git tool that keeps the cluster in step with its files:
 1. The portal writes it for a portal administrator. With `oc` or from Git it takes the right to write `gpupools` or `gputeams`, which the role `opengpuaas-admin` does not hold. A cluster administrator can give that right, and no more, to the Git tool's account.
 2. With `oc` or from Git it takes a cluster administrator, and `spec.approval.by` must be the name of who writes it: a decision from Git carries the name of the Git tool's account. Nobody decides his own request, or one that names no requester: the policy refuses it as the portal does. The portal also refuses one that cannot take effect now (no room in the lifetime limit, a card in maintenance); no policy does.
 
-The other way round, the portal does not create or delete a pool, does not delete a team's settings, and shows most settings of the application without changing them (**Settings** gives the commands).
+The other way round, the portal does not create or delete a pool made by hand, does not delete a team's settings, and shows most settings of the application without changing them (**Settings** gives the commands).
 
 ## Metrics
 
