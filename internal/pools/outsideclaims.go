@@ -1,0 +1,139 @@
+package pools
+
+import (
+	"slices"
+	"strings"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/reservation"
+)
+
+// OutsideClaims finds, page by page, the ResourceClaims that name a pool and
+// have no confirmed reservation of it: made before the pool was protected, most
+// hold or get a GPU outside every rule. Users choose how many claims and
+// reservations there are and how large, so only names, owners and pools stay.
+type OutsideClaims struct {
+	pools    []string
+	reserved map[types.UID]v1alpha1.GPUReservation
+	found    []outsideClaim
+}
+
+// maxOwnerText is the longest name of a Kubernetes object; a UID is shorter.
+const maxOwnerText = 253
+
+type outsideClaim struct {
+	claim resourcev1.ResourceClaim // its namespace, name and an owner that can be its reservation
+	pools []string                 // those of OutsideClaims that it names
+}
+
+// NewOutsideClaims looks for claims that name one of these pools.
+func NewOutsideClaims(pools []string) *OutsideClaims {
+	return &OutsideClaims{pools: pools, reserved: map[types.UID]v1alpha1.GPUReservation{}}
+}
+
+// AddReservations takes a page of the reservations. Those read before the
+// claims and those read after them both count: one may end in between, and
+// another begin.
+func (o *OutsideClaims) AddReservations(reservations []v1alpha1.GPUReservation) {
+	for i := range reservations {
+		ga := &reservations[i]
+		// A refused reservation, or one that met a claim it does not accept,
+		// is Failed with no claim noted, so it confirms none. One whose
+		// allocation pod met a name conflict looks the same, although the
+		// claim is its own: whoever shows the names must say so. With none
+		// noted and not Failed, the controller may just have made the claim.
+		refused := ga.Status.ClaimName == "" && ga.Status.Phase == v1alpha1.PhaseFailed
+		if refused || !slices.Contains(o.pools, ga.Spec.Pool) {
+			continue
+		}
+		o.reserved[ga.UID] = v1alpha1.GPUReservation{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: ga.Name, UID: ga.UID},
+			Spec:       v1alpha1.GPUReservationSpec{Pool: ga.Spec.Pool},
+		}
+	}
+}
+
+// AddClaims takes a page of the claims.
+func (o *OutsideClaims) AddClaims(claims []resourcev1.ResourceClaim) {
+	for i := range claims {
+		claim := &claims[i]
+		var named []string
+		for _, pool := range o.pools {
+			if claimNames(claim, pool) {
+				named = append(named, pool)
+			}
+		}
+		if len(named) == 0 {
+			continue
+		}
+		c := outsideClaim{pools: named}
+		c.claim.Namespace, c.claim.Name = claim.Namespace, claim.Name
+		// The texts of an owner are the user's, of any length: only an owner
+		// that can be the reservation of this claim is kept. Without one the
+		// claim is proven to be outside.
+		if owner := metav1.GetControllerOf(claim); owner != nil && owner.Kind == "GPUReservation" &&
+			len(owner.Name) <= maxOwnerText && len(owner.UID) <= maxOwnerText && claim.Name == reservation.ClaimName(owner.Name) {
+			c.claim.OwnerReferences = []metav1.OwnerReference{{Kind: owner.Kind, Name: owner.Name, UID: owner.UID, Controller: new(true)}}
+		}
+		if !o.isReserved(&c) {
+			o.found = append(o.found, c)
+		}
+	}
+}
+
+// isReserved tells whether the claim is the one that the controller makes for a
+// reservation: by namespace, pool, controlling owner and name. A label proves
+// nothing, and an owner alone would cover any number of claims.
+func (o *OutsideClaims) isReserved(c *outsideClaim) bool {
+	owner := metav1.GetControllerOf(&c.claim)
+	if owner == nil {
+		return false
+	}
+	ga, ok := o.reserved[owner.UID]
+	return ok && ga.Namespace == c.claim.Namespace && controls(&ga, &c.claim) &&
+		slices.Contains(c.pools, ga.Spec.Pool) && c.claim.Name == reservation.ClaimName(ga.Name)
+}
+
+// Names gives the claims with no confirmed reservation as namespace/name. The first
+// of each namespace comes before the second of any, so that one namespace with
+// many claims does not push the others out of a bounded text. Unless all
+// reservations were read, a claim that says it belongs to one is left out:
+// nothing proves that it does not.
+func (o *OutsideClaims) Names(allReservations bool) []string {
+	byNamespace := map[string][]string{}
+	for i := range o.found {
+		c := &o.found[i]
+		owner := metav1.GetControllerOf(&c.claim)
+		unsure := !allReservations && owner != nil && owner.Kind == "GPUReservation"
+		if unsure || o.isReserved(c) {
+			continue
+		}
+		byNamespace[c.claim.Namespace] = append(byNamespace[c.claim.Namespace], c.claim.Name)
+	}
+	type place struct {
+		turn int
+		name string
+	}
+	var places []place
+	for namespace, names := range byNamespace {
+		slices.Sort(names)
+		for turn, name := range names {
+			places = append(places, place{turn, namespace + "/" + name})
+		}
+	}
+	slices.SortFunc(places, func(a, b place) int {
+		if a.turn != b.turn {
+			return a.turn - b.turn
+		}
+		return strings.Compare(a.name, b.name)
+	})
+	names := make([]string, len(places))
+	for i, p := range places {
+		names[i] = p.name
+	}
+	return names
+}

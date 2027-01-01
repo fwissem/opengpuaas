@@ -186,6 +186,12 @@ type Reconciler struct {
 	// clientGood is since when each look found the OAuth client written and
 	// right for the scope of that role; zero: not at the last one.
 	clientGood time.Time
+	// claimsLooked is when reportOutsideClaims last looked, for claimsPools,
+	// all of those in force if claimsPoolsKnown, and claimsSaid is what it said.
+	claimsLooked     time.Time
+	claimsPools      []string
+	claimsPoolsKnown bool
+	claimsSaid       metav1.Condition
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -253,6 +259,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		msg := "the operator does not reconcile until the ValidatingAdmissionPolicy and binding " + WriteProtectionPolicy + " guard this resource: " + err.Error()
 		setCondition(&cr, ConditionWriteProtection, false, "NotInPlace", msg)
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
+		r.reportOutsideClaims(ctx, &cr)
 		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
 	}
 	// Trust is decided on the OpenGPUaaS as the API server holds it after
@@ -266,6 +273,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
 	// Nor while the spec may have been written when it was not protected.
 	if res, untrusted := r.checkTrust(&cr, record); untrusted {
+		r.reportOutsideClaims(ctx, &cr)
 		return res, r.updateStatus(ctx, &cr)
 	}
 	if !cr.DeletionTimestamp.IsZero() {
@@ -284,6 +292,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	// The MIG mode and what the pools' drivers publish, from the GPUPools,
 	// refreshed on every reconcile (the resync included).
 	r.setMIGStatus(ctx, &cr)
+	// Behind the install, which sets the pools in force and protects them.
+	r.reportOutsideClaims(ctx, &cr)
 	cr.Status.ObservedGeneration = cr.Generation
 	return res, errors.Join(err, r.updateStatus(ctx, &cr))
 }
