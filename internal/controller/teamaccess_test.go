@@ -134,6 +134,7 @@ func TestTeamStateTeamUnreadable(t *testing.T) {
 	r := &GPUReservationReconciler{client: gpuTeamsUnreadable{}, recorder: record.NewFakeRecorder(4), teamPublisher: tp}
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ns", Labels: map[string]string{testTeamLabel: "vision"}}}
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}, Status: v1alpha1.GPUReservationStatus{ClaimName: "gpur-a"}}
+	ga.Spec.Pool, r.cfg.Pools = "pool", []string{"pool"}
 	st := r.teamState(context.Background(), ga, ns)
 	if st.status != metav1.ConditionUnknown || st.reason != v1alpha1.ReasonTeamUnreadable || st.err == nil {
 		t.Fatalf("teamState = %+v, want Unknown/TeamUnreadable with the error", st)

@@ -3751,12 +3751,21 @@ func TestPolicyPortalMetadataWrites(t *testing.T) {
 	if err := adminClient.Create(ctx, team); err != nil {
 		t.Fatal(err)
 	}
+	// A patch of this very team (its UID): a write of the controller in between is
+	// no conflict. Nobody else puts a finalizer on a GPUTeam.
+	finalizers := func(ctx context.Context, f []string) error {
+		patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"uid": team.UID, "finalizers": f}})
+		if err != nil {
+			return err
+		}
+		return adminClient.Patch(ctx, team.DeepCopy(), client.RawPatch(types.MergePatchType, patch))
+	}
 	t.Cleanup(func() {
-		var cur v1alpha1.GPUTeam
-		if err := adminClient.Get(context.Background(), client.ObjectKeyFromObject(team), &cur); err == nil {
-			cur.Finalizers = nil
-			_ = adminClient.Update(context.Background(), &cur)
-			_ = adminClient.Delete(context.Background(), &cur)
+		if err := finalizers(context.Background(), nil); err != nil {
+			t.Errorf("clean up: take the finalizer off: %v", err)
+		}
+		if err := adminClient.Delete(context.Background(), team, client.Preconditions{UID: &team.UID}); err != nil {
+			t.Errorf("clean up: delete the GPUTeam: %v", err)
 		}
 	})
 	// The controller may write the team between the read and the write: re-read on a
@@ -3778,12 +3787,7 @@ func TestPolicyPortalMetadataWrites(t *testing.T) {
 		update(portal, func(g *v1alpha1.GPUTeam) { g.OwnerReferences = owner }), gputeamMetaDenial)
 	wantAllowed(t, "a cluster administrator adds a finalizer to a GPUTeam", update(adminClient, func(g *v1alpha1.GPUTeam) { g.Finalizers = hold }))
 	// An administrator's finalizer stays when the portal writes the spec; removing it is refused.
-	var held v1alpha1.GPUTeam
-	if err := adminClient.Get(ctx, client.ObjectKeyFromObject(team), &held); err != nil {
-		t.Fatal(err)
-	}
-	held.Finalizers = hold
-	if err := adminClient.Update(ctx, &held); err != nil {
+	if err := finalizers(ctx, hold); err != nil {
 		t.Fatal(err)
 	}
 	wantAllowed(t, "the portal updates the spec of a GPUTeam that has an administrator's finalizer", update(portal, spec))

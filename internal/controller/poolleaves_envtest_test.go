@@ -78,7 +78,7 @@ func TestPoolLeavesSettings(t *testing.T) {
 			wantDenied(t, "the pool is listed: alice "+w.what, w.do(testCtx(t), claim), denyMessage)
 		}
 	}
-	takePoolOut(t, pool)
+	takePoolOut(t, pool, false)
 	eventually(t, waitTimeout, "the policies no longer list the pool", func(ctx context.Context) (bool, string) {
 		c := plainClaim(ns, "probe")
 		c.Spec.Devices.Requests[0].Exactly.DeviceClassName = pool
@@ -95,7 +95,7 @@ func TestPoolLeavesSettings(t *testing.T) {
 			}
 			wantHoldGoesOn(t, store, tc.ga, tc.pod)
 			if len(tc.writes) == 0 {
-				wantReleased(t, tc.ga, tc.pod)
+				wantReleased(t, store, tc.ga, tc.pod)
 			}
 		})
 	}
@@ -138,8 +138,9 @@ func wantHoldGoesOn(t *testing.T, store billing.Store, ga *v1alpha1.GPUReservati
 }
 
 // wantReleased ends the pod, deletes the reservation and plays the
-// resourceclaim controller: the reservation and its claim go.
-func wantReleased(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod) {
+// resourceclaim controller: the reservation and its claim go, and the stored
+// billing record is closed.
+func wantReleased(t *testing.T, store billing.Store, ga *v1alpha1.GPUReservation, pod *corev1.Pod) {
 	t.Helper()
 	ctx := testCtx(t)
 	if err := k8sClient.Delete(ctx, pod.DeepCopy(), client.GracePeriodSeconds(0)); err != nil {
@@ -162,11 +163,60 @@ func wantReleased(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod) {
 	if _, err := getClaim(ctx, ga); !apierrors.IsNotFound(err) {
 		t.Errorf("claim after the release: %v, want not found", err)
 	}
+	waitForRecord(t, store, ga, "its one interval closed", intervals(1, false))
+}
+
+// TestWaitingPoolLeavesSettings: a pool made by hand leaves the settings while
+// its DeviceClass stays and requests have a claim but are not Reserved yet. The
+// claim without a GPU goes, with its allocation pod. The one that got its GPU
+// while no controller looked is reserved, billed and expires as ever.
+func TestWaitingPoolLeavesSettings(t *testing.T) {
+	const pool = testPoolB
+	ns := newNamespace(t, true)
+	request := func(name string) *v1alpha1.GPUReservation {
+		ga := createAssignment(t, ns, name, time.Hour, func(g *v1alpha1.GPUReservation) {
+			g.Spec.Pool, g.Spec.Memory = pool, sliceOf("40Gi")
+		})
+		t.Cleanup(func() { forceGone(t, ga) })
+		return ga
+	}
+	waiting, given := request("waiting"), request("given")
+	waitForPod(t, waiting)
+	alloc := waitForPod(t, given)
+	var job *corev1.Pod
+	takePoolOut(t, pool, true, func() {
+		allocateDevice(t, given, alloc, testDriverB, testSlicePool, "gpu-0-partition-0")
+		job = createPod(t, consumerPod(ns, "job-given", ClaimName(given.Name)))
+		updateClaimStatus(t, given, func(c *resourcev1.ResourceClaim) {
+			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(job.Name, job.UID))
+		})
+		// The scheduler's finalizer protects the claim.
+		updateClaim(t, given, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, resourcev1.Finalizer) })
+	})
+
+	eventually(t, waitTimeout, "the claim without a GPU gone", func(ctx context.Context) (bool, string) {
+		_, err := getClaim(ctx, waiting)
+		return apierrors.IsNotFound(err), fmt.Sprint(err)
+	})
+	waitForPodGone(t, waiting)
+	waitForAssignment(t, waiting, "told that the pool is not offered", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhasePending && hasCondition(g, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownPool)
+	})
+
+	waitForAssignment(t, given, "Reserved, used by its pod", func(g *v1alpha1.GPUReservation) bool {
+		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device == "gpu-0-partition-0"
+	})
+	waitForPodGone(t, given)
+	store := crStore(t)
+	waitForRecord(t, store, given, "one open interval", intervals(1, true))
+	wantHoldGoesOn(t, store, given, job)
+	wantReleased(t, store, given, job)
 }
 
 // takePoolOut takes the pool out of every list of the policies and out of
-// --pools, and its DeviceClass away, until the test ends.
-func takePoolOut(t *testing.T, pool string) {
+// --pools, and its DeviceClass away unless keepClass, until the test ends.
+// between runs while no controller does.
+func takePoolOut(t *testing.T, pool string, keepClass bool, between ...func()) {
 	t.Helper()
 	all := testPools
 	var left []string
@@ -214,6 +264,9 @@ func takePoolOut(t *testing.T, pool string) {
 	t.Cleanup(func() {
 		restartManager(t, func() {
 			testPools = all
+			if keepClass {
+				return
+			}
 			again := &resourcev1.DeviceClass{ObjectMeta: metav1.ObjectMeta{Name: pool}, Spec: class.Spec}
 			if err := adminClient.Create(testCtx(t), again); err != nil {
 				t.Errorf("make DeviceClass %s again: %v", pool, err)
@@ -222,6 +275,12 @@ func takePoolOut(t *testing.T, pool string) {
 	})
 	restartManager(t, func() {
 		testPools = left
+		for _, do := range between {
+			do()
+		}
+		if keepClass {
+			return
+		}
 		if err := adminClient.Delete(testCtx(t), &class); err != nil {
 			t.Errorf("delete DeviceClass %s: %v", pool, err)
 		}

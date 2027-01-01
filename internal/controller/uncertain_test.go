@@ -558,6 +558,7 @@ func TestExpiredWhileBehind(t *testing.T) {
 	old := cluster.copyNow()
 	cluster.put(queueClaim(&ga, false))
 	r := freshReconciler(old, cluster)
+	r.cfg.Pools = []string{ga.Spec.Pool}
 	try := func() time.Duration {
 		t.Helper()
 		claim, _, again, err := r.ensureClaim(t.Context(), &ga, true, teamAccessState{}, true, "", nil, &poolRulesState{})
