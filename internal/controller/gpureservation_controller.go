@@ -1351,7 +1351,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			case rules.poolRemoved:
 				next = "this reservation gets no other GPU: its pool is being removed"
 			case !offered:
-				next = "this reservation gets no other GPU: its pool is not offered any more"
+				next = "this reservation gets no other GPU while its pool is not offered"
 			}
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventClaimDeleted, "claim %s is being deleted, %s", claim.Name, next)
 		}
@@ -1365,6 +1365,9 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			}
 		case !offered:
 			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+			if _, err := r.dropLeftPod(ctx, ga); err != nil {
+				return ctrl.Result{}, err
+			}
 		default:
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
 		}
@@ -1468,7 +1471,8 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		// that has left the settings.
 		if !r.cfg.offersPool(ga.Spec.Pool) {
 			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
-			return nil, false, 0, nil
+			retry, err := r.dropLeftPod(ctx, ga)
+			return nil, false, retry, err
 		}
 		// A pool switched off takes no new reservation; the GPUPool watch
 		// requeues the assignment when it is switched on again. An unreadable
@@ -2347,6 +2351,31 @@ func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha
 		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimDeleted, "claim %s is deleted: it has no GPU, and pool %s is not offered any more", claim.Name, ga.Spec.Pool)
 	}
 	return 0, nil
+}
+
+// dropLeftPod deletes the allocation pod of a request whose pool is not offered
+// and whose claim is gone or going, whoever deleted it: nothing else would look
+// for the pod. It stays, and after is when to look again, beside a claim of ours
+// that only the copy does not show, and beside one that a user's pod still uses.
+func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1.GPUReservation) (after time.Duration, err error) {
+	pod, err := r.allocationPodNow(ctx, ga)
+	if err != nil {
+		return 0, fmt.Errorf("get allocation pod: %w", err)
+	}
+	if pod == nil || !pod.DeletionTimestamp.IsZero() {
+		return 0, nil
+	}
+	claim := &resourcev1.ResourceClaim{}
+	err = r.apiReader.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, claim)
+	if client.IgnoreNotFound(err) != nil {
+		return 0, fmt.Errorf("get claim %s: %w", ga.Status.ClaimName, err)
+	}
+	if err == nil && metav1.IsControlledBy(claim, ga) &&
+		(claim.DeletionTimestamp.IsZero() || len(podConsumers(claim.Status.ReservedFor, pod.UID)) > 0) {
+		return shortRequeue, nil
+	}
+	// Looked at again: one that changed meanwhile is not deleted.
+	return shortRequeue, r.deletePodAsRead(ctx, pod, "its claim is gone or going, and its pool is not offered")
 }
 
 // recreateClaim deletes a claim that is not allocated (deleteUnallocated), and

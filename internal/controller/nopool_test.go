@@ -378,6 +378,84 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 		}
 	})
 
+	t.Run("the pod is placed before it is looked up", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.live.fail = func(o client.Object) error {
+			if won := n.stored(t); won.Status.Allocation == nil {
+				if _, ok := o.(*corev1.Pod); ok {
+					pod := n.pod(t)
+					givenGPU(won)
+					pod.Spec.NodeName = "a"
+					n.put(won, pod)
+				}
+			}
+			return nil
+		}
+		if res, err := n.look(t); err != nil || res.RequeueAfter == 0 || n.stored(t) == nil || n.pod(t) == nil {
+			t.Errorf("%+v, %v, claim there %t, pod there %t; want both left alone and a new look", res, err, n.stored(t) != nil, n.pod(t) != nil)
+		}
+	})
+
+	t.Run("somebody else deleted the claim", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		if err := n.client.Delete(t.Context(), n.stored(t)); err != nil {
+			t.Fatal(err)
+		}
+		n.trimmed(t)
+		left := 1
+		n.live.fail = func(o client.Object) error {
+			if _, ok := o.(*corev1.Pod); ok && left > 0 {
+				left--
+				return apierrors.NewServiceUnavailable("no answer")
+			}
+			return nil
+		}
+		if _, err := n.look(t); err == nil {
+			t.Error("the pod cannot be read, and no error")
+		}
+		for range 2 {
+			if _, err := n.look(t); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n.pod(t) != nil || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
+			t.Errorf("pod there %t, reason %s; want no pod left behind", n.pod(t) != nil, reservedReason(n.ga))
+		}
+	})
+
+	t.Run("only the copy has no claim", func(t *testing.T) {
+		n := unlistedWorld(t, false, givenGPU)
+		if err := n.decide(t.Context()); err != nil { // past the check of a start
+			t.Fatal(err)
+		}
+		n.copy.drop(n.claim)
+		if res, err := n.look(t); err != nil || res.RequeueAfter == 0 || n.pod(t) == nil || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
+			t.Errorf("%+v, %v, pod there %t; want the pod of a claim with a GPU left alone, and a new look", res, err, n.pod(t) != nil)
+		}
+	})
+
+	// The claim ends with its GPU, and the reservation has no entry in it yet.
+	for _, used := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the claim is being deleted without our entry, used by a user's pod %t", used), func(t *testing.T) {
+			n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+			c, pod := n.stored(t), n.pod(t)
+			givenGPU(c)
+			c.DeletionTimestamp, c.Finalizers = &metav1.Time{Time: time.Now()}, []string{resourcev1.Finalizer}
+			c.Status.ReservedFor = []resourcev1.ResourceClaimConsumerReference{{Resource: "pods", Name: pod.Name, UID: pod.UID}}
+			if used {
+				c.Status.ReservedFor = append(c.Status.ReservedFor, resourcev1.ResourceClaimConsumerReference{Resource: "pods", Name: "train", UID: "uid-train"})
+			}
+			n.put(c)
+			n.trimmed(t)
+			if _, err := n.look(t); err != nil || (n.pod(t) != nil) != used {
+				t.Errorf("%v, pod there %t; want it there only beside a user's pod", err, n.pod(t) != nil)
+			}
+			if reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
+				t.Errorf("reason %s", reservedReason(n.ga))
+			}
+		})
+	}
+
 	t.Run("a hold that lost its GPU and a claim that cannot be deleted", func(t *testing.T) {
 		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
 		n.ga.Status.Phase = v1alpha1.PhaseReserved
@@ -414,7 +492,7 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 			t.Fatal(err)
 		}
 		said := strings.Join(append(recorded(n.told(t)), reservedMessage(n.ga)), " | ")
-		if strings.Contains(said, "recreated") || !strings.Contains(said, eventClaimDeleted) || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
+		if strings.Contains(said, "recreated") || !strings.Contains(said, "while its pool is not offered") || !strings.Contains(said, eventClaimDeleted) || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
 			t.Errorf("reason %s, said %q; want that the pool is not offered and no promise", reservedReason(n.ga), said)
 		}
 	})
