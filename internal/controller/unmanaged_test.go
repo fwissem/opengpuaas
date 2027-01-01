@@ -321,13 +321,57 @@ func TestNoDeviceSaysEveryNodeIsOutside(t *testing.T) {
 	ga := &v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns"}, Spec: v1alpha1.GPUReservationSpec{Pool: "p"}}
 	r.noDevicePublished(ga, &inventory.Pool{Unmanaged: []inventory.Card{{Unmanaged: true}, {Unmanaged: true}}})
 	want := "pool p: every node of the pool is outside OpenGPUaaS (2 cards on nodes labelled opengpuaas.io/managed=false); " +
-		"the reservation waits until one of them is managed again, and its time runs while it waits"
+		"the reservation waits until one of them is managed again"
 	if c := reservedCondition(ga); c == nil || c.Reason != v1alpha1.ReasonNoDevicePublished || c.Message != want {
 		t.Errorf("condition %+v, want NoDevicePublished %q", c, want)
 	}
 	r.noDevicePublished(ga, &inventory.Pool{})
 	if c := reservedCondition(ga); c == nil || c.Message != noDevicePublishedMessage("p") {
 		t.Errorf("condition %+v, want the driver's message when no node is outside", c)
+	}
+}
+
+// TestNoDeviceMessagesStateNoTimeRule: whether waiting uses up a
+// reservation's time depends on reservationDurationFrom and on a GPU it held
+// before, and an event stays as it was written. The four messages of a pool
+// or a size with no device online leave it out.
+func TestNoDeviceMessagesStateNoTimeRule(t *testing.T) {
+	noDevice := func(pool *inventory.Pool) string {
+		r := &GPUReservationReconciler{recorder: record.NewFakeRecorder(1)}
+		ga := &v1alpha1.GPUReservation{Spec: v1alpha1.GPUReservationSpec{Pool: "p"}}
+		r.noDevicePublished(ga, pool)
+		return reservedMessage(ga)
+	}
+	card := []inventory.Card{{}}
+	for name, tc := range map[string]struct{ got, want string }{
+		"nothing published": {
+			noDevice(&inventory.Pool{}),
+			"pool p: its DeviceClass matches no published device right now (a GPU node down or restarting, " +
+				"or a class selector that matches nothing); the reservation waits until a matching device is published",
+		},
+		"every node outside": {
+			noDevice(&inventory.Pool{Unmanaged: card}),
+			"pool p: every node of the pool is outside OpenGPUaaS (1 card on nodes labelled opengpuaas.io/managed=false); " +
+				"the reservation waits until one of them is managed again",
+		},
+		"no chosen node offers a GPU": {
+			noDevice(&inventory.Pool{Unlisted: card}),
+			"pool p: none of the nodes chosen for the pool offers a GPU right now (a node down, restarting or outside OpenGPUaaS); " +
+				"the reservation waits until one does",
+		},
+		"none of the size": {
+			noDeviceNowMessage("p", resource.MustParse("40Gi"), []string{"80Gi"}),
+			"Pool p has no device of this size online at the moment. No 40Gi device is published " +
+				"(a GPU node down or restarting, or its cards re-cut); the reservation keeps its place and waits until " +
+				"the driver publishes one again. Sizes published now: 80Gi; " +
+				"if the cards were re-cut for good, delete it and request one of those",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.got != tc.want {
+				t.Errorf("message %q, want %q", tc.got, tc.want)
+			}
+		})
 	}
 }
 

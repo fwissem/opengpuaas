@@ -74,6 +74,7 @@ The alerts component (`deploy/components/alerts`) is optional. An installation w
 - **Nobody decides his own Lifetime request,** also with `oc` or from Git. The requester of a reservation can no longer be changed. A reservation without a requester is decided by nobody, and one can no longer be created already approved. The rule compares user names, not people. (#296)
 - **An administrator's own token stays with the API server.** The portal follows no redirect with it, and sends a change once. When the cluster is too busy for a change, the page says so at once; a page that only reads may wait and try again. (#317)
 - **A team's status holds money, so only the controller and cluster administrators may write it.** (#315)
+- **The operator reads the workloads of the application's namespace only.** Before the first installation an administrator gives it the right to list six kinds of workload there; it no longer has that right in the whole cluster. [docs/install.md](docs/install.md) has the commands. (#329)
 - New admission policies: `managed-label-protection`, `managed-node-delete-protection`, `unmanaged-node-claims` and `gpu-stack-node-writes` (nodes), `chosen-node-claims` (managed pools), `gpunodelayout-write-protection` (layout planning). The operator adds `gpupoolclass-write-protection`, `managed-deviceclass-protection`, `pool-editor-binding-guard` and `operator-restrictions-webhook`. The OpenShift AI option adds four of its own.
 - `SECURITY.md` says how to report a vulnerability in private. (#271)
 
@@ -140,6 +141,7 @@ Billing:
 - After about 63 faults in one reservation of several cards, nothing more of it is billed, its healthy cards included.
 - What is not in the last backup is lost. Reservations and charts are not restored. The restore was tried against a local API server, not yet on a cluster.
 - The portal shows no cost so far, and it has no page for factors and discounts. The cost before confirming is an estimate; the bill counts the hours the GPU was held. Team budgets are not in 0.3.
+- The cost before confirming does not show three very rare things: a first price published seconds after the request, a first price that starts while a GPU is still held past its last day of grace, and a first price that counts only once an open Lifetime request is approved. The bill is right in each case. (#344)
 - Whoever has the role `view` over the whole cluster can read the discounts where OLM adds the product's objects to that role.
 
 Observe and alerts:
