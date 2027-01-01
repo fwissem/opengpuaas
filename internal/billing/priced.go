@@ -1,6 +1,10 @@
 package billing
 
-import "time"
+import (
+	"maps"
+	"slices"
+	"time"
+)
 
 // Priced tells whether an hour has a price. A price of 0 is one, as is what is
 // left of 100 % off: free is written, a missing price is unknown.
@@ -29,6 +33,44 @@ func (t *Tariff) Priced(h Holding, level string, at time.Time) Priced {
 		}
 	}
 	return p
+}
+
+// UnreadWithin tells whether, from from to to, a price of h is in force whose
+// currency is not known yet. Until it is, an hour has no price or the lower one
+// before (settled); then it counts in full: what h costs cannot be said.
+func (t *Tariff) UnreadWithin(h Holding, from, to time.Time) bool {
+	for at := from; ; {
+		if t.unreadFor(h, at) {
+			return true
+		}
+		if _, at = t.At(at, Attrs{}); at.IsZero() || !at.Before(to) {
+			return false
+		}
+	}
+}
+
+// Levels are those that may pay another price than the rest by either clock,
+// and "", which stands for the rest.
+func (t *Tariff) Levels() []string {
+	levels := map[string]bool{"": true}
+	t.nameLevels(levels)
+	if t.byServer != nil {
+		t.byServer.nameLevels(levels)
+	}
+	return slices.Sorted(maps.Keys(levels))
+}
+
+// LastChange is the last instant after from when a price, or a discount of the
+// team of a, takes effect by either clock, as far as is known now; from itself
+// when there is none.
+func (t *Tariff) LastChange(from time.Time, a Attrs) time.Time {
+	for {
+		_, next := t.At(from, a)
+		if next.IsZero() {
+			return from
+		}
+		from = next
+	}
 }
 
 // unreadFor tells whether, by either clock, the price in force at the instant at

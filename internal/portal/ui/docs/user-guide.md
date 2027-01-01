@@ -55,9 +55,25 @@ The sections below explain each step in full.
 4. Keep the duration in days the form proposes (3 days unless your administrator set another default), or enter another, up to the maximum the form shows and at least the minimum (10 minutes unless your administrator set another one). This makes a **Timed** reservation: it ends at its end date.
 5. Leave **Request Lifetime** unticked, unless the work must run with no end date (see "Request Lifetime").
 6. Optionally give it a name (lower-case letters, digits and `-`); otherwise one is made for you.
-7. Press **Reserve**. The page says "Reservation <name> requested." with a link to it on My reservations, where it shows Waiting, then Ready once a GPU is held for it, usually within seconds. A request the cluster denies shows **Refused**, with the reason; **Failed** means something went wrong, for example a claim of the same name already exists.
+7. To use the GPU from OpenShift AI, open **More options** and tick **Use with OpenShift AI** (see below). The box is there only when your administrator opened a pool that you can take now.
+8. Press **Reserve**. Where the pool has a price in a currency, a page first says what the reservation costs (see "What it will cost"); press **Reserve** there to go on. The page then says "Reservation <name> requested." with a link to it on My reservations, where it shows Waiting, then Ready once a GPU is held for it, usually within seconds. A request the cluster denies shows **Refused**, with the reason; **Failed** means something went wrong, for example a claim of the same name already exists.
 
 If the request is refused, the page says why; see "What the messages mean".
+
+### What it will cost
+
+In a pool with a price in a currency, nothing is reserved until you have seen the cost, for example "About 25.92 EUR for 3 days, at today's price." It is what your team pays, and an estimate:
+
+- The cost counts the hours you hold the GPU: release it earlier and it costs less. After the end date it still counts until you release it or it is deleted; the page says for how long that normally is. Where waiting for the GPU counts towards your days, the hours you wait cost nothing.
+- A change of price that is already planned is counted, and the page names its date, in UTC. Time without a price yet is said apart and is not counted; amounts in two currencies are not added up.
+- For a Lifetime you see the cost of one day, since it has no end date, and the day of the next planned change of price, or that a later price may apply. While no price is in force yet, you see the cost of the time you asked for.
+- "The cost cannot be shown now" means that the price or your team's terms cannot be read, or that a price starts later and may apply by the time you hold the GPU. You can still reserve.
+
+When the cost or what you asked for changes before you confirm, or you confirm more than an hour later, the page is shown again. **Cancel** leads back to the form with your choices. Adding days shows the cost of the days added in the same way. A pool without a price, or with cost units only, has no such page.
+
+### Use it with OpenShift AI
+
+With **Use with OpenShift AI** ticked, OpenShift AI offers your reservation as a hardware profile once it has its GPU. Open **History** under the reservation on My reservations: the line **OpenShift AI** names the hardware profile to choose for your workbench or model server, or says why it is not offered. The box names the pools it works with; in another pool the request is refused, so choose a size of one of them or clear the box. A reservation you already have can be marked with `oc -n my-namespace patch gpur my-gpu --type=merge -p '{"spec":{"openshiftAI":true}}'`, and unmarked with `false`.
 
 **When the pool is full.** If no slice of the size you choose is free (or not that many whole cards on one node), the line of the size says "full" and how many reservations already wait for it, and you can still press **Reserve**: your reservation joins the waiting list of that pool and size. On My reservations it shows **Waiting** and its place, for example "Waiting, place 2". Among the reservations waiting for the same size, they are placed in the order they were made: yours gets the next free slice of its size once those ahead of it have theirs. In a pool of whole cards, a smaller request can go first when the cards free are too few for an older, larger one, unless the administrator set the pool to strict first come, first served: then your request waits behind an older, larger one even while a card is free, and says "Pool X serves its waiting list in strict order: an older request for N whole cards goes first". The place is best effort: it can move when a reservation made earlier comes back to the list. Whether your reservation's time runs while you wait depends on a setting of your cluster, and the page says which: "Waiting counts towards your reserved time." (its end date counts from when you made it, so a long wait uses part of its duration) or "Your reserved time starts when it gets a GPU." (its days count from its first GPU, the 0.3 default). Even with this setting, a request that has not held a GPU expires if it is still waiting after its requested duration. A reservation that held a GPU and waits again keeps the end it got then, and its time runs while it waits. The waiting list is never for quota: a request over your team's quota is refused, not queued, and the form refuses to join a list once your team's reservations and its requests already waiting for that size use its quota.
 
@@ -173,7 +189,7 @@ A slice holds part of a card's memory: pick a model that fits in the reserved si
 ## Extend a reservation
 
 1. Open [My reservations](/namespaces) and find the reservation.
-2. Enter the number of days under **Days to add** and press **Extend**.
+2. Enter the number of days under **Days to add** and press **Add days**. Where the pool has a price in a currency, a page first says what the added days cost; press **Add days** there to go on.
 
 The end date can move up to the maximum of your namespace's level. The maximum counts from your first GPU hold if the reservation started its duration there (the 0.3 default), otherwise from when the reservation was made. The "Ends in" chip appears when less than 3 days are left. An expired reservation can still be extended until its deletion date, also after its pods were stopped; you then start them again.
 

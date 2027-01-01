@@ -92,7 +92,8 @@ func blockerClaim(t *testing.T, ns, name, device string) *resourcev1.ResourceCla
 }
 
 // setBlockerAllocation allocates device to the claim, or clears the
-// allocation when device is empty.
+// allocation when device is empty. It waits for the controller's copy: a
+// request made before that is placed on a card that looks free.
 func setBlockerAllocation(t *testing.T, c *resourcev1.ResourceClaim, device string) {
 	t.Helper()
 	ctx := testCtx(t)
@@ -112,6 +113,16 @@ func setBlockerAllocation(t *testing.T, c *resourcev1.ResourceClaim, device stri
 	if err != nil {
 		t.Fatalf("set allocation of claim %s: %v", c.Name, err)
 	}
+	eventually(t, waitTimeout, "the controller sees the device of claim "+c.Name, func(ctx context.Context) (bool, string) {
+		var seen resourcev1.ResourceClaim
+		if err := testReconciler.client.Get(ctx, client.ObjectKeyFromObject(c), &seen); err != nil {
+			return false, err.Error()
+		}
+		if seen.Status.Allocation == nil || device == "" {
+			return seen.Status.Allocation == nil && device == "", "no device, or the old one"
+		}
+		return seen.Status.Allocation.Devices.Results[0].Device == device, seen.Status.Allocation.Devices.Results[0].Device
+	})
 }
 
 // waitNoCapacity waits for Pending with reason NoCapacity and checks that no
