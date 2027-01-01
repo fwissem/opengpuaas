@@ -183,7 +183,11 @@ export const journeys = [
       const open = () => poolCard(w, fx.poolSlice).locator('summary', { hasText: 'price entries of' });
       await w.click(open(), 'open the price entries');
       const card = poolCard(w, fx.poolSlice);
-      const day = await card.locator('input[name="priceFrom"]').inputValue();
+      // A week after the day offered, which is tomorrow in UTC: a price of tomorrow would be
+      // in force, and not removable, when midnight passes during the wait below.
+      const from = card.locator('input[name="priceFrom"]');
+      const day = new Date(Date.parse(await from.inputValue()) + 7 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      await from.fill(day);
       await card.getByLabel(/^Cost per GB-hour/).fill('0.55');
       await w.click(card.getByRole('button', { name: 'Add price entry' }), 'Add price entry');
       await toast(w, 'Price entry added.');
