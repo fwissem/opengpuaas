@@ -71,13 +71,13 @@ func TestValidate(t *testing.T) {
 		"unqualified ext res":  {func(s *v1alpha1.OpenGPUaaSSpec) { s.ExtendedResourceNames = []string{"gpu"} }, "domain-qualified"},
 		"unqualified device-plugin name": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"gpu"}
-		}, "devicePluginResourceNames"},
+		}, "is not a domain-qualified resource name or such a prefix"},
 		"device-plugin star inside": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"nvidia.com/mig-*.shared"}
-		}, "devicePluginResourceNames"},
+		}, "is not a domain-qualified resource name or such a prefix"},
 		"device-plugin star alone": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"*"}
-		}, "devicePluginResourceNames"},
+		}, "is not a domain-qualified resource name or such a prefix"},
 		"device-plugin name twice": {func(s *v1alpha1.OpenGPUaaSSpec) {
 			s.DevicePluginResourceNames = []string{"nvidia.com/gpu", "nvidia.com/gpu"}
 		}, "listed twice"},
@@ -171,12 +171,53 @@ func TestDevicePluginResourceNamesSetting(t *testing.T) {
 		t.Errorf("[]: %#v, want an empty list", got)
 	}
 	spec.DevicePluginResourceNames = []string{"example.com/gpu", "example.com/vgpu-*"}
+	spec.UnmanagedNodes.SwitchGPUStack = false // TestStackSwitchNeedsCountedNames
 	s := FromSpec(spec, Images{})
 	if !slices.Equal(s.DevicePluginResourceNames, spec.DevicePluginResourceNames) {
 		t.Errorf("custom: %v", s.DevicePluginResourceNames)
 	}
 	if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
 		t.Errorf("custom names refused: %v", err)
+	}
+}
+
+// TestStackSwitchNeedsCountedNames: with the GPU stack switch on, every
+// device-plugin name must be one the switch counts pods by; another one is
+// refused by name, for a pod that holds it would not stop the switch back.
+// Without the switch any valid name passes.
+func TestStackSwitchNeedsCountedNames(t *testing.T) {
+	for name, tc := range map[string]struct {
+		names     []string
+		uncounted string // quoted in the refusal; "" passes
+	}{
+		"absent":                 {nil, ""},
+		"the rule off":           {[]string{}, ""},
+		"the defaults":           {DefaultDevicePluginResourceNames, ""},
+		"fewer, another order":   {[]string{"nvidia.com/mig-*", "nvidia.com/gpu"}, ""},
+		"one MIG profile":        {[]string{"nvidia.com/mig-1g.10gb"}, ""},
+		"some MIG profiles":      {[]string{"nvidia.com/mig-1g*"}, ""},
+		"renamed":                {[]string{"example.com/gpu"}, `"example.com/gpu"`},
+		"renamed, NVIDIA domain": {[]string{"nvidia.com/a100"}, `"nvidia.com/a100"`},
+		"renamed, among others":  {[]string{"nvidia.com/gpu", "example.com/gpu", "example.com/vgpu-*"}, `"example.com/gpu", "example.com/vgpu-*"`},
+		"a wider prefix":         {[]string{"nvidia.com/gpu*"}, `"nvidia.com/gpu*"`},
+		"a prefix cut short":     {[]string{"nvidia.com/mi*"}, `"nvidia.com/mi*"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := customSpec()
+			spec.DevicePluginResourceNames = tc.names
+			spec.UnmanagedNodes.SwitchGPUStack = true
+			err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com")
+			switch {
+			case tc.uncounted == "" && err != nil:
+				t.Errorf("refused: %v", err)
+			case tc.uncounted != "" && (err == nil || !strings.Contains(err.Error(), "unmanagedNodes.switchGPUStack cannot be true while devicePluginResourceNames lists "+tc.uncounted+":")):
+				t.Errorf("Validate = %v, want a refusal that names %s", err, tc.uncounted)
+			}
+			spec.UnmanagedNodes.SwitchGPUStack = false
+			if err := FromSpec(spec, Images{}).Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+				t.Errorf("refused without the switch: %v", err)
+			}
+		})
 	}
 }
 

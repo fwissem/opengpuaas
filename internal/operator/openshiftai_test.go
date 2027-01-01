@@ -3,6 +3,7 @@ package operator
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -219,6 +220,28 @@ func (k *aiKube) profilesOn() bool {
 
 func newAIKube() *aiKube {
 	return &aiKube{memKube: memKube{objs: map[string]*unstructured.Unstructured{}}, dsc: []string{"3.6.0"}}
+}
+
+// Patch merges the data of the parameters. The application, applied before the
+// option, is not in this kube: they are made by the first write.
+func (k *aiKube) Patch(_ context.Context, obj client.Object, patch client.Patch) error {
+	key := kindOf(obj) + "/" + obj.GetName()
+	live := k.objs[key]
+	if live == nil {
+		live = &unstructured.Unstructured{Object: map[string]any{"kind": kindOf(obj), "metadata": map[string]any{"name": obj.GetName()}}}
+		k.objs[key] = live
+	}
+	body, err := patch.Data(obj)
+	if err != nil {
+		return err
+	}
+	var change map[string]any
+	if err := json.Unmarshal(body, &change); err != nil {
+		return err
+	}
+	mergeInto(live.Object, change)
+	k.order = append(k.order, "+"+key)
+	return nil
 }
 
 func (k *aiKube) Apply(ctx context.Context, u *unstructured.Unstructured) error {

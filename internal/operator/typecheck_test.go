@@ -144,7 +144,7 @@ func TestApplyPoliciesBindsOnlyTypeCheckedPolicies(t *testing.T) {
 		k := &policyKube{status: tc.status}
 		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
 		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 1}}
-		ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
+		ok, _, res, err := rec.applyPolicies(context.Background(), cr, objs, false)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -248,7 +248,7 @@ func TestApplyPoliciesTightenBound(t *testing.T) {
 		k := &policyKube{bound: tc.bound, status: tc.status}
 		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
 		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 2}}
-		ok, res, err := rec.applyPolicies(context.Background(), cr, objs)
+		ok, _, res, err := rec.applyPolicies(context.Background(), cr, objs, false)
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -309,7 +309,7 @@ func TestApplyPoliciesParamsPolicyLast(t *testing.T) {
 		t.Helper()
 		rec := &Reconciler{Kube: k, TypeCheckWait: 50 * time.Millisecond}
 		cr := &v1alpha1.OpenGPUaaS{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.OpenGPUaaSName, Generation: 2}}
-		ok, _, err := rec.applyPolicies(context.Background(), cr, objs)
+		ok, _, _, err := rec.applyPolicies(context.Background(), cr, objs, false)
 		if err != nil {
 			t.Fatal(err)
 		}

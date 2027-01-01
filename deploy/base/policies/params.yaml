@@ -84,6 +84,7 @@ data:
   # kubelet plugin off, MIG off, device plugin on) and back when the label
   # goes; it needs the DRA driver's kubelet plugin installed with the node
   # affinity opengpuaas.io/gpu-stack NotIn [whole] (docs/install.md).
+  # Never with a renamed GPU resource: its pods are not counted (decision 126).
   # "false" (the default) only publishes the nodes' phases in the GPUPools.
   # Read live by the controller; no policy reads it.
   switchGPUStack: "false"
