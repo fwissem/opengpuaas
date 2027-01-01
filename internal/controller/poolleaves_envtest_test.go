@@ -95,7 +95,7 @@ func TestPoolLeavesSettings(t *testing.T) {
 			}
 			wantHoldGoesOn(t, store, tc.ga, tc.pod)
 			if len(tc.writes) == 0 {
-				wantReleased(t, tc.ga, tc.pod)
+				wantReleased(t, store, tc.ga, tc.pod)
 			}
 		})
 	}
@@ -138,8 +138,9 @@ func wantHoldGoesOn(t *testing.T, store billing.Store, ga *v1alpha1.GPUReservati
 }
 
 // wantReleased ends the pod, deletes the reservation and plays the
-// resourceclaim controller: the reservation and its claim go.
-func wantReleased(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod) {
+// resourceclaim controller: the reservation and its claim go, and the stored
+// billing record is closed.
+func wantReleased(t *testing.T, store billing.Store, ga *v1alpha1.GPUReservation, pod *corev1.Pod) {
 	t.Helper()
 	ctx := testCtx(t)
 	if err := k8sClient.Delete(ctx, pod.DeepCopy(), client.GracePeriodSeconds(0)); err != nil {
@@ -162,6 +163,7 @@ func wantReleased(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod) {
 	if _, err := getClaim(ctx, ga); !apierrors.IsNotFound(err) {
 		t.Errorf("claim after the release: %v, want not found", err)
 	}
+	waitForRecord(t, store, ga, "its one interval closed", intervals(1, false))
 }
 
 // TestWaitingPoolLeavesSettings: a pool made by hand leaves the settings while
@@ -208,7 +210,7 @@ func TestWaitingPoolLeavesSettings(t *testing.T) {
 	store := crStore(t)
 	waitForRecord(t, store, given, "one open interval", intervals(1, true))
 	wantHoldGoesOn(t, store, given, job)
-	wantReleased(t, given, job)
+	wantReleased(t, store, given, job)
 }
 
 // takePoolOut takes the pool out of every list of the policies and out of
