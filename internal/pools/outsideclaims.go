@@ -41,13 +41,15 @@ func NewOutsideClaims(pools []string) *OutsideClaims {
 func (o *OutsideClaims) AddReservations(reservations []v1alpha1.GPUReservation) {
 	for i := range reservations {
 		ga := &reservations[i]
-		// A refused reservation, or one that met a claim it does not accept,
-		// is Failed with no claim noted, so it confirms none. One whose
-		// allocation pod met a name conflict looks the same, although the
-		// claim is its own: whoever shows the names must say so. With none
-		// noted and not Failed, the controller may just have made the claim.
-		refused := ga.Status.ClaimName == "" && ga.Status.Phase == v1alpha1.PhaseFailed
-		if refused || !slices.Contains(o.pools, ga.Spec.Pool) {
+		// One that is Failed was refused, or met a claim or pod that is not
+		// its own, so it confirms no claim. The claim name it may note says
+		// nothing: the controller notes it before it looks for the claim. The
+		// claim of one whose allocation pod met a name conflict is its own all
+		// the same: whoever shows the names must say so. Without the finalizer
+		// the reservation is not admitted yet, or was let go: the controller
+		// made no claim for it, or its claim is gone.
+		looked := ga.Status.Phase != v1alpha1.PhaseFailed && slices.Contains(ga.Finalizers, reservation.Finalizer)
+		if !looked || !slices.Contains(o.pools, ga.Spec.Pool) {
 			continue
 		}
 		o.reserved[ga.UID] = v1alpha1.GPUReservation{
@@ -72,10 +74,14 @@ func (o *OutsideClaims) AddClaims(claims []resourcev1.ResourceClaim) {
 		}
 		c := outsideClaim{pools: named}
 		c.claim.Namespace, c.claim.Name = claim.Namespace, claim.Name
+		// The controller labels every claim it makes, and sees no other: one
+		// without the label is never judged, whoever its owner is. One with it
+		// is, and if it is not what was reserved the reservation is Failed.
+		labelled := claim.Labels[reservation.LabelPartOf] == reservation.PartOfValue
 		// The texts of an owner are the user's, of any length: only an owner
 		// that can be the reservation of this claim is kept. Without one the
 		// claim is proven to be outside.
-		if owner := metav1.GetControllerOf(claim); owner != nil && owner.Kind == "GPUReservation" &&
+		if owner := metav1.GetControllerOf(claim); labelled && owner != nil && owner.Kind == "GPUReservation" &&
 			len(owner.Name) <= maxOwnerText && len(owner.UID) <= maxOwnerText && claim.Name == reservation.ClaimName(owner.Name) {
 			c.claim.OwnerReferences = []metav1.OwnerReference{{Kind: owner.Kind, Name: owner.Name, UID: owner.UID, Controller: new(true)}}
 		}
@@ -86,8 +92,9 @@ func (o *OutsideClaims) AddClaims(claims []resourcev1.ResourceClaim) {
 }
 
 // isReserved tells whether the claim is the one that the controller makes for a
-// reservation: by namespace, pool, controlling owner and name. A label proves
-// nothing, and an owner alone would cover any number of claims.
+// reservation: by namespace, controlling owner and name, for its pool and no
+// other one, and with the label (AddClaims). The label alone proves nothing, and
+// an owner alone would cover any number of claims.
 func (o *OutsideClaims) isReserved(c *outsideClaim) bool {
 	owner := metav1.GetControllerOf(&c.claim)
 	if owner == nil {
@@ -95,7 +102,7 @@ func (o *OutsideClaims) isReserved(c *outsideClaim) bool {
 	}
 	ga, ok := o.reserved[owner.UID]
 	return ok && ga.Namespace == c.claim.Namespace && controls(&ga, &c.claim) &&
-		slices.Contains(c.pools, ga.Spec.Pool) && c.claim.Name == reservation.ClaimName(ga.Name)
+		slices.Equal(c.pools, []string{ga.Spec.Pool}) && c.claim.Name == reservation.ClaimName(ga.Name)
 }
 
 // Names gives the claims with no confirmed reservation as namespace/name. The first
