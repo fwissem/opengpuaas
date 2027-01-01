@@ -208,7 +208,7 @@
       <td>{{range .Holders}}<p><code>{{.Name}}</code>, team {{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}, {{withLocalTimes .Ends}}{{if .AfterStart}} <span class="label label-orange">ends after maintenance starts</span>{{end}}</p>{{else}}<span class="muted">none</span>{{end}}</td>
       <td><form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
+        <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
         <input type="hidden" name="action" value="clear-maintenance">
         <input type="hidden" name="maintenanceCard" value="{{.Card}}">
         <button type="submit" class="btn btn-link" aria-label="Clear the maintenance of {{.Card}} of {{$p.Title}}">Clear</button>
