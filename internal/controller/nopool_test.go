@@ -101,6 +101,28 @@ func TestReleaseWithoutAPool(t *testing.T) {
 		t.Error("the reservation's entry stays in the claim: the GPU is never given back")
 	})
 
+	t.Run("a tenant's claim has its name", func(t *testing.T) {
+		n := world(t)
+		n.claim.Status = resourcev1.ResourceClaimStatus{} // only the controller writes the reservation's entry
+		n.tenants(t, false)
+		n.cached(t)
+		n.copy.drop(n.stored(t)) // as the cache: only labelled ones
+		freed := false
+		n.client = finalizerPatch{Client: n.client, freed: &freed}
+		for range 3 {
+			if _, done, err := n.release(t.Context(), n.ga); err != nil {
+				t.Fatalf("done %t, %v", done, err)
+			}
+			if freed {
+				break
+			}
+		}
+		if !freed || n.stored(t) == nil || n.ga.Status.PodsStopAt != nil {
+			t.Errorf("released %t, claim there %t, pods stop at %v; want the release over and the tenant's claim left alone",
+				freed, n.stored(t) != nil, n.ga.Status.PodsStopAt)
+		}
+	})
+
 	t.Run("no answer", func(t *testing.T) {
 		n := world(t)
 		n.live.fail = func(o client.Object) error {
@@ -870,6 +892,19 @@ func TestHoldsClaimWithoutAPool(t *testing.T) {
 			}
 		})
 	}
+}
+
+// finalizerPatch notes that the reservation lost our finalizer.
+type finalizerPatch struct {
+	client.Client
+	freed *bool
+}
+
+func (c finalizerPatch) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+	if ga, ok := obj.(*v1alpha1.GPUReservation); ok && !controllerutil.ContainsFinalizer(ga, Finalizer) {
+		*c.freed = true
+	}
+	return nil
 }
 
 // countedPatches notes the claims whose status is patched.

@@ -3300,7 +3300,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		err = r.apiReader.Get(ctx, key, &claim)
 	}
 	switch {
-	case err == nil && metav1.IsControlledBy(&claim, ga):
+	case err == nil && metav1.IsControlledBy(&claim, ga) && hasOurMark(ga, &claim):
 		return r.releaseClaim(ctx, ga, &claim, allocUID)
 	case err == nil && reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0:
 		// Decision 54 (audit C-1): the claim lost its owner reference (a
@@ -3317,7 +3317,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		}
 		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
 	case err == nil:
-		log.Info("claim is not controlled by the assignment, leaving it", "claim", claimName)
+		log.Info("claim is not ours, leaving it", "claim", claimName) // a tenant's goes with its owner
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, false, fmt.Errorf("get claim %s: %w", claimName, err)
 	}
