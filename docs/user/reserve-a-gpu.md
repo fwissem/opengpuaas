@@ -28,7 +28,7 @@ If the request is refused, the page says why; see "What the messages mean".
 In a pool with a price in a currency, nothing is reserved until you have seen the cost, for example "About 25.92 EUR for 3 days, at today's price." It is what your team pays, and an estimate:
 
 - The cost counts the hours you hold the GPU: release it earlier and it costs less. After the end date it still counts until you release it or it is deleted; the page says for how long that normally is. Where waiting for the GPU counts towards your days, the hours you wait cost nothing.
-- A change of price that is already planned is counted, and the page names its date. Time without a price yet is said apart and is not counted; amounts in two currencies are not added up.
+- A change of price that is already planned is counted, and the page names its date, in UTC. Time without a price yet is said apart and is not counted; amounts in two currencies are not added up.
 - For a Lifetime you see the cost of one day, since it has no end date, and the day of the next planned change of price, or that a later price may apply. While no price is in force yet, you see the cost of the time you asked for.
 - "The cost cannot be shown now" means that the price or your team's terms cannot be read, or that a price starts later and may apply by the time you hold the GPU. You can still reserve.
 

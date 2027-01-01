@@ -88,7 +88,7 @@ export const journeys = [
       await w.click(reserve, 'Reserve on a pool with a price');
       const asked = page.getByRole('heading', { level: 1, name: 'Reserve this GPU?' });
       await asked.waitFor();
-      w.check(/(About|At most) \d+\.\d\d EUR for /.test(await page.locator('main').innerText()), 'the page does not say what the reservation costs');
+      w.check(/About \d+\.\d\d EUR for /.test(await page.locator('main').innerText()), 'the page does not say what the reservation costs');
       await w.scan('The cost of a reservation');
       await w.click(page.getByRole('link', { name: 'Cancel' }), 'Cancel the reservation');
       w.must((await page.getByLabel('Name (optional)').inputValue()) === fx.reservation && (await box.isChecked()), 'Cancel lost what the user chose');

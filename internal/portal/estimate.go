@@ -42,7 +42,7 @@ const (
 
 	costUnknown = "The cost cannot be shown now. You can still reserve."
 	costGone    = "This pool has no price now, so no cost can be shown."
-	costChanged = "Something changed since you looked. Look at it again."
+	costChanged = "Look at it again: something changed, or the page is more than an hour old."
 
 	// originUnknown is a costQuestion.unknown, for the log.
 	originUnknown = "where the durations count from is not known"
@@ -334,11 +334,12 @@ func costWords(c billing.Costs, about string) string {
 	return about + strings.Join(words, " and ")
 }
 
-// changeDays are the days, in UTC, of the instants at.
+// changeDays are the days of the instants at, in UTC, which they say: the
+// rest of the page is in the time zone of the browser.
 func changeDays(at []time.Time) string {
 	days := make([]string, 0, len(at))
 	for _, t := range at {
-		days = append(days, t.UTC().Format("2 Jan 2006"))
+		days = append(days, t.UTC().Format("2 Jan 2006 UTC"))
 	}
 	return strings.Join(slices.Compact(days), ", ")
 }

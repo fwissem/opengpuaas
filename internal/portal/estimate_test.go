@@ -168,7 +168,7 @@ func TestCostWords(t *testing.T) {
 	now := newFakeClock().Now()
 	at := func(h int) time.Time { return now.Add(time.Duration(h) * time.Hour) }
 	eur := func(h int, v string) v1alpha1.AppliedPriceWeight { return price(at(h), "EUR", v) }
-	on := func(h int) string { return at(h).UTC().Format("2 Jan 2006") }
+	on := func(h int) string { return at(h).UTC().Format("2 Jan 2006 UTC") }
 	level := eur(-1, "0.02")
 	level.LevelFactors = []v1alpha1.LevelFactor{{Level: "default", Factor: "2"}, {Level: "gold", Factor: "7"}}
 	unread := eur(-1, "0.02")
@@ -345,7 +345,7 @@ func TestCostStaysWhileReading(t *testing.T) {
 
 // TestCostWhenConfirmedLater: on a pool whose durations count from the creation
 // the time starts at the confirmation, so a planned rise counts for longer than
-// on the page (here 48.06 EUR): it names no maximum.
+// on the page (here 48.07 EUR): it names no maximum.
 func TestCostWhenConfirmedLater(t *testing.T) {
 	t.Parallel()
 	s := costServer(t)
@@ -413,7 +413,7 @@ func TestAddDaysShowsTheCost(t *testing.T) {
 	path := "/namespaces/team-b/assignments/long/extend"
 	rec := s.postForm(t, path, "alice", extendForm(ga, "2"), true)
 	text := pageText(rec.Body.String())
-	for _, want := range []string{"Add 2 days?", "About 14.40 EUR for 2 days, at the price planned for then. The price changes on " + end.Add(24*time.Hour).UTC().Format("2 Jan 2006"), "20 GB slice in "} {
+	for _, want := range []string{"Add 2 days?", "About 14.40 EUR for 2 days, at the price planned for then. The price changes on " + end.Add(24*time.Hour).UTC().Format("2 Jan 2006 UTC"), "20 GB slice in "} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the page lacks %q: %s", want, text)
 		}
