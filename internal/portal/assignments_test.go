@@ -697,9 +697,9 @@ func TestAssignReadsPolicyParametersOnce(t *testing.T) {
 	if n := s.kube.paramReads() - params0; n != 1 {
 		t.Errorf("POST /assign read the policy parameters %d times, want 1", n)
 	}
-	// The parameters and the namespace: no other Get.
-	if _, gets1 := s.kube.apiCalls(); gets1-gets0 != 2 {
-		t.Errorf("POST /assign made %d gets, want 2", gets1-gets0)
+	// The parameters, the namespace and the pool, for its price: no other Get.
+	if _, gets1 := s.kube.apiCalls(); gets1-gets0 != 3 {
+		t.Errorf("POST /assign made %d gets, want 3", gets1-gets0)
 	}
 	s.kube.mu.Lock()
 	teamLists := s.kube.listKinds["*v1alpha1.GPUTeamList/"]
