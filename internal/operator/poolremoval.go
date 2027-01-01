@@ -350,7 +350,6 @@ func (r *Reconciler) countNamesBack(ctx context.Context) {
 		return
 	}
 	back := maps.Clone(r.namesBack)
-	clear(r.namesBack)
 	names := sortedNames(slices.Collect(maps.Values(back))...)
 	limited, cancel := context.WithTimeout(ctx, countLimit)
 	defer cancel()
@@ -358,6 +357,9 @@ func (r *Reconciler) countNamesBack(ctx context.Context) {
 	var claims []resourcev1.ResourceClaim
 	if err == nil {
 		claims, err = r.claimsNaming(limited, names)
+	}
+	if err == nil {
+		clear(r.namesBack) // else the next pass counts again: nothing else names such a claim
 	}
 	for _, policy := range slices.Sorted(maps.Keys(back)) {
 		log := ctrl.LoggerFrom(ctx).WithValues("policy", policy)

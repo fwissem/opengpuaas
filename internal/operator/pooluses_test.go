@@ -401,6 +401,15 @@ func TestPoolNamesPutBackTime(t *testing.T) {
 			if hang == "reservations 1" && len(k.reads) != 1 {
 				t.Errorf("read %q after the first list failed", k.reads)
 			}
+			// The next pass counts again, and only until it has.
+			k.hangAt = ""
+			for _, times := range []int{1, 0} {
+				said.Reset()
+				r.countNamesBack(logr.NewContext(t.Context(), logr.FromSlogHandler(slog.NewTextHandler(said, nil))))
+				if n := strings.Count(said.String(), "claimsOutsideReservations="); n != times {
+					t.Errorf("%s: counted %d times afterwards, want %d: %s", hang, n, times, said)
+				}
+			}
 		}
 	})
 }
