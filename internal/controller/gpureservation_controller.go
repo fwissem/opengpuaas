@@ -1292,11 +1292,14 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		timer.at(retry)
 		return timer.result(), err
 	}
-	if isReserved(ga) && claim.Status.Allocation == nil {
+	offered := r.cfg.offersPool(ga.Spec.Pool)
+	if claim.Status.Allocation == nil && (isReserved(ga) || !offered) {
 		// A claim that lost its GPU ends the hold, and what is billed. A copy
 		// that is older than the reservation says the same: a controller that
 		// has just started may have reserved it from the API server
-		// (whileBehind) before its copy shows the claim's GPU. So ask once.
+		// (whileBehind) before its copy shows the claim's GPU. So ask once. The
+		// copy of a claim whose pool is no longer listed never shows a GPU
+		// (trimClaim).
 		if claim, err = r.claimNow(ctx, ga, claim); err != nil {
 			r.applyExpiry(ga, expired)
 			return ctrl.Result{}, err
@@ -1307,6 +1310,15 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			return timer.result(), nil
 		}
 	}
+	// The controller made it for this reservation, and its pool has left the
+	// settings since.
+	left := !offered && claim.Labels[LabelPartOf] == PartOfValue && claimClass(claim) == ga.Spec.Pool
+	if left && claim.DeletionTimestamp.IsZero() && claim.Status.Allocation == nil {
+		retry, err := r.dropUnlisted(ctx, ga, claim)
+		r.applyExpiry(ga, expired)
+		timer.at(retry)
+		return timer.result(), err
+	}
 	if !created && claim.DeletionTimestamp.IsZero() && claim.Status.Allocation == nil {
 		if stop, retry, err := r.takeBack(ctx, ga, claim, team, poolOn, poolErr, rules); stop || err != nil {
 			r.applyExpiry(ga, expired)
@@ -1314,9 +1326,10 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			return timer.result(), err
 		}
 	}
-	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
+	if !created && !left && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// A claim found by name is reserved or allocated only if it is the
-		// claim the assignment asks for.
+		// claim the assignment asks for. One whose pool left the settings has
+		// its GPU, and the DeviceClass it would be compared with may be gone.
 		ok, retry, err := r.verifyClaim(ctx, ga, claim)
 		timer.at(retry)
 		if !ok || err != nil {
@@ -2284,6 +2297,25 @@ func (r *GPUReservationReconciler) deleteUnallocated(ctx context.Context, claim 
 		return false, false, fmt.Errorf("delete claim %s: %w", claim.Name, err)
 	}
 	return true, true, nil
+}
+
+// dropUnlisted deletes a claim, just read from the API server without a GPU,
+// whose pool has left the settings, and its allocation pod: the scheduler could
+// still give it a GPU. One that got its GPU meanwhile is left alone, and after
+// is when to look at it again. A stop between the two deletes leaves the pod, as
+// in takeBack.
+func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (after time.Duration, err error) {
+	gone, deleted, err := r.deleteUnallocated(ctx, claim)
+	if !gone || err != nil {
+		return shortRequeue, err
+	}
+	if deleted {
+		// Sent at once, once, as in recreateClaim.
+		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimDeleted, "claim %s is deleted: it has no GPU, and pool %s is not offered any more", claim.Name, ga.Spec.Pool)
+	}
+	r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+	_, err = r.removeAllocationPod(ctx, ga)
+	return 0, err
 }
 
 // recreateClaim deletes a claim that is not allocated (deleteUnallocated), and

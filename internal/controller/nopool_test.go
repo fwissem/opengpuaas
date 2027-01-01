@@ -12,9 +12,11 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // TestConfigWithoutAPool: an empty list is what the last pool leaves behind,
@@ -109,6 +111,240 @@ func TestReleaseWithoutAPool(t *testing.T) {
 			t.Errorf("done %t, %v, want the release tried again", done, err)
 		}
 	})
+}
+
+// unlistedWorld is a controller started after the pool of a waiting request
+// left the settings: its copy of the request's claim is cut down. change edits
+// the claim the API server has; named: a pool the operator managed.
+func unlistedWorld(t *testing.T, named bool, change func(*resourcev1.ResourceClaim)) *nodesWorld {
+	t.Helper()
+	n := newNodesWorld(t, acceptedClass(slotModelPool, 1, "a"), "a")
+	if _, err := n.allocate(t.Context(), n.ga, n.claim, time.Now(), false); err != nil || n.pod(t) == nil {
+		t.Fatalf("no allocation pod: %v", err)
+	}
+	c := n.stored(t)
+	if !named {
+		c.Spec, c.Annotations = buildClaim(n.ga, slotModelPool, slotModelPool, nil).Spec, nil
+	}
+	change(c)
+	n.put(c)
+	n.trimmed(t)
+	n.slots, n.cfg.Pools = nil, []string{"other"}
+	n.client = patchedStatus{n.client}
+	if err := n.live.Get(t.Context(), client.ObjectKeyFromObject(n.ga), n.ga); err != nil {
+		t.Fatal(err)
+	}
+	recorded(n.told(t))
+	n.live.claims = 0
+	return n
+}
+
+// trimmed brings the copy up to date, as the cache has it without the pool.
+func (n *nodesWorld) trimmed(t *testing.T) {
+	t.Helper()
+	n.cached(t)
+	for _, o := range n.copy.objs {
+		if _, err := trimClaim([]string{"other"})(o); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func (n *nodesWorld) look(t *testing.T) (ctrl.Result, error) {
+	t.Helper()
+	return n.reconcileActive(t.Context(), n.ga, teamAccessState{status: metav1.ConditionTrue}, true, v1alpha1.PoolModeSliced, nil,
+		&poolRulesState{access: pools.Access{Open: true}})
+}
+
+func givenGPU(c *resourcev1.ResourceClaim) {
+	c.Status.Allocation = &resourcev1.AllocationResult{Devices: resourcev1.DeviceAllocationResult{
+		Results: []resourcev1.DeviceRequestAllocationResult{{Request: RequestName, Driver: slotModelPool, Pool: "a", Device: "gpu-0"}}}}
+}
+
+// TestWaitingClaimWithoutAPool: a request has its claim and is not Reserved
+// when its pool leaves the settings. Nobody else would take the claim back, and
+// the scheduler may still give it a GPU, so the claim is judged as the API
+// server has it.
+func TestWaitingClaimWithoutAPool(t *testing.T) {
+	t.Run("no GPU", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		for range 2 { // the second time there is nothing left to do
+			if _, err := n.look(t); err != nil {
+				t.Fatal(err)
+			}
+			n.trimmed(t)
+		}
+		if n.stored(t) != nil || n.pod(t) != nil {
+			t.Errorf("claim there %t, allocation pod there %t; want both gone", n.stored(t) != nil, n.pod(t) != nil)
+		}
+		if n.ga.Status.Phase != v1alpha1.PhasePending || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
+			t.Errorf("phase %s, reason %s; want Pending, %s", n.ga.Status.Phase, reservedReason(n.ga), v1alpha1.ReasonUnknownPool)
+		}
+		if said := recorded(n.told(t)); len(said) != 1 || !strings.Contains(said[0], eventClaimDeleted) {
+			t.Errorf("events %q, want one %s", said, eventClaimDeleted)
+		}
+	})
+
+	// Without a DeviceClass in the world: what it says is not asked.
+	for name, named := range map[string]bool{"a GPU": false, "a GPU, of a pool that was managed": true} {
+		t.Run(name, func(t *testing.T) {
+			n := unlistedWorld(t, named, givenGPU)
+			for range 3 { // the allocation pod is taken away first
+				if _, err := n.look(t); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if said := recorded(n.told(t)); len(said) != 1 || !strings.Contains(said[0], eventReserved) || len(n.ga.Status.PendingCloses) != 0 {
+				t.Errorf("events %q, ended holds %v; want one hold that goes on, so one bill", said, n.ga.Status.PendingCloses)
+			}
+			if n.stored(t) == nil || n.pod(t) != nil {
+				t.Errorf("claim there %t, allocation pod there %t; want the claim only", n.stored(t) != nil, n.pod(t) != nil)
+			}
+			if !isReserved(n.ga) || n.ga.Status.Device != "gpu-0" {
+				t.Errorf("phase %s, reason %s, device %q; want it reserved, so billed and stopped at its end",
+					n.ga.Status.Phase, reservedReason(n.ga), n.ga.Status.Device)
+			}
+		})
+	}
+
+	t.Run("whole cards", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(c *resourcev1.ResourceClaim) {
+			givenGPU(c)
+			second := c.Status.Allocation.Devices.Results[0]
+			second.Device = "gpu-1"
+			c.Status.Allocation.Devices.Results = append(c.Status.Allocation.Devices.Results, second)
+		})
+		n.ga.Spec.Memory, n.ga.Spec.Cards = nil, new(int32(2))
+		for range 2 {
+			if _, err := n.look(t); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !isReserved(n.ga) || !slices.Equal(n.ga.Status.Devices, []string{"gpu-0", "gpu-1"}) {
+			t.Errorf("phase %s, devices %v; want both cards reserved", n.ga.Status.Phase, n.ga.Status.Devices)
+		}
+	})
+
+	t.Run("a hold that lost its GPU", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.ga.Status.Phase = v1alpha1.PhaseReserved
+		setCondition(n.ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "x")
+		for range 2 {
+			if _, err := n.look(t); err != nil {
+				t.Fatal(err)
+			}
+			n.trimmed(t)
+		}
+		if n.stored(t) != nil || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool || len(n.ga.Status.PendingCloses) != 1 {
+			t.Errorf("claim there %t, reason %s, ended holds %v; want it gone and the bill ended once",
+				n.stored(t) != nil, reservedReason(n.ga), n.ga.Status.PendingCloses)
+		}
+	})
+
+	t.Run("the end has passed", func(t *testing.T) {
+		n := unlistedWorld(t, false, givenGPU)
+		n.ga.Status.ExpiresAt = &metav1.Time{Time: time.Now().Add(-time.Minute)}
+		if _, err := n.look(t); err != nil {
+			t.Fatal(err)
+		}
+		if n.ga.Status.Phase != v1alpha1.PhaseExpired || !isReserved(n.ga) || n.ga.Status.PodsStopAt == nil || n.pod(t) != nil {
+			t.Errorf("phase %s, reserved %t, pods stop at %v, allocation pod there %t; want it billed and its pods stopped",
+				n.ga.Status.Phase, isReserved(n.ga), n.ga.Status.PodsStopAt, n.pod(t) != nil)
+		}
+	})
+
+	t.Run("a GPU given while it is deleted", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.client = lateGPU{n.client, func() {
+			won := n.stored(t)
+			givenGPU(won)
+			n.put(won)
+		}}
+		if res, err := n.look(t); err != nil || res.RequeueAfter == 0 {
+			t.Errorf("%+v, %v; want a new look", res, err)
+		}
+		if n.stored(t) == nil || n.pod(t) == nil || len(recorded(n.told(t))) != 0 {
+			t.Error("the claim that got its GPU is not left alone")
+		}
+	})
+
+	t.Run("no answer", func(t *testing.T) {
+		n := unlistedWorld(t, false, givenGPU)
+		n.live.fail = func(o client.Object) error {
+			if _, ok := o.(*resourcev1.ResourceClaim); ok {
+				return apierrors.NewServiceUnavailable("no answer")
+			}
+			return nil
+		}
+		before := reservedReason(n.ga)
+		if _, err := n.look(t); err == nil || reservedReason(n.ga) != before {
+			t.Errorf("error %v, reason %s; want the error and nothing said", err, reservedReason(n.ga))
+		}
+	})
+
+	t.Run("a claim without our label", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(c *resourcev1.ResourceClaim) { c.Labels = nil })
+		if _, err := n.look(t); err != nil {
+			t.Fatal(err)
+		}
+		if n.stored(t) == nil {
+			t.Error("somebody's own claim is deleted")
+		}
+	})
+
+	t.Run("a claim of another class", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(c *resourcev1.ResourceClaim) { c.Spec.Devices.Requests[0].Exactly.DeviceClassName = "foreign" })
+		if _, err := n.look(t); err != nil {
+			t.Fatal(err)
+		}
+		if n.stored(t) == nil {
+			t.Error("a claim that does not ask for the reservation's pool is deleted")
+		}
+	})
+
+	t.Run("a listed pool costs no read", func(t *testing.T) {
+		n := newNodesWorld(t, acceptedClass(slotModelPool, 1, "a"), "a")
+		n.cfg.Pools = []string{slotModelPool}
+		if _, err := n.look(t); err != nil {
+			t.Fatal(err)
+		}
+		if n.live.claims != 0 || n.stored(t) == nil {
+			t.Errorf("%d reads of the claim, there %t; want none, and the claim kept", n.live.claims, n.stored(t) != nil)
+		}
+	})
+}
+
+// lateGPU gives the claim its GPU just before a delete arrives.
+type lateGPU struct {
+	client.Client
+	give func()
+}
+
+func (c lateGPU) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if _, ok := obj.(*resourcev1.ResourceClaim); ok {
+		c.give()
+	}
+	return c.Client.Delete(ctx, obj, opts...)
+}
+
+// TestHoldsClaimWithoutAPool: a reservation whose first status write was lost
+// is known by its claim, also when the claim's pool has left the settings.
+func TestHoldsClaimWithoutAPool(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(*resourcev1.ResourceClaim)
+		want   bool
+	}{
+		"ours":          {func(*resourcev1.ResourceClaim) {}, true},
+		"without label": {func(c *resourcev1.ResourceClaim) { c.Labels = nil }, false},
+		"of another":    {func(c *resourcev1.ResourceClaim) { c.OwnerReferences[0].UID = "another" }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := unlistedWorld(t, false, tc.change)
+			if got, err := n.holdsClaim(t.Context(), n.ga); got != tc.want || err != nil {
+				t.Errorf("holds its claim: %t, %v; want %t", got, err, tc.want)
+			}
+		})
+	}
 }
 
 // countedPatches notes the claims whose status is patched.
