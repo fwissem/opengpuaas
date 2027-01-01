@@ -15,6 +15,8 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -35,6 +37,21 @@ type pagesKube struct {
 	hangAt string
 	after  func(read string)
 	reads  []string
+	// policies are those that refuse the claims of others, as applied.
+	policies Rendered
+}
+
+func (k *pagesKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {
+	live := k.policies.Find(kindOf(obj), key.Name)
+	u, ok := obj.(*unstructured.Unstructured)
+	if live == nil || !ok {
+		return apierrors.NewNotFound(schema.GroupResource{Resource: kindOf(obj)}, key.Name)
+	}
+	live.DeepCopyInto(u)
+	u.SetUID(types.UID("uid-" + key.Name))
+	u.SetGeneration(1)
+	u.Object["status"] = map[string]any{"observedGeneration": int64(1), "typeChecking": map[string]any{}}
+	return nil
 }
 
 func (k *pagesKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
@@ -100,11 +117,27 @@ func reserved(i int) (v1alpha1.GPUReservation, resourcev1.ResourceClaim) {
 	return ga, claim
 }
 
-func newClaimsRig(k *pagesKube, pools ...string) (*Reconciler, *v1alpha1.OpenGPUaaS) {
+// newClaimsRig is an operator that has long seen these pools protected.
+func newClaimsRig(t *testing.T, k *pagesKube, pools ...string) (*Reconciler, *v1alpha1.OpenGPUaaS) {
+	t.Helper()
+	spec := customSpec()
+	spec.Pools = pools
+	settings := FromSpec(spec, Images{}).PolicySettings()
 	cr := &v1alpha1.OpenGPUaaS{}
-	cr.Status.AppliedSpec = &v1alpha1.OpenGPUaaSSpec{Pools: pools}
-	cr.Status.PolicySettings = &v1alpha1.OpenGPUaaSSettings{Pools: pools}
-	return &Reconciler{Kube: k}, cr
+	cr.Status.AppliedSpec, cr.Status.PolicySettings = &spec, &settings
+	r := &Reconciler{Kube: k}
+	if len(pools) == 0 {
+		return r, cr
+	}
+	var err error
+	if k.policies, err = r.appliedLast(cr); err != nil {
+		t.Fatal(err)
+	}
+	if inForce, err := r.seeClaimGuards(t.Context(), cr, pools); err != nil || !inForce {
+		t.Fatalf("the policies are in force: %v, %v", inForce, err)
+	}
+	r.claimGuards.since = time.Time{}
+	return r, cr
 }
 
 func poolClaims(t *testing.T, r *Reconciler, cr *v1alpha1.OpenGPUaaS) metav1.Condition {
@@ -133,7 +166,7 @@ func TestReportOutsideClaims(t *testing.T) {
 	t.Parallel()
 	t.Run("named from the last page", func(t *testing.T) {
 		k := manyClaims()
-		r, cr := newClaimsRig(k, "mine")
+		r, cr := newClaimsRig(t, k, "mine")
 		c := poolClaims(t, r, cr)
 		if c.Status != metav1.ConditionFalse || c.Reason != ReasonNoConfirmedReservation || !strings.HasPrefix(c.Message, "1 ResourceClaim ") ||
 			!strings.Contains(c.Message, "team-b/early") || strings.Contains(c.Message, "gpur-r") || strings.Contains(c.Message, "nic") || strings.Contains(c.Message, "oc delete") {
@@ -147,7 +180,7 @@ func TestReportOutsideClaims(t *testing.T) {
 	t.Run("all reserved", func(t *testing.T) {
 		k := manyClaims()
 		k.claims = k.claims[:len(k.claims)-1]
-		r, cr := newClaimsRig(k, "mine")
+		r, cr := newClaimsRig(t, k, "mine")
 		if c := poolClaims(t, r, cr); c.Status != metav1.ConditionTrue || c.Reason != "Reserved" || len(k.reads) != 4 {
 			t.Errorf("%+v after %v", c, k.reads)
 		}
@@ -161,14 +194,14 @@ func TestReportOutsideClaims(t *testing.T) {
 				k.reservations = []v1alpha1.GPUReservation{young}
 			}
 		}
-		r, cr := newClaimsRig(k, "mine")
+		r, cr := newClaimsRig(t, k, "mine")
 		if c := poolClaims(t, r, cr); c.Status != metav1.ConditionTrue {
 			t.Errorf("%+v", c)
 		}
 	})
 	t.Run("no pool made by hand", func(t *testing.T) {
 		k := manyClaims()
-		r, cr := newClaimsRig(k)
+		r, cr := newClaimsRig(t, k)
 		if c := poolClaims(t, r, cr); c.Status != metav1.ConditionTrue || c.Reason != "NoPools" || len(k.reads) != 0 {
 			t.Errorf("%+v after %v", c, k.reads)
 		}
@@ -185,7 +218,7 @@ func TestReportOutsideClaims(t *testing.T) {
 		for i := range 5000 {
 			k.claims = append(k.claims, poolClaim(fmt.Sprintf("%063d", i), strings.Repeat("x", 253), "mine"))
 		}
-		r, cr := newClaimsRig(k, "mine")
+		r, cr := newClaimsRig(t, k, "mine")
 		if c := poolClaims(t, r, cr); len(c.Message) > maxConditionMessage || !strings.HasPrefix(c.Message, "5000 ResourceClaims ") || !strings.Contains(c.Message, " more") || !strings.Contains(c.Message, "Check 20") || !strings.Contains(c.Message, "Only when it is nobody's, stop its pods, then delete it.") || len(c.Message) > 4000 {
 			t.Errorf("%d characters: %.400s", len(c.Message), c.Message)
 		}
@@ -212,7 +245,7 @@ func TestReportOutsideClaimsAfterAConflict(t *testing.T) {
 				ga.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReserved, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonNameConflict, Message: tc.why}}
 				k.reservations, k.claims = []v1alpha1.GPUReservation{ga}, []resourcev1.ResourceClaim{claim}
 			}
-			r, cr := newClaimsRig(k, "mine")
+			r, cr := newClaimsRig(t, k, "mine")
 			c := poolClaims(t, r, cr)
 			if c.Status != metav1.ConditionFalse || c.Reason != ReasonNoConfirmedReservation || !strings.Contains(c.Message, tc.named) {
 				t.Errorf("%+v", c)
@@ -259,13 +292,13 @@ func TestPoolsByHand(t *testing.T) {
 func TestReportOutsideClaimsPoolsUnknown(t *testing.T) {
 	t.Parallel()
 	k := &pagesKube{}
-	r, cr := newClaimsRig(k)
+	r, cr := newClaimsRig(t, k)
 	cr.Status.PolicySettings = nil
 	if c := poolClaims(t, r, cr); c.Reason != "PoolsUnknown" {
 		t.Errorf("no pool in the spec: %+v", c)
 	}
 	k.reads = nil
-	r, cr = newClaimsRig(k, "mine")
+	r, cr = newClaimsRig(t, k, "mine")
 	settings := cr.Status.PolicySettings
 	cr.Status.PolicySettings = nil
 	if c := poolClaims(t, r, cr); c.Status != metav1.ConditionFalse || c.Reason != "PoolsUnknown" || !strings.HasPrefix(c.Message, "cannot tell ") {
@@ -277,7 +310,7 @@ func TestReportOutsideClaimsPoolsUnknown(t *testing.T) {
 	}
 	// A claim is named also while they are not known.
 	k.claims = []resourcev1.ResourceClaim{poolClaim("team-b", "early", "mine")}
-	r, cr = newClaimsRig(k, "mine")
+	r, cr = newClaimsRig(t, k, "mine")
 	cr.Status.PolicySettings = nil
 	if c := poolClaims(t, r, cr); c.Reason != ReasonNoConfirmedReservation || !strings.HasPrefix(c.Message, "at least 1 ") || !strings.Contains(c.Message, "team-b/early") {
 		t.Errorf("%+v", c)
@@ -308,7 +341,7 @@ func TestReportOutsideClaimsCut(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tc.kube.failAt = tc.failAt
-			r, cr := newClaimsRig(tc.kube, "mine")
+			r, cr := newClaimsRig(t, tc.kube, "mine")
 			c := poolClaims(t, r, cr)
 			if c.Status != metav1.ConditionFalse || strings.Contains(c.Message, "gpur-r") {
 				t.Errorf("%+v", c)
@@ -323,7 +356,7 @@ func TestReportOutsideClaimsCut(t *testing.T) {
 	}
 	unreadable := func(t *testing.T, k *pagesKube, why string) {
 		t.Helper()
-		r, cr := newClaimsRig(k, "mine")
+		r, cr := newClaimsRig(t, k, "mine")
 		if c := poolClaims(t, r, cr); c.Reason != "Unreadable" || !strings.Contains(c.Message, why) || !strings.Contains(c.Message, "check 20 of scripts/preflight.sh") {
 			t.Errorf("%+v, want %q in it", c, why)
 		}
@@ -344,7 +377,7 @@ func TestReportOutsideClaimsCut(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			k := early(true)
 			k.hangAt = "claims 2"
-			r, cr := newClaimsRig(k, "mine")
+			r, cr := newClaimsRig(t, k, "mine")
 			began := time.Now()
 			c := poolClaims(t, r, cr)
 			if c.Reason != ReasonNoConfirmedReservation || !strings.HasPrefix(c.Message, "at least 1 ") || time.Since(began) != claimsLimit {
@@ -360,7 +393,7 @@ func TestReportOutsideClaimsIsRare(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 31, 5, 0, 0, 0, time.UTC)
 	k := &pagesKube{}
-	r, cr := newClaimsRig(k, "mine")
+	r, cr := newClaimsRig(t, k, "mine")
 	r.Now = func() time.Time { return now }
 	look := func(when string, want bool) {
 		t.Helper()
@@ -383,7 +416,7 @@ func TestReportOutsideClaimsIsRare(t *testing.T) {
 	look("a new pool", true)
 	cr.Status.Conditions = nil
 	look("the condition is missing: said again", false)
-	r, _ = newClaimsRig(k, "mine", "new")
+	r, _ = newClaimsRig(t, k, "mine", "new")
 	r.Now = func() time.Time { return now }
 	look("the operator started again", true)
 }
@@ -393,7 +426,7 @@ func TestReportOutsideClaimsIsRare(t *testing.T) {
 func TestReportOutsideClaimsLostWrite(t *testing.T) {
 	t.Parallel()
 	k := &pagesKube{}
-	r, cr := newClaimsRig(k, "mine")
+	r, cr := newClaimsRig(t, k, "mine")
 	poolClaims(t, r, cr)
 	k.claims = []resourcev1.ResourceClaim{poolClaim("team-b", "early", "new")}
 	cr.Status.AppliedSpec.Pools = []string{"mine", "new"}
@@ -415,7 +448,7 @@ func TestReportOutsideClaimsLostWrite(t *testing.T) {
 func TestReportOutsideClaimsAfterUninstall(t *testing.T) {
 	t.Parallel()
 	k := &pagesKube{}
-	r, cr := newClaimsRig(k, "mine")
+	r, cr := newClaimsRig(t, k, "mine")
 	if c := poolClaims(t, r, cr); c.Reason != "Reserved" {
 		t.Fatalf("%+v", c)
 	}
@@ -424,7 +457,7 @@ func TestReportOutsideClaimsAfterUninstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	k.claims = []resourcev1.ResourceClaim{poolClaim("team-b", "early", "mine")}
-	_, next := newClaimsRig(k, "mine")
+	_, next := newClaimsRig(t, k, "mine")
 	if c := poolClaims(t, r, next); c.Reason != ReasonNoConfirmedReservation || !strings.Contains(c.Message, "team-b/early") {
 		t.Errorf("the next install says %+v", c)
 	}
@@ -456,6 +489,9 @@ func TestPassNamesOutsideClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.objs[vap+"/"+WriteProtectionPolicy].SetAnnotations(nil) // nothing is untrusted
+	reconcile()
+	want("the policies were written just now", ReasonNotProtectedYet, "cannot tell yet")
+	g.later(classProtected)
 	reconcile()
 	want("before the pool", "Reserved", "every")
 	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = append(cr.Spec.Pools, "new") })
@@ -528,8 +564,211 @@ func TestPassNamesOutsideClaimsWhileHeld(t *testing.T) {
 		}
 	}
 	delete(g.objs, "DeviceClass/old")
+	pass("changed just now", ReasonNotProtectedYet, "cannot tell yet")
+	g.later(classProtected)
 	pass("changed", "Reserved", "every")
 	if st := g.cr().Status; slices.Contains(st.PolicySettings.Pools, "old") || slices.Contains(st.ObservedPools, "old") {
 		t.Errorf("the change is not made: %v, %v", st.PolicySettings.Pools, st.ObservedPools)
 	}
+}
+
+// claimsPassRig is a pass rig in which the spec is trusted and the pool mine is
+// served.
+type claimsPassRig struct{ *passRig }
+
+func newClaimsPassRig(t *testing.T) claimsPassRig {
+	t.Helper()
+	g := claimsPassRig{newPassRig(t)}
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Finalizers = []string{Finalizer} })
+	if _, err := g.r.Protect(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	g.objs[vap+"/"+WriteProtectionPolicy].SetAnnotations(nil) // nothing is untrusted
+	return g
+}
+
+// pass is one pass, when the operator would make the next one, and what the
+// condition says after it. Its error is no matter here: the condition is.
+func (g claimsPassRig) pass() (time.Duration, metav1.Condition) {
+	g.t.Helper()
+	res, _ := g.r.Reconcile(g.ctx, installRequest(g.ctx, nil)[0])
+	c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionPoolClaimsReserved)
+	if c == nil {
+		g.t.Fatal("no condition")
+	}
+	return res.RequeueAfter, *c
+}
+
+// names checks that the condition names the claim team-b/early.
+func (g claimsPassRig) names(when string, c metav1.Condition) {
+	g.t.Helper()
+	if c.Reason != ReasonNoConfirmedReservation || !strings.Contains(c.Message, "team-b/early") {
+		g.t.Errorf("%s: %+v", when, c)
+	}
+}
+
+// TestPassNamesOutsideClaimsWhenTheHoldEnds: a pool is in the spec while the
+// change is held, so no policy refuses a claim for it. One made after the last
+// look is named by the very pass that ends the hold, however young that look is.
+func TestPassNamesOutsideClaimsWhenTheHoldEnds(t *testing.T) {
+	t.Parallel()
+	g := newClaimsPassRig(t)
+	g.pass()
+	g.put(labelledClass("other", `device.driver == "gpu.example.com"`, nil))
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = append(cr.Spec.Pools, "new") })
+	_, c := g.pass()
+	if st := g.cr().Status; !slices.Contains(st.AppliedSpec.Pools, "new") || slices.Contains(st.PolicySettings.Pools, "new") {
+		t.Fatalf("the change is not held: %v, %v", st.AppliedSpec.Pools, st.PolicySettings.Pools)
+	}
+	if c.Reason != ReasonNotProtectedYet {
+		t.Errorf("held, so a claim for new can come at any time: %+v", c)
+	}
+	early := poolClaim("team-b", "early", "new")
+	g.put(&early)
+	delete(g.objs, "DeviceClass/other")
+	g.put(labelledClass("new", `device.driver == "gpu.example.com"`, nil))
+	g.later(claimsEvery / 5)
+	_, c = g.pass()
+	if st := g.cr().Status; !slices.Contains(st.PolicySettings.Pools, "new") {
+		t.Fatalf("still held: %v", st.PolicySettings.Pools)
+	}
+	g.names("the hold ended", c)
+}
+
+// TestPassLooksAgainOnceProtected: an API server follows a policy a moment
+// after it was written. So the pass that wrote it does not say that all is
+// reserved, and the operator comes back by itself, once, and names a claim that
+// slipped in, though it is Ready and the next pass would be 10 minutes away.
+func TestPassLooksAgainOnceProtected(t *testing.T) {
+	t.Parallel()
+	settle := func(when string, g claimsPassRig, after func()) metav1.Condition {
+		t.Helper()
+		began, looks := g.now, 0
+		again, c := g.pass()
+		after()
+		for ; again < resyncPeriod; looks++ {
+			if c.Status == metav1.ConditionTrue {
+				t.Fatalf("%s: %s after the policies were seen: %+v", when, g.now.Sub(began), c)
+			}
+			if g.now.Sub(began) > 2*classProtected {
+				t.Fatalf("%s: no end: %+v", when, c)
+			}
+			g.later(again)
+			again, c = g.pass()
+		}
+		if looks != 1 || g.now.Sub(began) < classProtected {
+			t.Errorf("%s: %d more passes in %s", when, looks, g.now.Sub(began))
+		}
+		if ready := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionReady); ready == nil || ready.Status != metav1.ConditionTrue {
+			t.Errorf("%s: Ready %+v", when, ready)
+		}
+		return c
+	}
+	nothing := func() {}
+	g := newClaimsPassRig(t)
+	if c := settle("the install", g, nothing); c.Reason != "Reserved" || !strings.Contains(c.Message, "at the last look") {
+		t.Errorf("the install: %+v", c)
+	}
+	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = append(cr.Spec.Pools, "new") })
+	g.put(labelledClass("new", `device.driver == "gpu.example.com"`, nil))
+	early := poolClaim("team-b", "early", "new")
+	g.names("it slipped in", settle("a new pool", g, func() { g.put(&early) }))
+
+	// A new process does not know whether the old one wrote a policy just now.
+	delete(g.objs, "ResourceClaim/early")
+	g.restart()
+	g.names("after a restart", settle("a restart", g, func() { g.put(&early) }))
+}
+
+// TestPassLooksAgainAfterAGap: the pools are the same and the last look is
+// young, but a policy did not refuse claims for a while. The first pass after it
+// names the one that came, and while a policy cannot be written back nothing
+// says that all is reserved.
+func TestPassLooksAgainAfterAGap(t *testing.T) {
+	t.Parallel()
+	early := poolClaim("team-b", "early", "mine")
+	for name, gap := range map[string]func(claimsPassRig){
+		"the binding is gone": func(g claimsPassRig) { delete(g.objs, vapBinding+"/"+userPolicy) },
+		"the policy is gone":  func(g claimsPassRig) { delete(g.objs, vap+"/"+userPolicy) },
+		"the binding only warns, and is put right by hand": func(g claimsPassRig) {
+			key := vapBinding + "/" + userPolicy
+			right := g.objs[key].DeepCopy()
+			g.changeSpec(key, warnOnly)
+			g.store(key, right)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newClaimsPassRig(t)
+			g.pass()
+			g.later(classProtected)
+			if _, c := g.pass(); c.Reason != "Reserved" {
+				t.Fatalf("%+v", c)
+			}
+			g.later(time.Second)
+			gap(g)
+			g.put(&early)
+			_, c := g.pass()
+			g.names("at once", c)
+		})
+	}
+	t.Run("a policy cannot be written", func(t *testing.T) {
+		t.Parallel()
+		g := newClaimsPassRig(t)
+		g.pass()
+		g.later(classProtected)
+		g.pass()
+		delete(g.objs, vap+"/"+userPolicy)
+		g.failOn("create " + vap + "/" + userPolicy) // as a policy that is not there is written
+		for range 3 {
+			g.later(claimsEvery)
+			if _, c := g.pass(); c.Reason != ReasonNotProtectedYet {
+				t.Errorf("not protected: %+v", c)
+			}
+		}
+		g.failOn()
+		if again, c := g.pass(); c.Reason != ReasonNotProtectedYet || again > classProtected+time.Second {
+			t.Errorf("written just now, the next pass in %s: %+v", again, c)
+		}
+	})
+	t.Run("a policy cannot be read for a moment", func(t *testing.T) {
+		t.Parallel()
+		g := newClaimsPassRig(t)
+		g.pass()
+		g.later(classProtected)
+		g.pass()
+		g.failOn("get " + vapBinding + "/" + userPolicy)
+		if _, c := g.pass(); c.Reason != ReasonNotProtectedYet {
+			t.Errorf("not read: %+v", c)
+		}
+		g.failOn()
+		if _, c := g.pass(); c.Reason != "Reserved" {
+			t.Errorf("read again, and nothing was changed: %+v", c)
+		}
+	})
+	t.Run("a pool leaves and comes back", func(t *testing.T) {
+		t.Parallel()
+		g := newClaimsPassRig(t)
+		both := func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = []string{"mine", "new"} }
+		class := labelledClass("new", `device.driver == "gpu.example.com"`, nil)
+		g.changeCR(both)
+		g.put(class)
+		g.pass()
+		g.later(classProtected)
+		if _, c := g.pass(); c.Reason != "Reserved" {
+			t.Fatalf("%+v", c)
+		}
+		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = []string{"mine"} })
+		delete(g.objs, "DeviceClass/new")
+		g.pass()
+		if st := g.cr().Status; slices.Contains(st.PolicySettings.Pools, "new") {
+			t.Fatalf("it did not leave: %v", st.PolicySettings.Pools)
+		}
+		back := poolClaim("team-b", "early", "new")
+		g.put(&back)
+		g.changeCR(both)
+		g.put(class)
+		_, c := g.pass()
+		g.names("it is back", c)
+	})
 }
