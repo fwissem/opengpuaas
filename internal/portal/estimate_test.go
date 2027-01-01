@@ -448,6 +448,9 @@ func TestCostNamesNoChangeThatIsNone(t *testing.T) {
 		setPrices(s, price(s.clk.Now().Add(24*time.Hour), "EUR", "0.02"))
 		setDiscount(s, "team-b", "100")
 	}
+	unitsFirst := func(s testServer) {
+		setPrices(s, price(s.clk.Now().Add(-time.Hour), "", "9"), price(s.clk.Now().Add(24*time.Hour), "EUR", "0"))
+	}
 	paidAfter := func(s testServer) {
 		setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0"), price(s.clk.Now().Add(72*time.Hour+30*time.Minute), "EUR", "0.02"))
 	}
@@ -464,6 +467,9 @@ func TestCostNamesNoChangeThatIsNone(t *testing.T) {
 		"waiting, no price, then free":                  {form: reserve, held: true, setup: zeros(""), first: "No cost for 3 days"},
 		"no price, then all of it off":                  {form: reserve, setup: allOff, first: "No cost for 3 days"},
 		"waiting, no price, then all of it off":         {form: reserve, held: true, setup: allOff, first: "No cost for 3 days"},
+		"cost units, then free":                         {form: reserve, setup: unitsFirst, first: "No cost for 3 days"},
+		"waiting, cost units, then free":                {form: reserve, held: true, setup: unitsFirst, first: "No cost for 3 days"},
+		"waiting, another card price":                   {form: reserve, held: true, setup: cards("0.02", 24*time.Hour), first: "About 28.80 EUR for 3 days"},
 		"waiting, free, then a price":                   {form: reserve, held: true, setup: paidAfter, first: "No cost for 3 days", named: "If you wait for the GPU, a later price may apply."},
 		"free, then a price half an hour after the end": {form: reserve, setup: paidAfter, first: "No cost for 3 days", named: "If you confirm later, you may be charged."},
 		"free, another discount":                        {form: reserve, setup: func(s testServer) { setPrices(s, price(s.clk.Now().Add(-time.Hour), "EUR", "0")); discounts(s) }, first: "No cost for 3 days"},
