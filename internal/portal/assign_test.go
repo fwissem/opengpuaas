@@ -89,8 +89,10 @@ type fakeKube struct {
 	// gpuTeams are the GPUTeam objects (none: every team switched on).
 	gpuTeams []v1alpha1.GPUTeam
 	// For the Admin view's Pools and Teams writes (admin_write_fake_test.go).
-	gpuPools  []v1alpha1.GPUPool
-	updateErr error
+	gpuPools []v1alpha1.GPUPool
+	// poolGetErr fails the Get of a GPUPool.
+	poolGetErr error
+	updateErr  error
 	// poolClasses are the GPUPoolClasses by name, poolGuard the policy that
 	// guards them and its binding, by kind; poolClassErr and poolGuardErr fail
 	// their reads.

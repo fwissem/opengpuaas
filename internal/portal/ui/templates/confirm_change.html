@@ -7,7 +7,7 @@
 </div>
 {{if .Changed}}<div class="alert alert-info" role="status">This changed since you looked. Nothing was written. Read it again.</div>
 {{end}}{{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before a change that reduces something. */}}
-<div class="alert alert-warning" role="alert">
+<div class="alert {{if .Plain}}alert-info" role="status"{{else}}alert-warning" role="alert"{{end}}>
   {{range .Effects}}<p>{{withLocalTimes .}}</p>{{end}}
   {{with .Undo}}<p>{{withLocalTimes .}}</p>{{end}}
 </div>

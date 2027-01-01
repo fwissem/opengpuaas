@@ -10,14 +10,13 @@
 # allocation-pod-write-protection: only claims carrying the label reach the
 # policy (for an UPDATE, when the old or the new object carries it). The
 # match condition then keeps only a write that sets it: a CREATE, or an
-# UPDATE whose old object did not carry it. An update that keeps it, one that
-# removes it or changes its value, and every DELETE pass, so a claim labelled
-# before this policy is still updated, released and deleted as before. Status
-# writes use resourceclaims/status and are not matched. No Kubernetes
-# component is exempt: the resourceclaim controller copies a template's
-# labels into the claims it makes, so a template carrying the label yields a
-# refused claim (and a pending pod), never a cached one; the scheduler only
-# updates claims, keeping their labels.
+# UPDATE whose old object did not carry it. Any other write of a labelled
+# claim passes here and is judged by gpu-claim-write-protection, which keeps
+# the claim for the controller. Status writes use resourceclaims/status and
+# are not matched. No Kubernetes component is exempt: the resourceclaim
+# controller copies a template's labels into the claims it makes, so a
+# template carrying the label yields a refused claim (and a pending pod),
+# never a cached one; the scheduler only updates claims, keeping their labels.
 #
 # Allowed writers: the controller's ServiceAccount, which an overlay may
 # rename (a variable, checked in the validation), and, as break-glass

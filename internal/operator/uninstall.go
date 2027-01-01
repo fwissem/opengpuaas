@@ -72,7 +72,8 @@ var UninstallSteps = [][]string{
 // trusted: the namespace is left in place.
 func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
-	r.clientGood = time.Time{} // the client goes; the next install has its own
+	r.clientGood = time.Time{}        // the client goes; the next install has its own
+	r.claimsSaid = metav1.Condition{} // the protection goes; the next install looks at once
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
 		return ctrl.Result{}, errFinalizerRemoved
 	}
@@ -146,7 +147,7 @@ func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ct
 		// A fresh count on every pass until the namespace deletion started.
 		n, err := r.countAssignments(ctx)
 		if err != nil {
-			setCondition(cr, ConditionDeleting, false, "CountFailed", "cannot count the GPUReservations: "+string(apierrors.ReasonForError(err)))
+			setCondition(cr, ConditionDeleting, false, "CountFailed", cannotRead("cannot count the GPUReservations", err)+": "+string(apierrors.ReasonForError(err)))
 			return ctrl.Result{}, err
 		}
 		cr.Status.RemainingAssignments = n
@@ -285,7 +286,10 @@ func (r *Reconciler) repairPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS
 	if want, err = Render(s.WithPolicySettings(settings)); err != nil {
 		return err
 	}
-	ok, _, err := r.applyPolicies(ctx, cr, want[PartPolicies])
+	ok, on, _, err := r.applyPolicies(ctx, cr, want[PartPolicies], false)
+	if on != nil {
+		ctrl.LoggerFrom(ctx).Error(on, "the device-plugin names in the policies stay as they were; the uninstall goes on")
+	}
 	if ok {
 		cr.Status.PolicySettings = &settings
 	}
@@ -415,18 +419,29 @@ func (r *Reconciler) deleteLive(ctx context.Context, objs []*unstructured.Unstru
 	return nil
 }
 
-// countAssignments counts the GPUReservations of every namespace; none when
-// the CRD is not installed.
+// countAssignments counts the GPUReservations of every namespace, in pages and
+// only their metadata; none when the CRD is not installed. A count that is not
+// complete is an error, never a number.
 func (r *Reconciler) countAssignments(ctx context.Context) (int32, error) {
-	list := &metav1.PartialObjectMetadataList{}
-	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUReservationList"))
-	if err := r.Kube.List(ctx, list); err != nil {
-		if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
-			return 0, nil
-		}
+	ctx, cancel := context.WithTimeout(ctx, usesLimit)
+	defer cancel()
+	pages, n := 0, 0
+	err := pagesOf(ctx, r.Kube, func() *metav1.PartialObjectMetadataList {
+		list := &metav1.PartialObjectMetadataList{}
+		list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("GPUReservationList"))
+		return list
+	}, func(l *metav1.PartialObjectMetadataList) {
+		pages++
+		n += len(l.Items)
+	})
+	// After a page "not found" is no proof that there are none (reservationsOf).
+	if pages == 0 && (meta.IsNoMatchError(err) || apierrors.IsNotFound(err)) {
+		return 0, nil
+	}
+	if err != nil {
 		return 0, err
 	}
-	return int32(len(list.Items)), nil //nolint:gosec // G115: the count of the GPUReservations of one cluster, far below MaxInt32
+	return int32(n), nil //nolint:gosec // G115: the count of the GPUReservations of one cluster, far below MaxInt32
 }
 
 // DiscardBillingRecordsAnnotation, set to "true" on the OpenGPUaaS, lets an

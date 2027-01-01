@@ -939,9 +939,9 @@ func testNamespaceAcceptance(t *testing.T) {
 	exerciseAdoptionGrant(t)
 
 	// A ServiceAccount with the controller's name that the operator did not
-	// create, a Pod running as it, and a planted Deployment whose Pods would
+	// create, its label copied, a Pod running as it, and a planted Deployment whose Pods would
 	// run as the portal's: refused, and all three reported.
-	foreignSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ControllerSA}}
+	foreignSA := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: operator.ControllerSA, Labels: map[string]string{operator.ManagedByLabel: operator.ManagedByValue}}}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: appNS, Name: "token-holder"},
 		Spec: corev1.PodSpec{

@@ -21,7 +21,8 @@ type OpenGPUaaSSpec struct {
 	// creation and may not be a system namespace. It must not exist yet, or
 	// carry the label opengpuaas.io/application-namespace=true set
 	// by a cluster administrator, and hold no RoleBinding but the
-	// operator's own and OpenShift's defaults.
+	// operator's own, OpenShift's defaults and the adoption binding
+	// opengpuaas-operator-adoption.
 	// +optional
 	// +kubebuilder:default=opengpuaas
 	// +kubebuilder:validation:MaxLength=63
@@ -833,19 +834,23 @@ type OpenGPUaaSStatus struct {
 	// +optional
 	AppliedSpec *OpenGPUaaSSpec `json:"appliedSpec,omitempty"`
 	// UnexpectedRoleBindings are the RoleBindings of the application
-	// namespace that the operator did not render and that are not one of
-	// OpenShift's default bindings; the operator does not install into the
-	// namespace while any exists.
+	// namespace other than these, each with its expected role and subjects:
+	// a binding the operator renders for the spec in either monitoring mode,
+	// an OpenShift default binding, and the adoption binding
+	// opengpuaas-operator-adoption, which gives only the operator's
+	// ServiceAccount the local Role of the same name. The operator does not
+	// install into the namespace while any is listed.
 	// +optional
 	// +listType=atomic
 	UnexpectedRoleBindings []string `json:"unexpectedRoleBindings,omitempty"`
 	// UnexpectedServiceAccountUse lists, in an application namespace that
 	// existed before the operator took it, the ServiceAccounts with the
-	// application's names that the operator did not create
-	// (ServiceAccount/<name>) and, before the operator's first install
-	// there, every Pod, Deployment, ReplicaSet, StatefulSet, DaemonSet, Job,
-	// CronJob and DeploymentConfig it did not create (<Kind>/<name>); the
-	// operator does not install into the namespace while any exists.
+	// application's names that lack the operator's label
+	// (ServiceAccount/<name>). Before the operator's first install there it
+	// lists every ServiceAccount with such a name and every Pod,
+	// ReplicationController, Deployment, ReplicaSet, StatefulSet, DaemonSet,
+	// Job, CronJob and DeploymentConfig (<Kind>/<name>), whoever created it.
+	// The operator does not install into the namespace while any is listed.
 	// +optional
 	// +listType=atomic
 	UnexpectedServiceAccountUse []string `json:"unexpectedServiceAccountUse,omitempty"`

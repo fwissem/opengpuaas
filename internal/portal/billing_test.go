@@ -673,6 +673,10 @@ func TestBillingCacheIsolation(t *testing.T) {
 // failingStore fails every list.
 type failingStore struct{ billing.Memory }
 
+func (*failingStore) Get(context.Context, types.UID) (billing.Record, bool, error) {
+	return billing.Record{}, false, errors.New("store down")
+}
+
 func (*failingStore) List(context.Context, billing.Query) ([]billing.Record, error) {
 	return nil, errors.New("store down")
 }

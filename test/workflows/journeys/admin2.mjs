@@ -183,18 +183,36 @@ export const journeys = [
       const open = () => poolCard(w, fx.poolSlice).locator('summary', { hasText: 'price entries of' });
       await w.click(open(), 'open the price entries');
       const card = poolCard(w, fx.poolSlice);
+      // A week after the day offered, which is tomorrow in UTC: a price of tomorrow would be
+      // in force, and not removable, when midnight passes during the wait below.
+      const from = card.locator('input[name="priceFrom"]');
+      const day = new Date(Date.parse(await from.inputValue()) + 7 * 24 * 3600 * 1000).toISOString().slice(0, 10);
+      await from.fill(day);
       await card.getByLabel(/^Cost per GB-hour/).fill('0.55');
       await w.click(card.getByRole('button', { name: 'Add price entry' }), 'Add price entry');
       await toast(w, 'Price entry added.');
-      const remove = poolCard(w, fx.poolSlice).getByRole('button', { name: /Remove/ });
-      if (!(await remove.count())) await w.click(open(), 'open the price entries');
-      const ask = await w.destructive('Remove the entry', () => remove.first().click(), {
+      // The controller writes the entry into the pool's status. A removal that meets
+      // that write is refused ("Changed since you looked"), so wait until the row of
+      // this day shows the amount with a unit: the unit comes from the status.
+      const added = poolCard(w, fx.poolSlice).locator('tr').filter({ has: page.locator(`[id="price-${fx.poolSlice}-${day}T00:00:00Z"]`) });
+      const remove = added.getByRole('button', { name: /Remove/ });
+      await w.until('the new entry shows its amount with a unit', async () => {
+        const rows = await added.count();
+        w.must(rows <= 1, `${rows} rows for the new entry`);
+        if (rows === 1 && /^0\.55 \S/.test((await added.locator('td').first().innerText()).trim()) && (await remove.count()) === 1) return true;
+        await w.reload('reload Pools and cards');
+        return false;
+      });
+      const ask = await w.destructive('Remove the entry', () => remove.click(), {
         heading: /^Remove the price from /,
         says: /Price from then on:/,
         button: 'Remove the price',
       });
       await ask.confirm();
       await toast(w, 'Entry removed.');
+      const editors = await page.locator(`section[id="pool-${fx.poolSlice}"] input[name="priceFrom"]`).count();
+      w.check(editors === 1, `${editors} price editors of the pool after the removal, want 1`);
+      w.check((await added.count()) === 0, 'the removed entry is still listed');
     },
   },
 

@@ -122,6 +122,8 @@ type PoolView struct {
 	// status, what admission accepts (none: not published). For the Assign
 	// form only.
 	published []resource.Quantity
+	// openshiftAI: the pool is open to OpenShift AI (GPUPool spec.openshiftAI).
+	openshiftAI bool
 	// wholeCard tells that the pool hands out whole cards (GPUPool
 	// spec.mode); freeTogether is the most free whole cards on one node,
 	// perNode the most cards on one node, and cardMemory what one card
@@ -497,6 +499,7 @@ func (i *Inventory) build(ctx context.Context) (*InventoryView, error) {
 		for k := range gpuPools.Items {
 			if gp := &gpuPools.Items[k]; gp.Name == view.Pools[j].Name {
 				view.Pools[j].published = gp.Status.Sizes
+				view.Pools[j].openshiftAI = gp.Spec.OpenShiftAI
 				view.Pools[j].migMismatch = migMismatch(gp)
 			}
 		}

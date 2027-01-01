@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/billing"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/sysns"
@@ -352,6 +354,19 @@ var attributeName = regexp.MustCompile(`^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-
 // bundle use where a site must put a real one.
 const placeholderDigest = "sha256:" + "0000000000000000000000000000000000000000000000000000000000000000"
 
+// uncountedGPUNames are the device-plugin names, quoted, that the GPU stack
+// switch does not count pods by (inventory.GPUPods): a pod that holds one would
+// not keep its node from coming back. A prefix is covered by a wider one.
+func (s Settings) uncountedGPUNames() []string {
+	var out []string
+	for _, n := range s.DevicePluginResourceNames {
+		if !inventory.IsDevicePluginGPU(corev1.ResourceName(n)) {
+			out = append(out, strconv.Quote(n))
+		}
+	}
+	return out
+}
+
 // Validate checks the settings before anything is applied. operatorNamespace
 // is the operator's own namespace, which the application may not share.
 // ingressDomain is spec.domain of ingresses.config.openshift.io/cluster
@@ -426,6 +441,14 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 			add("devicePluginResourceNames: %q is listed twice", n)
 		}
 		seen[n] = true
+	}
+	if s.SwitchGPUStack && len(s.uncountedGPUNames()) > 0 {
+		add("unmanagedNodes.switchGPUStack cannot be true while devicePluginResourceNames lists %s: "+
+			"the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, "+
+			"so it could give a GPU in use to a team. Set switchGPUStack to false; a node in the middle of a switch then stays as it is. "+
+			"To use the switch, first make the device plugin publish only names the switch counts, "+
+			"end every pod that still holds a GPU under another name, and only then correct devicePluginResourceNames: "+
+			"taking a name out of the list alone is not safe", strings.Join(s.uncountedGPUNames(), ", "))
 	}
 	if err := pools.ValidateTolerationKeys(s.AllocationPodTolerationKeys); err != nil {
 		add("allocationPod.tolerationKeys: %v", err)

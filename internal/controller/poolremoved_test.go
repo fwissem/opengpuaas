@@ -275,6 +275,7 @@ func TestRequestInAPoolBeingRemoved(t *testing.T) {
 func TestClaimDeletedInAPoolBeingRemoved(t *testing.T) {
 	for _, removed := range []bool{true, false} {
 		n := removedWorld(t)
+		n.cfg.Pools = []string{n.ga.Spec.Pool}
 		c := n.stored(t)
 		c.DeletionTimestamp, c.Finalizers = &metav1.Time{Time: n.now}, []string{"resource.kubernetes.io/delete-protection"}
 		c.Status.Allocation = &resourcev1.AllocationResult{}

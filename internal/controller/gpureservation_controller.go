@@ -616,11 +616,9 @@ func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 // claims to the oldest member of the claim's pool's waiting list (wakeOldest,
 // decision 81) and to the assignments waiting with QuotaHeldByUnpublished
 // (the claim may be a flagged reservation's), on the claim's pool (its
-// device class). A claim with no class requeues nothing (F10): a namespace
-// user may label a claim as the portal's, and point it at a reservation
-// they can read, but cannot write a claim of a listed pool
-// (gpu-claim-write-protection), and the cache keeps the class of those only
-// (trimClaim).
+// device class). A claim with no class requeues nothing (F10): the cache keeps
+// the class of the claims of listed pools only, which only the controller can
+// write (gpu-claim-write-protection, trimClaim).
 func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
@@ -859,7 +857,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 				// Refused for good: deleted after refusedReservationTTL (F3).
 				r.scheduleRefusedDeletion(&ga, time.Now())
 			}
-			res, err := r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
+			var res ctrl.Result
+			if hasFinalizer {
+				// Admitted once: its first status was lost, and its claim is gone.
+				res.RequeueAfter, err = r.dropLeftPod(ctx, &ga)
+			}
+			res, err = r.finish(ctx, orig, &ga, res, err)
 			if err != nil || r.events.dropped {
 				return res, err
 			}
@@ -1287,16 +1290,25 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	}
 
 	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, mode, poolErr, rules)
+	if claim == nil && err == nil {
+		// Here, whatever ensureClaim said: nothing else would look for the pod.
+		var after time.Duration
+		after, err = r.dropLeftPod(ctx, ga)
+		timer.at(after)
+	}
 	if claim == nil || err != nil {
 		r.applyExpiry(ga, expired)
 		timer.at(retry)
 		return timer.result(), err
 	}
-	if isReserved(ga) && claim.Status.Allocation == nil {
+	offered := r.cfg.offersPool(ga.Spec.Pool)
+	if claim.Status.Allocation == nil && (isReserved(ga) || !offered) {
 		// A claim that lost its GPU ends the hold, and what is billed. A copy
 		// that is older than the reservation says the same: a controller that
 		// has just started may have reserved it from the API server
-		// (whileBehind) before its copy shows the claim's GPU. So ask once.
+		// (whileBehind) before its copy shows the claim's GPU. So ask once. The
+		// copy of a claim whose pool is no longer listed never shows a GPU
+		// (trimClaim).
 		if claim, err = r.claimNow(ctx, ga, claim); err != nil {
 			r.applyExpiry(ga, expired)
 			return ctrl.Result{}, err
@@ -1307,6 +1319,15 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			return timer.result(), nil
 		}
 	}
+	// The controller made it for this reservation, and its pool has left the
+	// settings since.
+	left := !offered && claim.Labels[LabelPartOf] == PartOfValue && claimClass(claim) == ga.Spec.Pool
+	if left && claim.DeletionTimestamp.IsZero() && claim.Status.Allocation == nil {
+		retry, err := r.dropUnlisted(ctx, ga, claim)
+		r.applyExpiry(ga, expired)
+		timer.at(retry)
+		return timer.result(), err
+	}
 	if !created && claim.DeletionTimestamp.IsZero() && claim.Status.Allocation == nil {
 		if stop, retry, err := r.takeBack(ctx, ga, claim, team, poolOn, poolErr, rules); stop || err != nil {
 			r.applyExpiry(ga, expired)
@@ -1314,9 +1335,10 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 			return timer.result(), err
 		}
 	}
-	if !created && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
+	if !created && !left && claim.DeletionTimestamp.IsZero() && reservationIndex(claim.Status.ReservedFor, ga.UID) < 0 {
 		// A claim found by name is reserved or allocated only if it is the
-		// claim the assignment asks for.
+		// claim the assignment asks for. One whose pool left the settings has
+		// its GPU, and the DeviceClass it would be compared with may be gone.
 		ok, retry, err := r.verifyClaim(ctx, ga, claim)
 		timer.at(retry)
 		if !ok || err != nil {
@@ -1328,26 +1350,37 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	switch {
 	case !claim.DeletionTimestamp.IsZero():
 		// Someone deleted the claim. Drop our entry so it can go; it is
-		// recreated once it is gone, but in a pool being removed.
+		// recreated once it is gone, but in a pool that is being removed or is
+		// not offered any more.
 		if reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0 {
 			// The allocation pod may still be there, and would keep the claim.
 			if _, err := r.removeAllocationPod(ctx, ga); err != nil {
 				return ctrl.Result{}, err
 			}
 			next := "it will be recreated"
-			if rules.poolRemoved {
+			switch {
+			case rules.poolRemoved:
 				next = "this reservation gets no other GPU: its pool is being removed"
+			case !offered:
+				next = "this reservation gets no other GPU while its pool is not offered"
 			}
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventClaimDeleted, "claim %s is being deleted, %s", claim.Name, next)
 		}
 		if err := r.removeReservation(ctx, ga, claim); err != nil {
 			return ctrl.Result{}, err
 		}
-		if rules.poolRemoved {
+		switch {
+		case rules.poolRemoved:
 			if err := r.requestRemoved(ctx, ga); err != nil {
 				return ctrl.Result{}, err
 			}
-		} else {
+		case !offered:
+			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+			if _, err := r.dropLeftPod(ctx, ga); err != nil {
+				r.applyExpiry(ga, expired)
+				return ctrl.Result{}, err
+			}
+		default:
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
 		}
 		timer.at(shortRequeue)
@@ -1394,6 +1427,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
 	claim := &resourcev1.ResourceClaim{}
 	err := r.client.Get(ctx, key, claim)
+	// A pool being removed, or that has left the settings.
+	removed := poolErr == nil && rules.poolRemoved
+	gone := removed || !r.cfg.offersPool(ga.Spec.Pool)
+	if err == nil && gone && !hasOurMark(ga, claim) {
+		// Only a read from the API server (readLive) shows it, the copy never
+		// does: no claim of ours is there, and the same is done and said.
+		err = apierrors.NewNotFound(resourcev1.Resource("resourceclaims"), key.Name)
+	}
 	created := false
 	switch {
 	case apierrors.IsNotFound(err):
@@ -1417,18 +1458,23 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		} else if err != nil {
 			return nil, false, 0, err
 		}
-		// Before the end and the team: neither can bring a GPU any more.
-		if poolErr == nil && rules.poolRemoved {
+		// Before the end, the team, the switch and the access: none can bring
+		// a GPU any more.
+		if gone {
 			// A claim that runs may be missing in the copy only: go on with
 			// the one the API server has, as after a create that finds it.
 			if isReserved(ga) {
 				if err := r.apiReader.Get(ctx, key, claim); client.IgnoreNotFound(err) != nil {
 					return nil, false, 0, fmt.Errorf("get claim %s: %w", key, err)
-				} else if err == nil && metav1.IsControlledBy(claim, ga) {
+				} else if err == nil && metav1.IsControlledBy(claim, ga) && hasOurMark(ga, claim) {
 					return claim, false, 0, nil
 				}
 			}
-			return nil, false, 0, r.requestRemoved(ctx, ga)
+			if removed {
+				return nil, false, 0, r.requestRemoved(ctx, ga)
+			}
+			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+			return nil, false, 0, nil
 		}
 		if expired {
 			// Do not take a device for an assignment that has already ended.
@@ -1792,7 +1838,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			if err := r.apiReader.Get(ctx, key, claim); err != nil {
 				return nil, false, 0, fmt.Errorf("claim %s exists but cannot be read: %w", key.Name, err)
 			}
-			if metav1.IsControlledBy(claim, ga) {
+			if metav1.IsControlledBy(claim, ga) && hasOurMark(ga, claim) {
 				turn.claimCreated(ga) // made by a try that got no answer
 			}
 		default:
@@ -1809,7 +1855,24 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		r.conflict(ga, fmt.Sprintf("claim %s exists and is not controlled by this reservation", claim.Name))
 		return nil, false, 0, nil
 	}
+	if !hasOurMark(ga, claim) {
+		// The copy would never show it: nothing would count it, or stop its
+		// pods at the end.
+		r.conflict(ga, fmt.Sprintf("claim %s exists and was not made by OpenGPUaaS", claim.Name))
+		return nil, false, 0, nil
+	}
 	return claim, created, 0, nil
+}
+
+// hasOurMark tells whether the claim carries our label or the reservation's entry.
+// A tenant can write neither, but can name the reservation as the owner of a
+// claim of their own.
+func hasOurMark(ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) bool {
+	return markedFor(claim, ga.UID)
+}
+
+func markedFor(claim *resourcev1.ResourceClaim, reservation types.UID) bool {
+	return claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, reservation) >= 0
 }
 
 // quotaUnsureText is what a request is told that is over its quota only
@@ -2284,6 +2347,80 @@ func (r *GPUReservationReconciler) deleteUnallocated(ctx context.Context, claim 
 		return false, false, fmt.Errorf("delete claim %s: %w", claim.Name, err)
 	}
 	return true, true, nil
+}
+
+// dropUnlisted deletes a claim, just read from the API server without a GPU,
+// whose pool has left the settings, and its allocation pod: the scheduler could
+// still give it a GPU. One that got its GPU meanwhile is left alone, and after
+// is when to look at it again. The end of a hold is told first, so that no
+// failure below goes on billing it. The pod goes before the claim: once the
+// claim is gone, nothing looks for the pod any more.
+func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (after time.Duration, err error) {
+	r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+	pod, err := r.allocationPodNow(ctx, ga)
+	if err != nil {
+		return 0, fmt.Errorf("get allocation pod: %w", err)
+	}
+	if pod != nil && pod.DeletionTimestamp.IsZero() {
+		// A pod is placed after its claim got the GPU: so the claim is read
+		// again after the pod, and a pod placed since then stays.
+		if claim, err = r.claimNow(ctx, ga, claim); err != nil || claim != nil && claim.Status.Allocation != nil {
+			return shortRequeue, err
+		}
+		if err := r.deletePodAsRead(ctx, pod, "its claim has no GPU, and its pool is not offered any more"); err != nil {
+			return 0, err
+		}
+		if pod, err = r.allocationPodNow(ctx, ga); err != nil || pod != nil && pod.DeletionTimestamp.IsZero() {
+			return shortRequeue, err
+		}
+		if claim == nil { // somebody else deleted it meanwhile
+			return 0, nil
+		}
+	}
+	gone, deleted, err := r.deleteUnallocated(ctx, claim)
+	if !gone || err != nil {
+		return shortRequeue, err
+	}
+	if deleted {
+		// Sent at once, once, as in recreateClaim.
+		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimDeleted, "claim %s is deleted: it has no GPU, and pool %s is not offered any more", claim.Name, ga.Spec.Pool)
+	}
+	return 0, nil
+}
+
+// dropLeftPod deletes the allocation pod of a request whose claim is gone or
+// going, whoever deleted it: nothing else would look for the pod. It stays, and
+// after is when to look again, beside a claim of ours that only the copy does
+// not show, and beside one that a user's pod still uses. hasOurMark tells that it
+// is ours: the owner reference a tenant can write too. In an offered pool, where
+// many requests wait without a claim, only a pod that the copy shows is asked for.
+func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1.GPUReservation) (after time.Duration, err error) {
+	if r.cfg.offersPool(ga.Spec.Pool) {
+		var seen corev1.Pod
+		if err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}, &seen); apierrors.IsNotFound(err) {
+			return 0, nil
+		} else if err != nil {
+			return 0, fmt.Errorf("get allocation pod: %w", err)
+		}
+	}
+	pod, err := r.allocationPodNow(ctx, ga)
+	if err != nil {
+		return 0, fmt.Errorf("get allocation pod: %w", err)
+	}
+	if pod == nil || !pod.DeletionTimestamp.IsZero() {
+		return 0, nil
+	}
+	claim := &resourcev1.ResourceClaim{}
+	err = r.apiReader.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, claim)
+	if client.IgnoreNotFound(err) != nil {
+		return 0, fmt.Errorf("get claim %s: %w", ClaimName(ga.Name), err)
+	}
+	if err == nil && hasOurMark(ga, claim) && metav1.IsControlledBy(claim, ga) &&
+		(claim.DeletionTimestamp.IsZero() || len(podConsumers(claim.Status.ReservedFor, pod.UID)) > 0) {
+		return shortRequeue, nil
+	}
+	// Looked at again: one that changed meanwhile is not deleted.
+	return shortRequeue, r.deletePodAsRead(ctx, pod, "its claim is gone or going")
 }
 
 // recreateClaim deletes a claim that is not allocated (deleteUnallocated), and
@@ -3173,7 +3310,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		err = r.apiReader.Get(ctx, key, &claim)
 	}
 	switch {
-	case err == nil && metav1.IsControlledBy(&claim, ga):
+	case err == nil && metav1.IsControlledBy(&claim, ga) && hasOurMark(ga, &claim):
 		return r.releaseClaim(ctx, ga, &claim, allocUID)
 	case err == nil && reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0:
 		// Decision 54 (audit C-1): the claim lost its owner reference (a
@@ -3190,7 +3327,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		}
 		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
 	case err == nil:
-		log.Info("claim is not controlled by the assignment, leaving it", "claim", claimName)
+		log.Info("claim is not ours, leaving it", "claim", claimName) // a tenant's goes with its owner
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, false, fmt.Errorf("get claim %s: %w", claimName, err)
 	}

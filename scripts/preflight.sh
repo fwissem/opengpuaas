@@ -774,7 +774,8 @@ check_empty_slices() {
 # "deploy <component> activitysource|activityurl|activityns <value>". The
 # protected classes (decision 48): "configmap <name> protected <sorted
 # list>" and "policy <name> protected <sorted list or BAD>". For check 23
-# (decision 55): "policy <name> deviceplugin <sorted list or BAD>".
+# (decision 55): "policy <name> deviceplugin <sorted list or BAD>", and
+# "configmap <name> gpustack <off, on or unclear>".
 IFS= read -r -d '' ag_awk <<'AWK' || true
 function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
 function sorted(n, a,   i, j, t, out) {
@@ -821,6 +822,14 @@ function yaml(v) {
   if (v ~ /^[|>]/) { sub(/^[|>][-+0-9]*/, "", v); return trim(v) }
   return v
 }
+# gpustack(v): off only for a quoted false or empty text, as the controller reads
+# it: any other text, a space more included, leaves it at its last value.
+function gpustack(v) {
+  v = trim(v)
+  if (v ~ /^["'][^"']*["'][ \t]+#/) sub(/[ \t]+#.*/, "", v)
+  if (v == dq "false" dq || v == sq "false" sq || v == dq dq || v == sq sq) return "off"
+  return v == dq "true" dq || v == sq "true" sq ? "on" : "unclear"
+}
 function flushitem(   v) {
   if (iname == "pools") {
     v = yaml(iexpr)
@@ -865,6 +874,7 @@ top == "data:" && /^  levelLabel:/ { rec[++nr] = "configmap @N levellabel " yaml
 top == "data:" && /^  levels:/ { rec[++nr] = "configmap @N levels " yaml(substr($0, 10)) }
 top == "data:" && /^  migMode:/ { rec[++nr] = "configmap @N migmode " yaml(substr($0, 11)) }
 top == "data:" && /^  migTechnologyPreviewAcknowledged:/ { rec[++nr] = "configmap @N migack " yaml(substr($0, 36)) }
+top == "data:" && /^  switchGPUStack:/ { rec[++nr] = "configmap @N gpustack " gpustack(substr($0, 18)) }
 top == "spec:" && /^[ ]*- "?--(type|parent|card)-attribute=/ {
   v = $0; sub(/^[ ]*- "?--/, "", v); a = v; sub(/-attribute=.*/, "", a); sub(/^[a-z]+-attribute=/, "", v); sub(/"?[ \t]*$/, "", v)
   rec[++nr] = "deploy @N " a "attr " (v == "" ? "-" : v)
@@ -959,6 +969,89 @@ check_device_plugin() { # drivers: the pool drivers, comma-separated, empty for 
   else
     pass "device-plugin GPUs: no pool node advertises $(printf '%s' "$dp_names" | sed 's/,/, /g') ($dp_count pool nodes)"
   fi
+}
+
+# Check 23 too: the GPU stack switch (decision 90) brings a node back once no
+# pod uses a device-plugin GPU, and counts the pods by NVIDIA's names only
+# (internal/inventory DevicePluginGPUNames). With another name in the list, a
+# GPU in use could go to a team, so the two settings do not go together; the
+# operator refuses them too (Settings.Validate). A list it does not find or
+# cannot read fails. With the switch off in the overlay and such a name in the
+# list, the live key must be off already: install.sh writes the policies before
+# the parameters.
+check_stack_switch() { # the records of ag_awk
+  ss_names="$(printf '%s\n' "$1" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p')"
+  ss_bad="$(printf '%s\n' "$ss_names" | tr ',' '\n' |
+    awk '$0 != "" && $0 != "-" && $0 != "nvidia.com/gpu" && $0 != "nvidia.com/gpu.shared" && index($0, "nvidia.com/mig-") != 1 {
+      printf "%s%s", (bad++ ? ", " : ""), ($0 == "BAD" ? "what this check cannot read" : "\"" $0 "\"")}')"
+  # Anything but off counts, in any object of that name.
+  case " $(printf '%s\n' "$1" | awk '$1 == "configmap" && $2 == "opengpuaas-policy-params" && $3 == "gpustack" {printf "%s ", $4}')" in
+    *" on "*) ss_is="is true" ;;
+    *" unclear "*) ss_is="may be on (its value is not exactly true or false)" ;;
+    *) [ -z "$ss_bad" ] || check_live_switch; return 0 ;;
+  esac
+  if [ -z "$ss_names" ]; then
+    fail "GPU stack switch: switchGPUStack $ss_is and the overlay has no devicePluginResourceNames in the policy gpu-extended-resource-protection, so the names cannot be checked. Put the policy back as deploy/base has it, or set switchGPUStack to false"
+    return 0
+  fi
+  if [ -n "$ss_bad" ]; then
+    fail "GPU stack switch: switchGPUStack $ss_is while devicePluginResourceNames lists $ss_bad: the switch counts only the pods that use nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-*, so it could give a GPU in use to a team. Set switchGPUStack to false; a node in the middle of a switch then stays as it is. To use the switch, first make the device plugin publish only names the switch counts, end every pod that still holds a GPU under another name, and only then correct devicePluginResourceNames: taking a name out of the list alone is not safe (the operator refuses it too)"
+  else
+    pass "GPU stack switch: switchGPUStack $ss_is, and the switch counts the pods of every name in devicePluginResourceNames"
+  fi
+}
+
+# The live key of the namespace the overlay installs into: that of its
+# controller, as install.sh takes it, whatever other ConfigMap of that name it
+# has; every policy binding must read it there. Only absent, "false"
+# and empty are off, as the controller reads it. The dot behind the value keeps
+# a line break at its end. Without the ConfigMap a controller keeps the value it
+# read last, so that is fine only when there is no controller: a first install.
+check_live_switch() { # ss_bad: the names that the switch does not count
+  ls_ns="$(printf '%s\n' "$rendered" | tr -d '\r' | awk '
+    function plain(v) { gsub(/["\047]/, "", v); return v == "" ? "(none)" : v }
+    function add(list, v) { return index(list " ", " " v " ") ? list : list " " v }
+    function done() {
+      if (kind == "Deployment" && name == "opengpuaas-controller") ctrl = add(ctrl, plain(ns))
+      if (kind == "ConfigMap" && name == "opengpuaas-policy-params") cm = add(cm, plain(ns))
+      if (kind == "ValidatingAdmissionPolicyBinding" && pname == "opengpuaas-policy-params") bound = add(bound, plain(pns))
+      kind = name = ns = pname = pns = top = sect = ""
+    }
+    /^---/ { done(); next }
+    /^[A-Za-z]/ { top = $1; sect = ""; if (top == "kind:") kind = plain($2) }
+    top == "metadata:" && /^  name: / { name = plain($2) }
+    top == "metadata:" && /^  namespace: / { ns = $2 }
+    top == "spec:" && /^  [A-Za-z]/ { sect = $1 }
+    top == "spec:" && sect == "paramRef:" && /^    name: / { pname = plain($2) }
+    top == "spec:" && sect == "paramRef:" && /^    namespace: / { pns = $2 }
+    END {
+      done()
+      want = ctrl == "" ? cm : ctrl
+      if (split(want, w, " ") > 1 || (ctrl != "" && !index(cm " ", want " ")) || (bound != "" && bound != want))
+        print "!controller in" (ctrl == "" ? " (none)" : ctrl) ", ConfigMap in" (cm == "" ? " (none)" : cm) ", policy bindings read" (bound == "" ? " (none)" : bound)
+      else if (want != " (none)") print substr(want, 2)
+    }')"
+  case "$ls_ns" in
+    "!"*)
+      fail "GPU stack switch: the controller, the ConfigMap opengpuaas-policy-params and the policy bindings of the overlay do not name one namespace (${ls_ns#!}), so this check cannot tell which key switchGPUStack is in force, while devicePluginResourceNames lists $ss_bad, which the switch does not count. Keep one installation in the overlay and give all three its namespace"
+      return 0 ;;
+  esac
+  ls_ns="${ls_ns:-opengpuaas}"
+  ls_cm="ConfigMap $ls_ns/opengpuaas-policy-params"
+  if ! ls_key="$(oc -n "$ls_ns" get configmap opengpuaas-policy-params --ignore-not-found -o 'jsonpath={.metadata.name}={.data.switchGPUStack}.' 2>/dev/null)"; then
+    ls_why="cannot read the key switchGPUStack of the $ls_cm"
+  elif [ "$ls_key" = "opengpuaas-policy-params=." ] || [ "$ls_key" = "opengpuaas-policy-params=false." ]; then
+    return 0
+  elif [ -n "$ls_key" ]; then
+    ls_why="the key switchGPUStack of the $ls_cm is not off"
+  elif ! ls_ctrl="$(oc -n "$ls_ns" get deployment opengpuaas-controller --ignore-not-found -o name 2>/dev/null)"; then
+    ls_why="the $ls_cm is missing, and this check cannot read whether a controller runs with the value it read last"
+  elif [ -n "$ls_ctrl" ]; then
+    ls_why="the $ls_cm is missing, so the controller keeps the value it read last"
+  else
+    return 0
+  fi
+  fail "GPU stack switch: $ls_why, while devicePluginResourceNames of the overlay lists $ss_bad, which the switch does not count. An install writes the policies before the key, so both would be in force together: set the switch off and install, wait a minute, then add the name. If the policy in the cluster has the name already, set the key alone first: oc -n $ls_ns patch configmap opengpuaas-policy-params --type merge -p '{\"data\":{\"switchGPUStack\":\"false\"}}', then wait a minute and bring no node back meanwhile"
 }
 
 # 25. The OpenShift AI option (decision 101), when the overlay has it
@@ -1193,7 +1286,9 @@ if [ -n "$only" ]; then
     # The overlay's names when an overlay is given, else the NVIDIA defaults.
     dp_lit="nvidia.com/gpu,nvidia.com/gpu.shared,nvidia.com/mig-*"
     if [ -n "$rendered" ]; then
-      dp_lit="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
+      ag_out="$(printf '%s\n' "$rendered" | tr -d '\r' | awk "$ag_awk")"
+      check_stack_switch "$ag_out"
+      dp_lit="$(printf '%s\n' "$ag_out" | sed -n 's/^policy gpu-extended-resource-protection deviceplugin //p' | head -n 1)"
     fi
     if [ "$kfail" -ne 0 ]; then
       :
@@ -2361,7 +2456,9 @@ else
     "$(mm_get deploy typeattr)" "$(mm_get deploy parentattr)" "$(mm_get deploy cardattr)"
 fi
 
-# 23. Device-plugin GPUs on the nodes of the pool drivers of check 14.
+# 23. The GPU stack switch, then the device-plugin GPUs on the nodes of the
+# pool drivers of check 14.
+check_stack_switch "$ag_out"
 if [ "$dra_ok" -ne 1 ]; then
   warn "device-plugin GPUs not checked (DRA API not served)"
 elif [ -z "$pc_drivers" ]; then

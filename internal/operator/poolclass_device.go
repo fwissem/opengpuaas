@@ -74,13 +74,22 @@ func (r *Reconciler) keepDeviceClasses(ctx context.Context, in PoolClassInput, c
 		rules, err = r.readClassRules(ctx)
 	}
 	// The claims come after the protection: so they were counted under it.
-	var claims resourcev1.ResourceClaimList
-	var reservations v1alpha1.GPUReservationList
 	look := classLookInput{began: began, published: in.Published, doubt: doubt}
-	if listErr := errors.Join(r.Kube.List(ctx, &claims), r.listServed(ctx, &reservations, "GPUReservation")); listErr != nil {
-		look.unread, err = "the claims and the reservations", errors.Join(err, listErr)
+	var names []string
+	for _, c := range classes {
+		names = append(names, c.Name)
 	}
-	look.ended, look.claims, look.reservations = r.now(), claims.Items, reservations.Items
+	if rules.install != nil {
+		look.protected = rules.install.Spec.ProtectedDeviceClasses
+	}
+	var listErr error
+	if look.claims, listErr = r.claimsNaming(ctx, slices.Concat(names, look.protected)); listErr == nil {
+		look.reservations, listErr = r.reservationsOf(ctx, names)
+	}
+	if listErr != nil {
+		look.unread, err = cannotRead("the claims and the reservations", listErr), errors.Join(err, listErr)
+	}
+	look.ended = r.now()
 	if err != nil {
 		err = fmt.Errorf("look at the DeviceClasses of the managed pools: %w", err)
 	}
@@ -112,6 +121,10 @@ func (r *Reconciler) keepDeviceClass(ctx context.Context, rules *classRules, loo
 		}
 		if i := slices.IndexFunc(again.classes, func(o v1alpha1.GPUPoolClass) bool { return o.UID == c.UID }); i < 0 || again.classes[i].ResourceVersion != c.ResourceVersion {
 			d.Step, d.Next = ClassWait, time.Second // changed or deleted since it was judged
+			return d
+		}
+		if again.install != nil && slices.ContainsFunc(again.install.Spec.ProtectedDeviceClasses, func(name string) bool { return !slices.Contains(look.protected, name) }) {
+			d.Step, d.Next = ClassWait, time.Second // the claims were not read for this class
 			return d
 		}
 		// What is in place now is known to be so since now, not since the claims
@@ -183,9 +196,12 @@ type classLookInput struct {
 	began, ended time.Time
 	// unread says what of it could not be read, doubt why the cards are not known.
 	unread, doubt string
-	claims        []resourcev1.ResourceClaim
-	reservations  []v1alpha1.GPUReservation
-	published     []PublishedCards
+	// claims are those that name one of the pools of the look or one of
+	// protected, and reservations those of its pools: what is counted of them.
+	claims       []resourcev1.ResourceClaim
+	protected    []string
+	reservations []v1alpha1.GPUReservation
+	published    []PublishedCards
 }
 
 // classRules is what is read again before each write of a DeviceClass: the
@@ -313,7 +329,10 @@ func (r *Reconciler) putClassRulesBack(ctx context.Context, rules *classRules) e
 			continue
 		}
 		if !rules.unreadRules[policy] && !rules.refuses(policy) {
-			if err := r.applyNamed(ctx, rules.want.Find(policy[0], name)); err != nil {
+			err := r.applyNamed(ctx, rules.want.Find(policy[0], name))
+			if errors.Is(err, errStackSwitchOn) { // the names of the pools are in place all the same
+				ctrl.LoggerFrom(ctx).Error(err, "put back a policy with its earlier device-plugin names; the install pass sees to the rest", "policy", name)
+			} else if err != nil {
 				errs = append(errs, fmt.Errorf("apply %s %s: %w", policy[0], name, err))
 			}
 		}

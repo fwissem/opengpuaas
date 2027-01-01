@@ -582,8 +582,9 @@ const claimLabelDenial = "only the GPU portal controller labels a ResourceClaim 
 // claim with that label or adds it to one, whatever the claim requests and
 // whatever the namespace; the resourceclaim controller is not exempt (a
 // template's labels would otherwise reach the cache). A claim that already
-// carries it is still updated, unlabelled and deleted; another value of the
-// label is no business of the policy.
+// carries it is the controller's, of whatever class: gpu-claim-write-protection
+// refuses a user's update and delete of it. Another value of the label is no
+// business of either policy.
 func TestPolicyClaimLabel(t *testing.T) {
 	ctx := testCtx(t)
 	alice := clientAs(t, aliceIdentity)
@@ -635,15 +636,17 @@ func TestPolicyClaimLabel(t *testing.T) {
 	waitForAccess(t, policyAdminIdentity.UserName, teamed, "create", "resource.k8s.io", "resourceclaims")
 	policyAdmin := clientAs(t, policyAdminIdentity)
 	wantAllowed(t, "the policy updater adds the label", policyAdmin.Update(ctx, relabel(plain, toPortal), dry))
-	// A claim labelled before the policy, made here by the break-glass identity.
+	// A stored claim with the label, made here by the break-glass identity.
 	old := labelled(teamed, "old", PartOfValue)
 	wantAllowed(t, "the policy updater creates a labelled claim", policyAdmin.Create(ctx, old))
-	wantAllowed(t, "alice updates a labelled claim, the label kept",
-		alice.Update(ctx, relabel(old, func(l map[string]string) { l["edited"] = "true" }), dry))
-	wantAllowed(t, "alice removes the label", alice.Update(ctx, relabel(old, func(l map[string]string) { delete(l, LabelPartOf) }), dry))
-	wantAllowed(t, "alice changes the label to another value",
-		alice.Update(ctx, relabel(old, func(l map[string]string) { l[LabelPartOf] = "other" }), dry))
-	wantAllowed(t, "alice deletes a labelled claim", alice.Delete(ctx, old))
+	wantDenied(t, "alice updates a labelled claim, the label kept",
+		alice.Update(ctx, relabel(old, func(l map[string]string) { l["edited"] = "true" }), dry), denyMessage)
+	wantDenied(t, "alice removes the label",
+		alice.Update(ctx, relabel(old, func(l map[string]string) { delete(l, LabelPartOf) }), dry), denyMessage)
+	wantDenied(t, "alice changes the label to another value",
+		alice.Update(ctx, relabel(old, func(l map[string]string) { l[LabelPartOf] = "other" }), dry), denyMessage)
+	wantDenied(t, "alice deletes a labelled claim", alice.Delete(ctx, old, dry), denyMessage)
+	wantAllowed(t, "the policy updater deletes a labelled claim", policyAdmin.Delete(ctx, old))
 }
 
 // TestPolicyNoGPUThroughPodResources: a pod may not request the GPU class as
@@ -3748,12 +3751,21 @@ func TestPolicyPortalMetadataWrites(t *testing.T) {
 	if err := adminClient.Create(ctx, team); err != nil {
 		t.Fatal(err)
 	}
+	// A patch of this very team (its UID): a write of the controller in between is
+	// no conflict. Nobody else puts a finalizer on a GPUTeam.
+	finalizers := func(ctx context.Context, f []string) error {
+		patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"uid": team.UID, "finalizers": f}})
+		if err != nil {
+			return err
+		}
+		return adminClient.Patch(ctx, team.DeepCopy(), client.RawPatch(types.MergePatchType, patch))
+	}
 	t.Cleanup(func() {
-		var cur v1alpha1.GPUTeam
-		if err := adminClient.Get(context.Background(), client.ObjectKeyFromObject(team), &cur); err == nil {
-			cur.Finalizers = nil
-			_ = adminClient.Update(context.Background(), &cur)
-			_ = adminClient.Delete(context.Background(), &cur)
+		if err := finalizers(context.Background(), nil); err != nil {
+			t.Errorf("clean up: take the finalizer off: %v", err)
+		}
+		if err := adminClient.Delete(context.Background(), team, client.Preconditions{UID: &team.UID}); err != nil {
+			t.Errorf("clean up: delete the GPUTeam: %v", err)
 		}
 	})
 	// The controller may write the team between the read and the write: re-read on a
@@ -3775,12 +3787,7 @@ func TestPolicyPortalMetadataWrites(t *testing.T) {
 		update(portal, func(g *v1alpha1.GPUTeam) { g.OwnerReferences = owner }), gputeamMetaDenial)
 	wantAllowed(t, "a cluster administrator adds a finalizer to a GPUTeam", update(adminClient, func(g *v1alpha1.GPUTeam) { g.Finalizers = hold }))
 	// An administrator's finalizer stays when the portal writes the spec; removing it is refused.
-	var held v1alpha1.GPUTeam
-	if err := adminClient.Get(ctx, client.ObjectKeyFromObject(team), &held); err != nil {
-		t.Fatal(err)
-	}
-	held.Finalizers = hold
-	if err := adminClient.Update(ctx, &held); err != nil {
+	if err := finalizers(ctx, hold); err != nil {
 		t.Fatal(err)
 	}
 	wantAllowed(t, "the portal updates the spec of a GPUTeam that has an administrator's finalizer", update(portal, spec))

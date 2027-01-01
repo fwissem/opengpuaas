@@ -1,6 +1,7 @@
 package portal
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -58,10 +59,14 @@ type change struct {
 	// plain and yaml: Plain and YAML of the page.
 	plain bool
 	yaml  string
+	// Of the page of a cost only (confirmCost): active is its navigation
+	// entry, cost the estimate it shows.
+	active, cost string
 }
 
 // The form fields that carry what a page with facts showed: a digest of each
-// line, and the UID and generation of the pool. They compare and protect
+// line, and the UID and generation of the pool. On the page of a cost,
+// fieldSeen names the estimate (seenCost). They compare and protect
 // nothing; the form is protected as every other.
 const (
 	fieldSeen           = "seen"
@@ -80,11 +85,17 @@ func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.I
 	if !c.facts && len(c.effects) == 0 || r.PostForm.Get(fieldConfirm) == confirmYes && (!c.facts || sameFacts(r.PostForm, c)) {
 		return true
 	}
+	s.showChange(w, r, id, c)
+	return false
+}
+
+// showChange shows the page that asks to confirm c, with the form's fields.
+func (s *Server) showChange(w http.ResponseWriter, r *http.Request, id auth.Identity, c change) {
 	tok, err := s.csrf.Token(w, r, id)
 	if err != nil {
 		s.log.Error("issuing a CSRF token failed", "error", err)
 		s.refuseInternal(w, r)
-		return false
+		return
 	}
 	fields := url.Values{}
 	for k, vs := range r.PostForm {
@@ -103,16 +114,18 @@ func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.I
 	if changed {
 		effects = markNew(c.effects, r.PostForm[fieldSeen])
 	}
-	admin, active := isAdminPath(r.URL.Path), "namespaces" // the user's kept renew route is not an Admin page
+	if c.cost != "" {
+		fields.Set(fieldSeen, c.cost)
+	}
+	admin, active := isAdminPath(r.URL.Path), cmp.Or(c.active, "namespaces") // the user's kept renew route is not an Admin page
 	if admin {
 		active = "admin"
 	}
 	data := pageData{User: id.User, Admin: admin, Active: active, AdminSection: adminSection(c.back), CSRF: tok, Change: &changePage{
 		Title: c.title, Effects: effects, Undo: c.undo, Action: r.URL.Path, Fields: fields, Verb: c.verb, Back: c.back,
-		Plain: c.plain, Changed: changed, YAML: c.yaml,
+		Plain: c.plain || c.cost != "", Changed: changed, YAML: c.yaml,
 	}}
 	s.render(w, r, "confirm_change", data)
-	return false
 }
 
 // sameFacts tells whether form carries what c shows now: the pool, its
