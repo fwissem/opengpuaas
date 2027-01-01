@@ -15,6 +15,7 @@ Version 0.3 is for fresh install only.
 - With the billing pause on, only the unhealthy cards of a reservation of several whole cards are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and memory that were billed, and the reservation's message names the unhealthy cards. Not yet checked on real GPUs. (decision 113)
 - A pod that takes a GPU of a pool or protected class through a ResourceClaimTemplate no longer starts, also when the template is older than the install or the pool: it stays pending, with the reason in its events. Before, it got a GPU without a reservation, a quota or a bill. Templates of other classes and drivers work as before. (decision 118)
 - The claims of a pool that is removed from the settings stay protected.
+- With the operator, the condition `PoolClaimsReserved` of the `OpenGPUaaS` names the claims for a pool made by hand that have no confirmed reservation, such as one made before the pool. Nothing is deleted.
 - Reservation notices, off by default: a reservation that ends soon, pods stopped at the stop time, a waiting request that got its GPU, an idle reservation. They show on My reservations and go, signed, to the webhook of the maintenance warnings. An administrator chooses them in Settings, with a test message. The metric `opengpuaas_maintenance_webhook_deliveries_total` has the new events and the result `withdrawn`.
 
 ## 0.2.1 (unreleased)

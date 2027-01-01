@@ -34,8 +34,11 @@ func TestOutsideClaims(t *testing.T) {
 		reservations []v1alpha1.GPUReservation
 		want         string
 	}{
-		"nobody's":                      {claim: removalClaim("r1", nil, exactly(removalPool)), want: early},
-		"with a GPU":                    {claim: removalClaim("r1", allocated, exactly(removalPool)), want: early},
+		"nobody's":   {claim: removalClaim("r1", nil, exactly(removalPool)), want: early},
+		"with a GPU": {claim: removalClaim("r1", allocated, exactly(removalPool)), want: early},
+		"with admin access": {claim: removalClaim("r1", func(c *resourcev1.ResourceClaim) {
+			c.Spec.Devices.Requests[0].Exactly.AdminAccess = new(true)
+		}, exactly(removalPool)), want: early},
 		"an alternative":                {claim: removalClaim("r1", nil, exactly("nic"), firstAvailable("nic", removalPool)), want: early},
 		"another class":                 {claim: removalClaim("r1", nil, exactly("nic"))},
 		"no request":                    {claim: removalClaim("r1", nil)},
