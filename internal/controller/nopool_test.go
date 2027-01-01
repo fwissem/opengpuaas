@@ -791,6 +791,42 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 		}
 	})
 
+	// In a listed pool too, when the look makes no claim.
+	for name, tt := range map[string]struct {
+		state func(*nodesWorld)
+		team  teamAccessState
+		phase v1alpha1.GPUReservationPhase
+	}{
+		"the end has passed":        {ended, on, v1alpha1.PhaseExpired},
+		"the team is off":           {func(*nodesWorld) {}, off, v1alpha1.PhasePending},
+		"it was refused":            {refused, on, v1alpha1.PhaseFailed},
+		"a tenant's claim is there": {func(n *nodesWorld) { n.tenants(t, false); n.copy.drop(n.claim) }, off, v1alpha1.PhasePending},
+	} {
+		t.Run("a listed pool, no claim, "+name, func(t *testing.T) {
+			n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+			n.cfg.Pools = []string{n.ga.Spec.Pool}
+			n.drop(n.claim)
+			n.trimmed(t)
+			tt.state(n)
+			if err := n.decide(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 2 {
+				res, err := n.reconcileActive(t.Context(), n.ga, tt.team, true, v1alpha1.PoolModeSliced, nil, &poolRulesState{access: pools.Access{Open: true}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				n.copy.drop(buildAllocationPod(n.ga, n.claim.Name, "img", nil)) // as its event tells
+				if i == 1 && res.RequeueAfter != 0 && res.RequeueAfter <= shortRequeue {
+					t.Errorf("look again in %s, want no short timer once the pod is gone", res.RequeueAfter)
+				}
+			}
+			if n.pod(t) != nil || n.ga.Status.Phase != tt.phase {
+				t.Errorf("pod there %t, phase %s; want no pod, %s", n.pod(t) != nil, n.ga.Status.Phase, tt.phase)
+			}
+		})
+	}
+
 	t.Run("a listed pool costs no read", func(t *testing.T) {
 		n := newNodesWorld(t, acceptedClass(slotModelPool, 1, "a"), "a")
 		n.cfg.Pools = []string{slotModelPool}

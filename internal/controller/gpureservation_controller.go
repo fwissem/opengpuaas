@@ -858,7 +858,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 				r.scheduleRefusedDeletion(&ga, time.Now())
 			}
 			var res ctrl.Result
-			if hasFinalizer && !r.cfg.offersPool(ga.Spec.Pool) {
+			if hasFinalizer {
 				// Admitted once: its first status was lost, and its claim is gone.
 				res.RequeueAfter, err = r.dropLeftPod(ctx, &ga)
 			}
@@ -1290,7 +1290,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	}
 
 	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, mode, poolErr, rules)
-	if claim == nil && err == nil && !r.cfg.offersPool(ga.Spec.Pool) {
+	if claim == nil && err == nil {
 		// Here, whatever ensureClaim said: nothing else would look for the pod.
 		var after time.Duration
 		after, err = r.dropLeftPod(ctx, ga)
@@ -2378,12 +2378,21 @@ func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha
 	return 0, nil
 }
 
-// dropLeftPod deletes the allocation pod of a request whose pool is not offered
-// and whose claim is gone or going, whoever deleted it: nothing else would look
-// for the pod. It stays, and after is when to look again, beside a claim of ours
-// that only the copy does not show, and beside one that a user's pod still uses.
-// Our label tells that it is ours: the owner reference a tenant can write too.
+// dropLeftPod deletes the allocation pod of a request whose claim is gone or
+// going, whoever deleted it: nothing else would look for the pod. It stays, and
+// after is when to look again, beside a claim of ours that only the copy does
+// not show, and beside one that a user's pod still uses. Our label tells that it
+// is ours: the owner reference a tenant can write too. In an offered pool, where
+// many requests wait without a claim, only a pod that the copy shows is asked for.
 func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1.GPUReservation) (after time.Duration, err error) {
+	if r.cfg.offersPool(ga.Spec.Pool) {
+		var seen corev1.Pod
+		if err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}, &seen); apierrors.IsNotFound(err) {
+			return 0, nil
+		} else if err != nil {
+			return 0, fmt.Errorf("get allocation pod: %w", err)
+		}
+	}
 	pod, err := r.allocationPodNow(ctx, ga)
 	if err != nil {
 		return 0, fmt.Errorf("get allocation pod: %w", err)
@@ -2401,7 +2410,7 @@ func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1
 		return shortRequeue, nil
 	}
 	// Looked at again: one that changed meanwhile is not deleted.
-	return shortRequeue, r.deletePodAsRead(ctx, pod, "its claim is gone or going, and its pool is not offered")
+	return shortRequeue, r.deletePodAsRead(ctx, pod, "its claim is gone or going")
 }
 
 // recreateClaim deletes a claim that is not allocated (deleteUnallocated), and
