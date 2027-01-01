@@ -178,6 +178,9 @@ type Reconciler struct {
 	// namesSeen are the pool names this process knows to be in each policy
 	// that holds a list of them.
 	namesSeen map[string][]string
+	// namesBack are those that were missing in a policy and are back, until
+	// countNamesBack has said so at the end of the pass.
+	namesBack map[string][]string
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool
@@ -237,6 +240,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // Reconcile implements reconcile.Reconciler.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
+	defer r.countNamesBack(ctx)
 	if req == poolClassesRequest {
 		return r.ReconcilePoolClasses(ctx)
 	}

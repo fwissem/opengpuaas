@@ -3,11 +3,15 @@ package operator
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -27,6 +31,10 @@ import (
 // operator's label.
 type fakeKube struct {
 	assignments int
+	// countErr fails the list of the reservations after this many of them, or
+	// gives no answer (errHangs).
+	countErr   error
+	countErrAt int
 	// records is the number of GPUUsageRecords, recordsListedIn the
 	// namespace they were listed in.
 	records         int
@@ -109,9 +117,57 @@ func (f *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 	return apierrors.NewNotFound(schema.GroupResource{}, key.Name)
 }
 
-func (f *fakeKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+// errHangs stands for no answer at all.
+var errHangs = errors.New("hangs")
+
+// noAnswer is how the client tells why a request had no answer: with its
+// address, and so with the token of the page.
+func noAnswer(why error) error {
+	return &url.Error{Op: "Get", URL: "https://api.example/gpureservations?continue=page-token&limit=5", Err: why}
+}
+
+// showsRequest tells whether a text shows a part of that address.
+func showsRequest(text string) bool {
+	return strings.Contains(text, "api.example") || strings.Contains(text, "page-token")
+}
+
+// onePage gives the place of a page in a list of this many objects that users
+// make, which nobody may ask for in one answer, and the token for the next.
+func onePage(all int, opts []client.ListOption) (from, to int, next string, err error) {
+	var o client.ListOptions
+	o.ApplyOptions(opts)
+	if o.Limit <= 0 || o.Limit > claimPage {
+		return 0, 0, "", fmt.Errorf("a whole list with the limit %d", o.Limit)
+	}
+	if o.Continue != "" {
+		if _, err := fmt.Sscan(o.Continue, &from); err != nil {
+			return 0, 0, "", err
+		}
+	}
+	if to = min(all, from+int(o.Limit)); to < all {
+		next = fmt.Sprint(to)
+	}
+	return from, to, next, nil
+}
+
+func (f *fakeKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if l, ok := list.(*metav1.PartialObjectMetadataList); ok {
-		n := f.assignments
+		n := 0
+		if l.GetObjectKind().GroupVersionKind().Kind == "GPUReservationList" {
+			from, to, next, err := onePage(f.assignments, opts)
+			if err != nil {
+				return err
+			}
+			if f.countErr != nil && from >= f.countErrAt {
+				if errors.Is(f.countErr, errHangs) {
+					<-ctx.Done()
+					return noAnswer(ctx.Err())
+				}
+				return f.countErr
+			}
+			n = to - from
+			l.SetContinue(next)
+		}
 		if l.GetObjectKind().GroupVersionKind().Kind == "GPUUsageRecordList" {
 			var lo client.ListOptions
 			lo.ApplyOptions(opts)
@@ -424,6 +480,55 @@ func TestUninstallCountsWithoutBindings(t *testing.T) {
 	objs["Namespace/gpu-apps"] = false
 	if _, err := r.uninstall(context.Background(), cr); err != nil || len(kube.deleted) > 0 {
 		t.Fatalf("uninstall with a foreign namespace = %v; deleted %v", err, kube.deleted)
+	}
+}
+
+// TestUninstallCountsInPages: all pages are counted, and an uninstall never goes
+// on with a count that is not known: neither with a part of it, nor with the
+// reservations of a page called none because a later page was not found.
+func TestUninstallCountsInPages(t *testing.T) {
+	uninstall := func(kube *fakeKube) (*v1alpha1.OpenGPUaaS, metav1.Condition, error) {
+		cr := deletingCR()
+		c := &crClient{}
+		_, err := (&Reconciler{Client: c, Kube: kube}).uninstall(t.Context(), cr)
+		if len(kube.deleted) > 0 || c.updates > 0 {
+			t.Fatalf("deleted %v and updated %d times", kube.deleted, c.updates)
+		}
+		cond := meta.FindStatusCondition(cr.Status.Conditions, ConditionDeleting)
+		if cond == nil {
+			t.Fatalf("no condition, %v", err)
+		}
+		return cr, *cond, err
+	}
+	const all = 2*claimPage + 2
+	if cr, c, err := uninstall(&fakeKube{assignments: all, objects: installed("gpu-apps")}); err != nil || cr.Status.RemainingAssignments != all || c.Reason != ReasonAssignmentsExist {
+		t.Errorf("remaining %d of %d, %+v, %v", cr.Status.RemainingAssignments, all, c, err)
+	}
+	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "gpureservations"}, "")
+	for name, tc := range map[string]struct {
+		failure error
+		at      int
+	}{
+		"the second page fails":        {errors.New("not now"), claimPage},
+		"the token expired":            {apierrors.NewResourceExpired("the continue token is too old"), claimPage},
+		"the second page is not found": {notFound, claimPage},
+		"the first page fails":         {errors.New("not now"), 0},
+	} {
+		cr, c, err := uninstall(&fakeKube{assignments: all, objects: installed("gpu-apps"), countErr: tc.failure, countErrAt: tc.at})
+		if !errors.Is(err, tc.failure) || c.Reason != "CountFailed" || cr.Status.RemainingAssignments != 0 || strings.Contains(c.Message, "limit of time") {
+			t.Errorf("%s: %+v, remaining %d, %v", name, c, cr.Status.RemainingAssignments, err)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		began := time.Now()
+		_, c, err := uninstall(&fakeKube{assignments: all, objects: installed("gpu-apps"), countErr: errHangs, countErrAt: claimPage})
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(began) != usesLimit || c.Reason != "CountFailed" || !strings.Contains(c.Message, "within its limit of time") || showsRequest(c.Message) {
+			t.Errorf("no answer: %+v after %s, %v", c, time.Since(began), err)
+		}
+	})
+	// Without the kind there are none.
+	if n, err := (&Reconciler{Kube: &fakeKube{assignments: all, countErr: notFound}}).countAssignments(t.Context()); n != 0 || err != nil {
+		t.Errorf("the kind is not served: %d, %v", n, err)
 	}
 }
 

@@ -261,6 +261,19 @@ func TestCountRemoval(t *testing.T) {
 			if got.Held() != tc.held {
 				t.Errorf("held = %v, want %v", got.Held(), tc.held)
 			}
+			// What is kept of them, page by page, counts the same.
+			names := []string{"another", removalPool}
+			var ofReservations reservations
+			for i := range tc.reservations {
+				ofReservations = KeepReservations(ofReservations, tc.reservations[i:i+1], names)
+			}
+			var ofClaims claims
+			for i := range tc.claims {
+				ofClaims = KeepClaims(ofClaims, tc.claims[i:i+1], names)
+			}
+			if kept, err := CountRemoval(removalPool, ofReservations, ofClaims); err != nil || kept != tc.want {
+				t.Errorf("count of what is kept = %+v, %v, want %+v", kept, err, tc.want)
+			}
 		})
 	}
 	if _, err := CountRemoval("", nil, nil); err == nil {

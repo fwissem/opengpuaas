@@ -852,6 +852,7 @@ func TestPoolNamesPutBack(t *testing.T) {
 		if err := g.r.writePoolNames(g.ctx); err != nil {
 			g.t.Fatal(err)
 		}
+		g.r.countNamesBack(g.ctx)
 	}
 	g := newRemovalRig(t, "a")
 	g.claim("a", "outside")
@@ -880,6 +881,7 @@ func TestPoolNamesPutBack(t *testing.T) {
 	if err := g.r.applyNamed(g.ctx, embeddedPolicy(t, userPolicy, nil)); err != nil {
 		t.Fatal(err)
 	}
+	g.r.countNamesBack(g.ctx)
 	if count(g) != 2 {
 		t.Errorf("an apply after a start:\n%s", g.said)
 	}
@@ -889,6 +891,7 @@ func TestPoolNamesPutBack(t *testing.T) {
 	if err := g.r.applyNamed(g.ctx, embeddedPolicy(t, userPolicy, nil)); err != nil {
 		t.Fatal(err)
 	}
+	g.r.countNamesBack(g.ctx)
 	if count(g) != 0 {
 		t.Errorf("a new policy:\n%s", g.said)
 	}
