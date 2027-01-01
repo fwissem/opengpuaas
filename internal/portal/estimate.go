@@ -228,7 +228,13 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	}
 	attrs := billing.Attrs{Team: p.team, Level: p.level, Kind: v1alpha1.KindTimed}
 	e := tariff.Estimate(held, attrs, from, to)
-	what := q.what + ". This is an estimate: the cost counts the hours you hold the GPU."
+	what := q.what + ". This is an estimate"
+	late := time.Duration(0) // how much later the time can start when it is confirmed
+	if q.start.IsZero() {
+		late = seenFor
+		what += " for a GPU held from " + at.UTC().Format("2 Jan 2006 15:04 UTC")
+	}
+	what += ": the cost counts the hours you hold the GPU."
 	if q.atMost {
 		what += " Waiting is free."
 	}
@@ -236,8 +242,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if _, next := tariff.At(from, attrs); q.later && !q.lifetime && !next.IsZero() {
 		what += " If you wait for the GPU, a later price may apply."
 	}
-	// The time of a request starts when it is confirmed, up to seenFor later.
-	if _, next := tariff.At(to.Add(-time.Second), attrs); q.start.IsZero() && !q.lifetime && !next.IsZero() && !next.After(to.Add(seenFor)) {
+	if _, next := tariff.At(from, attrs); late > 0 && !q.lifetime && !next.IsZero() && !next.After(to.Add(late)) {
 		if costWords(e.Costs, "") == "No cost" {
 			what += " If you confirm later, you may be charged."
 		} else {
@@ -248,7 +253,7 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if grace := s.cfg.ExpiryGrace; grace > 0 {
 		after = " After the end date the GPU still counts until you release it, normally for up to " + daysText(grace) + "."
 		// A second earlier: a price that starts at the end is one too.
-		if _, next := tariff.At(to.Add(-time.Second), attrs); !next.IsZero() && next.Before(to.Add(grace)) {
+		if _, next := tariff.At(to.Add(-time.Second), attrs); !next.IsZero() && next.Before(to.Add(grace+late)) {
 			after += " A later price may apply then."
 		}
 	}

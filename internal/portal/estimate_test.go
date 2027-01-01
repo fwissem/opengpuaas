@@ -4,6 +4,7 @@ import (
 	"errors"
 	"html"
 	"maps"
+	"math/big"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -118,7 +119,7 @@ func TestReserveShowsTheCost(t *testing.T) {
 	rec = s.postForm(t, routeAssign, "alice", form, true)
 	text := pageText(rec.Body.String())
 	for _, want := range []string{"Reserve this GPU?", "About 28.80 EUR for 3 days, at today's price.",
-		"20 GB slice in ", "This is an estimate: the cost counts the hours you hold the GPU."} {
+		"20 GB slice in ", "This is an estimate for a GPU held from " + now.UTC().Format("2 Jan 2006 15:04 UTC") + ": the cost counts the hours you hold the GPU."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the page lacks %q:\n%s", want, text)
 		}
@@ -365,8 +366,9 @@ func TestCostWhenConfirmedLater(t *testing.T) {
 }
 
 // TestCostNamesAPriceAfterALateConfirmation: the page may be confirmed for an
-// hour, and the time asked for starts then. A price that starts up to an hour
-// after its end, as at the end of a free trial, can count: it is said.
+// hour, and the time asked for starts then. A price that starts just
+// before its end or up to an hour after it, as at the end of a free trial, can
+// count, or count for longer: it is said.
 func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
 	t.Parallel()
 	const charged, later = "If you confirm later, you may be charged.", "If you confirm later, a later price may apply."
@@ -378,6 +380,7 @@ func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
 	}{
 		"from the creation":       {from: reservation.DurationFromCreation, after: 5 * time.Minute, form: url.Values{}, named: true},
 		"from the hold":           {from: reservation.DurationFromReserved, after: 5 * time.Minute, form: url.Values{}, named: true},
+		"just before the end":     {from: reservation.DurationFromCreation, after: -time.Minute, form: url.Values{}, named: true},
 		"at the very end":         {from: reservation.DurationFromCreation, form: url.Values{}, named: true},
 		"an hour after":           {from: reservation.DurationFromCreation, after: time.Hour, form: url.Values{}, named: true},
 		"later than can be":       {from: reservation.DurationFromCreation, after: time.Hour + time.Second, form: url.Values{}},
@@ -395,7 +398,14 @@ func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
 			}
 			setPrices(s, price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0"), price(end.Add(tt.after), "EUR", "0.02"))
 			text := pageText(s.postForm(t, path, "alice", form, true).Body.String())
-			if !strings.Contains(text, "No cost for 1 day, at ") || strings.Contains(text, charged) != tt.named || strings.Contains(text, later) {
+			first, says, not := "No cost for 1 day, at ", charged, later
+			if tt.after < 0 { // a minute of it is in the time counted
+				first, says, not = "Less than 0.01 EUR for 1 day, at ", later, charged
+			}
+			if start := "This is an estimate for a GPU held from " + s.clk.Now().UTC().Format("2 Jan 2006 15:04 UTC") + ": "; strings.Contains(text, start) != (tt.form != nil) {
+				t.Errorf("the start it is for: %s", text)
+			}
+			if !strings.Contains(text, first) || strings.Contains(text, says) != tt.named || strings.Contains(text, not) {
 				t.Errorf("free, named %v: %s", tt.named, text)
 			}
 			setPrices(s, price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0.01"), price(end.Add(tt.after), "EUR", "0.02"))
@@ -404,6 +414,44 @@ func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
 				t.Errorf("with a price, named %v: %s", tt.named, text)
 			}
 		})
+	}
+}
+
+// TestCostConfirmedLaterIsNotAbove: for a price that starts at any time near the
+// day asked for, whenever the bill of that day, confirmed later, is above the
+// amount of the page, the page says that this can be.
+func TestCostConfirmedLaterIsNotAbove(t *testing.T) {
+	t.Parallel()
+	above := 0
+	held := billing.Holding{Memory: 20 << 30}
+	cost := func(tariff *billing.Tariff, from time.Time) *big.Rat {
+		return tariff.Estimate(held, billing.Attrs{}, from, from.Add(24*time.Hour)).Amounts["EUR"]
+	}
+	for _, from := range []string{reservation.DurationFromCreation, reservation.DurationFromReserved} {
+		for _, was := range []string{"0", "0.000001", "0.02"} {
+			for _, min := range []int{1, 30, 60, 90, 720, 1379, 1380, 1381, 1439, 1440, 1441, 1499, 1500, 1501} {
+				s := costServer(t) // a new one each time: one user may post only so often
+				s.srv.cfg.ExpiryGrace = 0
+				s.kube.params.Data[reservation.ParamDurationFrom] = from
+				now := s.clk.Now()
+				prices := []v1alpha1.AppliedPriceWeight{price(now.Add(-time.Hour), "EUR", was), price(now.Add(time.Duration(min)*time.Minute), "EUR", "0.04")}
+				setPrices(s, prices...)
+				text := pageText(s.postForm(t, routeAssign, "alice", daysForm("team-b", "pool-a", "20Gi", "1"), true).Body.String())
+				tariff, more := billing.NewTariff(prices), false
+				for _, late := range []time.Duration{time.Minute, 10 * time.Minute, seenFor} {
+					more = more || cost(tariff, now.Add(late)).Cmp(cost(tariff, now)) > 0
+				}
+				if more {
+					above++
+				}
+				if said := strings.Contains(text, "If you confirm later, "); more && !said {
+					t.Errorf("from %s, %s then 0.04 after %d min: %s", from, was, min, text)
+				}
+			}
+		}
+	}
+	if above == 0 {
+		t.Error("no bill was above the page: the cases show nothing")
 	}
 }
 
@@ -702,7 +750,7 @@ func TestCostOfAnUnknownStart(t *testing.T) {
 				}
 				return
 			}
-			text := pageText(rec.Body.String())
+			text := strings.Replace(pageText(rec.Body.String()), " for a GPU held from "+now.UTC().Format("2 Jan 2006 15:04 UTC"), "", 1)
 			if writes() != 0 || !strings.Contains(text, tt.want) || tt.want == costUnknown && strings.Contains(text, "EUR") {
 				t.Fatalf("%d writes, want %q: %s", writes(), tt.want, text)
 			}
