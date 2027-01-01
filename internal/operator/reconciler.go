@@ -186,6 +186,15 @@ type Reconciler struct {
 	// clientGood is since when each look found the OAuth client written and
 	// right for the scope of that role; zero: not at the last one.
 	clientGood time.Time
+	// claimGuards is since when the policies that refuse the claims of others
+	// are as they are, as last seen in force.
+	claimGuards guardSight
+	// claimsLooked is when reportOutsideClaims last looked, for claimsPools and
+	// with claimsState, and claimsSaid is what it said.
+	claimsLooked time.Time
+	claimsPools  []string
+	claimsState  claimsState
+	claimsSaid   metav1.Condition
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -253,7 +262,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		msg := "the operator does not reconcile until the ValidatingAdmissionPolicy and binding " + WriteProtectionPolicy + " guard this resource: " + err.Error()
 		setCondition(&cr, ConditionWriteProtection, false, "NotInPlace", msg)
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
-		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
+		again := r.reportOutsideClaims(ctx, &cr)
+		return sooner(ctrl.Result{RequeueAfter: waitAssignment}, again), r.updateStatus(ctx, &cr)
 	}
 	// Trust is decided on the OpenGPUaaS as the API server holds it after
 	// the record was read, not on the cache: a record settled with no
@@ -266,7 +276,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
 	// Nor while the spec may have been written when it was not protected.
 	if res, untrusted := r.checkTrust(&cr, record); untrusted {
-		return res, r.updateStatus(ctx, &cr)
+		again := r.reportOutsideClaims(ctx, &cr)
+		return sooner(res, again), r.updateStatus(ctx, &cr)
 	}
 	if !cr.DeletionTimestamp.IsZero() {
 		res, err := r.uninstall(ctx, &cr)
@@ -284,6 +295,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	// The MIG mode and what the pools' drivers publish, from the GPUPools,
 	// refreshed on every reconcile (the resync included).
 	r.setMIGStatus(ctx, &cr)
+	// Behind the install, so that it sees the pools and the policies as this
+	// pass leaves them. That they are written does not yet mean that every API
+	// server follows them, so it may ask for an earlier pass.
+	res = sooner(res, r.reportOutsideClaims(ctx, &cr))
 	cr.Status.ObservedGeneration = cr.Generation
 	return res, errors.Join(err, r.updateStatus(ctx, &cr))
 }

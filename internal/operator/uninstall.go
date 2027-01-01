@@ -72,7 +72,8 @@ var UninstallSteps = [][]string{
 // trusted: the namespace is left in place.
 func (r *Reconciler) uninstall(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl.Result, error) {
 	log := ctrl.LoggerFrom(ctx)
-	r.clientGood = time.Time{} // the client goes; the next install has its own
+	r.clientGood = time.Time{}        // the client goes; the next install has its own
+	r.claimsSaid = metav1.Condition{} // the protection goes; the next install looks at once
 	if !controllerutil.ContainsFinalizer(cr, Finalizer) {
 		return ctrl.Result{}, errFinalizerRemoved
 	}
