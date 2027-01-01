@@ -500,36 +500,88 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 			setCondition(n.ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "x")
 		}, on, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
 	} {
-		t.Run("no claim, "+name, func(t *testing.T) {
-			n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
-			n.drop(n.claim)
-			tt.state(n)
-			n.trimmed(t)
-			if c := n.stored(t); c != nil && c.Labels[LabelPartOf] == "" { // as the cache: only labelled ones
-				n.copy.drop(c)
-			}
-			if err := n.decide(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			there := n.stored(t) != nil
-			for i := range 2 {
-				res, err := n.reconcileActive(t.Context(), n.ga, tt.team, true, v1alpha1.PoolModeSliced, tt.poolErr, &poolRulesState{})
-				if err != nil {
+		for how, live := range map[string]bool{"": false, ", read from the API server": true} {
+			t.Run("no claim, "+name+how, func(t *testing.T) {
+				n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+				n.drop(n.claim)
+				tt.state(n)
+				n.trimmed(t)
+				if c := n.stored(t); c != nil && c.Labels[LabelPartOf] == "" { // as the cache: only labelled ones
+					n.copy.drop(c)
+				}
+				if err := n.decide(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				if i == 0 && (res.RequeueAfter == 0 || res.RequeueAfter > shortRequeue) {
-					t.Errorf("look again in %s, want it soon: the pod may have changed", res.RequeueAfter)
+				there := n.stored(t) != nil
+				for i := range 2 {
+					if live { // as whileBehind
+						n.readLive()
+					}
+					res, err := n.reconcileActive(t.Context(), n.ga, tt.team, true, v1alpha1.PoolModeSliced, tt.poolErr, &poolRulesState{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if i == 0 && (res.RequeueAfter == 0 || res.RequeueAfter > shortRequeue) {
+						t.Errorf("look again in %s, want it soon: the pod may have changed", res.RequeueAfter)
+					}
+					if i == 1 && res.RequeueAfter != 0 && res.RequeueAfter <= shortRequeue {
+						t.Errorf("look again in %s, want no short timer once the pod is gone", res.RequeueAfter)
+					}
 				}
-				if i == 1 && res.RequeueAfter != 0 && res.RequeueAfter <= shortRequeue {
-					t.Errorf("look again in %s, want no short timer once the pod is gone", res.RequeueAfter)
+				if n.pod(t) != nil || (n.stored(t) != nil) != there || n.ga.Status.Phase != tt.phase || reservedReason(n.ga) != tt.want {
+					t.Errorf("pod there %t, claim there %t (before %t), phase %s, reason %s; want no pod, the claim as it was, %s, %s",
+						n.pod(t) != nil, n.stored(t) != nil, there, n.ga.Status.Phase, reservedReason(n.ga), tt.phase, tt.want)
 				}
-			}
-			if n.pod(t) != nil || (n.stored(t) != nil) != there || n.ga.Status.Phase != tt.phase || reservedReason(n.ga) != tt.want {
-				t.Errorf("pod there %t, claim there %t (before %t), phase %s, reason %s; want no pod, the claim as it was, %s, %s",
-					n.pod(t) != nil, n.stored(t) != nil, there, n.ga.Status.Phase, reservedReason(n.ga), tt.phase, tt.want)
-			}
-		})
+			})
+		}
 	}
+
+	t.Run("a hold that has ended, a tenant's claim has the name, and the copy is behind", func(t *testing.T) {
+		n := running(t, 2*time.Hour, true)
+		n.cfg.Pools, n.slots = []string{"other"}, nil
+		pod := buildAllocationPod(n.ga, n.claim.Name, "img", nil)
+		if err := controllerutil.SetControllerReference(n.ga, pod, n.client.Scheme()); err != nil {
+			t.Fatal(err)
+		}
+		n.claim.Status = resourcev1.ResourceClaimStatus{}
+		n.tenants(t, false)
+		unseen := n.claim.DeepCopy()
+		unseen.Name, unseen.UID, unseen.OwnerReferences = "gpur-unseen", "unseen", nil
+		n.put(pod, unseen)
+		caughtUp := func() { // as the cache: only labelled claims
+			n.copy.catchUp(n.slotWorld.memCluster)
+			n.copy.drop(n.claim)
+		}
+		caughtUp()
+		n.copy.drop(unseen)
+		n.fresh = newFreshCopy(n.copy, n.slotWorld.memCluster)
+		look := func() ctrl.Result {
+			t.Helper()
+			res, err := n.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(n.ga)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		for i := range 2 {
+			if res, got := look(), n.asStored(t); res.RequeueAfter == 0 || !isReserved(got) || len(got.Status.PendingCloses) != 0 {
+				t.Errorf("look %d: %+v, %s; want the hold judged once the copy is complete", i, res, describe(got))
+			}
+		}
+		if ok, _ := n.fresh.passed(); ok || n.pod(t) != nil || n.stored(t) == nil {
+			t.Errorf("copy complete %t, pod there %t, claim there %t; want only the pod gone", ok, n.pod(t) != nil, n.stored(t) != nil)
+		}
+		n.fresh = nil // the copy is complete now
+		caughtUp()
+		look()
+		first := n.asStored(t)
+		caughtUp()
+		if res, got := look(), n.asStored(t); res.RequeueAfter != 0 && res.RequeueAfter <= shortRequeue || got.Status.Phase != v1alpha1.PhaseExpired ||
+			reservedReason(got) != v1alpha1.ReasonUnknownPool || len(first.Status.PendingCloses) != 1 || len(got.Status.PendingCloses) != 0 || n.stored(t) == nil {
+			t.Errorf("%+v, %s, ended holds %v then %v, claim there %t; want it expired, ended once, and the tenant's claim as it was",
+				res, describe(got), first.Status.PendingCloses, got.Status.PendingCloses, n.stored(t) != nil)
+		}
+	})
 
 	t.Run("no claim, its first status was lost", func(t *testing.T) {
 		n := running(t, time.Minute, false)

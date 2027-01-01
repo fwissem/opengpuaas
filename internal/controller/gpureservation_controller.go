@@ -1427,6 +1427,14 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 	key := client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}
 	claim := &resourcev1.ResourceClaim{}
 	err := r.client.Get(ctx, key, claim)
+	// A pool being removed, or that has left the settings.
+	removed := poolErr == nil && rules.poolRemoved
+	gone := removed || !r.cfg.offersPool(ga.Spec.Pool)
+	if err == nil && gone && !hasOurMark(ga, claim) {
+		// Only a read from the API server (readLive) shows it, the copy never
+		// does: no claim of ours is there, and the same is done and said.
+		err = apierrors.NewNotFound(resourcev1.Resource("resourceclaims"), key.Name)
+	}
 	created := false
 	switch {
 	case apierrors.IsNotFound(err):
@@ -1450,19 +1458,15 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		} else if err != nil {
 			return nil, false, 0, err
 		}
-		// A pool being removed, or that has left the settings. Before the end,
-		// the team, the switch and the access: none can bring a GPU any more.
-		removed := poolErr == nil && rules.poolRemoved
-		if removed || !r.cfg.offersPool(ga.Spec.Pool) {
+		// Before the end, the team, the switch and the access: none can bring
+		// a GPU any more.
+		if gone {
 			// A claim that runs may be missing in the copy only: go on with
-			// the one the API server has, as after a create that finds it. Our
-			// label or our entry tells it: a tenant can write neither, but can
-			// name the reservation as the owner of a claim of their own.
+			// the one the API server has, as after a create that finds it.
 			if isReserved(ga) {
 				if err := r.apiReader.Get(ctx, key, claim); client.IgnoreNotFound(err) != nil {
 					return nil, false, 0, fmt.Errorf("get claim %s: %w", key, err)
-				} else if err == nil && metav1.IsControlledBy(claim, ga) &&
-					(claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0) {
+				} else if err == nil && metav1.IsControlledBy(claim, ga) && hasOurMark(ga, claim) {
 					return claim, false, 0, nil
 				}
 			}
@@ -1852,6 +1856,13 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		return nil, false, 0, nil
 	}
 	return claim, created, 0, nil
+}
+
+// hasOurMark tells whether the claim carries our label or the reservation's entry.
+// A tenant can write neither, but can name the reservation as the owner of a
+// claim of their own.
+func hasOurMark(ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) bool {
+	return claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0
 }
 
 // quotaUnsureText is what a request is told that is over its quota only
