@@ -364,6 +364,44 @@ func TestCostWhenConfirmedLater(t *testing.T) {
 	}
 }
 
+// TestCostNamesAPriceAfterALateConfirmation: the page may be confirmed for an
+// hour, and the time asked for starts then. A price that starts up to an hour
+// after its end, as at the end of a free trial, can count: it is said.
+func TestCostNamesAPriceAfterALateConfirmation(t *testing.T) {
+	t.Parallel()
+	const later = "If you confirm later, a later price may apply."
+	for name, tt := range map[string]struct {
+		from  string
+		after time.Duration // from the end of the day asked for to the price
+		form  url.Values    // nil: a day more for a GPU that is held
+		named bool
+	}{
+		"from the creation":       {from: reservation.DurationFromCreation, after: 5 * time.Minute, form: url.Values{}, named: true},
+		"from the hold":           {from: reservation.DurationFromReserved, after: 5 * time.Minute, form: url.Values{}, named: true},
+		"at the very end":         {from: reservation.DurationFromCreation, form: url.Values{}, named: true},
+		"an hour after":           {from: reservation.DurationFromCreation, after: time.Hour, form: url.Values{}, named: true},
+		"later than can be":       {from: reservation.DurationFromCreation, after: time.Hour + time.Second, form: url.Values{}},
+		"added days do not start": {from: reservation.DurationFromCreation, after: 5 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := costServer(t)
+			s.kube.params.Data[reservation.ParamDurationFrom] = tt.from
+			path, form, end := routeAssign, daysForm("team-b", "pool-a", "20Gi", "1"), s.clk.Now().Add(24*time.Hour)
+			if tt.form == nil {
+				ga := idleAssignment(s, "team-b", "long")
+				path, form = "/namespaces/team-b/assignments/long/extend", extendForm(ga, "1")
+				end = reservation.DurationAnchor(ga).Add(ga.Spec.Duration.Duration + 24*time.Hour)
+			}
+			setPrices(s, price(s.clk.Now().Add(-1000*time.Hour), "EUR", "0"), price(end.Add(tt.after), "EUR", "0.02"))
+			text := pageText(s.postForm(t, path, "alice", form, true).Body.String())
+			if !strings.Contains(text, "No cost for 1 day, at ") || strings.Contains(text, later) != tt.named {
+				t.Errorf("named %v: %s", tt.named, text)
+			}
+		})
+	}
+}
+
 // TestConfirmedReserveIsChecked: the confirmation is checked as the first
 // post was: rights, limits, the pool.
 func TestConfirmedReserveIsChecked(t *testing.T) {

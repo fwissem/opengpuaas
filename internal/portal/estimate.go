@@ -236,6 +236,10 @@ func (s *Server) costLines(ctx context.Context, q costQuestion, at time.Time) []
 	if _, next := tariff.At(from, attrs); q.later && !q.lifetime && !next.IsZero() {
 		what += " If you wait for the GPU, a later price may apply."
 	}
+	// The time of a request starts when it is confirmed, up to seenFor later.
+	if _, next := tariff.At(to.Add(-time.Second), attrs); q.start.IsZero() && !q.lifetime && !next.IsZero() && !next.After(to.Add(seenFor)) {
+		what += " If you confirm later, a later price may apply."
+	}
 	after := ""
 	if grace := s.cfg.ExpiryGrace; grace > 0 {
 		after = " After the end date the GPU still counts until you release it, normally for up to " + daysText(grace) + "."
