@@ -3778,12 +3778,14 @@ func TestPolicyPortalMetadataWrites(t *testing.T) {
 		update(portal, func(g *v1alpha1.GPUTeam) { g.OwnerReferences = owner }), gputeamMetaDenial)
 	wantAllowed(t, "a cluster administrator adds a finalizer to a GPUTeam", update(adminClient, func(g *v1alpha1.GPUTeam) { g.Finalizers = hold }))
 	// An administrator's finalizer stays when the portal writes the spec; removing it is refused.
-	var held v1alpha1.GPUTeam
-	if err := adminClient.Get(ctx, client.ObjectKeyFromObject(team), &held); err != nil {
-		t.Fatal(err)
-	}
-	held.Finalizers = hold
-	if err := adminClient.Update(ctx, &held); err != nil {
+	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var held v1alpha1.GPUTeam
+		if err := adminClient.Get(ctx, client.ObjectKeyFromObject(team), &held); err != nil {
+			return err
+		}
+		held.Finalizers = hold
+		return adminClient.Update(ctx, &held)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	wantAllowed(t, "the portal updates the spec of a GPUTeam that has an administrator's finalizer", update(portal, spec))
