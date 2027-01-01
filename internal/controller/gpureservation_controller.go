@@ -2381,7 +2381,7 @@ func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha
 // dropLeftPod deletes the allocation pod of a request whose claim is gone or
 // going, whoever deleted it: nothing else would look for the pod. It stays, and
 // after is when to look again, beside a claim of ours that only the copy does
-// not show, and beside one that a user's pod still uses. Our label tells that it
+// not show, and beside one that a user's pod still uses. hasOurMark tells that it
 // is ours: the owner reference a tenant can write too. In an offered pool, where
 // many requests wait without a claim, only a pod that the copy shows is asked for.
 func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1.GPUReservation) (after time.Duration, err error) {
@@ -2405,7 +2405,7 @@ func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1
 	if client.IgnoreNotFound(err) != nil {
 		return 0, fmt.Errorf("get claim %s: %w", ClaimName(ga.Name), err)
 	}
-	if err == nil && claim.Labels[LabelPartOf] == PartOfValue && metav1.IsControlledBy(claim, ga) &&
+	if err == nil && hasOurMark(ga, claim) && metav1.IsControlledBy(claim, ga) &&
 		(claim.DeletionTimestamp.IsZero() || len(podConsumers(claim.Status.ReservedFor, pod.UID)) > 0) {
 		return shortRequeue, nil
 	}
