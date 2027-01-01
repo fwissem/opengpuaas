@@ -870,6 +870,23 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 		})
 	}
 
+	// Never taken over: the copy would not show it, so nothing would end it.
+	for how, live := range map[string]bool{"": false, ", read from the API server": true} {
+		t.Run("a listed pool, a tenant's claim has the name and names us as its owner"+how, func(t *testing.T) {
+			n := placingWorld(t)
+			n.slots, n.cfg.ManagedPools = nil, nil // made by hand
+			n.tenants(t, false)
+			if live { // as whileBehind
+				n.readLive()
+			}
+			claim, _, _, err := n.ensureClaim(t.Context(), n.ga, false, teamAccessState{status: metav1.ConditionTrue, current: "t"}, true, v1alpha1.PoolModeSliced, nil,
+				&poolRulesState{settings: n.teamPublisher.Settings(), access: pools.Access{Open: true}, team: "t"})
+			if claim != nil || err != nil || n.ga.Status.Phase != v1alpha1.PhaseFailed || reservedReason(n.ga) != v1alpha1.ReasonNameConflict {
+				t.Errorf("claim taken %t, error %v, phase %s, reason %s; want a name conflict", claim != nil, err, n.ga.Status.Phase, reservedReason(n.ga))
+			}
+		})
+	}
+
 	t.Run("a listed pool costs no read", func(t *testing.T) {
 		n := newNodesWorld(t, acceptedClass(slotModelPool, 1, "a"), "a")
 		n.cfg.Pools = []string{slotModelPool}

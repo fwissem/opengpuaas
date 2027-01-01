@@ -1838,7 +1838,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			if err := r.apiReader.Get(ctx, key, claim); err != nil {
 				return nil, false, 0, fmt.Errorf("claim %s exists but cannot be read: %w", key.Name, err)
 			}
-			if metav1.IsControlledBy(claim, ga) {
+			if metav1.IsControlledBy(claim, ga) && hasOurMark(ga, claim) {
 				turn.claimCreated(ga) // made by a try that got no answer
 			}
 		default:
@@ -1853,6 +1853,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 
 	if !metav1.IsControlledBy(claim, ga) {
 		r.conflict(ga, fmt.Sprintf("claim %s exists and is not controlled by this reservation", claim.Name))
+		return nil, false, 0, nil
+	}
+	if !hasOurMark(ga, claim) {
+		// The copy would never show it: nothing would count it, or stop its
+		// pods at the end.
+		r.conflict(ga, fmt.Sprintf("claim %s exists and was not made by OpenGPUaaS", claim.Name))
 		return nil, false, 0, nil
 	}
 	return claim, created, 0, nil
