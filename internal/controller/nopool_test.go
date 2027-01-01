@@ -257,16 +257,165 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 
 	t.Run("a GPU given while it is deleted", func(t *testing.T) {
 		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
-		n.client = lateGPU{n.client, func() {
-			won := n.stored(t)
-			givenGPU(won)
-			n.put(won)
+		n.client = lateChange{n.client, func(o client.Object) error {
+			if _, ok := o.(*resourcev1.ResourceClaim); ok {
+				won := n.stored(t)
+				givenGPU(won)
+				n.put(won)
+			}
+			return nil
 		}}
 		if res, err := n.look(t); err != nil || res.RequeueAfter == 0 {
 			t.Errorf("%+v, %v; want a new look", res, err)
 		}
-		if n.stored(t) == nil || n.pod(t) == nil || len(recorded(n.told(t))) != 0 {
+		if n.stored(t) == nil || len(recorded(n.told(t))) != 0 {
 			t.Error("the claim that got its GPU is not left alone")
+		}
+		if _, err := n.look(t); err != nil || !isReserved(n.ga) {
+			t.Errorf("phase %s, %v; want it reserved", n.ga.Status.Phase, err)
+		}
+	})
+
+	t.Run("the pod is placed while it is deleted", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.client = lateChange{n.client, func(o client.Object) error {
+			won, pod := n.stored(t), n.pod(t)
+			if _, ok := o.(*corev1.Pod); ok && won != nil && won.Status.Allocation == nil {
+				givenGPU(won)
+				pod.Spec.NodeName = "a"
+				n.put(won, pod)
+			}
+			return nil
+		}}
+		if res, err := n.look(t); err != nil || res.RequeueAfter == 0 {
+			t.Errorf("%+v, %v; want a new look", res, err)
+		}
+		if n.stored(t) == nil || n.pod(t) == nil {
+			t.Errorf("claim there %t, pod there %t; want both left alone", n.stored(t) != nil, n.pod(t) != nil)
+		}
+		for range 2 {
+			if _, err := n.look(t); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !isReserved(n.ga) {
+			t.Errorf("phase %s; want it reserved", n.ga.Status.Phase)
+		}
+	})
+
+	t.Run("the pod changes while it is deleted", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		changed := false
+		n.client = lateChange{n.client, func(o client.Object) error {
+			if _, ok := o.(*corev1.Pod); ok && !changed {
+				changed = true
+				n.put(n.pod(t))
+			}
+			return nil
+		}}
+		for i := range 2 {
+			if _, err := n.look(t); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 && n.stored(t) == nil && n.pod(t) != nil {
+				t.Fatal("the claim went before its pod")
+			}
+		}
+		if n.stored(t) != nil || n.pod(t) != nil {
+			t.Errorf("claim there %t, pod there %t; want both gone", n.stored(t) != nil, n.pod(t) != nil)
+		}
+	})
+
+	t.Run("the pod is on a node and the claim has no GPU", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		pod := n.pod(t)
+		pod.Spec.NodeName = "a"
+		n.put(pod)
+		if _, err := n.look(t); err != nil {
+			t.Fatal(err)
+		}
+		if n.stored(t) != nil || n.pod(t) != nil {
+			t.Errorf("claim there %t, pod there %t; want both gone", n.stored(t) != nil, n.pod(t) != nil)
+		}
+	})
+
+	for _, step := range []string{"read", "delete"} {
+		t.Run("the "+step+" of the pod fails once", func(t *testing.T) {
+			n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+			left := 1
+			fail := func(o client.Object) error {
+				if _, ok := o.(*corev1.Pod); ok && left > 0 {
+					left--
+					return apierrors.NewServiceUnavailable("no answer")
+				}
+				return nil
+			}
+			if step == "read" {
+				n.live.fail = fail
+			} else {
+				n.client = lateChange{n.client, fail}
+			}
+			if _, err := n.look(t); err == nil || n.stored(t) == nil {
+				t.Errorf("error %v, claim there %t; want the error, and the claim kept for the next look", err, n.stored(t) != nil)
+			}
+			n.trimmed(t)
+			if _, err := n.look(t); err != nil || n.stored(t) != nil || n.pod(t) != nil {
+				t.Errorf("error %v, claim there %t, pod there %t; want both gone", err, n.stored(t) != nil, n.pod(t) != nil)
+			}
+		})
+	}
+
+	t.Run("the claim goes while its pod is looked up", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.live.fail = func(o client.Object) error {
+			if _, ok := o.(*corev1.Pod); ok && n.stored(t) != nil {
+				return n.client.Delete(t.Context(), n.stored(t))
+			}
+			return nil
+		}
+		if _, err := n.look(t); err != nil || n.stored(t) != nil || n.pod(t) != nil {
+			t.Errorf("error %v, claim there %t, pod there %t; want no pod left behind", err, n.stored(t) != nil, n.pod(t) != nil)
+		}
+	})
+
+	t.Run("a hold that lost its GPU and a claim that cannot be deleted", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.ga.Status.Phase = v1alpha1.PhaseReserved
+		setCondition(n.ga, v1alpha1.ConditionReserved, metav1.ConditionTrue, v1alpha1.ReasonReserved, "x")
+		n.client = lateChange{n.client, func(o client.Object) error {
+			if _, ok := o.(*resourcev1.ResourceClaim); ok {
+				return apierrors.NewForbidden(resourcev1.Resource("resourceclaims"), o.GetName(), nil)
+			}
+			return nil
+		}}
+		for range 2 {
+			orig := n.ga.DeepCopy()
+			res, err := n.look(t)
+			if err == nil {
+				t.Fatal("no error")
+			}
+			n.events = &eventBuffer{target: n.recorder}
+			if _, err = n.finish(t.Context(), orig, n.ga, res, err); err == nil || !n.events.committed {
+				t.Errorf("error %v, status written %t; want both", err, n.events.committed)
+			}
+		}
+		if isReserved(n.ga) || len(n.ga.Status.PendingCloses) != 1 {
+			t.Errorf("reserved %t, ended holds %v; want the bill ended once", isReserved(n.ga), n.ga.Status.PendingCloses)
+		}
+	})
+
+	t.Run("the claim is being deleted", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(c *resourcev1.ResourceClaim) {
+			givenGPU(c)
+			c.DeletionTimestamp, c.Finalizers = &metav1.Time{Time: time.Now()}, []string{resourcev1.Finalizer}
+			c.Status.ReservedFor = []resourcev1.ResourceClaimConsumerReference{{APIGroup: v1alpha1.GroupVersion.Group, Resource: "gpureservations", Name: "r0", UID: "uid-0"}}
+		})
+		if _, err := n.look(t); err != nil {
+			t.Fatal(err)
+		}
+		said := strings.Join(append(recorded(n.told(t)), reservedMessage(n.ga)), " | ")
+		if strings.Contains(said, "recreated") || !strings.Contains(said, eventClaimDeleted) || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
+			t.Errorf("reason %s, said %q; want that the pool is not offered and no promise", reservedReason(n.ga), said)
 		}
 	})
 
@@ -316,15 +465,15 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 	})
 }
 
-// lateGPU gives the claim its GPU just before a delete arrives.
-type lateGPU struct {
+// lateChange calls before when a delete arrives; its error is the answer.
+type lateChange struct {
 	client.Client
-	give func()
+	before func(client.Object) error
 }
 
-func (c lateGPU) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
-	if _, ok := obj.(*resourcev1.ResourceClaim); ok {
-		c.give()
+func (c lateChange) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	if err := c.before(obj); err != nil {
+		return err
 	}
 	return c.Client.Delete(ctx, obj, opts...)
 }

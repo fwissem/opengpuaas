@@ -616,11 +616,9 @@ func waitsForPool(ga *v1alpha1.GPUReservation, reasons ...string) bool {
 // claims to the oldest member of the claim's pool's waiting list (wakeOldest,
 // decision 81) and to the assignments waiting with QuotaHeldByUnpublished
 // (the claim may be a flagged reservation's), on the claim's pool (its
-// device class). A claim with no class requeues nothing (F10): a namespace
-// user may label a claim as the portal's, and point it at a reservation
-// they can read, but cannot write a claim of a listed pool
-// (gpu-claim-write-protection), and the cache keeps the class of those only
-// (trimClaim).
+// device class). A claim with no class requeues nothing (F10): the cache keeps
+// the class of the claims of listed pools only, which only the controller can
+// write (gpu-claim-write-protection, trimClaim).
 func (r *GPUReservationReconciler) noCapacityAssignmentsForClaim(ctx context.Context, obj client.Object) []reconcile.Request {
 	claim, ok := obj.(*resourcev1.ResourceClaim)
 	if !ok {
@@ -1341,26 +1339,33 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	switch {
 	case !claim.DeletionTimestamp.IsZero():
 		// Someone deleted the claim. Drop our entry so it can go; it is
-		// recreated once it is gone, but in a pool being removed.
+		// recreated once it is gone, but in a pool that is being removed or is
+		// not offered any more.
 		if reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0 {
 			// The allocation pod may still be there, and would keep the claim.
 			if _, err := r.removeAllocationPod(ctx, ga); err != nil {
 				return ctrl.Result{}, err
 			}
 			next := "it will be recreated"
-			if rules.poolRemoved {
+			switch {
+			case rules.poolRemoved:
 				next = "this reservation gets no other GPU: its pool is being removed"
+			case !offered:
+				next = "this reservation gets no other GPU: its pool is not offered any more"
 			}
 			r.recorder.Eventf(ga, corev1.EventTypeWarning, eventClaimDeleted, "claim %s is being deleted, %s", claim.Name, next)
 		}
 		if err := r.removeReservation(ctx, ga, claim); err != nil {
 			return ctrl.Result{}, err
 		}
-		if rules.poolRemoved {
+		switch {
+		case rules.poolRemoved:
 			if err := r.requestRemoved(ctx, ga); err != nil {
 				return ctrl.Result{}, err
 			}
-		} else {
+		case !offered:
+			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+		default:
 			r.setPending(ga, v1alpha1.ReasonWaitingForAllocation, fmt.Sprintf("claim %s is being deleted, it will be recreated", claim.Name))
 		}
 		timer.at(shortRequeue)
@@ -2308,9 +2313,31 @@ func (r *GPUReservationReconciler) deleteUnallocated(ctx context.Context, claim 
 // dropUnlisted deletes a claim, just read from the API server without a GPU,
 // whose pool has left the settings, and its allocation pod: the scheduler could
 // still give it a GPU. One that got its GPU meanwhile is left alone, and after
-// is when to look at it again. A stop between the two deletes leaves the pod, as
-// in takeBack.
+// is when to look at it again. The end of a hold is told first, so that no
+// failure below goes on billing it. The pod goes before the claim: once the
+// claim is gone, nothing looks for the pod any more.
 func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) (after time.Duration, err error) {
+	r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+	pod, err := r.allocationPodNow(ctx, ga)
+	if err != nil {
+		return 0, fmt.Errorf("get allocation pod: %w", err)
+	}
+	if pod != nil && pod.DeletionTimestamp.IsZero() {
+		// A pod is placed after its claim got the GPU: so the claim is read
+		// again after the pod, and a pod placed since then stays.
+		if claim, err = r.claimNow(ctx, ga, claim); err != nil || claim != nil && claim.Status.Allocation != nil {
+			return shortRequeue, err
+		}
+		if err := r.deletePodAsRead(ctx, pod, "its claim has no GPU, and its pool is not offered any more"); err != nil {
+			return 0, err
+		}
+		if pod, err = r.allocationPodNow(ctx, ga); err != nil || pod != nil && pod.DeletionTimestamp.IsZero() {
+			return shortRequeue, err
+		}
+		if claim == nil { // somebody else deleted it meanwhile
+			return 0, nil
+		}
+	}
 	gone, deleted, err := r.deleteUnallocated(ctx, claim)
 	if !gone || err != nil {
 		return shortRequeue, err
@@ -2319,9 +2346,7 @@ func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha
 		// Sent at once, once, as in recreateClaim.
 		r.actionEvent(ga, corev1.EventTypeNormal, eventClaimDeleted, "claim %s is deleted: it has no GPU, and pool %s is not offered any more", claim.Name, ga.Spec.Pool)
 	}
-	r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
-	_, err = r.removeAllocationPod(ctx, ga)
-	return 0, err
+	return 0, nil
 }
 
 // recreateClaim deletes a claim that is not allocated (deleteUnallocated), and

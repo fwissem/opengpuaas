@@ -188,6 +188,8 @@ func TestWaitingPoolLeavesSettings(t *testing.T) {
 		updateClaimStatus(t, given, func(c *resourcev1.ResourceClaim) {
 			c.Status.ReservedFor = append(c.Status.ReservedFor, podEntry(job.Name, job.UID))
 		})
+		// The scheduler's finalizer protects the claim.
+		updateClaim(t, given, func(c *resourcev1.ResourceClaim) { controllerutil.AddFinalizer(c, resourcev1.Finalizer) })
 	})
 
 	eventually(t, waitTimeout, "the claim without a GPU gone", func(ctx context.Context) (bool, string) {
