@@ -184,7 +184,9 @@ as a manifest, and the controller reserves a device of the chosen pool for the
 assignment's duration.
 
 Install: create the namespace, label it
-opengpuaas.io/application-namespace=true, and create the two Secrets
+opengpuaas.io/application-namespace=true, and follow docs/install.md step 3
+to grant the operator the local opengpuaas-operator-adoption Role and
+RoleBinding for workload checks in that namespace. Create the two Secrets
 of the login proxy (docs/install.md), then the OpenGPUaaS named cluster with
 your pools. The operator renders the application from the same manifests as
 the Kustomize install, applies the admission policies before any role or

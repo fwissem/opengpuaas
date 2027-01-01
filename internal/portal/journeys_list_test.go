@@ -87,6 +87,7 @@ func firstJourneyCases() map[string]journeyCase {
 		s.srv.inventory.Expire()
 		fx["problem"], fx["card"], fx["nodeOutside"] = "Xid 79", cardPath(t, s, "pool-a", 0), "node-c"
 	}}
+	cases["A-nodes"] = nodeJourneyCase()
 	cases["A-reservations"] = journeyCase{seed: func(_ *testing.T, s testServer, fx map[string]string) { seedJourneyReservation(s, fx) }}
 	cases["B-double-click"] = journeyCase{verify: func(t *testing.T, s testServer, fx map[string]string) {
 		s.kube.mu.Lock()
@@ -114,6 +115,7 @@ func ciOnlyJourneys() map[string]string {
 	for id, w := range poolWorkflows() {
 		reasons[id] = w.why
 	}
+	reasons["A-nodes"] = nodesOffLab
 	return reasons
 }
 

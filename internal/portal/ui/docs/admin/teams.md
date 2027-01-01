@@ -31,7 +31,7 @@
 ### What is billed, and to whom
 
 - What is **reserved** is billed, not what is used: GB-hours for slices (a GB held for an hour), and also card-hours for reservations in a whole-card pool (a slice the size of a card counts in GB-hours only). A card is normally not billed while it is unhealthy (see [Billing while a card is unhealthy](../admin-guide.md#billing-while-a-card-is-unhealthy)).
-- The hours are priced with the pool's price weight in force at the time: in the currency of that price, or in cost units, which are not money, when it has none.
+- The hours are priced with the pool's price weight in force at the time: in the currency of that price, or in cost units, which are not money, when it has none. A service level can have [its own price](../admin-guide.md#give-a-service-level-its-own-price), and a team [a discount](../admin-guide.md#give-a-team-a-discount).
 - The bill goes to the namespace's team, and to its organisation when the organisation label is set. The GPU activity is shown beside it and never billed.
 
 <!-- part 82 -->
@@ -95,12 +95,12 @@ A request joins its pool's waiting list (no free device of its size, or not enou
 
 ## Limits that protect the platform
 
-Version 0.2.0 fixes the findings of a security scan (see [architecture.md](../architecture.md), section 9, "Security scan of 4 December 2026"). This is what an administrator sees of those fixes.
+These limits come from the fixes of a security scan (see [architecture.md](../architecture.md), section 9, "Security scan of 4 December 2026").
 
 - **Reservations a namespace may hold.** `reservationsPerNamespace` and `refusedReservationTTL`, and the reservation quota `opengpuaas-reservations` they set, above.
 - **How long a stopped pod keeps the GPU.** At most the stop grace period, `stopGracePeriod` (default `10m`): see "Deletion after expiry". Only the controller's own allocation pod, which carries the label `opengpuaas.io/role=allocation`, is left out of the stop; a pod that only names the reservation as its owner is stopped like any other.
-- **Sizes are quantities.** `spec.memory` of a reservation must be a Kubernetes quantity of at most 64 characters, such as `40Gi`: the CRD and `gpureservation-policy` refuse anything else ("spec.memory is not a quantity, for example 40Gi"). The quotas, lifetime limits and caps of `GPUPool` and `GPUTeam` take the same rule. A reservation stored with a bad value before the upgrade stops every list of reservations: find it with `oc get gpureservations.opengpuaas.io -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,MEMORY:.spec.memory` and delete it with `oc delete` as a cluster administrator.
-- **The allocation pod's name is reserved.** A pod named `gpur-*-alloc` must carry the label `opengpuaas.io/role=allocation`, which only the controller may set; nobody else can create a pod with that name, so nobody can make a pod that cannot be evicted. A pod so named from before the upgrade keeps the old protection until deleted; the install guide's "Upgrade" lists them.
+- **Sizes are quantities.** `spec.memory` of a reservation must be a Kubernetes quantity of at most 64 characters, such as `40Gi`: the CRD and `gpureservation-policy` refuse anything else ("spec.memory is not a quantity, for example 40Gi"). The quotas, lifetime limits and caps of `GPUPool` and `GPUTeam` take the same rule.
+- **The allocation pod's name is reserved.** A pod named `gpur-*-alloc` must carry the label `opengpuaas.io/role=allocation`, which only the controller may set; nobody else can create a pod with that name, so nobody can make a pod that cannot be evicted. A pod so named from before the install cannot be evicted until it is deleted.
 - **Claims that ask for no device.** The claim policies let a ResourceClaim or ResourceClaimTemplate that requests no device through: it names no GPU pool. Before, they refused it with an evaluation error, in every namespace.
 - **The portal's rate limits**, counted by each replica on its own: 10 writes a minute per person; before the fresh token check of a write, 60 a minute per person and 300 a minute in all for tokens the portal has not seen yet; 60 billing pages and files a minute per person. Past a limit the portal answers 429.
 - **The portal's input bounds.** A form or query value longer than 1 KiB is refused with 400, a multipart write with 415, and a path longer than 2 KiB matches no page. The size of the Reserve a GPU form is matched against the sizes the pool offers before it is parsed.

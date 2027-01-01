@@ -54,6 +54,10 @@ keyed by the driver name: the kubelet plugin directory
 registration socket `<driver>-reg.sock`, and the CDI spec kind `k8s.<driver>/gpu`.
 Health and metrics ports are pod ports (no hostNetwork), so they do not collide.
 
+No instance runs on a node labelled `opengpuaas.io/gpu-stack=whole`, as
+`docs/install.md` asks of NVIDIA's plugin, and only B runs on one labelled
+`dra-sim-driver/only-b`, which the GPU stack switch scenario of `test/e2e` sets.
+
 ## Patches
 
 `patches/` holds unified diffs applied to the upstream tree by the

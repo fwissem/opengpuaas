@@ -55,8 +55,20 @@ func TestEmbeddedBaseIsCurrent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s kustomize deploy/base: %v", tool, err)
 	}
-	norm := func(b []byte) []byte { return bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n")) }
-	if !bytes.Equal(norm(out), norm(baseYAML)) {
+	// kubectl 1.38 no longer writes a namespace on cluster-scoped objects.
+	objects := func(data []byte) []*unstructured.Unstructured {
+		objs, err := embeddedObjects("base", data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, o := range objs {
+			if clusterScoped[o.GetKind()] {
+				unstructured.RemoveNestedField(o.Object, "metadata", "namespace")
+			}
+		}
+		return objs
+	}
+	if want := objects(baseYAML); len(want) == 0 || !reflect.DeepEqual(objects(out), want) {
 		t.Fatal("internal/operator/manifests/base.yaml is stale: run make operator-manifests")
 	}
 }

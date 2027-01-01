@@ -8,8 +8,12 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -17,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
@@ -66,6 +71,141 @@ func migManager(t *testing.T, node string) {
 	}
 }
 
+// setNodeReady plays the kubelet: the node reports Ready.
+func setNodeReady(t *testing.T, node string) {
+	t.Helper()
+	var n corev1.Node
+	if err := adminClient.Get(testCtx(t), client.ObjectKey{Name: node}, &n); err != nil {
+		t.Fatal(err)
+	}
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	if err := adminClient.Status().Update(testCtx(t), &n); err != nil {
+		t.Fatalf("set node %s Ready: %v", node, err)
+	}
+}
+
+// pluginDaemonSet creates the DaemonSet of a DRA driver's kubelet plugin,
+// with the node rule of the guide.
+func pluginDaemonSet(t *testing.T, ns, name string) *appsv1.DaemonSet {
+	t.Helper()
+	ds := stackDaemonSet(name, "")
+	labels := map[string]string{"app": name}
+	ds.Namespace, ds.Generation = ns, 0
+	ds.Spec.Selector, ds.Spec.Template.Labels = &metav1.LabelSelector{MatchLabels: labels}, labels
+	ds.Spec.Template.Spec.Containers = []corev1.Container{{Name: "plugin", Image: testImage}}
+	if err := adminClient.Create(testCtx(t), ds); err != nil {
+		t.Fatal(err)
+	}
+	daemonSetObserved(t, ds)
+	return ds
+}
+
+// daemonSetObserved plays the DaemonSet controller, which the API server of
+// the tests does not have: the present generation is taken up.
+func daemonSetObserved(t *testing.T, ds *appsv1.DaemonSet) {
+	t.Helper()
+	ds.Status.ObservedGeneration = ds.Generation
+	if err := adminClient.Status().Update(testCtx(t), ds); err != nil {
+		t.Fatalf("take the DaemonSet's generation up: %v", err)
+	}
+}
+
+// grantPluginRight gives the controller what scripts/grant-rights.sh gives:
+// get on the one DaemonSet; the function returned takes it away.
+func grantPluginRight(t *testing.T, ns, ds string) (revoke func()) {
+	t.Helper()
+	meta := metav1.ObjectMeta{Namespace: ns, Name: "opengpuaas-plugin-reader"}
+	role := &rbacv1.Role{ObjectMeta: meta, Rules: []rbacv1.PolicyRule{
+		{APIGroups: []string{"apps"}, Resources: []string{"daemonsets"}, ResourceNames: []string{ds}, Verbs: []string{"get"}}}}
+	binding := &rbacv1.RoleBinding{ObjectMeta: meta, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: meta.Name},
+		Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Namespace: "opengpuaas", Name: "opengpuaas-controller"}}}
+	for _, o := range []client.Object{role, binding} {
+		if err := adminClient.Create(testCtx(t), o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revoke = func() {
+		for _, o := range []client.Object{binding, role} {
+			if err := client.IgnoreNotFound(adminClient.Delete(context.Background(), o)); err != nil {
+				t.Errorf("take the right on the DaemonSet away: %v", err)
+			}
+		}
+	}
+	t.Cleanup(revoke)
+	return revoke
+}
+
+// TestPluginRightIsOneRead: with the right, the controller's ServiceAccount
+// reads that DaemonSet by name, and nothing else of any namespace.
+func TestPluginRightIsOneRead(t *testing.T) {
+	ns, other := newNamespaceWithoutPools(t, false), newNamespaceWithoutPools(t, false)
+	may := func(ns, name, verb string) bool {
+		t.Helper()
+		r := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{User: controllerSA,
+			Groups:             []string{"system:serviceaccounts", "system:serviceaccounts:opengpuaas", "system:authenticated"},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Namespace: ns, Name: name, Verb: verb, Group: "apps", Resource: "daemonsets"}}}
+		if err := adminClient.Create(testCtx(t), r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Status.Allowed
+	}
+	if may(ns, "dra-plugin", "get") {
+		t.Fatal("the controller reads the DaemonSet without the right: this test proves nothing")
+	}
+	grantPluginRight(t, ns, "dra-plugin")
+	eventually(t, waitTimeout, "the right in force", func(context.Context) (bool, string) { return may(ns, "dra-plugin", "get"), "refused" })
+	for _, c := range []struct{ ns, name, verb string }{
+		{ns, "dra-plugin", "list"}, {ns, "dra-plugin", "watch"}, {ns, "dra-plugin", "patch"}, {ns, "dra-plugin", "delete"},
+		{ns, "", "list"}, {ns, "", "watch"}, {ns, "other", "get"}, {other, "dra-plugin", "get"}, {"", "", "list"},
+	} {
+		if may(c.ns, c.name, c.verb) {
+			t.Errorf("the controller may %s DaemonSet %q in %q", c.verb, c.name, c.ns)
+		}
+	}
+
+	// The same right, as the switch uses it: the DaemonSet installed again
+	// under its name is not the one the node's plugin came from.
+	p := &SizesPublisher{nodeReader: clientAs(t, controllerIdentity)}
+	ds := pluginDaemonSet(t, ns, "dra-plugin")
+	owner := inventory.PluginOwner{Namespace: ns, Name: ds.Name, UID: ds.UID}
+	hold := func(what, want string) {
+		t.Helper()
+		problem, note, err := p.pluginHold(testCtx(t), map[string]inventory.PluginOwner{testDriverB: owner})
+		if err != nil || note != "" || (want == "") != (problem == "") || !strings.Contains(problem, want) {
+			t.Errorf("%s: problem %q, note %q, error %v, want %q", what, problem, note, err, want)
+		}
+	}
+	hold("with the rule", "")
+	if err := adminClient.Delete(testCtx(t), ds); err != nil {
+		t.Fatal(err)
+	}
+	hold("deleted", "was deleted or installed again")
+	pluginDaemonSet(t, ns, "dra-plugin")
+	hold("installed again", "was deleted or installed again")
+	owner.Namespace = other
+	hold("in a namespace without the right", "scripts/grant-rights.sh")
+}
+
+// pluginPodOn puts a pod of ds, a driver's kubelet plugin, on the node; the
+// function returned takes it away.
+func pluginPodOn(t *testing.T, ds *appsv1.DaemonSet, node, driver string) (remove func()) {
+	t.Helper()
+	pod := createPod(t, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{GenerateName: "dra-plugin-", Namespace: ds.Namespace,
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: ds.Name, UID: ds.UID, Controller: new(true)}}},
+		Spec: corev1.PodSpec{NodeName: node,
+			Containers: []corev1.Container{{Name: "plugin", Image: testImage, Env: []corev1.EnvVar{{Name: "DRIVER_NAME", Value: driver}},
+				VolumeMounts: []corev1.VolumeMount{{Name: "plugins", MountPath: "/plugins"}}}},
+			Volumes: []corev1.Volume{{Name: "plugins", VolumeSource: corev1.VolumeSource{
+				HostPath: &corev1.HostPathVolumeSource{Path: "/var/lib/kubelet/plugins"}}}}}})
+	remove = func() {
+		if err := client.IgnoreNotFound(adminClient.Delete(context.Background(), pod, client.GracePeriodSeconds(0))); err != nil {
+			t.Errorf("delete the plugin pod: %v", err)
+		}
+	}
+	t.Cleanup(remove)
+	return remove
+}
+
 // waitNode waits until the node satisfies ok.
 func waitNode(t *testing.T, node, what string, ok func(*corev1.Node) bool) *corev1.Node {
 	t.Helper()
@@ -93,17 +233,24 @@ func stackEntry(gp *v1alpha1.GPUPool, node string) *v1alpha1.UnmanagedNodeStatus
 // opengpuaas.io/managed=false with no reservation is switched to whole cards
 // only while the setting switchGPUStack is on, step by step as the test
 // plays the DRA plugin, MIG Manager and the device plugin, and back once the
-// label is removed. A claim allocated on the node holds the first step;
-// MIG and the device plugin wait while a slice names the node; a restart of
-// the controller resumes from the labels; the controller writes as its
-// ServiceAccount, through gpu-stack-node-writes.
+// label is removed. The way out waits for the right to read the plugin's
+// DaemonSet and for its node rule; the way back needs neither. A claim
+// allocated on the node holds the first step; MIG and the device plugin wait
+// while a slice names the node; after a restart of the controller the node is
+// held until it is brought back, where a claim holds the MIG restore, and
+// taken out again; the controller writes as its ServiceAccount, through
+// gpu-stack-node-writes.
 func TestGPUStackSwitch(t *testing.T) {
 	// The whole walk takes longer than testCtx's 30 seconds.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	t.Cleanup(cancel)
 	node := createNode(t, "pool-b-stack-"+randomSuffix(t), map[string]string{
 		v1alpha1.LabelMIGConfig: "all-3g.40gb", v1alpha1.LabelMIGConfigState: v1alpha1.MIGConfigStateSuccess,
 		v1alpha1.LabelDevicePlugin: "false"}).Name
+	setNodeReady(t, node)
+	ns := newNamespaceWithoutPools(t, false)
+	ds := pluginDaemonSet(t, ns, "dra-plugin")
+	removePlugin := pluginPodOn(t, ds, node, testDriverB)
 	before := waitGPUPool(t, testPoolB, "pool b's GPUPool", func(*v1alpha1.GPUPool) bool { return true }).Status.Cards
 	var nodeSlices []*resourcev1.ResourceSlice
 	publish := func() {
@@ -149,7 +296,6 @@ func TestGPUStackSwitch(t *testing.T) {
 	// A claim of pool b's driver allocated on the node, with no reservation:
 	// the node is not switched (the switch holds it, or the phase already
 	// says Draining).
-	ns := newNamespaceWithoutPools(t, false)
 	held := otherClassClaim(ns, "held")
 	if err := adminClient.Create(ctx, held); err != nil {
 		t.Fatal(err)
@@ -174,6 +320,20 @@ func TestGPUStackSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Nor without the right to read the plugin's DaemonSet.
+	waitGPUPool(t, testPoolB, "no right on the DaemonSet", func(gp *v1alpha1.GPUPool) bool {
+		e := stackEntry(gp, node)
+		return e != nil && e.GPUStack == v1alpha1.GPUStackDRAPluginOff && strings.Contains(e.GPUStackMessage, ns+"/dra-plugin") &&
+			strings.Contains(e.GPUStackMessage, "scripts/grant-rights.sh")
+	})
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := obj.Labels[v1alpha1.LabelGPUStack]; ok {
+		t.Errorf("no right on the DaemonSet, yet the node got the label %s", v1alpha1.LabelGPUStack)
+	}
+	revoke := grantPluginRight(t, ns, ds.Name)
+
 	// 1. DRA plugin off; MIG waits while the slices are there.
 	waitNode(t, node, "the DRA plugin taken off", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelGPUStack] == v1alpha1.GPUStackWhole })
 	waitGPUPool(t, testPoolB, "waiting for the slices to go", func(gp *v1alpha1.GPUPool) bool {
@@ -187,12 +347,47 @@ func TestGPUStackSwitch(t *testing.T) {
 		t.Errorf("MIG or the device plugin changed while a slice names the node: %v", obj.Labels)
 	}
 
-	// 2. The plugin leaves: the layout is saved, MIG off.
+	// 2. The plugin leaves and stays away: the layout is saved, MIG off.
+	migOff := func() {
+		t.Helper()
+		unpublish()
+		removePlugin()
+		waitNode(t, node, "the layout saved and MIG off", func(n *corev1.Node) bool {
+			return n.Labels[v1alpha1.LabelMIGConfig] == v1alpha1.MIGConfigAllDisabled &&
+				n.Annotations[v1alpha1.AnnotationSavedMIGConfig] == "all-3g.40gb"
+		})
+	}
+	// Not while the DaemonSet has lost its node rule, nor while its return is
+	// not taken up yet.
+	update := func(affinity *corev1.Affinity) {
+		t.Helper()
+		if err := adminClient.Get(ctx, client.ObjectKeyFromObject(ds), ds); err != nil {
+			t.Fatal(err)
+		}
+		ds.Spec.Template.Spec.Affinity = affinity
+		if err := adminClient.Update(ctx, ds); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rule := ds.Spec.Template.Spec.Affinity
+	update(nil)
 	unpublish()
-	waitNode(t, node, "the layout saved and MIG off", func(n *corev1.Node) bool {
-		return n.Labels[v1alpha1.LabelMIGConfig] == v1alpha1.MIGConfigAllDisabled &&
-			n.Annotations[v1alpha1.AnnotationSavedMIGConfig] == "all-3g.40gb"
-	})
+	removePlugin()
+	for _, want := range []string{"does not exclude", "was just changed"} {
+		waitGPUPool(t, testPoolB, "MIG waits: the DaemonSet "+want, func(gp *v1alpha1.GPUPool) bool {
+			e := stackEntry(gp, node)
+			return e != nil && e.GPUStack == v1alpha1.GPUStackMIGOff && strings.Contains(e.GPUStackMessage, want)
+		})
+		if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
+			t.Fatal(err)
+		}
+		if obj.Labels[v1alpha1.LabelMIGConfig] != "all-3g.40gb" {
+			t.Errorf("the DaemonSet %s, yet MIG was written: %v", want, obj.Labels)
+		}
+		update(rule)
+	}
+	daemonSetObserved(t, ds)
+	migOff()
 	// The old success is not taken: still no device plugin.
 	waitGPUPool(t, testPoolB, "waiting for MIG Manager", func(gp *v1alpha1.GPUPool) bool {
 		e := stackEntry(gp, node)
@@ -205,8 +400,70 @@ func TestGPUStackSwitch(t *testing.T) {
 		t.Errorf("the device plugin turned on before MIG Manager answered: %v", obj.Labels)
 	}
 
-	// A restart resumes from the labels.
+	// A restart loses what the controller knew of the plugin: held.
 	restartManager(t)
+	migManager(t, node)
+	waitGPUPool(t, testPoolB, "held after the restart", func(gp *v1alpha1.GPUPool) bool {
+		e := stackEntry(gp, node)
+		return e != nil && strings.Contains(e.GPUStackMessage, "then take it out again")
+	})
+	time.Sleep(pluginSettle + 2*gpuStackPoll)
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj.Labels[v1alpha1.LabelDevicePlugin] != "false" || obj.Labels[v1alpha1.LabelGPUStack] != v1alpha1.GPUStackWhole {
+		t.Errorf("held after the restart, yet written: %v", obj.Labels)
+	}
+
+	// Back: a claim still allocated on the node holds the MIG restore until
+	// its allocation is gone.
+	late := otherClassClaim(ns, "late")
+	if err := adminClient.Create(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	late.Status.Allocation = onNode(late, testDriverB, node, "gpu-b-0")
+	if err := adminClient.Status().Update(ctx, late); err != nil {
+		t.Fatalf("allocate the claim on the node: %v", err)
+	}
+	setManaged(t, node, "")
+	waitGPUPool(t, testPoolB, "the claim holds the MIG restore", func(gp *v1alpha1.GPUPool) bool {
+		e := stackEntry(gp, node)
+		return e != nil && e.GPUStack == v1alpha1.GPUStackMIGRestore && strings.Contains(e.GPUStackMessage, "MIG was changed")
+	})
+	if err := adminClient.Get(ctx, client.ObjectKey{Name: node}, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj.Labels[v1alpha1.LabelMIGConfig] != v1alpha1.MIGConfigAllDisabled {
+		t.Errorf("MIG restored while a claim is allocated: %v", obj.Labels)
+	}
+	if err := adminClient.Delete(ctx, late); err != nil {
+		t.Fatal(err)
+	}
+	pluginBack := func() {
+		t.Helper()
+		waitNode(t, node, "the layout restored", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelMIGConfig] == "all-3g.40gb" })
+		migManager(t, node)
+		waitNode(t, node, "the DRA plugin back", func(n *corev1.Node) bool {
+			_, ok := n.Labels[v1alpha1.LabelGPUStack]
+			return !ok
+		})
+		waitGPUPool(t, testPoolB, "waiting for the slices", func(gp *v1alpha1.GPUPool) bool {
+			e := stackEntry(gp, node)
+			return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUStack == v1alpha1.GPUStackDRAPluginOn
+		})
+		removePlugin = pluginPodOn(t, ds, node, testDriverB)
+		publish()
+		waitNode(t, node, "the saved layout removed", func(n *corev1.Node) bool {
+			_, ok := n.Annotations[v1alpha1.AnnotationSavedMIGConfig]
+			return !ok
+		})
+	}
+	pluginBack()
+
+	// Out again, now to the end.
+	setManaged(t, node, v1alpha1.LabelManagedFalse)
+	waitNode(t, node, "the DRA plugin taken off again", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelGPUStack] == v1alpha1.GPUStackWhole })
+	migOff()
 	migManager(t, node)
 	waitNode(t, node, "the device plugin on", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelDevicePlugin] == "true" })
 	setNodeGPUs(t, node, 2)
@@ -214,6 +471,9 @@ func TestGPUStackSwitch(t *testing.T) {
 		e := stackEntry(gp, node)
 		return e != nil && e.Phase == v1alpha1.NodePhaseUnmanaged && e.GPUStack == v1alpha1.GPUStackWholeCards
 	})
+
+	// The rest needs no right.
+	revoke()
 
 	// Back while two pods use nvidia.com/gpu on the node (D2, code review M3
 	// of part 3): nothing is written, the entry says what the switch waits
@@ -310,21 +570,7 @@ func TestGPUStackSwitch(t *testing.T) {
 		t.Errorf("the DRA plugin or MIG came back while the node advertises GPUs: %v", obj.Labels)
 	}
 	setNodeGPUs(t, node, 0)
-	waitNode(t, node, "the layout restored", func(n *corev1.Node) bool { return n.Labels[v1alpha1.LabelMIGConfig] == "all-3g.40gb" })
-	migManager(t, node)
-	waitNode(t, node, "the DRA plugin back", func(n *corev1.Node) bool {
-		_, ok := n.Labels[v1alpha1.LabelGPUStack]
-		return !ok
-	})
-	waitGPUPool(t, testPoolB, "waiting for the slices", func(gp *v1alpha1.GPUPool) bool {
-		e := stackEntry(gp, node)
-		return e != nil && e.Phase == v1alpha1.NodePhaseReturning && e.GPUStack == v1alpha1.GPUStackDRAPluginOn
-	})
-	publish()
-	waitNode(t, node, "the saved layout removed", func(n *corev1.Node) bool {
-		_, ok := n.Annotations[v1alpha1.AnnotationSavedMIGConfig]
-		return !ok
-	})
+	pluginBack()
 	// Other tests' nodes come and go in pool b: only this node's entry counts.
 	waitGPUPool(t, testPoolB, "the node managed again", func(gp *v1alpha1.GPUPool) bool { return stackEntry(gp, node) == nil })
 }
@@ -360,5 +606,10 @@ func TestGPUStackPatchRefusesRecreatedNode(t *testing.T) {
 	}
 	if err := p.patchNodeStack(ctx, again, move); err != nil {
 		t.Errorf("the write with the node's own uid: %v", err)
+	}
+	// Written, the node has a new version: a second move computed for the
+	// first one is refused as a conflict.
+	if err := p.patchNodeStack(ctx, again, move); !apierrors.IsConflict(err) {
+		t.Errorf("a move computed for an older version of the node: %v, want a conflict", err)
 	}
 }

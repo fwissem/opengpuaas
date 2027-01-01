@@ -3,7 +3,6 @@ package pools
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	resourcev1 "k8s.io/api/resource/v1"
 
@@ -53,7 +52,7 @@ func PoolBypass(in BypassInput) string {
 	case 1:
 		return "The DeviceClass " + names[0] + " can give the cards of this pool without a reservation. Add it to protectedDeviceClasses in the installation, or remove it."
 	default:
-		return "The DeviceClasses " + strings.Join(names, ", ") + " can give the cards of this pool without a reservation. Add them to protectedDeviceClasses in the installation, or remove them."
+		return "The DeviceClasses " + NameList(names) + " can give the cards of this pool without a reservation. Add them to protectedDeviceClasses in the installation, or remove them."
 	}
 	// A protected class that is not there may come back, so it counts; only a
 	// class that selects another driver proves that it gives no such card.
@@ -83,7 +82,7 @@ func PoolBypass(in BypassInput) string {
 		return ""
 	}
 	slices.Sort(through)
-	names := strings.Join(slices.Compact(through), ", ")
+	names := NameList(slices.Compact(through))
 	return CountText(count, "claim through "+names+" can take cards of this pool: an administrator must delete it.",
 		"claims through "+names+" can take cards of this pool: an administrator must delete them.")
 }

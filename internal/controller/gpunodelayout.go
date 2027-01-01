@@ -28,7 +28,7 @@ import (
 )
 
 const (
-	layoutDriver  = "gpu.nvidia.com"
+	layoutDriver  = inventory.NVIDIADriver
 	layoutRefresh = time.Minute
 )
 

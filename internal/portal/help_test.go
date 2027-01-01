@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
@@ -329,11 +330,13 @@ func TestAdminGuidePage(t *testing.T) {
 	}
 }
 
-// TestAdminGuideLinksLand: every "How this works" link of the Admin pages to
-// a section of the Guide names a heading the Guide has.
+// TestAdminGuideLinksLand: every "How this works" link of the Admin pages,
+// drawn with a node outside OpenGPUaaS, and of their toasts to a section of
+// the Guide names a heading the Guide has.
 func TestAdminGuideLinksLand(t *testing.T) {
 	t.Parallel()
 	s := newWriteServer(t)
+	outside(s, "node-b", "pool-b", &v1alpha1.UnmanagedNodeStatus{Node: "node-b", Phase: v1alpha1.NodePhaseUnmanaged})
 	guide := s.do(http.MethodGet, routeAdminGuide, "root").Body.String()
 	links := 0
 	for _, tab := range adminMenu {
@@ -347,6 +350,11 @@ func TestAdminGuideLinksLand(t *testing.T) {
 	}
 	if links == 0 {
 		t.Error("no Admin page links to a section of the Guide")
+	}
+	for flash, link := range flashLinks {
+		if anchor, ok := strings.CutPrefix(link.Href, routeAdminGuide+"#"); ok && !strings.Contains(guide, ` id="`+anchor+`">`) {
+			t.Errorf("the toast %s links to %s, which the Guide does not have", flash, link.Href)
+		}
 	}
 }
 

@@ -55,6 +55,49 @@ One MIG mode applies to the whole cluster: **Static** (the default) or **Dynamic
    The **MIG mode** card shows no warning, and its list "Switches, newest first" names the last ten switches, who made each and when; the History on Reservations lists them too, as "Install".
 6. **Undo.** The same steps the other way. Going back to Static clears the Technology Preview acknowledgment.
 
+### Plan a slice layout for a node (Technology Preview)
+
+Technology Preview, not for production. It only estimates: nothing is cut, no label is written, no node restarts. This version cannot apply a layout. There is no portal page for it; a cluster administrator uses `oc`.
+
+It needs the activity source `prometheus` (`--activity-source=prometheus`), which reads the numbers of the cards from the GPU exporter. The node must be managed by OpenGPUaaS.
+
+1. Ask for the cards of the node. The name is the name of the node:
+
+   ```sh
+   oc apply -f - <<'EOF'
+   apiVersion: opengpuaas.io/v1alpha1
+   kind: GPUNodeLayout
+   metadata:
+     name: <node>
+   EOF
+   oc get gpunodelayout <node> -o yaml
+   ```
+
+   `status.cards` lists each card with its number, UUID, slices, and the reservations and claims that hold it. The controller reads them again every minute.
+
+2. Add the cards you want to change to `spec.cards` (`oc edit gpunodelayout <node>`). A card you leave out does not change. The node must carry the label `nvidia.com/gpu.count`, which GPU Feature Discovery sets:
+
+   ```yaml
+   spec:
+     cards:
+     - index: 0
+       uuid: <the UUID from status.cards>
+       mode: Mig            # or Whole, then without profiles
+       profiles:
+         1g.10gb: 2
+         3g.40gb: 1
+   ```
+
+3. Read the status again, once `status.observedGeneration` equals `metadata.generation`:
+   - `phase: Ready`: `changed` lists the cards that would change, `modeChanges` those where MIG goes on or off, `plan` the whole layout after it.
+   - `phase: Refused`: `reason` says why. When something holds a card that must change, `blocked` lists it.
+
+   A plan is also refused while MIG Manager is applying another layout or has failed, and while a node that came back to OpenGPUaaS is still being switched.
+
+`Ready` does not say that the card accepts this mix of slices: sizes and combinations are not checked. Compare them with NVIDIA's list for your card.
+
+Delete the request when you are done: `oc delete gpunodelayout <node>`. The cards stay as they are.
+
 <!-- part 231 -->
 ### Where the settings live and who applies them
 

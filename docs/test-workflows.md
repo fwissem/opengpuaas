@@ -145,6 +145,9 @@ GAP-1: neither guide nor portal has a team admin. A team has no role of its own:
 | A26 | `/admin/observe/problems` | Open the tab **Problems**; read the row of a card with Xid 79; choose its node, click **Filter**; click **Download CSV**. | The row says what to do; the URL and the address of the file carry `node`; a file downloads. | no | a card that reports Xid 79 |
 | A27 | `/admin/observe/problems` | Click the card of the problem. | Heading "Card N, ..."; the text "last error: 79". | no | as A26 |
 | A28 | `/admin/overview` | Open the old address, then the tab **Over time** of Observe; click **Download CSV** of the days. | 303 to `/admin/observe/time`; heading **Over time**; each pool has "Found idle" and "Hours recorded", or "no data" with the reason, then "Demand" and "Top consumers"; a file downloads. | no | none |
+| A29 | `/admin/pools` | Under **Nodes**, on a node without a reservation, click the switch **Managed by OpenGPUaaS**; **Cancel**; click it again, **Take out of OpenGPUaaS**. Then the same to bring it back: **Bring back to OpenGPUaaS**. | Page "Take node N out of OpenGPUaaS?" says "No reservation runs on it now." and that it can be undone; after Cancel the switch is still on; toast "Node taken out of OpenGPUaaS. ..."; the switch is off and the row says "Not managed". Back: page "Bring node N back to OpenGPUaaS?"; toast "Node brought back to OpenGPUaaS. ..."; the switch is on. | yes, both ways | CI only; the right to change nodes |
+| A30 | `/admin/pools` | The same switch on a node with a reservation, **Take out of OpenGPUaaS**. | The page says that the reservation runs to its end, and lists it with **Delete now**; after it the row says "Leaving OpenGPUaaS - 1 reservation left, last ends DATE"; the reservation is still there. | yes | CI only; a node with a reservation |
+| A31 | `/admin/pools` | The switch of a node outside OpenGPUaaS while a pod uses its GPUs. | The page says "Not possible yet", names the pod and has no button to bring the node back; **Back to the nodes** returns; nothing is written. | nothing to confirm | CI only; a node outside with a GPU pod |
 
 **Break-glass.** The guide describes removing a stuck claim, allocation pod or finalizer with `oc` only. The portal has no page for it, so the suite has no journey. See GAP-6.
 
@@ -211,7 +214,7 @@ The suite applies these on every page it opens and after every action. They are 
 
 The suite lives in `test/workflows`: Node (ESM), Playwright and a Chromium-based browser, as `test/a11y` (axe-core is the file `test/a11y/axe.min.js`). The repository pins Playwright in `test/workflows/package-lock.json`. The package is installed only for tests. The lab runner also accepts a separate `node_modules` directory.
 
-**In CI.** For ready pull requests that change the portal, a package it is built from (`go list -deps ./cmd/portal`), its dependencies, the end-to-end tests or the check itself, the verify job runs browser journeys after `make fast`; for the others its log and summary say `journeys: NOT RUN`. Each journey uses the portal handlers over local HTTPS with a fresh in-memory API and a test login. No cluster or real credentials are needed. The inventory in `internal/portal/journeys_list_test.go` accounts for every journey. The lab still runs all 67, including the 11 that need live services or controller behaviour.
+**In CI.** For ready pull requests that change the portal, a package it is built from (`go list -deps ./cmd/portal`), its dependencies, the end-to-end tests or the check itself, the verify job runs browser journeys after `make fast`; for the others its log and summary say `journeys: NOT RUN`. Each journey uses the portal handlers over local HTTPS with a fresh in-memory API and a test login. No cluster or real credentials are needed. The inventory in `internal/portal/journeys_list_test.go` accounts for every journey: each is in the CI list or has a reason to run on the lab only, and each is in the lab table or has a reason to run in CI only. A journey in none of them fails `make fast`. The lab runs 68, including the 11 that need live services or controller behaviour. It does not run `A-nodes`, which would take real nodes out of the pools that other scenarios use.
 
 To run the CI suite locally with a Chromium-based browser already installed, start at the repository root and set `JOURNEYS_BROWSER` to the browser executable.
 
@@ -222,7 +225,7 @@ JOURNEYS_BROWSER=/usr/bin/google-chrome make journeys
 
 The target prints the report directory. A missing report, a skipped journey or a failed check fails the run. On failure, GitHub keeps reports and screenshots for seven days in the `journey-failures` artifact. Use the journey ID and failing step to reproduce the problem locally.
 
-**Journeys written** (77; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+**Journeys written** (78; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
@@ -230,6 +233,7 @@ The target prints the report directory. A missing report, a skipped journey or a
 | `user2.mjs` | `U-full-pool` (U3, U16), `U-use-in-pod` (U7), `U-help-search` (F9), `U-help` (U8, U29), `U-add-days-bound` (U10), `U-extend-expired` (U11), `U-release-with-pods` (U15), `U-lifetime-request` (U17, U18), `U-ending-soon` and `U-ending-amber` (U19), `U-past-reservations` (U22), `U-billing` (U23, U24), `U-limit-table` (U25), `U-no-team` (U26), `U-theme` (U27), `U-sign-out` (U28), `U-no-reload-while-typing` (check 8), `U-idle-warning` (U20), `U-usage-range` (U21), `U-show-sizes` (F3), `U-offline-pool` (U30) |
 | `admin.mjs` | `A-home` (A1), `A-reservations` (A2, A3), `A-pools-and-cards` (A11), `A-teams-namespaces` (A10) |
 | `admin2.mjs` | `A-renew` (A4, A5), `A-delete` (A6), `A-reclaim` (A7), `A-make-lifetime` (A8), `A-past` (A9), `A-pool-settings` (A12, A13), `A-price` (A14), `A-maintenance` (A15, A16), `A-usage` (A17, A18), `A-observe` (A25-A28), `A-settings` (A19-A21), `A-guide` (A22), `A-inventory` (A24) |
+| `nodes.mjs` (CI only) | `A-nodes` (A29-A31) |
 | `team.mjs` | `T-approve-lifetime` (T1, A23), `T-approve-needs-limit` (T2), `T-refuse-lifetime` (T3), `T-team-quota` (T5, T6, T9), `T-team-switches` (T7, T8), `T-namespace-labels` (T10-T12), `B-own-request` (B20), `B-approve-stale` (B21), `B-team-quota-invalid` (B22) |
 | `bad.mjs` | `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14) |
 | `bad2.mjs` | `B-over-quota` (B1), `B-no-access` (B2), `B-no-team-no-level` (B5, B6), `B-stale-forms` (B8), `B-release-twice` (B10), `B-two-tabs` (B11, B12), `B-session-expiry` (B15), `B-csrf` (B16), `B-not-found` (B17), `B-rate-limit` (B18), `B-admin-routes` (T4, B19), `B-reclaim-no-reason` (B23) |
@@ -245,7 +249,7 @@ The target prints the report directory. A missing report, a skipped journey or a
 export E2E_USER_PASSWORD=...            # as for every e2e scenario; never on a command line
 export E2E_WORKFLOWS_NODE_MODULES=/path/to/node_modules   # default: test/a11y/node_modules
 export A11Y_BROWSER=/path/to/chromium-based-browser       # default: Edge at its Windows path
-go test -count=1 -v -tags 'e2e' -run 'TestWorkflows' -timeout 60m ./test/e2e/            # all journeys but those of section 2.5, one by one, about 47 minutes
+go test -count=1 -v -tags 'e2e' -run 'TestWorkflows' -timeout 60m ./test/e2e/            # all journeys but the CI-only ones, one by one, about 47 minutes
 E2E_WORKFLOWS_WORKERS=4 go test -count=1 -v -tags 'e2e' -parallel 4 -run 'TestWorkflows' -timeout 90m ./test/e2e/   # 4 at a time
 go test -count=1 -v -tags 'e2e' -run 'TestWorkflows/U-release' -timeout 30m ./test/e2e/  # one; a group by regular expression: -run 'TestWorkflows/(U-release|A-renew)$'
 ```
