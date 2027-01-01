@@ -3,9 +3,12 @@ package operator
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +33,25 @@ func onePass(r *Reconciler, cr *v1alpha1.OpenGPUaaS, on bool) (ctrl.Result, meta
 		return res, metav1.Condition{}
 	}
 	return res, *c
+}
+
+// TestOfferedProfilesOutOfTime: no answer to the second page is an error that
+// says so, and all pages have one limit of time together. The status shows this
+// error, and never the address of the request.
+func TestOfferedProfilesOutOfTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		k := newAIKube()
+		k.blank, k.countTo, k.noCount = claimPage, claimPage, errHangs
+		began := time.Now()
+		offered, err := (&Reconciler{Kube: k}).offeredProfiles(t.Context(), optionRemoval{})
+		if offered != "" || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "within its limit of time") || time.Since(began) != usesLimit || showsRequest(err.Error()) {
+			t.Errorf("%q, %v after %s", offered, err, time.Since(began))
+		}
+		k.noCount = noAnswer(io.ErrUnexpectedEOF)
+		if _, err := (&Reconciler{Kube: k}).offeredProfiles(t.Context(), optionRemoval{}); !errors.Is(err, io.ErrUnexpectedEOF) || showsRequest(err.Error()) {
+			t.Errorf("the connection broke: %v", err)
+		}
+	})
 }
 
 // TestOpenShiftAIProfilesGoFirst: a profile that OpenShift AI still offers
@@ -86,7 +108,18 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 		k.objs[profileRight] = right
 		k.named, k.noCount = 0, errors.New("timeout")
 		waits("they cannot be counted", "RemoveFailed", "timeout")
-		k.noCount = nil
+		// A page that has none says nothing of the next one.
+		k.noCount, k.blank, k.named = nil, 2*claimPage, 1
+		waits("named on the last page", ReasonDisablingProfiles, "1 hardware")
+		k.named, k.unmarked = 0, true
+		waits("offered on the last page", ReasonDisablingProfiles, "team-a/gpur-late")
+		k.noCount, k.countTo = errors.New("timeout"), claimPage
+		waits("the second page cannot be read", "RemoveFailed", "timeout")
+		k.noCount = apierrors.NewResourceExpired("the continue token is too old")
+		waits("the second page has expired", "RemoveFailed", "too old")
+		k.noCount = apierrors.NewNotFound(schema.GroupResource{Resource: "gpureservations"}, "")
+		waits("the second page is not found", "RemoveFailed", "not found")
+		k.unmarked, k.blank, k.noCount, k.countTo = false, 0, nil, 0
 		if _, c := onePass(r, cr, tc.on); c.Reason != tc.reason || len(k.optional()) > 0 {
 			t.Errorf("%s: reason %q, want %q; left %v", name, c.Reason, tc.reason, k.optional())
 		}
@@ -123,6 +156,10 @@ func TestOpenShiftAIProfilesGoFirst(t *testing.T) {
 			func(k *aiKube) { k.unasked = nil },
 		},
 		"the reservations cannot be read": {func(k *aiKube) { k.noCount = errors.New("timeout") }, func(k *aiKube) { k.noCount = nil }},
+		"their second page cannot be read": {
+			func(k *aiKube) { k.blank, k.countTo, k.noCount = claimPage, claimPage, errors.New("timeout") },
+			func(k *aiKube) { k.noCount = nil },
+		},
 	} {
 		k := newAIKube()
 		r, cr := aiReconciler(k, all), readyCR()
