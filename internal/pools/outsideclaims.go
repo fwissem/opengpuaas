@@ -53,7 +53,7 @@ func (o *OutsideClaims) AddReservations(reservations []v1alpha1.GPUReservation) 
 			continue
 		}
 		o.reserved[ga.UID] = v1alpha1.GPUReservation{
-			ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: ga.Name, UID: ga.UID},
+			ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: ga.Name, UID: ga.UID, DeletionTimestamp: ga.DeletionTimestamp},
 			Spec:       v1alpha1.GPUReservationSpec{Pool: ga.Spec.Pool},
 		}
 	}
@@ -73,14 +73,15 @@ func (o *OutsideClaims) AddClaims(claims []resourcev1.ResourceClaim) {
 			continue
 		}
 		c := outsideClaim{pools: named}
-		c.claim.Namespace, c.claim.Name = claim.Namespace, claim.Name
-		// The controller labels every claim it makes, and sees no other: one
-		// without the label is never judged, whoever its owner is. One with it
-		// is, and if it is not what was reserved the reservation is Failed.
+		c.claim.Namespace, c.claim.Name, c.claim.DeletionTimestamp = claim.Namespace, claim.Name, claim.DeletionTimestamp
+		// The controller labels every claim it makes, and its copy holds no
+		// other. It reads one without the label only in a few cases, as when it
+		// makes its own and the name is taken, so it may never judge it: such a
+		// claim is named, and can be one in use that lost its label.
 		labelled := claim.Labels[reservation.LabelPartOf] == reservation.PartOfValue
 		// The texts of an owner are the user's, of any length: only an owner
 		// that can be the reservation of this claim is kept. Without one the
-		// claim is proven to be outside.
+		// claim has no confirmed reservation, whatever is read later.
 		if owner := metav1.GetControllerOf(claim); labelled && owner != nil && owner.Kind == "GPUReservation" &&
 			len(owner.Name) <= maxOwnerText && len(owner.UID) <= maxOwnerText && claim.Name == reservation.ClaimName(owner.Name) {
 			c.claim.OwnerReferences = []metav1.OwnerReference{{Kind: owner.Kind, Name: owner.Name, UID: owner.UID, Controller: new(true)}}
@@ -91,17 +92,19 @@ func (o *OutsideClaims) AddClaims(claims []resourcev1.ResourceClaim) {
 	}
 }
 
-// isReserved tells whether the claim is the one that the controller makes for a
-// reservation: by namespace, controlling owner and name, for its pool and no
-// other one, and with the label (AddClaims). The label alone proves nothing, and
-// an owner alone would cover any number of claims.
+// isReserved tells whether the claim has the marks of the one that the controller
+// makes for a reservation: namespace, controlling owner and name, its pool and no
+// other one, and the label (AddClaims). The label alone proves nothing, and an
+// owner alone would cover any number of claims. The controller does not judge a
+// claim that is being deleted, and a pod can keep it for long: it counts only
+// while its reservation is being deleted too, as the release then ends it.
 func (o *OutsideClaims) isReserved(c *outsideClaim) bool {
 	owner := metav1.GetControllerOf(&c.claim)
 	if owner == nil {
 		return false
 	}
 	ga, ok := o.reserved[owner.UID]
-	return ok && ga.Namespace == c.claim.Namespace && controls(&ga, &c.claim) &&
+	return ok && (c.claim.DeletionTimestamp == nil || ga.DeletionTimestamp != nil) && ga.Namespace == c.claim.Namespace && controls(&ga, &c.claim) &&
 		slices.Equal(c.pools, []string{ga.Spec.Pool}) && c.claim.Name == reservation.ClaimName(ga.Name)
 }
 
