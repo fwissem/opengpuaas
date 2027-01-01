@@ -857,7 +857,12 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 				// Refused for good: deleted after refusedReservationTTL (F3).
 				r.scheduleRefusedDeletion(&ga, time.Now())
 			}
-			res, err := r.finish(ctx, orig, &ga, ctrl.Result{}, nil)
+			var res ctrl.Result
+			if hasFinalizer && !r.cfg.offersPool(ga.Spec.Pool) {
+				// Admitted once: its first status was lost, and its claim is gone.
+				res.RequeueAfter, err = r.dropLeftPod(ctx, &ga)
+			}
+			res, err = r.finish(ctx, orig, &ga, res, err)
 			if err != nil || r.events.dropped {
 				return res, err
 			}
@@ -1285,6 +1290,12 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	}
 
 	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, mode, poolErr, rules)
+	if claim == nil && err == nil && !r.cfg.offersPool(ga.Spec.Pool) {
+		// Here, whatever ensureClaim said: nothing else would look for the pod.
+		var after time.Duration
+		after, err = r.dropLeftPod(ctx, ga)
+		timer.at(after)
+	}
 	if claim == nil || err != nil {
 		r.applyExpiry(ga, expired)
 		timer.at(retry)
@@ -1366,6 +1377,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 		case !offered:
 			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
 			if _, err := r.dropLeftPod(ctx, ga); err != nil {
+				r.applyExpiry(ga, expired)
 				return ctrl.Result{}, err
 			}
 		default:
@@ -1438,8 +1450,10 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		} else if err != nil {
 			return nil, false, 0, err
 		}
-		// Before the end and the team: neither can bring a GPU any more.
-		if poolErr == nil && rules.poolRemoved {
+		// A pool being removed, or that has left the settings. Before the end,
+		// the team, the switch and the access: none can bring a GPU any more.
+		removed := poolErr == nil && rules.poolRemoved
+		if removed || !r.cfg.offersPool(ga.Spec.Pool) {
 			// A claim that runs may be missing in the copy only: go on with
 			// the one the API server has, as after a create that finds it.
 			if isReserved(ga) {
@@ -1449,7 +1463,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 					return claim, false, 0, nil
 				}
 			}
-			return nil, false, 0, r.requestRemoved(ctx, ga)
+			if removed {
+				return nil, false, 0, r.requestRemoved(ctx, ga)
+			}
+			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
+			return nil, false, 0, nil
 		}
 		if expired {
 			// Do not take a device for an assignment that has already ended.
@@ -1466,13 +1484,6 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 				r.setPending(ga, team.reason, teamPendingMessage(ga, team))
 			}
 			return nil, false, 0, nil
-		}
-		// Before the switch and the access: neither can bring a GPU of a pool
-		// that has left the settings.
-		if !r.cfg.offersPool(ga.Spec.Pool) {
-			r.setPending(ga, v1alpha1.ReasonUnknownPool, unknownPoolMessage(ga.Spec.Pool, r.cfg.Pools))
-			retry, err := r.dropLeftPod(ctx, ga)
-			return nil, false, retry, err
 		}
 		// A pool switched off takes no new reservation; the GPUPool watch
 		// requeues the assignment when it is switched on again. An unreadable
@@ -2366,9 +2377,9 @@ func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1
 		return 0, nil
 	}
 	claim := &resourcev1.ResourceClaim{}
-	err = r.apiReader.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, claim)
+	err = r.apiReader.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, claim)
 	if client.IgnoreNotFound(err) != nil {
-		return 0, fmt.Errorf("get claim %s: %w", ga.Status.ClaimName, err)
+		return 0, fmt.Errorf("get claim %s: %w", ClaimName(ga.Name), err)
 	}
 	if err == nil && metav1.IsControlledBy(claim, ga) &&
 		(claim.DeletionTimestamp.IsZero() || len(podConsumers(claim.Status.ReservedFor, pod.UID)) > 0) {

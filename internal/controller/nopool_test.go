@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
@@ -156,6 +158,18 @@ func (n *nodesWorld) look(t *testing.T) (ctrl.Result, error) {
 	t.Helper()
 	return n.reconcileActive(t.Context(), n.ga, teamAccessState{status: metav1.ConditionTrue}, true, v1alpha1.PoolModeSliced, nil,
 		&poolRulesState{access: pools.Access{Open: n.cfg.offersPool(n.ga.Spec.Pool)}})
+}
+
+// otherOwner gives the name of the request's claim to a claim that is not the
+// request's, with or without the label only the controller sets.
+func (n *nodesWorld) otherOwner(t *testing.T, labelled bool) {
+	t.Helper()
+	c := n.claim.DeepCopy()
+	c.OwnerReferences, c.UID = nil, "another"
+	if !labelled {
+		c.Labels = nil
+	}
+	n.put(c)
 }
 
 func givenGPU(c *resourcev1.ResourceClaim) {
@@ -431,6 +445,151 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 		n.copy.drop(n.claim)
 		if res, err := n.look(t); err != nil || res.RequeueAfter == 0 || n.pod(t) == nil || reservedReason(n.ga) != v1alpha1.ReasonUnknownPool {
 			t.Errorf("%+v, %v, pod there %t; want the pod of a claim with a GPU left alone, and a new look", res, err, n.pod(t) != nil)
+		}
+	})
+
+	// Whatever a look says of a request without a claim, the pod goes, and a
+	// claim the copy does not show keeps a hold as it is.
+	refused := func(n *nodesWorld) {
+		n.ga.Status.Phase = v1alpha1.PhaseFailed
+		setCondition(n.ga, v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonOverQuota, "x")
+	}
+	ended := func(n *nodesWorld) { n.ga.Status.ExpiresAt = &metav1.Time{Time: time.Now().Add(-time.Minute)} }
+	on := teamAccessState{status: metav1.ConditionTrue}
+	off := teamAccessState{status: metav1.ConditionFalse, reason: v1alpha1.ReasonTeamDisabled}
+	for name, tt := range map[string]struct {
+		state   func(*nodesWorld)
+		team    teamAccessState
+		poolErr error
+		phase   v1alpha1.GPUReservationPhase
+		want    string
+	}{
+		"the end has passed":               {ended, on, nil, v1alpha1.PhaseExpired, v1alpha1.ReasonUnknownPool},
+		"the team is off":                  {func(*nodesWorld) {}, off, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"the namespace cannot be read":     {func(*nodesWorld) {}, teamAccessState{status: metav1.ConditionUnknown, err: errors.New("x")}, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"the settings cannot be read":      {func(*nodesWorld) {}, on, errors.New("x"), v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+		"it was refused":                   {refused, on, nil, v1alpha1.PhaseFailed, v1alpha1.ReasonOverQuota},
+		"it was refused and has ended":     {func(n *nodesWorld) { refused(n); ended(n) }, on, nil, v1alpha1.PhaseExpired, v1alpha1.ReasonUnknownPool},
+		"the claim of its name is not it":  {func(n *nodesWorld) { n.otherOwner(t, true) }, on, nil, v1alpha1.PhaseFailed, v1alpha1.ReasonNameConflict},
+		"another has the name, unlabelled": {func(n *nodesWorld) { n.otherOwner(t, false) }, on, nil, v1alpha1.PhasePending, v1alpha1.ReasonUnknownPool},
+	} {
+		t.Run("no claim, "+name, func(t *testing.T) {
+			n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+			n.drop(n.claim)
+			tt.state(n)
+			n.trimmed(t)
+			if c := n.stored(t); c != nil && c.Labels[LabelPartOf] == "" { // as the cache: only labelled ones
+				n.copy.drop(c)
+			}
+			if err := n.decide(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			there := n.stored(t) != nil
+			for i := range 2 {
+				res, err := n.reconcileActive(t.Context(), n.ga, tt.team, true, v1alpha1.PoolModeSliced, tt.poolErr, &poolRulesState{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 && (res.RequeueAfter == 0 || res.RequeueAfter > shortRequeue) {
+					t.Errorf("look again in %s, want it soon: the pod may have changed", res.RequeueAfter)
+				}
+			}
+			if n.pod(t) != nil || (n.stored(t) != nil) != there || n.ga.Status.Phase != tt.phase || reservedReason(n.ga) != tt.want {
+				t.Errorf("pod there %t, claim there %t (before %t), phase %s, reason %s; want no pod, the claim as it was, %s, %s",
+					n.pod(t) != nil, n.stored(t) != nil, there, n.ga.Status.Phase, reservedReason(n.ga), tt.phase, tt.want)
+			}
+		})
+	}
+
+	t.Run("no claim, its first status was lost", func(t *testing.T) {
+		n := running(t, time.Minute, false)
+		n.cfg.Pools, n.slots = []string{"other"}, nil
+		ga := n.asStored(t)
+		ga.Status = v1alpha1.GPUReservationStatus{}
+		pod := buildAllocationPod(ga, n.claim.Name, "img", nil)
+		if err := controllerutil.SetControllerReference(ga, pod, n.client.Scheme()); err != nil {
+			t.Fatal(err)
+		}
+		n.drop(n.claim)
+		n.put(ga, pod)
+		if got := n.reconciled(t); got.Status.Phase != v1alpha1.PhaseFailed || n.pod(t) != nil {
+			t.Errorf("phase %s, pod there %t; want it refused and no pod", got.Status.Phase, n.pod(t) != nil)
+		}
+	})
+
+	for name, tm := range map[string]teamAccessState{"": on, ", its namespace cannot be read": {status: metav1.ConditionUnknown, err: errors.New("x")}} {
+		t.Run("a hold whose claim only the copy does not show"+name, func(t *testing.T) {
+			n := unlistedWorld(t, false, givenGPU)
+			for range 2 {
+				if _, err := n.look(t); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !isReserved(n.ga) {
+				t.Fatal("not reserved")
+			}
+			if err := n.decide(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			n.copy.drop(n.claim)
+			if _, err := n.reconcileActive(t.Context(), n.ga, tm, true, v1alpha1.PoolModeSliced, nil, &poolRulesState{}); err != nil {
+				t.Fatal(err)
+			}
+			if !isReserved(n.ga) || len(n.ga.Status.PendingCloses) != 0 {
+				t.Errorf("reserved %t, ended holds %v; want the hold and its bill to go on", isReserved(n.ga), n.ga.Status.PendingCloses)
+			}
+		})
+	}
+
+	t.Run("no claim, and that cannot be read", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.drop(n.claim)
+		n.trimmed(t)
+		n.live.fail = func(o client.Object) error {
+			if _, ok := o.(*resourcev1.ResourceClaim); ok {
+				return apierrors.NewServiceUnavailable("no answer")
+			}
+			return nil
+		}
+		if _, err := n.look(t); err == nil || n.pod(t) == nil {
+			t.Errorf("error %v, pod there %t; want the error and the pod kept", err, n.pod(t) != nil)
+		}
+	})
+
+	t.Run("no claim, and the pod changes while it is deleted", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+		n.drop(n.claim)
+		n.trimmed(t)
+		changed := false
+		n.client = lateChange{n.client, func(o client.Object) error {
+			if _, ok := o.(*corev1.Pod); ok && !changed {
+				changed = true
+				n.put(n.pod(t))
+			}
+			return nil
+		}}
+		if res, err := n.look(t); err != nil || res.RequeueAfter == 0 || n.pod(t) == nil {
+			t.Errorf("%+v, %v, pod there %t; want it kept, and a new look", res, err, n.pod(t) != nil)
+		}
+		if _, err := n.look(t); err != nil || n.pod(t) != nil {
+			t.Errorf("%v, pod there %t; want it gone", err, n.pod(t) != nil)
+		}
+	})
+
+	t.Run("the claim is being deleted, the end has passed and the pod cannot be read", func(t *testing.T) {
+		n := unlistedWorld(t, false, func(c *resourcev1.ResourceClaim) {
+			givenGPU(c)
+			c.DeletionTimestamp, c.Finalizers = &metav1.Time{Time: time.Now()}, []string{resourcev1.Finalizer}
+		})
+		ended(n)
+		n.live.fail = func(o client.Object) error {
+			if _, ok := o.(*corev1.Pod); ok {
+				return apierrors.NewServiceUnavailable("no answer")
+			}
+			return nil
+		}
+		if _, err := n.look(t); err == nil || n.ga.Status.Phase != v1alpha1.PhaseExpired {
+			t.Errorf("error %v, phase %s; want the error, and Expired", err, n.ga.Status.Phase)
 		}
 	})
 
