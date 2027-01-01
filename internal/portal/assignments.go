@@ -178,7 +178,10 @@ type AssignmentView struct {
 	PoolTitle    string `json:"-"`
 	ResourcePool string `json:"-"`
 	Anchor       string `json:"-"`
-	ExpiresText  string `json:"-"`
+	// OpenShiftAI says where a marked reservation stands with OpenShift AI;
+	// nil when it is not marked.
+	OpenShiftAI *aiLine `json:"-"`
+	ExpiresText string  `json:"-"`
 	// EndsIn is the time left of a Reserved assignment, not being
 	// released, ending within 3 days, for its "Ends in" chip; EndsSoon turns the chip gold when less
 	// than a quarter of its own span is left.
@@ -643,8 +646,8 @@ func (s *Server) assignmentView(a *v1alpha1.GPUReservation, writable bool, timed
 	if n, whole := a.Spec.WholeCards(); whole {
 		v.Cards = int(n)
 	}
-	//nolint:staticcheck // SA1019: holdEndedAt is still written for one release (decision 86); a hold it dates is a hold.
-	v.everHeld = st.ReservedAt != nil || st.HoldEndedAt != nil || len(st.PendingCloses) > 0
+	v.OpenShiftAI = openShiftAILine(a, v.PoolTitle)
+	v.everHeld = everHeld(st)
 	if st.ReservedAt != nil {
 		at := st.ReservedAt.UTC()
 		v.reservedAt = &at
@@ -1118,6 +1121,12 @@ func statusText(v *AssignmentView, releasing bool) string {
 		return replaceName(v.Message, v.Pool, v.PoolTitle)
 	}
 	return v.Message
+}
+
+// everHeld tells a reservation that had a GPU, whether or not it still has.
+func everHeld(st *v1alpha1.GPUReservationStatus) bool {
+	//nolint:staticcheck // SA1019: holdEndedAt is still written for one release (decision 86); a hold it dates is a hold.
+	return st.ReservedAt != nil || st.HoldEndedAt != nil || len(st.PendingCloses) > 0
 }
 
 // failedPhase tells a reservation the controller failed (Refused or Failed):
@@ -1768,6 +1777,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		teamed++
 		page.Namespaces = append(page.Namespaces, v)
 		page.AnyWritable = page.AnyWritable || n.Writable
+		v.proposeDays(r.URL.Query())
 		for _, a := range v.Assignments {
 			if a.InFlight && page.LiveAnchor == "" {
 				page.Live, page.LiveAnchor = s.now().Unix(), a.Anchor

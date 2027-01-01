@@ -182,6 +182,7 @@
         <details><summary>Technical details</summary>
           <dl class="facts">{{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}{{if .Card}}<dt>Card</dt><dd><code>{{.Card}}</code></dd>{{end}}</dl>
         </details></dd>{{end}}
+      {{with .OpenShiftAI}}<dt>OpenShift AI</dt><dd>{{gb .Text}}{{with .Profile}} <strong>{{.}}</strong> for your workbench or model server.{{end}}</dd>{{end}}
       <dt>Pods using it</dt><dd>{{.Consumers}}</dd>
       <dt>Requested by</dt><dd>{{if .Requester}}{{.Requester}}{{else}}<span class="muted">(created outside the portal)</span>{{end}}</dd>
       <dt>Requested</dt><dd>{{template "localtime" .CreatedAt}}{{if not .Lifetime}}, for {{days .Duration}}{{end}}</dd>
