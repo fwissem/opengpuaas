@@ -183,13 +183,25 @@ export const journeys = [
       const open = () => poolCard(w, fx.poolSlice).locator('summary', { hasText: 'price entries of' });
       await w.click(open(), 'open the price entries');
       const card = poolCard(w, fx.poolSlice);
+      const day = await card.locator('input[name="priceFrom"]').inputValue();
       await card.getByLabel(/^Cost per GB-hour/).fill('0.55');
       await w.click(card.getByRole('button', { name: 'Add price entry' }), 'Add price entry');
       await toast(w, 'Price entry added.');
-      const remove = poolCard(w, fx.poolSlice).getByRole('button', { name: /Remove/ });
-      if (!(await remove.count())) await w.click(open(), 'open the price entries');
-      await w.click(remove.first(), 'Remove the entry');
+      // The controller records the entry in the pool's status. A removal that meets
+      // that write is refused ("Changed since you looked"), so wait until this very
+      // entry shows its amount with a unit (only a recorded one has it).
+      const added = poolCard(w, fx.poolSlice).locator('tr').filter({ has: page.locator(`[id="price-${fx.poolSlice}-${day}T00:00:00Z"]`) });
+      const remove = added.getByRole('button', { name: /Remove/ });
+      await w.until('the controller has recorded the new entry', async () => {
+        const rows = await added.count();
+        w.must(rows <= 1, `${rows} rows for the new entry`);
+        if (rows === 1 && /^0\.55 \S/.test((await added.locator('td').first().innerText()).trim()) && (await remove.count()) === 1) return true;
+        await w.reload('reload Pools and cards');
+        return false;
+      });
+      await w.click(remove, 'Remove the entry');
       await toast(w, 'Entry removed.');
+      w.check((await added.count()) === 0, 'the removed entry is still listed');
     },
   },
 
