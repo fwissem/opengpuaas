@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 
@@ -15,6 +16,7 @@ func userJourneyCases() map[string]journeyCase {
 	return map[string]journeyCase{
 		"U-inventory":              {},
 		"U-reserve-slice":          {verify: verifyJourneyRequester},
+		"U-reserve-cost":           {seed: seedJourneyCost, verify: verifyJourneyMarked},
 		"U-reserve-whole-card":     {verify: verifyJourneyRequester},
 		"U-add-days":               {seed: reserved, verify: verifyJourneyHours(25)},
 		"U-release":                {seed: reserved, verify: verifyJourneyReleased},
@@ -44,6 +46,24 @@ func verifyJourneyRequester(t *testing.T, s testServer, fx map[string]string) {
 	}
 	if a.Spec.Requester != "alice" {
 		t.Error("wrong requester on the created reservation")
+	}
+}
+
+// seedJourneyCost gives the pool a price and opens it to OpenShift AI.
+func seedJourneyCost(_ *testing.T, s testServer, fx map[string]string) {
+	openToAI(s, "true", fx["poolSlice"])
+	changePool(s, fx["poolSlice"], func(gp *v1alpha1.GPUPool) {
+		gp.Status.AppliedPricing = []v1alpha1.AppliedPriceWeight{price(s.clk.Now().Add(-time.Hour), "EUR", "0.02")}
+	})
+}
+
+func verifyJourneyMarked(t *testing.T, s testServer, fx map[string]string) {
+	t.Helper()
+	verifyJourneyRequester(t, s, fx)
+	s.kube.mu.Lock()
+	defer s.kube.mu.Unlock()
+	if len(s.kube.created) != 1 || !s.kube.created[0].Spec.OpenShiftAI {
+		t.Errorf("want one reservation marked for OpenShift AI, got %d", len(s.kube.created))
 	}
 }
 
