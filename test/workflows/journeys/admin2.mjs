@@ -187,12 +187,12 @@ export const journeys = [
       await card.getByLabel(/^Cost per GB-hour/).fill('0.55');
       await w.click(card.getByRole('button', { name: 'Add price entry' }), 'Add price entry');
       await toast(w, 'Price entry added.');
-      // The controller records the entry in the pool's status. A removal that meets
-      // that write is refused ("Changed since you looked"), so wait until this very
-      // entry shows its amount with a unit (only a recorded one has it).
+      // The controller writes the entry into the pool's status. A removal that meets
+      // that write is refused ("Changed since you looked"), so wait until the row of
+      // this day shows the amount with a unit: the unit comes from the status.
       const added = poolCard(w, fx.poolSlice).locator('tr').filter({ has: page.locator(`[id="price-${fx.poolSlice}-${day}T00:00:00Z"]`) });
       const remove = added.getByRole('button', { name: /Remove/ });
-      await w.until('the controller has recorded the new entry', async () => {
+      await w.until('the new entry shows its amount with a unit', async () => {
         const rows = await added.count();
         w.must(rows <= 1, `${rows} rows for the new entry`);
         if (rows === 1 && /^0\.55 \S/.test((await added.locator('td').first().innerText()).trim()) && (await remove.count()) === 1) return true;
@@ -201,6 +201,8 @@ export const journeys = [
       });
       await w.click(remove, 'Remove the entry');
       await toast(w, 'Entry removed.');
+      const editors = await page.locator(`section[id="pool-${fx.poolSlice}"] input[name="priceFrom"]`).count();
+      w.check(editors === 1, `${editors} price editors of the pool after the removal, want 1`);
       w.check((await added.count()) === 0, 'the removed entry is still listed');
     },
   },
