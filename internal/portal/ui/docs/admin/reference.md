@@ -362,7 +362,7 @@ The controller's ServiceAccount token is the one credential that can free a devi
 | `--namespace-concurrency` | `8` | Access reviews run at once. |
 | `--request-timeout` | `15s` | Limit of the API calls of one request. |
 | `--pools` | none | Same as the controller. |
-| `--expiry-grace`, `--release-stop-delay` | `72h`, `15m` | Same as the controller; the Release page gives the stop date from `--release-stop-delay`. |
+| `--expiry-grace`, `--release-stop-delay` | `72h`, `15m` | Same as the controller; the Release page gives the stop date from `--release-stop-delay`, and the page of a cost says from `--expiry-grace` how long the GPU counts after the end date. |
 | `--product-attribute`, `--card-attribute`, `--type-attribute`, `--parent-attribute`, `--driver-version-attribute`, `--cuda-version-attribute` | as the controller | Same as the controller. |
 | `--policy-params` | `opengpuaas/opengpuaas-policy-params` | Read (never written) for the new-pools default and each level's Timed default and maximum. |
 | `--public-url` | empty (base: from the ConfigMap `opengpuaas-portal-config`) | The portal's external URL, `https://host[:port]`. Writes are accepted only from this origin; without it writes are refused and reads keep working. |

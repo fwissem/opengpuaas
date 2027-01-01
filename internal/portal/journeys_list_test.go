@@ -108,6 +108,7 @@ func firstJourneyCases() map[string]journeyCase {
 func ciOnlyJourneys() map[string]string {
 	reasons := map[string]string{}
 	reasons["A-nodes"] = nodesOffLab
+	reasons["U-reserve-cost"] = "it needs a price in a currency and the OpenShift AI option, which the lab's pools do not have"
 	return reasons
 }
 

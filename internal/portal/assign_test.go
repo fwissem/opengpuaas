@@ -87,8 +87,10 @@ type fakeKube struct {
 	// gpuTeams are the GPUTeam objects (none: every team switched on).
 	gpuTeams []v1alpha1.GPUTeam
 	// For the Admin view's Pools and Teams writes (admin_write_fake_test.go).
-	gpuPools  []v1alpha1.GPUPool
-	updateErr error
+	gpuPools []v1alpha1.GPUPool
+	// poolGetErr fails the Get of a GPUPool.
+	poolGetErr error
+	updateErr  error
 	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
 	writes []string
 	// fence and fenceBinding are namespace-label-fence as deploy/base ships

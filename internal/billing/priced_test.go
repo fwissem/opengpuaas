@@ -1,6 +1,7 @@
 package billing
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -42,6 +43,50 @@ func TestPricedAsBilled(t *testing.T) {
 	}
 	if priced == 0 || unpriced == 0 {
 		t.Fatalf("%d intervals with a price, %d without: the cases show nothing", priced, unpriced)
+	}
+}
+
+// TestLastChange: nothing changes from there on, by either clock, however far.
+func TestLastChange(t *testing.T) {
+	now := time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+	far, farther := now.AddDate(101, 0, 0), now.AddDate(280, 0, 0)
+	entry := func(at time.Time) v1alpha1.AppliedPriceWeight {
+		return v1alpha1.AppliedPriceWeight{EffectiveFrom: metav1.NewTime(at), Currency: "EUR", CostPerGBHour: "1"}
+	}
+	for name, tt := range map[string]struct {
+		applied, byServer []v1alpha1.AppliedPriceWeight
+		want              time.Time
+	}{
+		"no price":           {want: now},
+		"in force":           {applied: []v1alpha1.AppliedPriceWeight{entry(now.Add(-time.Hour))}, want: now},
+		"far":                {applied: []v1alpha1.AppliedPriceWeight{entry(now), entry(far)}, want: far},
+		"the other clock":    {applied: []v1alpha1.AppliedPriceWeight{entry(now)}, byServer: []v1alpha1.AppliedPriceWeight{entry(now), entry(farther)}, want: farther},
+		"both, other sooner": {applied: []v1alpha1.AppliedPriceWeight{entry(farther)}, byServer: []v1alpha1.AppliedPriceWeight{entry(far)}, want: farther},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tariff := PoolTariff(&v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: tt.applied, PricingByServerClock: &v1alpha1.PricingByClock{Applied: tt.byServer}}})
+			if got := tariff.LastChange(now, Attrs{}); !got.Equal(tt.want) {
+				t.Errorf("last change %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestLevels: those named by either clock, once each, and the rest.
+func TestLevels(t *testing.T) {
+	entry := func(levels ...string) (a v1alpha1.AppliedPriceWeight) {
+		for _, l := range levels {
+			a.LevelFactors = append(a.LevelFactors, v1alpha1.LevelFactor{Level: l, Factor: "0"})
+		}
+		return a
+	}
+	pool := &v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: []v1alpha1.AppliedPriceWeight{entry("gold"), entry("silver", "gold")}}}
+	if got, want := PoolTariff(pool).Levels(), []string{"", "gold", "silver"}; !slices.Equal(got, want) {
+		t.Errorf("one clock: %q, want %q", got, want)
+	}
+	pool.Status.PricingByServerClock = &v1alpha1.PricingByClock{Applied: []v1alpha1.AppliedPriceWeight{entry("bronze", "gold")}}
+	if got, want := PoolTariff(pool).Levels(), []string{"", "bronze", "gold", "silver"}; !slices.Equal(got, want) {
+		t.Errorf("two clocks: %q, want %q", got, want)
 	}
 }
 
@@ -105,6 +150,12 @@ func TestPriced(t *testing.T) {
 				t.Errorf("%+v, want %+v", got, want)
 			}
 		})
+	}
+	later := PoolTariff(&v1alpha1.GPUPool{Status: v1alpha1.GPUPoolStatus{AppliedPricing: list{entry(1, "2", ""), entry(20, "3", ""), unread(entry(28, "2", ""))}}})
+	for to, want := range map[int]bool{27: false, 28: false, 29: true} {
+		if got := later.UnreadWithin(slice, day(2), day(to)); got != want {
+			t.Errorf("a currency not known from the 28th, up to the %d: %v", to, got)
+		}
 	}
 	if got := (&Tariff{}).Priced(slice, "", time.Time{}); got != (Priced{}) {
 		t.Errorf("no tariff: %+v", got)

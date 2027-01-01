@@ -73,12 +73,20 @@
     {{end}}
     {{with .TeamChips}}<p class="team-chips">{{range .}}<span class="label">{{.}}</span> {{end}}</p>{{end}}
     {{/* Open when a field inside holds a value or an error, so that it is in view. */}}
-    <details class="more-options"{{if or .NameError .Name .Lifetime}} open{{end}}><summary>More options</summary>
+    <details class="more-options"{{if or .NameError .Name .Lifetime (and .OpenShiftAI .OpenShiftAIPools)}} open{{end}}><summary>More options</summary>
     <div class="field">
       <input type="checkbox" id="lifetime" name="lifetime" value="yes"{{if .Lifetime}} checked{{end}} aria-describedby="lifetime-note">
       <label for="lifetime">Request Lifetime</label>
       <div class="muted" id="lifetime-note"><p>No end date once an administrator approves. Until then it ends like any reservation.</p>{{range .LifetimeLines}}<p>{{gb .}}</p>{{else}}<p>{{gb .LifetimeNote}}</p>{{end}}</div>
     </div>
+    {{/* No word of the option where it is off or no pool the team can take is open to it. */}}
+    {{with .OpenShiftAIPools}}
+    <div class="field">
+      <input type="checkbox" id="openshiftai" name="openshiftai" value="yes"{{if $.Assign.OpenShiftAI}} checked{{end}} aria-describedby="openshiftai-note">
+      <label for="openshiftai">Use with OpenShift AI</label>
+      <div class="muted" id="openshiftai-note"><p>Works with: {{range $i, $p := .}}{{if $i}}, {{end}}{{gb $p}}{{end}}. A workbench or a model server of this project can then use the GPU.</p></div>
+    </div>
+    {{end}}
     <div class="field">
       <label for="name">Name (optional)</label>
       <input type="text" id="name" name="name" value="{{.Name}}" size="30" maxlength="63" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"{{if .NameError}} aria-invalid="true" aria-describedby="name-error"{{end}}>
