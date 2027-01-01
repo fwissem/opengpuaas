@@ -36,6 +36,7 @@ func TestOutsideClaims(t *testing.T) {
 	})
 	unadmitted := removalReservation("r1", "", func(ga *v1alpha1.GPUReservation) { ga.Finalizers, ga.Status.ClaimName = nil, "" })
 	noLabel := func(c *resourcev1.ResourceClaim) { ownedBy("r1")(c); c.Labels = nil }
+	deletedClaim := func(c *resourcev1.ResourceClaim) { c.DeletionTimestamp = ending.DeletionTimestamp }
 	const early = "ns-a/gpur-r1"
 	for name, tc := range map[string]struct {
 		claim        resourcev1.ResourceClaim
@@ -53,6 +54,8 @@ func TestOutsideClaims(t *testing.T) {
 		"the reservation's":                  {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{noted}},
 		"its name not noted yet":             {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{fresh}},
 		"being released":                     {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{ending}},
+		"deleted, its reservation is not":    {claim: removalClaim("r1", both(ownedBy("r1"), deletedClaim), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{waiting}, want: early},
+		"deleted with its reservation":       {claim: removalClaim("r1", both(ownedBy("r1"), deletedClaim), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{ending}},
 		"of a refused reservation":           {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{refused}, want: early},
 		"a second claim, no name noted":      {claim: removalClaim("r1", both(ownedBy("r1"), named("second")), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{fresh}, want: "ns-a/second"},
 		"of one refused with the name noted": {claim: removalClaim("r1", ownedBy("r1"), exactly(removalPool)), reservations: []v1alpha1.GPUReservation{overQuota}, want: early},

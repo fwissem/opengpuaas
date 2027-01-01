@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -184,11 +185,11 @@ func TestReportOutsideClaims(t *testing.T) {
 			t.Errorf("read %v, want %v", k.reads, want)
 		}
 	})
-	t.Run("all reserved", func(t *testing.T) {
+	t.Run("none found", func(t *testing.T) {
 		k := manyClaims()
 		k.claims = k.claims[:len(k.claims)-1]
 		r, cr := newClaimsRig(t, k, "mine")
-		if c := poolClaims(t, r, cr); c.Status != metav1.ConditionTrue || c.Reason != "Reserved" || len(k.reads) != 4 {
+		if c := poolClaims(t, r, cr); c.Status != metav1.ConditionTrue || c.Reason != ReasonNoOutsideClaimFound || len(k.reads) != 4 {
 			t.Errorf("%+v after %v", c, k.reads)
 		}
 	})
@@ -295,7 +296,7 @@ func TestPoolsByHand(t *testing.T) {
 }
 
 // TestReportOutsideClaimsPoolsUnknown: before the settings in force are
-// written, nothing says that all is reserved, and nothing is kept of it.
+// written, nothing says that none was found, and nothing is kept of it.
 func TestReportOutsideClaimsPoolsUnknown(t *testing.T) {
 	t.Parallel()
 	k := &pagesKube{}
@@ -312,7 +313,7 @@ func TestReportOutsideClaimsPoolsUnknown(t *testing.T) {
 		t.Errorf("%+v", c)
 	}
 	cr.Status.PolicySettings = settings
-	if c := poolClaims(t, r, cr); c.Reason != "Reserved" || len(k.reads) == 0 {
+	if c := poolClaims(t, r, cr); c.Reason != ReasonNoOutsideClaimFound || len(k.reads) == 0 {
 		t.Errorf("once they are known: %+v after %v", c, k.reads)
 	}
 	// A claim is named also while they are not known.
@@ -456,7 +457,7 @@ func TestReportOutsideClaimsAfterUninstall(t *testing.T) {
 	t.Parallel()
 	k := &pagesKube{}
 	r, cr := newClaimsRig(t, k, "mine")
-	if c := poolClaims(t, r, cr); c.Reason != "Reserved" {
+	if c := poolClaims(t, r, cr); c.Reason != ReasonNoOutsideClaimFound {
 		t.Fatalf("%+v", c)
 	}
 	// The finalizer is gone, so this pass ends at once.
@@ -500,7 +501,7 @@ func TestPassNamesOutsideClaims(t *testing.T) {
 	want("the policies were written just now", ReasonNotProtectedYet, "cannot tell yet")
 	g.later(classProtected)
 	reconcile()
-	want("before the pool", "Reserved", "every")
+	want("before the pool", ReasonNoOutsideClaimFound, "no claim without a reservation was found")
 	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = append(cr.Spec.Pools, "new") })
 	g.put(labelledClass("new", `device.driver == "gpu.example.com"`, nil))
 	reconcile()
@@ -522,7 +523,7 @@ func TestPassNamesOutsideClaims(t *testing.T) {
 	if c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionSpecUntrusted); c == nil || c.Status != metav1.ConditionTrue {
 		t.Fatalf("SpecUntrusted: %+v", c)
 	}
-	want("untrusted", "Reserved", "every")
+	want("untrusted", ReasonNoOutsideClaimFound, "no claim without a reservation was found")
 
 	g.put(&early)
 	g.later(claimsEvery)
@@ -573,7 +574,7 @@ func TestPassNamesOutsideClaimsWhileHeld(t *testing.T) {
 	delete(g.objs, "DeviceClass/old")
 	pass("changed just now", ReasonNotProtectedYet, "cannot tell yet")
 	g.later(classProtected)
-	pass("changed", "Reserved", "every")
+	pass("changed", ReasonNoOutsideClaimFound, "no claim without a reservation was found")
 	if st := g.cr().Status; slices.Contains(st.PolicySettings.Pools, "old") || slices.Contains(st.ObservedPools, "old") {
 		t.Errorf("the change is not made: %v, %v", st.PolicySettings.Pools, st.ObservedPools)
 	}
@@ -623,7 +624,7 @@ func TestPassNamesOutsideClaimsWhenTheHoldEnds(t *testing.T) {
 	g.pass()
 	// So that no wait for the policies hides what the held pass says.
 	g.later(classProtected)
-	if _, c := g.pass(); c.Reason != "Reserved" {
+	if _, c := g.pass(); c.Reason != ReasonNoOutsideClaimFound {
 		t.Fatalf("before the change: %+v", c)
 	}
 	g.put(labelledClass("other", `device.driver == "gpu.example.com"`, nil))
@@ -678,7 +679,7 @@ func TestPassLooksAgainOnceProtected(t *testing.T) {
 	}
 	nothing := func() {}
 	g := newClaimsPassRig(t)
-	if c := settle("the install", g, nothing); c.Reason != "Reserved" || !strings.Contains(c.Message, "at the last look") {
+	if c := settle("the install", g, nothing); c.Reason != ReasonNoOutsideClaimFound || !strings.Contains(c.Message, "at the last look") {
 		t.Errorf("the install: %+v", c)
 	}
 	g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = append(cr.Spec.Pools, "new") })
@@ -695,7 +696,7 @@ func TestPassLooksAgainOnceProtected(t *testing.T) {
 // TestPassLooksAgainAfterAGap: the pools are the same and the last look is
 // young, but a policy did not refuse claims for a while. The first pass after it
 // names the one that came, and while a policy cannot be written back nothing
-// says that all is reserved.
+// says that none was found.
 func TestPassLooksAgainAfterAGap(t *testing.T) {
 	t.Parallel()
 	early := poolClaim("team-b", "early", "mine")
@@ -714,7 +715,7 @@ func TestPassLooksAgainAfterAGap(t *testing.T) {
 			g := newClaimsPassRig(t)
 			g.pass()
 			g.later(classProtected)
-			if _, c := g.pass(); c.Reason != "Reserved" {
+			if _, c := g.pass(); c.Reason != ReasonNoOutsideClaimFound {
 				t.Fatalf("%+v", c)
 			}
 			g.later(time.Second)
@@ -765,7 +766,7 @@ func TestPassLooksAgainAfterAGap(t *testing.T) {
 			t.Errorf("not read: %+v", c)
 		}
 		g.failOn()
-		if _, c := g.pass(); c.Reason != "Reserved" {
+		if _, c := g.pass(); c.Reason != ReasonNoOutsideClaimFound {
 			t.Errorf("read again, and nothing was changed: %+v", c)
 		}
 	})
@@ -778,7 +779,7 @@ func TestPassLooksAgainAfterAGap(t *testing.T) {
 		g.put(class)
 		g.pass()
 		g.later(classProtected)
-		if _, c := g.pass(); c.Reason != "Reserved" {
+		if _, c := g.pass(); c.Reason != ReasonNoOutsideClaimFound {
 			t.Fatalf("%+v", c)
 		}
 		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Pools = []string{"mine"} })
@@ -798,8 +799,8 @@ func TestPassLooksAgainAfterAGap(t *testing.T) {
 
 // TestPassNamesTheClaimOfAnIdleReservation: in a gap a user makes the claim of
 // his own reservation, which gets none from the controller: it was refused with
-// the claim name noted, or waits. The controller sees no claim without its
-// label, so nobody would ever judge this one.
+// the claim name noted, or waits. The controller's copy holds no claim without its
+// label, so it may never judge this one. The text says it can still be one in use.
 func TestPassNamesTheClaimOfAnIdleReservation(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -820,13 +821,13 @@ func TestPassNamesTheClaimOfAnIdleReservation(t *testing.T) {
 			g.put(&ga)
 			g.pass()
 			g.later(classProtected)
-			if _, c := g.pass(); c.Reason != "Reserved" {
+			if _, c := g.pass(); c.Reason != ReasonNoOutsideClaimFound {
 				t.Fatalf("before the gap: %+v", c)
 			}
 			delete(g.objs, vapBinding+"/"+userPolicy)
 			g.put(&claim)
 			for range 3 {
-				if _, c := g.pass(); c.Reason != ReasonNoConfirmedReservation || !strings.Contains(c.Message, "team-a/gpur-r1") || !strings.Contains(c.Message, "it has the label "+reservation.LabelPartOf+"="+reservation.PartOfValue) {
+				if _, c := g.pass(); c.Reason != ReasonNoConfirmedReservation || !strings.Contains(c.Message, "team-a/gpur-r1") || !strings.Contains(c.Message, "also without the label "+reservation.LabelPartOf+"="+reservation.PartOfValue) {
 					t.Errorf("%+v", c)
 				}
 				g.later(claimsEvery)
@@ -837,7 +838,7 @@ func TestPassNamesTheClaimOfAnIdleReservation(t *testing.T) {
 
 // TestPassNeedsEveryClaimPolicy: while the spec is untrusted nothing is put
 // back, so a policy or binding that no longer refuses stays as it is. Then
-// nothing says that all is reserved, whichever of them it is.
+// nothing says that none was found, whichever of them it is.
 func TestPassNeedsEveryClaimPolicy(t *testing.T) {
 	t.Parallel()
 	ignoreFailures := func(spec map[string]any) { spec["failurePolicy"] = "Ignore" }
@@ -851,7 +852,7 @@ func TestPassNeedsEveryClaimPolicy(t *testing.T) {
 				g := newClaimsPassRig(t)
 				g.pass()
 				g.later(classProtected)
-				if _, c := g.pass(); c.Reason != "Reserved" {
+				if _, c := g.pass(); c.Reason != ReasonNoOutsideClaimFound {
 					t.Fatalf("%+v", c)
 				}
 				g.changeSpec(key, change)
@@ -878,12 +879,61 @@ func TestReportOutsideClaimsTypeCheck(t *testing.T) {
 	} {
 		k := &pagesKube{}
 		r, cr := newClaimsRig(t, k, "mine")
-		if c := poolClaims(t, r, cr); c.Reason != "Reserved" {
+		if c := poolClaims(t, r, cr); c.Reason != ReasonNoOutsideClaimFound {
 			t.Fatalf("%s: before: %+v", name, c)
 		}
 		k.unchecked = map[string]map[string]any{userPolicy: status}
 		if c := poolClaims(t, r, cr); c.Reason != ReasonNotProtectedYet {
 			t.Errorf("%s: %+v", name, c)
 		}
+	}
+}
+
+// TestPassNamesADeletedClaimThatAPodKeeps: in a gap a user makes the claim of his
+// own waiting reservation, all labels right, and deletes it while his pod runs.
+// The controller judges no claim that is being deleted, so only this names it.
+func TestPassNamesADeletedClaimThatAPodKeeps(t *testing.T) {
+	t.Parallel()
+	g := newClaimsPassRig(t)
+	ga, claim := reserved(1)
+	ga.Status.Phase = v1alpha1.PhasePending
+	claim.DeletionTimestamp, claim.Finalizers = &metav1.Time{Time: g.now}, []string{resourcev1.Finalizer}
+	claim.Status.ReservedFor = []resourcev1.ResourceClaimConsumerReference{{Resource: "pods", Name: "user", UID: "u"}}
+	g.put(&ga)
+	g.pass()
+	g.later(classProtected)
+	g.pass()
+	delete(g.objs, vapBinding+"/"+userPolicy)
+	g.put(&claim)
+	for range 3 {
+		if _, c := g.pass(); c.Reason != ReasonNoConfirmedReservation || !strings.Contains(c.Message, "team-a/gpur-r1") {
+			t.Errorf("%+v", c)
+		}
+		g.later(claimsEvery)
+	}
+}
+
+// TestGoodAnswerPromisesOneLook: the condition is True for what one look found.
+// It must not read as a proof, and the part of the guide that it names is there.
+func TestGoodAnswerPromisesOneLook(t *testing.T) {
+	t.Parallel()
+	ga, claim := reserved(1)
+	r, cr := newClaimsRig(t, &pagesKube{claims: []resourcev1.ResourceClaim{claim}, reservations: []v1alpha1.GPUReservation{ga}}, "mine")
+	c := poolClaims(t, r, cr)
+	if c.Status != metav1.ConditionTrue || c.Reason != "NoOutsideClaimFound" {
+		t.Errorf("%+v", c)
+	}
+	const part = "After a time without protection"
+	for _, says := range []string{"no claim without a reservation was found", "at the last look", "label, owner, name and pool", "false marks", "is not found by this look", part} {
+		if !strings.Contains(c.Message, says) {
+			t.Errorf("%q is not in: %s", says, c.Message)
+		}
+	}
+	guide, err := os.ReadFile("../../docs/admin/pools-and-sizes.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(guide), "**"+part+".**") {
+		t.Errorf("the guide has no part %q", part)
 	}
 }

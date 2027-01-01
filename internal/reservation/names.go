@@ -17,8 +17,9 @@ const (
 	// Finalizer is on a reservation from before its claim is made until that
 	// claim is gone: without it the controller does not look at either.
 	Finalizer = "opengpuaas.io/release"
-	// LabelPartOf, with PartOfValue, marks every object the controller creates;
-	// it looks at no claim without it.
+	// LabelPartOf, with PartOfValue, marks every object the controller creates.
+	// The controller's copy of the claims holds only those with it: it reads
+	// another one only in a few cases, as when it makes its own and the name is taken.
 	LabelPartOf = "app.kubernetes.io/part-of"
 	PartOfValue = "opengpuaas"
 )
