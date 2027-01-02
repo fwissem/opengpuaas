@@ -177,8 +177,8 @@ export const journeys = [
       await settings(w).getByLabel(/^Cost per GB-hour/).fill('0.55');
       await w.click(settings(w).getByRole('button', { name: 'Add price entry' }), 'Add price entry');
       await toast(w, 'Price entry added.');
-      // The controller may have applied it before the page was read again.
-      await w.see(settings(w).getByRole('row', { name: /0\.55/ }), /its day has begun: the controller applies it|Applied, in force/, 'the entry in the open list');
+      // The harness plays the controller: it applies the price before it answers the save.
+      await w.see(settings(w).getByRole('row', { name: /(?<![\d.])0\.55(?!\d)/ }), 'Applied, in force', 'the entry in the open list');
       w.check((await now.count()) === 0, 'a second price is offered at once');
       w.check((await settings(w).getByRole('button', { name: /Remove/ }).count()) === 0, 'the first price can be removed after its start');
     },
