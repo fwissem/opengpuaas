@@ -279,17 +279,23 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # environment (test/e2e/realcard_test.go): E2E_SLICE_SIZE, E2E_CARD_LAYOUT,
 # E2E_GPU_POOL, E2E_GPU_DRIVER, E2E_GPU_MODEL, E2E_DRIVER_VERSION,
 # E2E_CUDA_VERSION and E2E_CLUSTER_UID, the uid of the Namespace kube-system of
-# the one cluster the run may change. It starts only on a free card and with the
-# idle settings of an install, and is red when it could not put the settings
-# back. A name without a test, or a wrong number, fails make test-unit
-# (test/e2e/realcard_list_test.go), which also says what is left out and why.
-# TestReservationNoticesReachTheReceiver needs E2E_NOTIFICATIONS.
+# the one cluster the run may use. A name without a test, or a wrong number, fails
+# make test-unit (test/e2e/realcard_list_test.go), which also says what is left
+# out and why.
+#
+# The run changes no policy parameter. Whoever starts it sets them before, and puts
+# them back after it: minimumDuration 1s for every group; for small, use and whole
+# the idle release On with the times of E2E_IDLE_THRESHOLD and
+# E2E_IDLE_RELEASE_DELAY, for the others the product's own. The run refuses to
+# start otherwise, before it writes anything, and says the command.
 #
 # The scenarios of use and idle (TestUsage*, TestIdle*, TestPoolHistoryWritten,
 # U-idle-warning, U-usage-range) put a real load on the card and read it back:
 # deploy/components/activity-prometheus, the controller with
-# --usage-history-step=30s, and E2E_LOAD_IMAGE, E2E_IDLE_THRESHOLD and
-# E2E_IDLE_RELEASE_DELAY (test/e2e/realcard_usage_test.go).
+# --usage-history-step=30s, E2E_LOAD_IMAGE, E2E_IDLE_THRESHOLD and
+# E2E_IDLE_RELEASE_DELAY (test/e2e/realcard_usage_test.go), and E2E_EXPORTER_READER
+# with E2E_EXPORTER_READER_UID: a ServiceAccount, made for the run, that holds
+# cluster-monitoring-view and opengpuaas-metrics-reader.
 #
 # A name with a slash is a part of a scenario, as one browser journey. Every
 # name must run and pass. What a group leaves out is named in its LEFT_OUT and
@@ -299,26 +305,25 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # asked size, so at most three in journeys, and only one in use and whole.
 #
 # small: seven slices of 9728Mi.
-E2E_REAL_CARD_SMALL_COUNT := 64
+E2E_REAL_CARD_SMALL_COUNT := 57
 E2E_REAL_CARD_SMALL := \
 	TestAssignmentReservesClaim TestBillingRecordLifecycle TestBillingMetricsAgree TestBillingTeamMove \
 	TestEndedReservationRenewal TestEndedReservationReclaim TestReleaseStopDelay TestExpiryStopDelay TestExpiryDeletion \
-	TestForcedStopCapsGracePeriod TestReservationNode TestNoLevelNoGPU TestLifetimeWaitsForApproval \
+	TestReservationNode TestNoLevelNoGPU TestLifetimeWaitsForApproval \
 	TestLifetimeBeyondTeamLimit TestLifetimeNeverExpires TestControllerMetricsShowAssignments \
-	TestReservationNoticesReachTheReceiver TestGPUReservationPolicy TestPortalAdminTeamsAndPools TestPortalAdminPages \
+	TestGPUReservationPolicy TestPortalAdminTeamsAndPools TestPortalAdminPages \
 	TestPortalApprovesLifetime TestPortalApproveRefusedOverLimit TestPortalAssignThroughRoute TestPortalAssignThroughRouteAsAdmin TestBillingReportAndExport \
 	TestPortalExtendStopsAtMaximum TestPortalRequestLifetime TestPortalPastReservations TestPortalShowsTeamQuota \
 	TestPortalAdminReclaimNow TestQueuedThenReserved TestTeamQuotaSharedAcrossNamespaces TestTeamQuotaConcurrent \
-	TestTeamDefaultsOverrideAndCap TestQuotaLoweredKeepsRunning TestTeamLabelKeyChange TestTeammatesNotShown \
-	TestTeamLabelRemovedKeepsRunning TestNamespaceMovedToAnotherTeam TestTeamDisabled TestTimedExtensionStopsAtMaximum \
-	TestLevelMaximumLoweredKeepsEndDate TestStaticNoPacking TestPortalAdminPagesLoadQuickly TestPortalUserThroughRoute \
+	TestTeamDefaultsOverrideAndCap TestQuotaLoweredKeepsRunning TestTeammatesNotShown \
+	TestTeamLabelRemovedKeepsRunning TestNamespaceMovedToAnotherTeam TestTeamDisabled \
+	TestStaticNoPacking TestPortalAdminPagesLoadQuickly TestPortalUserThroughRoute \
 	TestPoolsPageShowsTheDemandRow \
 	TestConsumerRestartKeepsDevice TestDeploymentReplacesPodOnSameClaim TestReadableNamesShownRawReachable \
 	TestPoolVersionsFromDriver TestGPUPoolsMirrorDriver \
 	TestDefaultPools TestDefaultLevelSeesDefaultPools TestPoolDisabled TestMaintenanceScheduledWarnsAndBounds \
 	TestMaintenanceStartsAndClears TestMaintenanceNodeShortcut TestUnmanagedNodeLeavesPoolB \
 	TestStaticMIGCardOffersNoWholeCard TestPortalPoolsShowsLayout \
-	TestMIGModeMismatch TestOpenShiftAIOption \
 	TestUsageUnknown TestPoolHistoryWritten
 # journeys: the browser journeys, on the cut of small. Left out: a second pool
 # (U-offline-pool, B-no-access) and a card error (A-observe) cannot be had on one
@@ -355,9 +360,9 @@ E2E_REAL_CARD_MIXED := \
 # use: the same cut as mixed, no new one; the asked size is 19968Mi, which is
 # alone of its size. Left out: SourceDown needs the GPU exporter stopped, which
 # the suite cannot do and undo safely.
-E2E_REAL_CARD_USE_COUNT := 9
+E2E_REAL_CARD_USE_COUNT := 7
 E2E_REAL_CARD_USE := \
-	TestUsageFigures TestIdleFlag TestIdleRelease TestIdleReleaseOff \
+	TestUsageFigures TestIdleRelease \
 	TestUsageHistoryWritten TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
 	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
 E2E_REAL_CARD_USE_LEFT_OUT := TestIdleRelease/scenarios/SourceDown
@@ -376,8 +381,6 @@ E2E_REAL_CARD_WHOLE := \
 	TestPoolModeRefusesWrongShape TestWholeCardQuotaCountsCards TestProtectedClassRefused \
 	TestUsageHistoryWritten TestWorkflows/U-reserve-whole-card
 
-# The go that the target runs; only its own test names another one.
-E2E_REAL_CARD_GO := go
 # GROUP when it is one of these words, else nothing: it goes into a shell command.
 E2E_REAL_CARD_GROUP = $(if $(filter 1,$(words $(GROUP))),$(filter small journeys mixed use recut whole,$(GROUP)))
 
@@ -395,7 +398,7 @@ e2e-real-card: ## Run GROUP=small|journeys|mixed|use|recut|whole of the scenario
 		whole) names="$(E2E_REAL_CARD_WHOLE)"; want=$(E2E_REAL_CARD_WHOLE_COUNT) ;; \
 		*) echo "usage: make e2e-real-card GROUP=small|journeys|mixed|use|recut|whole"; exit 2 ;; esac; \
 	E2E_TIMEOUT="$(E2E_TIMEOUT)" E2E_PARALLEL="$(E2E_PARALLEL)" bash hack/e2e-real-card.sh \
-		"$(E2E_REAL_CARD_GO)" "$(E2E_REAL_CARD_GROUP)" "$$want" "$$names" "$$skip" "$$left" "$$must" "$$parts"
+		go "$(E2E_REAL_CARD_GROUP)" "$$want" "$$names" "$$skip" "$$left" "$$must" "$$parts"
 
 # The managed pools need an application installed by the operator, so they are
 # not in the suite above. Green only when every expected test ran and passed.

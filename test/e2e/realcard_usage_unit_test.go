@@ -179,12 +179,59 @@ func TestSourceReads(t *testing.T) {
 		{"read, and one of them has a figure", text("1", "1"), false},
 		{"a number of devices that is none", text("1", "NaN"), false},
 		{"devices without end", text("1", "+Inf"), false},
+		{"two sources", text("1", "2") + "opengpuaas_activity_source_up{a=\"b\"} 1\n", false},
+		{"figures of no type", strings.ReplaceAll(text("1", "2"), " gauge", " untyped"), false},
 		{"no metrics", "", false},
 		{"no text of metrics", "<html>", false},
 	} {
 		if err := sourceReads(tt.metrics, 2); (err == nil) != tt.ok {
 			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
 		}
+	}
+}
+
+// TestReadCounter: a counter counts as proof only when it is one series of its
+// type with a number, and rose in one process.
+func TestReadCounter(t *testing.T) {
+	const name = "opengpuaas_idle_proofs_total"
+	text := func(kind, started string, series ...string) string {
+		return "# TYPE process_start_time_seconds gauge\nprocess_start_time_seconds " + started + "\n# TYPE " + name + " " + kind + "\n" + strings.Join(series, "\n") + "\n"
+	}
+	proved := func(value string) string { return name + `{pool="a",result="proved"} ` + value }
+	labels := map[string]string{"pool": "a", "result": "proved"}
+	before, err := readCounter(text("counter", "100", proved("2"), name+`{pool="a",result="hole"} 9`), name, labels)
+	if err != nil || before != (counterRead{value: 2, process: 100}) {
+		t.Fatalf("read %+v, %v", before, err)
+	}
+	for _, tt := range []struct {
+		name, metrics string
+		rose          float64
+		ok            bool
+	}{
+		{"one more", text("counter", "100", proved("3")), 1, true},
+		{"no more", text("counter", "100", proved("2")), 0, true},
+		{"less", text("counter", "100", proved("1")), 0, false},
+		{"another controller", text("counter", "200", proved("3")), 0, false},
+		{"no number", text("counter", "100", proved("NaN")), 0, false},
+		{"without end", text("counter", "100", proved("+Inf")), 0, false},
+		{"below 0", text("counter", "100", proved("-1")), 0, false},
+		{"a gauge", text("gauge", "100", proved("3")), 0, false},
+		{"another label beside", text("counter", "100", name+`{pool="a",result="proved",more="b"} 3`), 0, false},
+		{"another pool", text("counter", "100", name+`{pool="b",result="proved"} 3`), 0, false},
+		{"the series twice", text("counter", "100", proved("3"), proved("4")), 0, false},
+		{"nothing", "", 0, false},
+	} {
+		rose := 0.0
+		after, err := readCounter(tt.metrics, name, labels)
+		if err == nil {
+			rose, err = after.since(before)
+		}
+		if (err == nil) != tt.ok || rose != tt.rose {
+			t.Errorf("%s: rose by %v, %v; want %v, accepted %v", tt.name, rose, err, tt.rose, tt.ok)
+		}
+	}
+	if _, err := before.since(counterRead{value: 1}); err == nil {
+		t.Error("a controller that does not say when it started passes for the same one")
 	}
 }
 

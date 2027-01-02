@@ -516,8 +516,8 @@ func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 		return g.Status.ClaimName != "" && g.Status.Device != ""
 	})
 	u := useOf(t, placed)
-	// After the setup: on a real card the first pull of the load's image must
-	// not take the idle time.
+	// After the setup, which must not take the idle time. On a real card the
+	// session has set them for the whole run.
 	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
 	setParam(t, usage.ParamIdleReleaseDelay, set.delay.String())
 	setParam(t, usage.ParamIdleRelease, "On")

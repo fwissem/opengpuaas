@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,50 +17,48 @@ import (
 
 // loadRun is the script of the load on this machine, in a folder of its own.
 type loadRun struct {
-	dir  string
-	cmd  *exec.Cmd
-	out  bytes.Buffer
-	stop context.CancelFunc
+	dir string
+	cmd *exec.Cmd
+	out bytes.Buffer
 }
 
-// shellEnv is all the environment of a script run here: the folders of the
-// tools named, and what Windows needs to start a program.
-func shellEnv(t *testing.T, tools ...string) []string {
+// shellWith finds sh and the tools for a script run here. The script gets each
+// tool as a function with its whole path, and an empty folder as its PATH: no
+// other program of this machine can be started by name.
+func shellWith(t *testing.T, tools ...string) (sh, functions string, env []string) {
 	t.Helper()
-	var dirs []string
-	for _, tool := range tools {
+	find := func(tool string) string {
 		path, err := exec.LookPath(tool)
-		if err != nil {
-			t.Skipf("no %s on this machine; CI runs this on Linux", tool)
+		if err != nil || strings.Contains(path, "'") || strings.Contains(strings.ToLower(path), "system32") {
+			t.Skipf("no %s for this test on this machine (%q, %v); CI runs this on Linux", tool, path, err)
 		}
-		if dir := filepath.Dir(path); !slices.Contains(dirs, dir) {
-			dirs = append(dirs, dir)
-		}
+		return filepath.ToSlash(path)
 	}
-	env := []string{"PATH=" + strings.Join(dirs, string(os.PathListSeparator))}
+	for _, tool := range tools {
+		functions += tool + "() { '" + find(tool) + "' \"$@\"; }\n"
+	}
+	env = []string{"PATH=" + t.TempDir()}
 	if runtime.GOOS == "windows" {
 		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
 	}
-	return env
+	return find("sh"), functions, env
 }
 
-// runLoad prepares the script. It starts in dir, with names of that folder only,
-// and ends within a minute whatever happens: then its own files tell it to. A
-// process that lives on after it keeps its output open and is an error of Wait.
+// loadLimit ends the script and every loop of a test here, whoever is left.
+const loadLimit = 45 * time.Second
+
+// runLoad prepares the script. It starts in dir and uses names of that folder
+// only. A process that lives on after it keeps its output open and is an error of
+// Wait.
 func runLoad(t *testing.T, dir, script string) *loadRun {
 	t.Helper()
-	env := shellEnv(t, "sh", "sleep", "cat", "rm")
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	r := &loadRun{dir: dir, stop: cancel}
-	r.cmd = exec.CommandContext(ctx, sh, "-c", script) //nolint:gosec // G204: the script under test
-	r.cmd.Dir, r.cmd.Env, r.cmd.Stdout, r.cmd.Stderr = dir, env, &r.out, &r.out
-	r.cmd.Cancel = func() error { return errors.Join(r.end(), r.remove("load")) }
-	r.cmd.WaitDelay = 10 * time.Second
+	sh, functions, env := shellWith(t, "sleep", "cat", "rm", "date")
+	ctx, cancel := context.WithTimeout(context.Background(), loadLimit+30*time.Second)
 	t.Cleanup(cancel)
+	r := &loadRun{dir: dir}
+	r.cmd = exec.CommandContext(ctx, sh, "-c", functions+script) //nolint:gosec // G204: the script under test
+	r.cmd.Dir, r.cmd.Env, r.cmd.Stdout, r.cmd.Stderr = dir, env, &r.out, &r.out
+	r.cmd.WaitDelay = 10 * time.Second
 	return r
 }
 
@@ -83,7 +80,8 @@ func (r *loadRun) remove(name string) error {
 	return nil
 }
 
-// start starts the script, and has it ended and waited for when the test ends.
+// start starts the script. When the test ends early, its files end the script, and
+// if they cannot be written its own limit does.
 func (r *loadRun) start(t *testing.T) {
 	t.Helper()
 	if err := r.cmd.Start(); err != nil {
@@ -91,7 +89,7 @@ func (r *loadRun) start(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		if r.cmd.ProcessState == nil {
-			r.stop()
+			_ = errors.Join(r.remove("load"), r.end())
 			_ = r.cmd.Wait()
 		}
 	})
@@ -184,7 +182,7 @@ func loadFolder(t *testing.T) string {
 // starts when asked, is seen to stop, and starts again.
 func TestLoadScript(t *testing.T) {
 	t.Parallel()
-	r := runLoad(t, loadFolder(t), loadScript(`{ : > "run-$i"; sleep 0.3; rm "run-$i"; }`))
+	r := runLoad(t, loadFolder(t), loadScript(`{ : > "run-$i"; sleep 0.3; rm "run-$i"; }`, loadLimit))
 	r.start(t)
 	for range 2 {
 		r.on(t)
@@ -223,7 +221,7 @@ func TestLoadScriptLateFailure(t *testing.T) {
 	}
 	t.Run("one of many", func(t *testing.T) {
 		t.Parallel()
-		r := runLoad(t, loadFolder(t), loadScript(`{ sleep 0.3; [ "$i" != 7 ] || [ ! -e bad ] || { echo no device; false; }; }`))
+		r := runLoad(t, loadFolder(t), loadScript(`{ sleep 0.3; [ "$i" != 7 ] || [ ! -e bad ] || { echo no device; false; }; }`, loadLimit))
 		r.start(t)
 		r.on(t)
 		if r.has("load-failed") {
@@ -234,7 +232,7 @@ func TestLoadScriptLateFailure(t *testing.T) {
 	})
 	t.Run("while it stops", func(t *testing.T) {
 		t.Parallel()
-		r := runLoad(t, loadFolder(t), loadScript(`{ sleep 0.5; [ -e load ] || { echo too late; false; }; }`))
+		r := runLoad(t, loadFolder(t), loadScript(`{ sleep 0.5; [ -e load ] || { echo too late; false; }; }`, loadLimit))
 		r.start(t)
 		r.on(t)
 		r.off(t)
@@ -242,54 +240,38 @@ func TestLoadScriptLateFailure(t *testing.T) {
 	})
 }
 
-// TestLoadScriptInterrupted: a run that is broken off ends the script and every
-// loop of it.
-func TestLoadScriptInterrupted(t *testing.T) {
+// TestLoadScriptEndsItself: with the load still asked for and nobody left to stop
+// it, the script and every loop of it end at the limit.
+func TestLoadScriptEndsItself(t *testing.T) {
 	t.Parallel()
-	r := runLoad(t, loadFolder(t), loadScript(`{ : > "run-$i"; sleep 0.3; rm "run-$i"; }`))
+	r := runLoad(t, loadFolder(t), loadScript(`{ : > "run-$i"; sleep 0.3; rm "run-$i"; }`, 3*time.Second))
+	r.set(t, "load")
 	r.start(t)
-	r.on(t)
-	r.stop()
-	if err := r.cmd.Wait(); !errors.Is(err, context.Canceled) || errors.Is(err, exec.ErrWaitDelay) {
-		t.Errorf("the interrupted script: %v, want it ended by the interruption, and nothing left of it", err)
+	if err := r.cmd.Wait(); err != nil {
+		t.Errorf("the script at its limit: %v, want it ended and nothing left of it: %s", err, r.out.String())
 	}
-	if left := r.running(t); len(left) > 0 || r.has("load-on") {
-		t.Errorf("after the interruption these run: %v, load-on %v", left, r.has("load-on"))
+	if left := r.running(t); len(left) > 0 || !r.has("out-0") || !r.has("load") || r.has("load-on") || r.has("load-failed") {
+		t.Errorf("after the limit: running %v, ran %v, asked for %v, on %v, failed %v; want a load that ran and ended", left, r.has("out-0"), r.has("load"), r.has("load-on"), r.has("load-failed"))
 	}
-
-	// What the check above rests on: a process that lives on is an error.
-	left := runLoad(t, loadFolder(t), "( while [ ! -e load-end ]; do sleep 0.1; done; : > gone ) & exit 0")
-	left.cmd.WaitDelay = 500 * time.Millisecond
-	left.start(t)
-	if err := left.cmd.Wait(); !errors.Is(err, exec.ErrWaitDelay) {
-		t.Errorf("a script that leaves a process behind: %v, want %v", err, exec.ErrWaitDelay)
-	}
-	if err := left.end(); err != nil {
-		t.Fatal(err)
-	}
-	left.want(t, "the process left behind has ended", func() bool { return left.has("gone") })
 }
 
 // TestLoadScriptNoFolder: without its folder nothing runs, here or in the pod.
 func TestLoadScriptNoFolder(t *testing.T) {
 	t.Parallel()
 	dir := loadFolder(t)
-	r := runLoad(t, filepath.Join(dir, "missing"), loadScript(": > ran"))
+	r := runLoad(t, filepath.Join(dir, "missing"), loadScript(": > ran", time.Second))
 	if err := r.cmd.Start(); err == nil {
-		r.stop()
 		_ = r.cmd.Wait()
 		t.Error("the script started without its folder")
 	}
 	pod := runLoad(t, dir, loadPodScript("missing", ": > ran"))
-	for _, n := range []string{"load", "load-end"} { // the script would run the load once and end
-		pod.set(t, n)
-	}
+	pod.set(t, "load-end") // the script would end at once and well
 	pod.start(t)
 	if err := pod.cmd.Wait(); err == nil || pod.cmd.ProcessState.ExitCode() != 1 {
 		t.Errorf("the pod's program without its folder: %v, want exit 1: %s", err, pod.out.String())
 	}
 	entries, err := os.ReadDir(dir)
-	if err != nil || len(entries) != 2 {
-		t.Errorf("the folder holds %v, %v; want the two files of this test", entries, err)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("the folder holds %v, %v; want the one file of this test", entries, err)
 	}
 }

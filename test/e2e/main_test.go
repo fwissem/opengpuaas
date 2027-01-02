@@ -20,6 +20,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -130,10 +131,11 @@ func run(m *testing.M) int {
 		return 1
 	}
 
-	// On a real card nothing is written before the cluster is known to be the one
-	// of the run, free and as an install leaves it; what an interrupted run left
-	// is refused there, not swept.
+	// On a real card the suite changes no setting of the cluster: it only checks
+	// that the session has set what the run needs, and refuses what an interrupted
+	// run left. Nothing is written before.
 	var before cardState
+	restore := func() error { return nil }
 	if card.real {
 		if before, err = checkRealCard(k8sClient); err != nil {
 			fmt.Fprintf(os.Stderr, "e2e: the real card is not ready for the run: %v\n", err)
@@ -147,10 +149,11 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
 	}
-	restore, err := setSuiteMinimumDuration(suiteMinimum)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
-		return 1
+	if !card.real {
+		if restore, err = setSuiteMinimumDuration(suiteMinimum); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
+			return 1
+		}
 	}
 	code := m.Run()
 	if err := restore(); err != nil {
@@ -346,7 +349,8 @@ func checkRealCard(r client.Reader) (cardState, error) {
 	if err != nil {
 		return s, err
 	}
-	return s, card.ready(s)
+	err = card.ready(&s) // sets the card, so before s is copied
+	return s, err
 }
 
 func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
@@ -358,6 +362,10 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		claims       resourcev1.ResourceClaimList
 		reservations v1alpha1.GPUReservationList
 		nodes        corev1.NodeList
+		pools        v1alpha1.GPUPoolList
+		namespaces   corev1.NamespaceList
+		bindings     rbacv1.ClusterRoleBindingList
+		reader       corev1.ServiceAccount
 	)
 	if err := r.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
 		return s, fmt.Errorf("read which cluster it is: %w", err)
@@ -365,7 +373,15 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	if err := r.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &params); err != nil {
 		return s, fmt.Errorf("read the policy parameters: %w", err)
 	}
-	for _, list := range []client.ObjectList{&published, &claims, &reservations} {
+	if ns, name, ok := strings.Cut(card.reader, "/"); ok {
+		if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &reader); err != nil {
+			return s, fmt.Errorf("read the ServiceAccount of %s: %w", exporterReaderEnv, err)
+		}
+	}
+	if err := r.List(ctx, &namespaces, client.MatchingLabels{"opengpuaas/test": "true"}); err != nil {
+		return s, fmt.Errorf("list the namespaces of earlier runs: %w", err)
+	}
+	for _, list := range []client.ObjectList{&published, &claims, &reservations, &pools, &bindings} {
 		if err := r.List(ctx, list); err != nil {
 			return s, fmt.Errorf("list %T: %w", list, err)
 		}
@@ -377,7 +393,19 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	if err != nil {
 		return s, fmt.Errorf("look for the objects of the GPU stack switch scenario: %w", err)
 	}
-	s.cluster, s.params, s.published, s.claims = string(system.UID), params.Data, published.Items, claims.Items
+	s.cluster, s.reader, s.params, s.published, s.claims = string(system.UID), string(reader.UID), params.Data, published.Items, claims.Items
+	s.pools = map[string]string{}
+	for _, p := range pools.Items {
+		s.pools[p.Name] = string(p.UID)
+	}
+	for _, n := range namespaces.Items {
+		s.leftovers = append(s.leftovers, "the namespace "+n.Name)
+	}
+	for _, b := range bindings.Items {
+		if strings.HasPrefix(b.Name, "e2e-") {
+			s.leftovers = append(s.leftovers, "the ClusterRoleBinding "+b.Name)
+		}
+	}
 	for _, g := range reservations.Items {
 		s.reservations = append(s.reservations, g.Namespace+"/"+g.Name)
 	}
@@ -391,13 +419,13 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 }
 
 // checkRealCardAfter waits until the cluster is again as before the run: ready
-// for another one, with the same policy parameters and pools. The last
-// namespaces of the scenarios go in the background.
+// for another one, with the same card, policy parameters and pools, and nothing
+// left of it. The last namespaces of the scenarios go in the background.
 func checkRealCardAfter(before cardState) error {
 	return waitUntil(5*time.Minute, "the cluster as it was before the run", func(context.Context) (bool, string) {
 		after, err := checkRealCard(k8sClient) //nolint:contextcheck // it bounds its reads with its own timeout
 		if err == nil {
-			err = errors.Join(restored(before.params, after.params), checkPoolsAtDefaults()) //nolint:contextcheck // as above
+			err = errors.Join(after.asBefore(before), checkPoolsAtDefaults()) //nolint:contextcheck // as above
 		}
 		return err == nil, fmt.Sprint(err)
 	})

@@ -7,15 +7,18 @@ package e2e
 // writes a figure: a pod holds the slice, a real load starts and stops in it,
 // and the product reads the NVIDIA exporter through Prometheus. The three
 // settings below are required there and have no default: the image must be one
-// the site has, and idle times this short release GPUs: set them on purpose.
+// the site has, and idle times this short release GPUs: the session sets them on
+// the cluster on purpose, and the suite only checks them (cardSettings.ready).
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"strings"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	corev1 "k8s.io/api/core/v1"
@@ -101,28 +104,78 @@ func (s usageSettings) releasedInTime(releaseAt, released time.Time) error {
 	return nil
 }
 
+// metricFamilies reads the text of a /metrics page.
+func metricFamilies(metrics string) (map[string]*dto.MetricFamily, error) {
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(metrics))
+	if err != nil {
+		return nil, fmt.Errorf("the controller's metrics: %w", err)
+	}
+	return families, nil
+}
+
+// oneGauge is the value of a gauge that has one series, -1 for anything else.
+func oneGauge(f *dto.MetricFamily) float64 {
+	if m := f.GetMetric(); f.GetType() == dto.MetricType_GAUGE && len(m) == 1 {
+		return m[0].GetGauge().GetValue()
+	}
+	return -1
+}
+
 // sourceReads is an error unless the controller's own metrics say that its
 // last read of the source worked and left at least unmatched devices without a
 // figure. Without it a source the controller may not read looks the same in a
 // reservation: usage unknown, source unavailable.
 func sourceReads(metrics string, unmatched int) error {
-	parser := expfmt.NewTextParser(model.UTF8Validation)
-	families, err := parser.TextToMetricFamilies(strings.NewReader(metrics))
+	families, err := metricFamilies(metrics)
 	if err != nil {
-		return fmt.Errorf("the controller's metrics: %w", err)
+		return err
 	}
-	gauge := func(name string) float64 {
-		if m := families[name].GetMetric(); len(m) == 1 {
-			return m[0].GetGauge().GetValue()
-		}
-		return -1 // not there
-	}
-	up, devices := gauge("opengpuaas_activity_source_up"), gauge("opengpuaas_activity_devices_unmatched")
+	up, devices := oneGauge(families["opengpuaas_activity_source_up"]), oneGauge(families["opengpuaas_activity_devices_unmatched"])
 	// Written so that a value that is no number is refused.
 	if up != 1 || !(devices >= float64(unmatched) && devices <= math.MaxInt32) {
 		return fmt.Errorf("the controller's activity source: up %v, %v devices without a figure; want 1 and at least %d", up, devices, unmatched)
 	}
 	return nil
+}
+
+// counterRead is a counter and the start of the process that counts.
+type counterRead struct{ value, process float64 }
+
+// readCounter reads the one series of a counter with exactly these labels. A
+// series twice, of another type, or with a value no counter has is an error.
+func readCounter(metrics, name string, labels map[string]string) (counterRead, error) {
+	families, err := metricFamilies(metrics)
+	if err != nil {
+		return counterRead{}, err
+	}
+	f := families[name]
+	if f != nil && f.GetType() != dto.MetricType_COUNTER {
+		return counterRead{}, fmt.Errorf("%s is a %s, want a counter", name, f.GetType())
+	}
+	var values []float64
+	for _, m := range f.GetMetric() {
+		has := map[string]string{}
+		for _, l := range m.GetLabel() {
+			has[l.GetName()] = l.GetValue()
+		}
+		if maps.Equal(has, labels) {
+			values = append(values, m.GetCounter().GetValue())
+		}
+	}
+	if len(values) != 1 || !(values[0] >= 0 && values[0] <= math.MaxInt32) { // so also NaN
+		return counterRead{}, fmt.Errorf("%s%v has the values %v, want one number from 0", name, labels, values)
+	}
+	return counterRead{value: values[0], process: oneGauge(families["process_start_time_seconds"])}, nil
+}
+
+// since is how much the counter rose: an error when another process counts now,
+// or none says when it started.
+func (c counterRead) since(before counterRead) (float64, error) {
+	if !(before.process > 0) || c.process != before.process || c.value < before.value {
+		return 0, fmt.Errorf("the counter was %+v and is %+v, want the same controller and no less", before, c)
+	}
+	return c.value - before.value, nil
 }
 
 // readUsageSettings reads the settings. interval is the controller's time
@@ -190,15 +243,20 @@ func (p testPool) measured() error {
 // in its folder. load-on is there from the first loop to the end of the last, so
 // a stop is seen, not assumed. load-failed holds what a loop failed with and
 // stays: it ends every loop and lets none start again. load-end ends the script.
-// Every name is a fixed one of the folder the script runs in.
-func loadScript(load string) string {
+// After limit the script and each loop end by themselves, whoever is left to ask
+// for it; only a run of the load that never returns could outlast it, and the
+// pod's deadline ends that. Every name is a fixed one of the script's folder.
+func loadScript(load string, limit time.Duration) string {
 	return fmt.Sprintf(`trap 'exit 0' TERM
-while [ ! -e load-end ]; do
-  if [ -e load ] && [ ! -e load-failed ]; then
+until=$(($(date +%%s) + %d))
+before_end() { [ "$(date +%%s)" -lt "$until" ]; }
+wanted() { [ -e load ] && [ ! -e load-failed ] && before_end; }
+while [ ! -e load-end ] && before_end; do
+  if wanted; then
     : > load-on
     i=0
     while [ $i -lt %d ]; do
-      while [ -e load ] && [ ! -e load-failed ]; do
+      while wanted; do
         %s > "out-$i" 2>&1 || { echo "loop $i failed:"; cat "out-$i"; } > load-failed
       done &
       i=$((i+1))
@@ -207,13 +265,13 @@ while [ ! -e load-end ]; do
     rm -f load-on
   fi
   sleep 1
-done`, loadLoops, load)
+done`, int(limit.Seconds()), loadLoops, load)
 }
 
 // loadPodScript is the pod's main program: loadScript in the folder, or nothing
 // when the folder is not there.
 func loadPodScript(dir, load string) string {
-	return "cd " + dir + " || exit 1\nnvidia-smi -L\n" + loadScript(load)
+	return "cd " + dir + " || exit 1\nnvidia-smi -L\n" + loadScript(load, loadPodDeadline)
 }
 
 // makeLoadPod has a consumer pod run the load when asked. It has no limits,

@@ -14,6 +14,7 @@ package e2e
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,6 +22,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -38,8 +40,15 @@ const (
 	driverVersionEnv = "E2E_DRIVER_VERSION" // as the GPUPool's status has it
 	cudaVersionEnv   = "E2E_CUDA_VERSION"   // as the GPUPool's status has it
 	// clusterUIDEnv is the uid of the cluster's Namespace kube-system: the run
-	// changes what the whole cluster shares, so it names the one it may change.
+	// names the one cluster it may use.
 	clusterUIDEnv = "E2E_CLUSTER_UID"
+
+	// The ServiceAccount, as namespace/name, and its uid, that reads the
+	// platform's and the controller's metrics. The session makes it, gives it its
+	// rights and takes it away; the suite makes no right for it. Needed with the
+	// idle times of the run (idleThresholdEnv, idleReleaseDelayEnv).
+	exporterReaderEnv    = "E2E_EXPORTER_READER"
+	exporterReaderUIDEnv = "E2E_EXPORTER_READER_UID"
 
 	// Only TestStaticLayoutChangeFlagsReservation needs these two. The suite
 	// cannot cut a real card: the command does, as bash <command> away, then
@@ -65,12 +74,17 @@ type testPool struct {
 type cardSettings struct {
 	real                            bool
 	first, second, third            testPool
-	productAttribute, cardAttribute string // --product-attribute and --card-attribute of the install
-	recutCommand, recutSizes        string // what re-cuts a real card, and the sizes it then has
-	cluster                         string // real: the uid of the cluster the run is for
+	productAttribute, cardAttribute string         // --product-attribute and --card-attribute of the install
+	recutCommand, recutSizes        string         // what re-cuts a real card, and the sizes it then has
+	cluster                         string         // real: the uid of the cluster the run is for
+	idle                            usage.Settings // real: the idle settings the cluster must have
+	reader, readerUID               string         // real: who reads the metrics; "" for a run that reads none
 }
 
-var uidText = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+var (
+	uidText     = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+	accountText = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9.-]*$`)
+)
 
 // readCardSettings reads the settings; a wrong one, or one that another
 // contradicts, is an error and never a default.
@@ -118,8 +132,9 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 		if set.cluster != "" && !uidText.MatchString(set.cluster) {
 			errs = append(errs, fmt.Errorf("%s=%q is no uid of a Namespace", clusterUIDEnv, set.cluster))
 		}
-		if len(errs) > 0 {
-			return zero, errors.Join(errs...)
+		errs = append(errs, set.ofSession(getenv)...)
+		if err := errors.Join(errs...); err != nil {
+			return zero, err
 		}
 		set.first.cards = 1
 		// The attributes of the NVIDIA driver (deploy/overlays/nvidia-example).
@@ -138,6 +153,38 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 		return zero, err
 	}
 	return set, nil
+}
+
+// ofSession reads what the session set for a run with use and idle: all of it or
+// nothing. With nothing the cluster must have the product's own idle settings.
+func (c *cardSettings) ofSession(getenv func(string) string) (errs []error) {
+	c.idle = usage.DefaultSettings()
+	envs := []string{idleThresholdEnv, idleReleaseDelayEnv, exporterReaderEnv, exporterReaderUIDEnv}
+	var missing []error
+	for _, env := range envs {
+		if getenv(env) == "" {
+			missing = append(missing, fmt.Errorf("%s is not set, and another one of %v is", env, envs))
+		}
+	}
+	if len(missing) > 0 {
+		if len(missing) == len(envs) {
+			return nil
+		}
+		return missing
+	}
+	c.reader, c.readerUID = getenv(exporterReaderEnv), getenv(exporterReaderUIDEnv)
+	if !accountText.MatchString(c.reader) || !uidText.MatchString(c.readerUID) {
+		errs = append(errs, fmt.Errorf("%s=%q and %s=%q: want namespace/name of a ServiceAccount and its uid", exporterReaderEnv, c.reader, exporterReaderUIDEnv, c.readerUID))
+	}
+	c.idle.Release = true
+	var err error
+	if c.idle.Threshold, err = usage.ParseThreshold(getenv(idleThresholdEnv)); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", idleThresholdEnv, err))
+	}
+	if c.idle.ReleaseDelay, err = usage.ParseReleaseDelay(getenv(idleReleaseDelayEnv)); err != nil {
+		errs = append(errs, fmt.Errorf("%s: %w", idleReleaseDelayEnv, err))
+	}
+	return errs
 }
 
 // recut reads the two settings of the re-cut. With a slice of the asked size
@@ -167,85 +214,134 @@ func (c *cardSettings) recut(command, layout string) error {
 	return nil
 }
 
+// publishedDevice is a device and the pool of the driver that it is in.
+type publishedDevice struct {
+	pool string
+	resourcev1.Device
+}
+
+// currentDevices is what the driver publishes now. It is an error while a pool is
+// not one whole generation, or when a device is there twice: what is added up or
+// looked up would then not be the card.
+func currentDevices(published []resourcev1.ResourceSlice, driver string) ([]publishedDevice, error) {
+	var out []publishedDevice
+	pools, seen, parts := map[string]resourcev1.ResourcePool{}, map[string]bool{}, map[string]int64{}
+	for _, s := range published {
+		p := s.Spec.Pool
+		if s.Spec.Driver != driver {
+			continue
+		}
+		if first, ok := pools[p.Name]; ok && p != first {
+			return nil, fmt.Errorf("the pool %s of %s has the generations %d and %d, want one: the driver is still changing it", p.Name, driver, first.Generation, p.Generation)
+		}
+		pools[p.Name] = p
+		parts[p.Name]++
+		for _, d := range s.Spec.Devices {
+			for _, key := range []string{p.Name + "/" + d.Name, deviceText(d, driver, "uuid")} {
+				if key != "" && seen[key] {
+					return nil, fmt.Errorf("the driver %s publishes the device %s twice", driver, key)
+				}
+				seen[key] = true
+			}
+			out = append(out, publishedDevice{p.Name, d})
+		}
+	}
+	for name, p := range pools {
+		if parts[name] != p.ResourceSliceCount {
+			return nil, fmt.Errorf("the pool %s of %s has %d of its %d slices", name, driver, parts[name], p.ResourceSliceCount)
+		}
+	}
+	return out, nil
+}
+
 // checkPublished compares a real card's settings with the cluster: the pools
 // of the policies, and what the driver publishes. Everything of the driver
-// must be of the one physical card: parts of two cards can add up to its cut.
-func (c cardSettings) checkPublished(pools string, published []resourcev1.ResourceSlice) error {
+// must be of the one physical card: parts of two cards can add up to its cut. It
+// returns the card's uuid.
+func (c cardSettings) checkPublished(pools string, published []resourcev1.ResourceSlice) (string, error) {
 	p := c.first
 	if strings.TrimSpace(pools) != p.name {
-		return fmt.Errorf("the policies offer the pools %q, want only %s=%s", pools, gpuPoolEnv, p.name)
+		return "", fmt.Errorf("the policies offer the pools %q, want only %s=%s", pools, gpuPoolEnv, p.name)
+	}
+	devices, err := currentDevices(published, p.driver)
+	if err != nil {
+		return "", err
 	}
 	var memories []resource.Quantity
 	parent := ""
-	for _, s := range published {
-		if s.Spec.Driver != p.driver {
-			continue
+	for _, d := range devices {
+		if model := deviceText(d.Device, p.driver, c.productAttribute); model != p.model {
+			return "", fmt.Errorf("device %s of %s has the %s %q, want %s=%s", d.Name, p.driver, c.productAttribute, model, gpuModelEnv, p.model)
 		}
-		for _, d := range s.Spec.Devices {
-			if model := deviceText(d, p.driver, c.productAttribute); model != p.model {
-				return fmt.Errorf("device %s of %s has the %s %q, want %s=%s", d.Name, p.driver, c.productAttribute, model, gpuModelEnv, p.model)
-			}
-			of := deviceText(d, p.driver, "parentUUID")
-			if of == "" && deviceText(d, p.driver, "profile") == "" {
-				of = deviceText(d, p.driver, "uuid") // a card that is not cut
-			}
-			if of == "" {
-				return fmt.Errorf("device %s of %s does not say which card it is of", d.Name, p.driver)
-			}
-			if parent != "" && of != parent {
-				return fmt.Errorf("the driver %s publishes devices of the cards %s and %s, want one card", p.driver, parent, of)
-			}
-			parent = of
-			memory, ok := d.Capacity["memory"]
-			if !ok {
-				memory, ok = d.Capacity[resourcev1.QualifiedName(p.driver+"/memory")]
-			}
-			if !ok {
-				return fmt.Errorf("device %s of %s publishes no memory", d.Name, p.driver)
-			}
-			memories = append(memories, memory.Value)
+		of := deviceText(d.Device, p.driver, "parentUUID")
+		if of == "" && deviceText(d.Device, p.driver, "profile") == "" {
+			of = deviceText(d.Device, p.driver, "uuid") // a card that is not cut
 		}
+		if of == "" {
+			return "", fmt.Errorf("device %s of %s does not say which card it is of", d.Name, p.driver)
+		}
+		if parent != "" && of != parent {
+			return "", fmt.Errorf("the driver %s publishes devices of the cards %s and %s, want one card", p.driver, parent, of)
+		}
+		parent = of
+		memory, ok := d.Capacity["memory"]
+		if !ok {
+			memory, ok = d.Capacity[resourcev1.QualifiedName(p.driver+"/memory")]
+		}
+		if !ok {
+			return "", fmt.Errorf("device %s of %s publishes no memory", d.Name, p.driver)
+		}
+		memories = append(memories, memory.Value)
 	}
 	if len(memories) == 0 {
-		return fmt.Errorf("the driver %s=%s publishes no device", gpuDriverEnv, p.driver)
+		return "", fmt.Errorf("the driver %s=%s publishes no device", gpuDriverEnv, p.driver)
 	}
 	if got := layoutText(memories); got != p.layout {
-		return fmt.Errorf("the driver %s publishes the slices %s, want %s=%s", p.driver, got, cardLayoutEnv, p.layout)
+		return "", fmt.Errorf("the driver %s publishes the slices %s, want %s=%s", p.driver, got, cardLayoutEnv, p.layout)
 	}
-	return nil
+	return parent, nil
 }
 
-// cardState is what a run on a real card reads of the cluster before it changes
+// cardState is what a run on a real card reads of the cluster before it writes
 // anything, and again at its end.
 type cardState struct {
 	cluster      string            // the uid of the Namespace kube-system
+	reader       string            // the uid of the ServiceAccount that reads the metrics
 	params       map[string]string // the policy parameters
 	published    []resourcev1.ResourceSlice
+	parent       string // the uuid of the card, set by ready
 	claims       []resourcev1.ResourceClaim
-	reservations []string // every GPUReservation, as namespace/name
-	leftovers    []string // what an interrupted GPU stack switch scenario left
+	reservations []string          // every GPUReservation, as namespace/name
+	pools        map[string]string // the uid of each GPUPool, by its name
+	leftovers    []string          // what an interrupted run left
 }
 
-// ready is an error unless the cluster is the one named, its card the one of the
-// settings with nothing on it, and every setting that a scenario changes at the
-// product's own value: a run that could not put one back leaves another, and the
-// next run would keep it for good. Nothing is repaired here.
-func (c cardSettings) ready(s cardState) error {
+// ready is an error unless the cluster is the one named, set as the session has
+// to set it, and its card the one of the settings with nothing on it. The suite
+// repairs and changes nothing there.
+func (c cardSettings) ready(s *cardState) error {
 	if c.cluster == "" || s.cluster != c.cluster {
 		return fmt.Errorf("the cluster is %q, want %s=%s", s.cluster, clusterUIDEnv, c.cluster)
 	}
-	if err := defaultTimes(s.params); err != nil {
+	if s.reader != c.readerUID {
+		return fmt.Errorf("the ServiceAccount %s has the uid %q, want %s=%s", c.reader, s.reader, exporterReaderUIDEnv, c.readerUID)
+	}
+	if err := c.sessionSettings(s.params); err != nil {
 		return err
 	}
-	if err := c.checkPublished(s.params["pools"], s.published); err != nil {
+	var err error
+	if s.parent, err = c.checkPublished(s.params["pools"], s.published); err != nil {
 		return err
+	}
+	if _, ok := s.pools[c.first.name]; !ok || len(s.pools) != 1 {
+		return fmt.Errorf("the cluster has the GPUPools %v, want only %s", s.pools, c.first.name)
 	}
 	if len(s.reservations) > 0 {
 		return fmt.Errorf("the cluster has the reservations %v, want none", s.reservations)
 	}
 	for _, claim := range s.claims {
 		if claim.Status.Allocation == nil {
-			continue
+			return fmt.Errorf("the claim %s/%s waits for a device and may get the card: want no claim that waits", claim.Namespace, claim.Name)
 		}
 		for _, r := range claim.Status.Allocation.Devices.Results {
 			if r.Driver == c.first.driver {
@@ -254,35 +350,65 @@ func (c cardSettings) ready(s cardState) error {
 		}
 	}
 	if s.params["switchGPUStack"] == "true" || len(s.leftovers) > 0 {
-		return fmt.Errorf("the GPU stack switch is %q and its scenario left %v: take it away first", s.params["switchGPUStack"], s.leftovers)
+		return fmt.Errorf("the GPU stack switch is %q and an interrupted run left %v: take it away first", s.params["switchGPUStack"], s.leftovers)
 	}
 	return nil
 }
 
-// defaultTimes is an error unless the three idle settings are the product's own
-// (a value of its own counts, so does none), and the minimum duration is not the
-// one the suite sets for its run.
-func defaultTimes(params map[string]string) error {
+// sessionSettings is an error, with the command that sets them, unless the
+// settings of the whole cluster are those of the run: a minimum duration of a
+// second, and the idle times of the run. The session owns them, and puts them
+// back after the run, also after one that was killed.
+func (c cardSettings) sessionSettings(params map[string]string) error {
 	var got usage.Settings
 	var errs [3]error
 	got.Threshold, errs[0] = usage.ParseThreshold(params[usage.ParamIdleThreshold])
 	got.Release, errs[1] = usage.ParseRelease(params[usage.ParamIdleRelease])
 	got.ReleaseDelay, errs[2] = usage.ParseReleaseDelay(params[usage.ParamIdleReleaseDelay])
-	if err := errors.Join(errs[:]...); err != nil {
-		return err
+	err := errors.Join(errs[:]...)
+	if err == nil && got == c.idle && params["minimumDuration"] == suiteMinimum {
+		return nil
 	}
-	if want := usage.DefaultSettings(); got != want {
-		return fmt.Errorf("the idle settings are %+v, want the product's %+v: an interrupted run left them, or the site has others: put %s, %s and %s of the policy parameters back first",
-			got, want, usage.ParamIdleThreshold, usage.ParamIdleRelease, usage.ParamIdleReleaseDelay)
+	release := "Off"
+	if c.idle.Release {
+		release = "On"
 	}
-	if params["minimumDuration"] == suiteMinimum {
-		return fmt.Errorf("minimumDuration is %s, left by an interrupted run: put it back first", suiteMinimum)
-	}
-	return nil
+	return errors.Join(err, fmt.Errorf("the idle settings are %+v and the minimum duration is %q, want %+v and %q: the session sets them before the run and puts them back after it: %s",
+		got, params["minimumDuration"], c.idle, suiteMinimum, paramsCommand(map[string]string{
+			"minimumDuration": suiteMinimum, usage.ParamIdleThreshold: c.idle.Threshold.String(),
+			usage.ParamIdleRelease: release, usage.ParamIdleReleaseDelay: c.idle.ReleaseDelay.String(),
+		})))
+}
+
+// paramsCommand is what sets policy parameters as the cluster administrator.
+func paramsCommand(data map[string]string) string {
+	body, _ := json.Marshal(map[string]any{"data": data})
+	return "oc -n opengpuaas patch configmap opengpuaas-policy-params --type=merge -p '" + string(body) + "'"
+}
+
+// sameSetting reports whether two values of a policy parameter say the same: 2m
+// is 2m0s.
+func sameSetting(a, b string) bool {
+	da, erra := time.ParseDuration(a)
+	db, errb := time.ParseDuration(b)
+	return a == b || erra == nil && errb == nil && da == db
 }
 
 // suiteMinimum is the minimum duration of a reservation during a run.
 const suiteMinimum = "1s"
+
+// asBefore is an error when the cluster is not as it was at the start: another
+// policy parameter, another GPUPool or another card.
+func (s cardState) asBefore(before cardState) error {
+	err := restored(before.params, s.params)
+	if s.parent != before.parent {
+		err = errors.Join(err, fmt.Errorf("the card was %s and is %s", before.parent, s.parent))
+	}
+	if !maps.Equal(s.pools, before.pools) {
+		err = errors.Join(err, fmt.Errorf("the GPUPools were %v and are %v", before.pools, s.pools))
+	}
+	return err
+}
 
 // restored is an error when the policy parameters are not those of the start.
 func restored(before, after map[string]string) error {

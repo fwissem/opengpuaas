@@ -2,7 +2,7 @@
 # Runs one group of the scenarios for one real card, and is green only when each of
 # them ran and passed: go test alone is green when one was skipped or none was
 # found. Run by make e2e-real-card, which has the lists; its own test is
-# TestRealCardTarget in test/e2e/realcard_list_test.go.
+# TestRealCardScript in test/e2e/realcard_list_test.go.
 #
 #   e2e-real-card.sh <go> <group> <number> <names> <number> <left out> <number> <parts>
 #

@@ -354,7 +354,8 @@ func TestUsageHistoryGoesWithReservation(t *testing.T) {
 		return loadSlots(h.Spec.Fine, card.real, 9216) >= 1
 	})
 	if u != nil {
-		u.seenBusy(t) // the pod goes with the reservation: the last look at its load
+		u.seenBusy(t)
+		settleLoad(t, u.pod) // it goes with the reservation
 	}
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete the reservation: %v", err)

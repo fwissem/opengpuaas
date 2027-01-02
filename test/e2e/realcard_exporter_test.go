@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
@@ -33,8 +34,6 @@ const (
 	// sampleOld is how old the newest sample of a device may be, and the age
 	// from which the product calls its silence a hole (the idle release).
 	sampleOld = 150 * time.Second
-	// clockApart is how far the clocks of the cluster may be from each other.
-	clockApart = time.Minute
 )
 
 // exporterTarget is the devices that are asked for: a slice by its card and
@@ -64,19 +63,18 @@ func deviceTarget(d resourcev1.Device, driver, namespace, size string) (exporter
 	return to, nil
 }
 
-func (e exporterTarget) profiles() string { return "(MIG )?" + regexp.QuoteMeta(e.profile) }
-
 // query asks for every sample of both series over the last time.
 func (e exporterTarget) query(over time.Duration) string {
 	device := `GPU_I_ID=""`
 	if e.profile != "" {
-		device = fmt.Sprintf("GPU_I_PROFILE=~%q", e.profiles())
+		device = fmt.Sprintf("GPU_I_PROFILE=~%q", "(MIG )?"+regexp.QuoteMeta(e.profile))
 	}
 	return fmt.Sprintf(`{__name__=~"%s|%s",namespace=%q,UUID=%q,%s}[%ds]`, seriesUse, seriesMemory, e.namespace, e.uuid, device,
 		int(math.Ceil(over.Seconds())))
 }
 
-// exporterDevice is one device as the exporter names it.
+// exporterDevice is one device as the exporter names it, its profile always
+// without the "MIG " that some versions write before it: one device has one key.
 type exporterDevice struct{ uuid, instance, profile string }
 
 // exporterRead is what the exporter said of one device over a time.
@@ -84,12 +82,23 @@ type exporterRead struct {
 	samples int       // of the use
 	percent float64   // the highest use
 	bytes   int64     // the highest memory
-	newest  time.Time // of the series whose last sample is the older one
+	oldest  time.Time // both series have samples from here
+	newest  time.Time // to here
+}
+
+// quietFor reports whether the device was seen without use for at least d.
+func (r exporterRead) quietFor(d time.Duration) bool {
+	return r.samples >= 2 && r.percent < usage.ActivePercent && r.newest.Sub(r.oldest) >= d
+}
+
+// overlaps reports whether both were seen at one time.
+func (r exporterRead) overlaps(o exporterRead) bool {
+	return r.oldest.Before(o.newest) && o.oldest.Before(r.newest)
 }
 
 // parseExporter reads the answer to query, asked at now over the time from on:
 // the figures of each device. It is an error unless every device has samples of
-// both series, none after now, and the newest of each young enough.
+// both series, none outside that time, and the newest of each young enough.
 func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exporterDevice]exporterRead, error) {
 	var answer struct {
 		Status   string   `json:"status"`
@@ -99,8 +108,8 @@ func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exp
 		Data     struct {
 			ResultType string `json:"resultType"`
 			Result     []struct {
-				Metric map[string]string    `json:"metric"`
-				Values [][2]json.RawMessage `json:"values"`
+				Metric map[string]string   `json:"metric"`
+				Values [][]json.RawMessage `json:"values"`
 			} `json:"result"`
 		} `json:"data"`
 	}
@@ -117,15 +126,13 @@ func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exp
 	case len(answer.Data.Result) == 0:
 		return nil, errors.New("the exporter has no series of the device")
 	}
-	profile := regexp.MustCompile("^" + e.profiles() + "$")
 	// By device and series. Two series of one device are one: a new exporter
 	// pod, or a label of the pod that uses the device, gives another one.
 	samples := map[exporterDevice]map[string]map[time.Time]float64{}
 	for _, r := range answer.Data.Result {
 		m := r.Metric
-		d, name := exporterDevice{m["UUID"], m["GPU_I_ID"], m["GPU_I_PROFILE"]}, m["__name__"]
-		if m["namespace"] != e.namespace || d.uuid != e.uuid || (e.profile == "") != (d.instance == "") ||
-			e.profile != "" && !profile.MatchString(d.profile) || e.profile == "" && d.profile != "" {
+		d, name := exporterDevice{m["UUID"], m["GPU_I_ID"], strings.TrimPrefix(m["GPU_I_PROFILE"], "MIG ")}, m["__name__"]
+		if m["namespace"] != e.namespace || d.uuid != e.uuid || d.profile != e.profile || (e.profile == "") != (d.instance == "") {
 			return nil, fmt.Errorf("the answer names %+v of the namespace %q, not what was asked for", d, m["namespace"])
 		}
 		limit := 1.0
@@ -147,11 +154,8 @@ func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exp
 			if !(value >= 0 && value <= limit) { // so also NaN
 				return nil, fmt.Errorf("%s of %+v is %v at %s, want from 0 to %v", name, d, value, at, limit)
 			}
-			if at.After(now.Add(clockApart)) {
-				return nil, fmt.Errorf("%s of %+v has a sample of %s, and it is %s", name, d, at, now)
-			}
-			if at.Before(from) {
-				continue // the query looks back a little further
+			if at.Before(from) || at.After(now) { // the query asks for none
+				return nil, fmt.Errorf("%s of %+v has a sample of %s, outside %s to %s", name, d, at, from, now)
 			}
 			if old, twice := samples[d][name][at]; twice && old != value {
 				return nil, fmt.Errorf("%s of %+v is %v and %v at %s", name, d, old, value, at)
@@ -168,12 +172,16 @@ func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exp
 		r.percent = 100 * slices.Max(slices.Collect(maps.Values(of[seriesUse])))
 		r.bytes = int64(slices.Max(slices.Collect(maps.Values(of[seriesMemory]))))
 		for _, name := range []string{seriesUse, seriesMemory} {
-			last := slices.MaxFunc(slices.Collect(maps.Keys(of[name])), time.Time.Compare)
+			times := slices.SortedFunc(maps.Keys(of[name]), time.Time.Compare)
+			first, last := times[0], times[len(times)-1]
 			if last.Before(now.Add(-sampleOld)) {
 				return nil, fmt.Errorf("the last %s of %+v is of %s, and it is %s: the exporter does not read the device any more", name, d, last, now)
 			}
 			if r.newest.IsZero() || last.Before(r.newest) {
 				r.newest = last
+			}
+			if first.After(r.oldest) {
+				r.oldest = first
 			}
 		}
 		out[d] = r
@@ -182,7 +190,10 @@ func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exp
 }
 
 // exporterSample is one sample: [time, "value"].
-func exporterSample(v [2]json.RawMessage) (time.Time, float64, error) {
+func exporterSample(v []json.RawMessage) (time.Time, float64, error) {
+	if len(v) != 2 {
+		return time.Time{}, 0, fmt.Errorf("the sample %s has %d parts, want 2", v, len(v))
+	}
 	var at float64
 	var text string
 	if err := errors.Join(json.Unmarshal(v[0], &at), json.Unmarshal(v[1], &text)); err != nil {
@@ -210,17 +221,22 @@ func oneDevice(read map[exporterDevice]exporterRead) (exporterRead, error) {
 	return exporterRead{}, nil
 }
 
-// busyAndQuiet is an error unless exactly one of the devices is in use and one at
-// least is not.
+// busyAndQuiet is an error unless exactly one slice is in use and another one, of
+// another instance, is seen without use at the same time. It does not say whose
+// the quiet one is: the driver names no instance.
 func busyAndQuiet(read map[exporterDevice]exporterRead) error {
-	busy := 0
-	for _, r := range read {
+	var busy []exporterDevice
+	for d, r := range read {
 		if r.percent >= usage.ActivePercent {
-			busy++
+			busy = append(busy, d)
 		}
 	}
-	if busy != 1 || len(read) < 2 {
-		return fmt.Errorf("%d of %d slices in use, want one in use and another one not: %v", busy, len(read), read)
+	if len(busy) == 1 {
+		for d, r := range read {
+			if d.instance != busy[0].instance && r.overlaps(read[busy[0]]) {
+				return nil
+			}
+		}
 	}
-	return nil
+	return fmt.Errorf("%d of %d slices in use, want one in use and another one not, at one time: %v", len(busy), len(read), read)
 }

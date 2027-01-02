@@ -5,6 +5,7 @@ package e2e
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,11 +16,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
-	authorizationv1 "k8s.io/api/authorization/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -123,8 +125,9 @@ type deviceUse struct {
 
 // useOf is the use of ga's device. In the simulated source the device reads
 // unknown until busy or idle. On a real card it starts the pod, sees it
-// Running and waits until the exporter has read the device without use for
-// longer than the product looks back, so no load of an earlier scenario counts.
+// Running and waits until the exporter has read the device without use, in
+// samples of this pod's own time, for longer than the product looks back: no load
+// of an earlier holder counts.
 func useOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
 	t.Helper()
 	u := &deviceUse{ga: ga}
@@ -133,10 +136,11 @@ func useOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
 		return u
 	}
 	requireMeasuredSlice(t)
-	u.target, u.ask = exporterTargetOf(t, ga), askExporter(t, ga.Namespace)
+	u.target, u.ask = exporterTargetOf(t, ga), askExporter(t)
 	u.pod = startLoadPod(t, ga)
-	u.waitExporter(t, requireActivitySource(t).lookback, time.Time{}, "the device without use", func(r exporterRead) bool {
-		return r.samples >= 2 && r.percent < usage.ActivePercent
+	quiet := requireActivitySource(t).lookback
+	u.waitExporter(t, quiet+3*time.Minute, 0, clusterNow(t), fmt.Sprintf("the device without use for %s", quiet), func(r exporterRead) bool {
+		return r.quietFor(quiet)
 	})
 	return u
 }
@@ -156,6 +160,7 @@ func (u *deviceUse) busy(t *testing.T) {
 // startLoad asks for the load and returns once its loops run.
 func (u *deviceUse) startLoad(t *testing.T) {
 	t.Helper()
+	loadSettled.Delete(u.pod.UID)
 	u.started = clusterNow(t)
 	podShell(t, u.pod, loadStart)
 }
@@ -164,7 +169,7 @@ func (u *deviceUse) startLoad(t *testing.T) {
 // it was asked for, and no loop of it ever failed.
 func (u *deviceUse) seenBusy(t *testing.T) {
 	t.Helper()
-	u.waitExporter(t, time.Minute, u.started, "the load", func(r exporterRead) bool { return r.percent >= usage.ActivePercent })
+	u.waitExporter(t, 3*time.Minute, time.Minute, u.started, "the load", func(r exporterRead) bool { return r.percent >= usage.ActivePercent })
 	podShell(t, u.pod, loadFine)
 }
 
@@ -178,7 +183,21 @@ func (u *deviceUse) idle(t *testing.T) {
 	}
 	u.stopped = clusterNow(t)
 	podShell(t, u.pod, loadStop)
-	u.waitExporter(t, 45*time.Second, u.stopped, "the end of the load", func(r exporterRead) bool { return r.percent < usage.ActivePercent })
+	u.waitExporter(t, 3*time.Minute, 45*time.Second, u.stopped, "the end of the load", func(r exporterRead) bool { return r.percent < usage.ActivePercent })
+	settleLoad(t, u.pod)
+}
+
+// loadSettled has the pods, by uid, whose load was looked at for the last time:
+// only these may be gone when the test ends.
+var loadSettled sync.Map
+
+// settleLoad is the last look at a pod that the product, or the test, may stop
+// from now on: it runs as it was started and no loop of its load ever failed.
+func settleLoad(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+	podShell(t, pod, loadFine)
+	stillRunning(t, pod)
+	loadSettled.Store(pod.UID, true)
 }
 
 // holder is the running pod on the reservation: the pod of the load on a real
@@ -205,25 +224,45 @@ const (
 // of no sample before after; over 0: of every sample since after.
 type exporterAsk func(ctx context.Context, to exporterTarget, over time.Duration, after time.Time) (map[exporterDevice]exporterRead, error)
 
-// askExporter asks beside the product, through the platform's querier, with a
-// token of its own that lives 15 minutes: never the one of the kubeconfig, and
-// never sent on by a redirect. A querier that cannot be asked fails the test:
-// without it nothing is proven on a real card. Once per namespace.
-func askExporter(t *testing.T, ns string) exporterAsk {
+// readerToken is a token of 15 minutes of the ServiceAccount that the session made
+// to read metrics, and no other one that took its name.
+func readerToken(t *testing.T) string {
+	t.Helper()
+	ns, name, ok := strings.Cut(card.reader, "/")
+	if !ok {
+		t.Fatalf("%s is not set: this test reads the platform's metrics", exporterReaderEnv)
+	}
+	seconds := int64(900)
+	accounts := clientset(t).CoreV1().ServiceAccounts(ns)
+	token, err := accounts.CreateToken(opContext(t), name, &authenticationv1.TokenRequest{
+		Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: &seconds},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatalf("a token of %s: %v", card.reader, err)
+	}
+	// After the token: an account that was replaced before it shows here.
+	account, err := accounts.Get(opContext(t), name, metav1.GetOptions{})
+	if err != nil || string(account.UID) != card.readerUID {
+		t.Fatalf("the ServiceAccount %s is not the one of %s=%s: %v", card.reader, exporterReaderUIDEnv, card.readerUID, err)
+	}
+	return token.Status.Token
+}
+
+// askExporter asks beside the product, through the platform's querier, as the
+// session's reader: never with the token of the kubeconfig, and never sent on by a
+// redirect. A querier that cannot be asked, or refuses, fails the test: without it
+// nothing is proven on a real card.
+func askExporter(t *testing.T) exporterAsk {
 	t.Helper()
 	host, err := thanosHost()
 	if err != nil {
 		t.Fatalf("the exporter's figures cannot be asked for: %v", err)
 	}
-	const reader = "exporter-reader"
-	token, made := serviceAccountToken(t, ns, reader), time.Now()
-	bindClusterRole(t, ns, reader, monitoringViewRole, authorizationv1.SubjectAccessReviewSpec{
-		ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces"},
-	})
+	token, made := readerToken(t), time.Now()
 	hc := noRedirect(ingressTransport(t, host, discoverOAuth(t)), nil)
 	return func(ctx context.Context, to exporterTarget, over time.Duration, after time.Time) (map[exporterDevice]exporterRead, error) {
 		if time.Since(made) > 10*time.Minute {
-			token, made = serviceAccountToken(t, ns, reader), time.Now() //nolint:contextcheck // it bounds its requests with its own timeout
+			token, made = readerToken(t), time.Now() //nolint:contextcheck // it bounds its requests with its own timeout
 		}
 		now, err := serverDate(ctx, apiHTTP, apiServer+"/version")
 		if err != nil {
@@ -273,11 +312,12 @@ func (u *deviceUse) since(t *testing.T, after time.Time) exporterRead {
 	return exporterRead{}
 }
 
-func (u *deviceUse) waitExporter(t *testing.T, over time.Duration, after time.Time, what string, check func(exporterRead) bool) {
+// waitExporter waits until the figures of u's device over the last time, and of no
+// sample before after, pass check. The exporter reads the card, and Prometheus the
+// exporter, every half minute at most.
+func (u *deviceUse) waitExporter(t *testing.T, timeout, over time.Duration, after time.Time, what string, check func(exporterRead) bool) {
 	t.Helper()
-	// The exporter reads the card, and Prometheus the exporter, every half
-	// minute at most.
-	poll(t, over+2*time.Minute, "the exporter shows "+what, func(ctx context.Context) (bool, string) {
+	poll(t, timeout, "the exporter shows "+what, func(ctx context.Context) (bool, string) {
 		read, err := u.ask(ctx, u.target, over, after)
 		if err != nil {
 			return false, err.Error()
@@ -306,15 +346,13 @@ func exporterTargetOf(t *testing.T, ga *v1alpha1.GPUReservation) exporterTarget 
 	if err := k8sClient.List(opContext(t), &published); err != nil {
 		t.Fatalf("list resource slices: %v", err)
 	}
-	for _, s := range published.Items {
-		if s.Spec.Driver != res.Driver || s.Spec.Pool.Name != res.Pool {
-			continue
-		}
-		for _, d := range s.Spec.Devices {
-			if d.Name != res.Device {
-				continue
-			}
-			to, err := deviceTarget(d, res.Driver, namespace, card.first.slice)
+	devices, err := currentDevices(published.Items, res.Driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range devices {
+		if d.pool == res.Pool && d.Name == res.Device {
+			to, err := deviceTarget(d.Device, res.Driver, namespace, card.first.slice)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -326,7 +364,8 @@ func exporterTargetOf(t *testing.T, ga *v1alpha1.GPUReservation) exporterTarget 
 }
 
 // startLoadPod starts the pod that holds ga's slice and runs the load when
-// asked. When the test ends, a loop of the load that ever failed fails it.
+// asked. When the test ends, a loop of the load that ever failed fails it, and so
+// does a pod that is gone without a last look at it (settleLoad).
 func startLoadPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 	t.Helper()
 	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
@@ -338,9 +377,11 @@ func startLoadPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 		var cur corev1.Pod
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
 		if apierrors.IsNotFound(err) || err == nil && (cur.UID != pod.UID || cur.DeletionTimestamp != nil) {
-			return // the scenario had it stopped, and looked before
-		}
-		if err == nil {
+			if _, settled := loadSettled.Load(pod.UID); settled {
+				return
+			}
+			err = fmt.Errorf("it is gone or another one, and nobody meant to stop it: %w", cmp.Or(err, errPodReplaced))
+		} else if err == nil {
 			err = podShellErr(ctx, t, pod, loadFine)
 		}
 		if err != nil {
@@ -349,6 +390,8 @@ func startLoadPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 	})
 	return pod
 }
+
+var errPodReplaced = errors.New("the pod is another one or being deleted")
 
 // startPod creates the pod and waits until it runs; pod is then the one of the
 // cluster. The time covers the first pull of the load's image.
@@ -629,7 +672,8 @@ func TestUsageUnknown(t *testing.T) {
 // one busy and one idle. The product cannot tell them apart, so both are
 // unknown, and the idle release, switched on, releases neither. To be honest
 // proof the exporter must show one slice of the profile in use and another one
-// without at the same time, so a guess would be wrong, and the controller's own
+// without at the same time, so a guess would be wrong (which reservation the quiet
+// one is of, the exporter cannot say either), and the controller's own
 // metrics must say that it reads the source and names neither slice: a source
 // it may not read gives the same status.
 func realUsageUnknown(t *testing.T, set usageSettings) {
@@ -638,7 +682,7 @@ func realUsageUnknown(t *testing.T, set usageSettings) {
 	}
 	_, first := reservedAssignment(t, "usage-unknown")
 	_, second := reservedAssignment(t, "usage-unknown")
-	u := &deviceUse{ga: first, pod: startLoadPod(t, first), target: exporterTargetOf(t, first), ask: askExporter(t, first.Namespace)}
+	u := &deviceUse{ga: first, pod: startLoadPod(t, first), target: exporterTargetOf(t, first), ask: askExporter(t)}
 	idlePod := startLoadPod(t, second)
 	u.startLoad(t)
 	setIdleRelease(t, "On")

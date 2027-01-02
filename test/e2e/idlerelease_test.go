@@ -13,13 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/common/expfmt"
-	"github.com/prometheus/common/model"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -40,7 +39,9 @@ import (
 // (realcard_usage_test.go), a pod holds the slice, and the use is a real load
 // that starts and stops in it: to be honest proof every scenario must see the
 // exporter agree before it waits for the product. With one slice of the asked
-// size they run one after the other (TestMain).
+// size they run one after the other (TestMain). The settings are then the
+// session's for the whole run (setParam), and TestIdleReleaseOff, which changes
+// them on the way, is not run there.
 
 // releaseSlack covers the poll interval (10s in the development component),
 // the status write and the requeue around a date.
@@ -254,17 +255,22 @@ func staysUnreleased(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time)
 
 // controllerMetrics binds a ServiceAccount of ns to the reader role once and
 // returns what opens the controller's /metrics: each opening has a token of its
-// own, as a token lasts 15 minutes and a scenario on a real card longer.
+// own, as a token lasts 15 minutes and a scenario on a real card longer. On a real
+// card it binds nothing and reads as the session's reader.
 func controllerMetrics(t *testing.T, ns string) func() func() (string, error) {
 	t.Helper()
-	const reader = "idle-metrics-reader"
-	serviceAccountToken(t, ns, reader) // makes the account
-	bindMetricsReader(t, ns, reader)
+	newToken := func() string { return readerToken(t) }
+	if !card.real {
+		const reader = "idle-metrics-reader"
+		serviceAccountToken(t, ns, reader) // makes the account
+		bindMetricsReader(t, ns, reader)
+		newToken = func() string { return serviceAccountToken(t, ns, reader) }
+	}
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	return func() func() (string, error) {
 		t.Helper()
-		token := serviceAccountToken(t, ns, reader)
+		token := newToken()
 		addr := portForward(t, ep.service, ep.port)
 		return func() (string, error) {
 			code, body := metricsGet(t, ca, ep.service, addr, token)
@@ -284,29 +290,20 @@ const (
 
 // controllerCounter returns a reader of a counter of the controller's metrics
 // with the labels given (controllerMetrics).
-func controllerCounter(t *testing.T, ns string) func(name string, labels map[string]string) float64 {
+func controllerCounter(t *testing.T, ns string) func(name string, labels map[string]string) counterRead {
 	t.Helper()
 	metrics := controllerMetrics(t, ns)
-	return func(name string, labels map[string]string) float64 {
+	return func(name string, labels map[string]string) counterRead {
 		t.Helper()
 		read := metrics()
-		var v float64
+		var v counterRead
 		poll(t, 2*time.Minute, fmt.Sprintf("the counter %s of %v", name, labels), func(context.Context) (bool, string) {
 			body, err := read()
 			if err != nil {
 				return false, err.Error()
 			}
-			parser := expfmt.NewTextParser(model.UTF8Validation)
-			families, err := parser.TextToMetricFamilies(strings.NewReader(body))
-			if err != nil {
-				return false, "parse: " + err.Error()
-			}
-			m := findSeries(families[name], labels)
-			if m == nil {
-				return false, "no series"
-			}
-			v = m.GetCounter().GetValue()
-			return true, ""
+			v, err = readCounter(body, name, labels)
+			return err == nil, fmt.Sprint(err)
 		})
 		return v
 	}
@@ -372,16 +369,6 @@ func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, rele
 // TestIdleRelease runs the scenarios with the release On in parallel, each
 // on its own device and namespace.
 func TestIdleRelease(t *testing.T) {
-	if card.real {
-		// Before the release is On: the first pull of the image must not take
-		// a reservation's idle time.
-		if !t.Run("the load's image", func(t *testing.T) {
-			_, ga := reservedAssignment(t, "idle-image")
-			startLoadPod(t, ga)
-		}) {
-			t.Fatal("the pod of the load does not run")
-		}
-	}
 	set := setIdleRelease(t, "On")
 	// One more part than the places of the simulated labs (E2E_PARALLEL, 4):
 	// the last one waits for a place.
@@ -423,11 +410,13 @@ func idleReleased(t *testing.T, set usageSettings) {
 		t.Error(err)
 	}
 	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
-	// No other reservation is on the card (checkRealCard), so a proof from now on
-	// is the one of this release. The warning rests on one already.
+	// The counter is the pool's: a proof from now on is the one of this release
+	// only because no other reservation is there, now or after it. The warning
+	// rests on one already.
 	proved := map[string]string{"pool": ga.Spec.Pool, "result": "proved"}
-	var proofs float64
+	var proofs counterRead
 	if card.real {
+		onlyReservations(t, ga.UID)
 		proofs = counter(idleProofsTotal, proved)
 	}
 	pages.showRelease(t, ga, releaseAt)
@@ -444,8 +433,9 @@ func idleReleased(t *testing.T, set usageSettings) {
 		t.Error(err)
 	}
 	if card.real {
-		if after := counter(idleProofsTotal, proved); after <= proofs {
-			t.Errorf("%s%v is %v after the release and was %v at the warning: nothing was proved for it", idleProofsTotal, proved, after, proofs)
+		onlyReservations(t)
+		if more, err := counter(idleProofsTotal, proved).since(proofs); err != nil || more < 1 {
+			t.Errorf("%s%v rose by %v between the warning and the release, want a proof for it: %v", idleProofsTotal, proved, more, err)
 		}
 	}
 	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "DeletedAfterIdleRelease", time.Minute)
@@ -461,8 +451,14 @@ func idleReleased(t *testing.T, set usageSettings) {
 		ended := cur.Status.Phase == corev1.PodSucceeded || cur.Status.Phase == corev1.PodFailed
 		return apierrors.IsNotFound(err) || err == nil && (ended || !card.real && !cur.DeletionTimestamp.IsZero()), fmt.Sprintf("%v %s", err, cur.Status.Phase)
 	})
-	if after := counter(idleReleasedTotal, pool); after-before != 1 {
-		t.Errorf("opengpuaas_reservations_idle_released_total{pool=%s} rose by %v, want 1", ga.Spec.Pool, after-before)
+	after := counter(idleReleasedTotal, pool)
+	if after.value-before.value != 1 {
+		t.Errorf("opengpuaas_reservations_idle_released_total{pool=%s} rose by %v, want 1", ga.Spec.Pool, after.value-before.value)
+	}
+	if card.real {
+		if _, err := after.since(before); err != nil {
+			t.Errorf("%s: %v", idleReleasedTotal, err)
+		}
 	}
 
 	// Reserve again (formerly TestReserveAgainAfterIdleRelease).
@@ -473,6 +469,21 @@ func idleReleased(t *testing.T, set usageSettings) {
 	})
 	if got.UID == ga.UID || meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled) != nil {
 		t.Errorf("reserved again: uid %s (was %s), conditions %v", got.UID, ga.UID, got.Status.Conditions)
+	}
+}
+
+// onlyReservations fails the test unless the cluster has these reservations and no
+// other.
+func onlyReservations(t *testing.T, want ...types.UID) {
+	t.Helper()
+	var list v1alpha1.GPUReservationList
+	if err := k8sClient.List(opContext(t), &list); err != nil {
+		t.Fatalf("list the reservations: %v", err)
+	}
+	for _, g := range list.Items {
+		if !slices.Contains(want, g.UID) {
+			t.Fatalf("the reservation %s/%s is on the cluster too: the pool's counters are then not of this scenario alone", g.Namespace, g.Name)
+		}
 	}
 }
 

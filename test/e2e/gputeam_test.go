@@ -31,10 +31,17 @@ func paramValue(t *testing.T, key string) (string, bool) {
 }
 
 // setParam sets a key of the policy parameters as the cluster administrator
-// and restores its value when the test ends.
+// and restores its value when the test ends. On a real card it changes nothing:
+// the session has set it for the whole run, or the test fails.
 func setParam(t *testing.T, key, value string) {
 	t.Helper()
 	old, had := paramValue(t, key)
+	if card.real {
+		if !had || !sameSetting(old, value) {
+			t.Fatalf("the policy parameter %s is %q, want %q: on a real card the session sets it before the run: %s", key, old, value, paramsCommand(map[string]string{key: value}))
+		}
+		return
+	}
 	patch := func(v any) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()

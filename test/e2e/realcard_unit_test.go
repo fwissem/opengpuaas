@@ -10,12 +10,18 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
-const thisCluster = "6a1f0c52-8a3e-4c1b-9d27-0b5e3f4a7c11"
+const (
+	thisCluster = "6a1f0c52-8a3e-4c1b-9d27-0b5e3f4a7c11"
+	readerUID   = "0c2b7a5e-1d34-4f6a-8b90-3e5d7c9a1b22"
+)
 
 // realEnv is the environment of a run on one real A100 cut in seven slices.
 func realEnv(change map[string]string) func(string) string {
@@ -93,7 +99,7 @@ func TestCardSettingsRealCard(t *testing.T) {
 				driverVersion: "595.91.7", cudaVersion: "13.2.0",
 				cards: 1, slice: tt.slice, slices: tt.slices, sizes: tt.sizes, layout: tt.sorted, cardMemory: quantityText(tt.cardSize),
 			}
-			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID", cluster: thisCluster}
+			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID", cluster: thisCluster, idle: usage.DefaultSettings()}
 			if got != want {
 				t.Errorf("settings:\n got %+v\nwant %+v", got, want)
 			}
@@ -128,6 +134,9 @@ func TestCardSettingsRefused(t *testing.T) {
 		{name: "real card, one setting missing", env: realEnv(map[string]string{cudaVersionEnv: ""}), want: []string{cudaVersionEnv}},
 		{name: "real card on a cluster that is not named", env: realEnv(map[string]string{clusterUIDEnv: ""}), want: []string{clusterUIDEnv}},
 		{name: "real card on a cluster named in another way", env: realEnv(map[string]string{clusterUIDEnv: "lab"}), want: []string{clusterUIDEnv, "lab"}},
+		{name: "idle times without a reader", env: realEnv(map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m"}), want: []string{exporterReaderEnv, exporterReaderUIDEnv}},
+		{name: "a reader that is no account", env: realEnv(map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m", exporterReaderEnv: "reader", exporterReaderUIDEnv: readerUID}), want: []string{exporterReaderEnv, `"reader"`}},
+		{name: "an idle time that is none", env: realEnv(map[string]string{idleThresholdEnv: "two", idleReleaseDelayEnv: "5m", exporterReaderEnv: "a/b", exporterReaderUIDEnv: readerUID}), want: []string{idleThresholdEnv}},
 		{name: "real card with a simulated pool", env: realEnv(map[string]string{gpuPoolEnv: "gpu-a.example.com"}), want: []string{gpuPoolEnv, "simulated"}},
 		{name: "real card with the simulated driver", env: realEnv(map[string]string{gpuDriverEnv: "gpu-a.example.com"}), want: []string{gpuDriverEnv, "simulated"}},
 		{name: "real card with a simulated model", env: realEnv(map[string]string{gpuModelEnv: "SIM-A-80GB"}), want: []string{gpuModelEnv, "simulated"}},
@@ -198,8 +207,18 @@ func cardDevice(model, card, profile, memory string) resourcev1.Device {
 	return d
 }
 
+// publishedBy is a pool of one slice, in its second generation.
 func publishedBy(driver string, devices ...resourcev1.Device) resourcev1.ResourceSlice {
-	return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: driver, Devices: devices}}
+	return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: driver, Devices: devices,
+		Pool: resourcev1.ResourcePool{Name: "node", Generation: 2, ResourceSliceCount: 1}}}
+}
+
+// inTwo makes one pool of the slices.
+func inTwo(slices ...resourcev1.ResourceSlice) []resourcev1.ResourceSlice {
+	for i := range slices {
+		slices[i].Spec.Pool.ResourceSliceCount = int64(len(slices))
+	}
+	return slices
 }
 
 // TestCheckPublished: the run starts only on the card that the settings
@@ -211,6 +230,10 @@ func TestCheckPublished(t *testing.T) {
 	settings := realCard(t, "9728Mi", "40192Mi,9728Mi")
 	whole := realCard(t, "81920Mi", "81920Mi")
 	nameless := cardDevice(model, "", "1g.10gb", "9728Mi")
+	renamed := cardDevice(model, card, "1g.10gb", "9728Mi")
+	renamed.Name = "another"
+	older := publishedBy(driver, small)
+	older.Spec.Pool.Generation = 1
 	for _, tt := range []struct {
 		name   string
 		c      cardSettings
@@ -218,10 +241,14 @@ func TestCheckPublished(t *testing.T) {
 		slices []resourcev1.ResourceSlice
 		want   string // in the error; "" for none
 	}{
-		{"as set, in two slices beside another driver", settings, "", []resourcev1.ResourceSlice{other, publishedBy(driver, large), publishedBy(driver, small)}, ""},
+		{"as set, in two slices beside another driver", settings, "", append(inTwo(publishedBy(driver, large), publishedBy(driver, small)), other), ""},
 		{"a card that is not cut", whole, "", []resourcev1.ResourceSlice{publishedBy(driver, cardDevice(model, card, "", "81920Mi"))}, ""},
-		{"another cut", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, small, small)}, cardLayoutEnv},
-		{"parts of two cards that add up to it", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, large), publishedBy(driver, cardDevice(model, "GPU-2", "1g.10gb", "9728Mi"))}, "the cards GPU-1 and GPU-2"},
+		{"another cut", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, small)}, cardLayoutEnv},
+		{"parts of two cards that add up to it", settings, "", inTwo(publishedBy(driver, large), publishedBy(driver, cardDevice(model, "GPU-2", "1g.10gb", "9728Mi"))), "the cards GPU-1 and GPU-2"},
+		{"a device twice", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, large, small, small)}, "twice"},
+		{"a device under two names", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, large, small, renamed)}, "twice"},
+		{"one slice of two", settings, "", inTwo(publishedBy(driver, large, small), publishedBy(driver))[:1], "1 of its 2"},
+		{"parts of two generations that add up to it", settings, "", inTwo(publishedBy(driver, large), older), "generations"},
 		{"a slice that names no card", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, large, nameless)}, "which card"},
 		{"another model", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, cardDevice("NVIDIA H100", card, "1g.10gb", "9728Mi"), large)}, "NVIDIA H100"},
 		{"a device without memory", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, cardDevice(model, card, "1g.10gb", ""))}, "memory"},
@@ -230,7 +257,7 @@ func TestCheckPublished(t *testing.T) {
 		{"a second pool", settings, settings.first.name + ",gpu-a.example.com", []resourcev1.ResourceSlice{publishedBy(driver, large, small)}, "gpu-a.example.com"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.c.checkPublished(cmp.Or(tt.pools, tt.c.first.name), tt.slices)
+			_, err := tt.c.checkPublished(cmp.Or(tt.pools, tt.c.first.name), tt.slices)
 			if (err == nil) != (tt.want == "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("checkPublished = %v, want an error with %q", err, tt.want)
 			}
@@ -239,51 +266,97 @@ func TestCheckPublished(t *testing.T) {
 }
 
 // TestReady: a run on a real card starts only on the cluster it is for, with the
-// card free and the settings as an install has them; and it must leave it so.
+// card free and the settings of the run in force; it refuses anything else, and
+// what it refuses it says.
 func TestReady(t *testing.T) {
 	c := realCard(t, "9728Mi", "40192Mi,9728Mi")
+	short := c
+	short.idle = usage.Settings{Threshold: 2 * time.Minute, Release: true, ReleaseDelay: 5 * time.Minute}
+	short.reader, short.readerUID = "session/reader", readerUID
 	const model = "NVIDIA A100-SXM4-80GB"
 	claim := func(driver string) resourcev1.ResourceClaim {
 		return resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
 			Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: driver, Device: "gpu-0"}}}}}}
 	}
 	param := func(key, value string) func(*cardState) { return func(s *cardState) { s.params[key] = value } }
+	set := func(s *cardState) {
+		s.params["idleThreshold"], s.params["idleReleaseDelay"], s.reader = "2m", "5m0s", readerUID
+	}
 	for _, tt := range []struct {
 		name   string
+		c      cardSettings
 		change func(*cardState)
 		want   string
 	}{
-		{"as an install leaves it", func(*cardState) {}, ""},
-		{"nothing set", func(s *cardState) { s.params = map[string]string{"pools": c.first.name} }, ""},
-		{"the same times, written another way", param("idleReleaseDelay", "48h0m0s"), ""},
-		{"a claim of another driver", func(s *cardState) { s.claims = []resourcev1.ResourceClaim{claim("net.example.com"), {}} }, ""},
-		{"another cluster", func(s *cardState) { s.cluster = "6a1f0c52-8a3e-4c1b-9d27-0b5e3f4a7c12" }, clusterUIDEnv},
-		{"no cluster", func(s *cardState) { s.cluster = "" }, clusterUIDEnv},
-		{"a reservation", func(s *cardState) { s.reservations = []string{"team/one"} }, "team/one"},
-		{"a claim on the card", func(s *cardState) { s.claims = []resourcev1.ResourceClaim{claim(c.first.driver)} }, "card free"},
-		{"the stack switch on", param("switchGPUStack", "true"), "stack switch"},
-		{"what its scenario left", func(s *cardState) { s.leftovers = []string{"a label"} }, "a label"},
-		{"a short delay left On", param("idleReleaseDelay", "5m0s"), "idle settings"},
-		{"an hour left On", param("idleReleaseDelay", "1h"), "idle settings"},
-		{"a short delay left Off", func(s *cardState) { s.params["idleRelease"], s.params["idleReleaseDelay"] = "Off", "5m0s" }, "idle settings"},
-		{"Off alone", param("idleRelease", "Off"), "idle settings"},
-		{"a threshold left", param("idleThreshold", "2m0s"), "idle settings"},
-		{"a setting that cannot be read", param("idleRelease", "maybe"), "maybe"},
-		{"the suite's minimum duration left", param("minimumDuration", "1s"), "minimumDuration"},
-		{"another cut", func(s *cardState) { s.published = s.published[:1] }, cardLayoutEnv},
+		{"the product's idle settings", c, func(*cardState) {}, ""},
+		{"none set, which is the same", c, func(s *cardState) { s.params = map[string]string{"pools": c.first.name, "minimumDuration": "1s"} }, ""},
+		{"a claim of another driver", c, func(s *cardState) { s.claims = []resourcev1.ResourceClaim{claim("net.example.com")} }, ""},
+		{"the run's idle settings", short, set, ""},
+
+		{"another cluster", c, func(s *cardState) { s.cluster = "6a1f0c52-8a3e-4c1b-9d27-0b5e3f4a7c12" }, clusterUIDEnv},
+		{"no cluster", c, func(s *cardState) { s.cluster = "" }, clusterUIDEnv},
+		{"a reader that was made again", short, func(s *cardState) { set(s); s.reader = thisCluster }, exporterReaderUIDEnv},
+		{"a reservation", c, func(s *cardState) { s.reservations = []string{"team/one"} }, "team/one"},
+		{"a claim on the card", c, func(s *cardState) { s.claims = []resourcev1.ResourceClaim{claim(c.first.driver)} }, "card free"},
+		{"a claim that waits", c, func(s *cardState) { s.claims = []resourcev1.ResourceClaim{{}} }, "waits for a device"},
+		{"the stack switch on", c, param("switchGPUStack", "true"), "stack switch"},
+		{"what a run left", c, func(s *cardState) { s.leftovers = []string{"the namespace old"} }, "the namespace old"},
+		{"short times where the run has none", c, param("idleReleaseDelay", "5m0s"), `"idleReleaseDelay":"48h0m0s"`},
+		{"the product's times where the run has short ones", short, func(s *cardState) { s.reader = readerUID }, `"idleReleaseDelay":"5m0s"`},
+		{"Off", c, param("idleRelease", "Off"), `"idleRelease":"On"`},
+		{"a setting that cannot be read", c, param("idleRelease", "maybe"), "maybe"},
+		{"the minimum duration of an install", c, param("minimumDuration", "10m"), `"minimumDuration":"1s"`},
+		{"another cut", c, func(s *cardState) { s.published[1].Spec.Devices = nil }, cardLayoutEnv},
+		{"another pool", c, func(s *cardState) { s.pools["second"] = "uid" }, "want only"},
+		{"no pool", c, func(s *cardState) { s.pools = nil }, "want only"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := cardState{
-				cluster: thisCluster,
-				params:  map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "On", "idleReleaseDelay": "48h", "switchGPUStack": "false"},
-				published: []resourcev1.ResourceSlice{publishedBy(c.first.driver, cardDevice(model, "GPU-1", "3g.40gb", "40192Mi")),
-					publishedBy(c.first.driver, cardDevice(model, "GPU-1", "1g.10gb", "9728Mi"))},
+				cluster:   thisCluster,
+				params:    map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "On", "idleReleaseDelay": "48h", "minimumDuration": "1s"},
+				pools:     map[string]string{c.first.name: "uid"},
+				published: inTwo(publishedBy(c.first.driver, cardDevice(model, "GPU-1", "3g.40gb", "40192Mi")), publishedBy(c.first.driver, cardDevice(model, "GPU-1", "1g.10gb", "9728Mi"))),
 			}
 			tt.change(&s)
-			if err := c.ready(s); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+			if err := tt.c.ready(&s); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("ready = %v, want an error with %q", err, tt.want)
+			} else if err == nil && s.parent != "GPU-1" {
+				t.Errorf("the card is %q, want GPU-1", s.parent)
 			}
 		})
+	}
+}
+
+// TestAsBefore: a pool that was made again, or is gone, and another card of the
+// same model and cut, are seen at the end.
+func TestAsBefore(t *testing.T) {
+	before := cardState{parent: "GPU-1", pools: map[string]string{"pool": "1"}, params: map[string]string{"a": "1"}}
+	for _, tt := range []struct {
+		name  string
+		after cardState
+		want  string
+	}{
+		{"the same", cardState{parent: "GPU-1", pools: map[string]string{"pool": "1"}, params: map[string]string{"a": "1"}}, ""},
+		{"another card", cardState{parent: "GPU-2", pools: before.pools, params: before.params}, "GPU-2"},
+		{"a pool made again", cardState{parent: "GPU-1", pools: map[string]string{"pool": "2"}, params: before.params}, "GPUPools"},
+		{"no pool", cardState{parent: "GPU-1", params: before.params}, "GPUPools"},
+		{"a pool more", cardState{parent: "GPU-1", pools: map[string]string{"pool": "1", "more": "2"}, params: before.params}, "GPUPools"},
+		{"a parameter", cardState{parent: "GPU-1", pools: before.pools}, "a was"},
+	} {
+		if err := tt.after.asBefore(before); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: %v, want an error with %q", tt.name, err, tt.want)
+		}
+	}
+}
+
+func TestSameSetting(t *testing.T) {
+	for _, tt := range []struct {
+		a, b string
+		want bool
+	}{{"2m", "2m0s", true}, {"On", "On", true}, {"2m", "3m", false}, {"", "0s", false}, {"On", "Off", false}} {
+		if got := sameSetting(tt.a, tt.b); got != tt.want {
+			t.Errorf("sameSetting(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
+		}
 	}
 }
 

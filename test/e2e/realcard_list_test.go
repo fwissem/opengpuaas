@@ -6,7 +6,6 @@ package e2e
 // (make e2e-real-card). Here make test-unit checks it without a cluster.
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,6 +53,11 @@ var leftOutParts = map[string]string{
 // journeysNowhere are the journeys that no cut of one real card can show.
 var journeysNowhere = []string{"A-observe", "B-no-access", "U-offline-pool"}
 
+// changesSetting is the reason of the scenarios that need a policy parameter at
+// another value while the others run: on a real card the session owns the
+// parameters, and the suite changes none.
+const changesSetting = "changes a setting of the whole cluster on its way"
+
 // notOnOneCard are the scenarios that use a card and are in no group, with the
 // reason.
 var notOnOneCard = map[string]string{
@@ -83,6 +87,16 @@ var notOnOneCard = map[string]string{
 	"TestPortalPoolsShowsDynamicBadge": "slicing on demand, not on OpenShift 4.22",
 	"TestPositionOrder":                "slicing on demand, not on OpenShift 4.22",
 	"TestCountersBlockPartitions":      "slicing on demand, not on OpenShift 4.22",
+
+	"TestForcedStopCapsGracePeriod":          changesSetting,
+	"TestTimedExtensionStopsAtMaximum":       changesSetting,
+	"TestLevelMaximumLoweredKeepsEndDate":    changesSetting,
+	"TestTeamLabelKeyChange":                 changesSetting,
+	"TestMIGModeMismatch":                    changesSetting,
+	"TestOpenShiftAIOption":                  changesSetting,
+	"TestReservationNoticesReachTheReceiver": changesSetting,
+	"TestIdleReleaseOff":                     changesSetting,
+	"TestIdleFlag":                           "the parts Lifetime and CancelledOnActivity of TestIdleRelease show the flag and its end",
 
 	"TestManagedPool":              "needs an install by the operator and two card models",
 	"TestGPUStackSwitchSimulated":  "writes the answers of the node's MIG Manager by hand, which a real one would fight",
@@ -381,150 +395,93 @@ func TestCheckRealCardList(t *testing.T) {
 	}
 }
 
-// targetRun is one run of make e2e-real-card with a go that only notes that it
-// was called and prints a result. make sees the folders of the tools it needs and
-// nothing else of this machine: no cluster, no setting, no password.
-type targetRun struct {
-	dir, goCommand string
-	args           []string // more for make
-	output         string   // what the stand-in prints
-	exit           int
-}
-
-func (r targetRun) make(t *testing.T) (out string, calls int, err error) {
+// runScript runs hack/e2e-real-card.sh with a stand-in for go that notes its call
+// and its arguments, prints output and ends with exit. make does not run: it asks
+// the machine's own go and git when it reads the Makefile. That the recipe gives
+// the script these arguments is read, not run.
+func runScript(t *testing.T, output string, exit int, args ...string) (out string, calls int, err error) {
 	t.Helper()
-	tools := []string{"make", "bash", "sh", "cat", "tee", "tr", "sed", "mktemp", "rm"}
-	env := shellEnv(t, tools...)
-	mk, err := exec.LookPath("make")
-	if err != nil {
-		t.Fatal(err)
+	_, functions, env := shellWith(t, "cat", "tee", "tr", "sed", "mktemp", "rm")
+	bash, err := exec.LookPath("bash")
+	if err != nil || strings.Contains(strings.ToLower(bash), "system32") {
+		t.Skipf("no bash for this test on this machine (%q, %v); CI runs this on Linux", bash, err)
 	}
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	called := filepath.Join(r.dir, "called")
-	stub := "#!/bin/sh\necho call >> \"$STUB_CALLS\"\nwhile [ $# -gt 0 ] && [ \"$1\" != -run ]; do shift; done; echo \"args: $*\"\n" +
-		"echo \"settings: $E2E_REAL_CARD $KUBECONFIG ${E2E_USER_PASSWORD-none}\"\ncat \"$STUB_OUT\"\nexit " + strconv.Itoa(r.exit) + "\n"
-	for name, text := range map[string]string{"stand-in": stub, "result": r.output, "not-runnable": ""} {
-		if err := os.WriteFile(filepath.Join(r.dir, name), []byte(text), 0o700); err != nil { //nolint:gosec // G306: the stand-in must run
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.ToSlash(filepath.Join(dir, name)) }
+	stub := "#!/bin/sh\n" + functions + "echo call >> '" + at("called") + "'\n" +
+		"while [ $# -gt 0 ] && [ \"$1\" != -run ]; do shift; done; echo \"args: $*\"; echo \"settings: $E2E_REAL_CARD\"\n" +
+		"cat '" + at("result") + "'\nexit " + strconv.Itoa(exit) + "\n"
+	for name, text := range map[string]string{"stand-in": stub, "result": output} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil { //nolint:gosec // G306: the stand-in must run
 			t.Fatal(err)
 		}
 	}
-	args := append([]string{"--no-print-directory", "-C", filepath.Join("..", ".."), "e2e-real-card", "SHELL=" + filepath.ToSlash(sh),
-		"E2E_REAL_CARD_GO=" + filepath.ToSlash(cmp.Or(r.goCommand, filepath.Join(r.dir, "stand-in")))}, r.args...)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	script, err := filepath.Abs(filepath.Join("..", "..", "hack", "e2e-real-card.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, mk, args...) //nolint:gosec // G204: make on this repository
+	cmd := exec.CommandContext(ctx, bash, append([]string{"-c", functions + `. "$0"`, filepath.ToSlash(script), at("stand-in")}, args...)...) //nolint:gosec // G204: the script under test
 	cmd.WaitDelay = 10 * time.Second
-	cmd.Env = append(env, "STUB_OUT="+filepath.ToSlash(filepath.Join(r.dir, "result")), "STUB_CALLS="+filepath.ToSlash(called),
-		"KUBECONFIG="+os.DevNull, "TMPDIR="+filepath.ToSlash(r.dir), "TMP="+r.dir, "TEMP="+r.dir)
+	cmd.Dir = dir
+	cmd.Env = append(env, "E2E_TIMEOUT=10m", "E2E_PARALLEL=1", "TMPDIR="+filepath.ToSlash(dir), "TMP="+dir, "TEMP="+dir)
 	raw, err := cmd.CombinedOutput()
-	note, readErr := os.ReadFile(called) //nolint:gosec // G304: a file of this test
+	note, readErr := os.ReadFile(filepath.Join(dir, "called")) //nolint:gosec // G304: a file of this test
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		t.Fatal(readErr)
 	}
 	return string(raw), strings.Count(string(note), "call"), err
 }
 
-// TestRealCardTarget runs make e2e-real-card with a stand-in for go: green when
-// every scenario of the group passed, red otherwise.
-func TestRealCardTarget(t *testing.T) {
-	t.Setenv("E2E_USER_PASSWORD", "must not get through")
-	t.Setenv("E2E_TIMEOUT", "must not get through")
-	makefile := readMakefile(t)
+// TestRealCardScript: green only when every test and part asked for passed and
+// nothing else ran; and with a list that is lost or wrong go is never started, as
+// an empty pattern would run the whole suite.
+func TestRealCardScript(t *testing.T) {
 	line := func(result, name string) string {
 		return fmt.Sprintf("%s--- %s: %s (1.00s)\n", strings.Repeat("    ", strings.Count(name, "/")), result, name)
 	}
-	passed := func(group string) (names []string, output string) {
-		names, _, err := realCardList(makefile, group)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, n := range names {
-			output += line("PASS", n)
-		}
-		return names, output
-	}
-	names, all := passed("whole")
-	_, use := passed("use")
-	_, journeys := passed("journeys")
-	journeys = line("PASS", "TestWorkflows") + journeys
-	const release = "TestWorkflows/U-release"
-	const idle = "TestIdleRelease/scenarios/"
-	use += line("PASS", "TestIdleRelease/the_load's_image") + line("PASS", "TestIdleRelease/scenarios")
-	for _, part := range []string{"Released", "CancelledOnActivity", "Lifetime", "Busy"} {
-		use += line("PASS", idle+part)
+	const names, left, part = "TestA TestB/one", "TestA/sub/Down", "TestA/sub/Busy"
+	passed := line("PASS", "TestA") + line("PASS", "TestA/sub") + line("PASS", part) + line("PASS", "TestB") + line("PASS", "TestB/one")
+	right := []string{"group", "2", names, "1", left, "1", part}
+	with := func(i int, value string) []string {
+		args := slices.Clone(right)
+		args[i] = value
+		return args
 	}
 	for _, tt := range []struct {
-		name, group, output string
-		exit                int
-		green               bool
-		want                string
+		name   string
+		args   []string
+		output string
+		exit   int
+		calls  int
+		green  bool
+		want   string
 	}{
-		{"all passed", "whole", all, 0, true, "5 of 5 scenarios passed"},
-		{"its settings", "whole", all, 0, true, "settings: 1 " + os.DevNull + " none"},
-		{"one skipped", "whole", strings.Replace(all, "PASS: "+names[0], "SKIP: "+names[0], 1), 0, false, "did not run: " + names[0]},
-		{"one missing", "whole", strings.TrimPrefix(all, line("PASS", names[0])), 0, false, "did not run: " + names[0]},
-		{"none ran", "whole", "testing: warning: no tests to run\nPASS\n", 0, false, "0 of 5 scenarios passed"},
-		{"a part skipped", "whole", all + line("SKIP", names[0]+"/part"), 0, false, "a part failed or was skipped"},
-		{"one more than asked", "whole", all + line("PASS", "TestDefaultPools"), 0, false, "without being asked for: TestDefaultPools"},
-		{"the journeys", "journeys", journeys, 0, true, "left out by name: TestWorkflows/U-offline-pool"},
-		{"a journey more than asked", "journeys", journeys + line("PASS", "TestWorkflows/U-new"), 0, false, "without being asked for: TestWorkflows/U-new"},
-		{"a journey skipped with a reason", "journeys", strings.Replace(journeys, "PASS: "+release+" (", "SKIP: "+release+" (", 1) + "        workflows_test.go:1: journey U-release is skipped by its script: a reason\n", 0, false, "did not run: " + release + "\n"},
-		{"a journey that never started", "journeys", strings.Replace(journeys, line("PASS", release), "", 1), 0, false, "did not run: " + release + "\n"},
-		// The left out part is never started: a skip of it says the pattern is wrong.
-		{"use", "use", use, 0, true, "args: -run ^TestUsageFigures$|^TestIdleFlag$|^TestIdleRelease$|^TestIdleReleaseOff$|^TestUsageHistoryWritten$|^TestUsageHistoryGoesWithReservation$|^TestUsageHistoryControllerRestart$|^TestWorkflows$/^U-idle-warning$|^TestWorkflows$/^U-usage-range$ -skip ^TestIdleRelease$/^scenarios$/^SourceDown$\n"},
-		{"a left out part skips all the same", "use", use + line("SKIP", idle+"SourceDown"), 0, false, "a part failed or was skipped"},
-		{"a left out part runs all the same", "use", use + line("PASS", idle+"SourceDown"), 0, false, "without being asked for: " + idle + "SourceDown"},
-		{"a part that is gone, its test green", "use", strings.Replace(use, line("PASS", idle+"Busy"), "", 1), 0, false, "did not run: " + idle + "Busy\n"},
-		{"go test red", "whole", all, 1, false, "go test was not green"},
-		{"no such group", "half", all, 0, false, "usage: make e2e-real-card"},
-		{"two groups", "small whole", all, 0, false, "usage: make e2e-real-card"},
-		{"a command as group", `";echo ran;"`, all, 0, false, "usage: make e2e-real-card"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			out, calls, err := targetRun{dir: t.TempDir(), args: []string{"GROUP=" + tt.group}, output: tt.output, exit: tt.exit}.make(t)
-			if (err == nil) != tt.green || !strings.Contains(out, tt.want) {
-				t.Errorf("make: %v, want green %v and %q in:\n%s", err, tt.green, tt.want, out)
-			}
-			if want := map[bool]int{true: 0, false: 1}[strings.HasPrefix(tt.want, "usage")]; calls != want {
-				t.Errorf("go was started %d times, want %d", calls, want)
-			}
-		})
-	}
-}
+		{"all passed", right, passed, 0, 1, true, "e2e-real-card group: 2 of 2 scenarios passed"},
+		{"its patterns", right, passed, 0, 1, true, "args: -run ^TestA$|^TestB$/^one$ -skip ^TestA$/^sub$/^Down$\nsettings: 1\n"},
+		{"one skipped", right, strings.Replace(passed, "PASS: TestB/one", "SKIP: TestB/one", 1), 0, 1, false, "did not run: TestB/one"},
+		{"one missing", right, strings.Replace(passed, line("PASS", "TestB/one"), "", 1), 0, 1, false, "did not run: TestB/one"},
+		{"a part missing", right, strings.Replace(passed, line("PASS", part), "", 1), 0, 1, false, "did not run: " + part},
+		{"a part skipped", right, passed + line("SKIP", "TestA/other"), 0, 1, false, "a part failed or was skipped"},
+		{"one more than asked", right, passed + line("PASS", "TestC"), 0, 1, false, "without being asked for: TestC"},
+		{"what is left out ran", right, passed + line("PASS", left), 0, 1, false, "without being asked for: " + left},
+		{"none ran", right, "PASS\n", 0, 1, false, "0 of 2 scenarios passed"},
+		{"go test red", right, passed, 1, 1, false, "go test was not green"},
 
-// TestRealCardTargetFailsClosed: with a list that is lost or wrong nothing is
-// started, as an empty pattern would run the whole suite; and no other go takes
-// the place of one that is not there.
-func TestRealCardTargetFailsClosed(t *testing.T) {
-	t.Setenv("E2E_USER_PASSWORD", "must not get through")
-	for _, tt := range []struct{ name, group, settings, want string }{ // settings: separated by spaces
-		{"no names", "whole", "E2E_REAL_CARD_WHOLE=", "0 names, and the number says 5"},
-		{"no names and no number", "whole", "E2E_REAL_CARD_WHOLE= E2E_REAL_CARD_WHOLE_COUNT=0", "is empty"},
-		{"a number that is lost", "whole", "E2E_REAL_CARD_WHOLE_COUNT=", "the number of"},
-		{"a name lost", "recut", "E2E_REAL_CARD_RECUT_COUNT=2", "1 names, and the number says 2"},
-		{"a name that is a pattern", "recut", "E2E_REAL_CARD_RECUT=Test.*", "no name of a test"},
-		{"a name that is everything", "recut", "E2E_REAL_CARD_RECUT=*", "no name of a test"},
-		{"what is left out is lost", "use", "E2E_REAL_CARD_USE_LEFT_OUT=", "0 names, and the number says 1"},
-		{"left out and asked for", "use", "E2E_REAL_CARD_USE_LEFT_OUT=TestIdleFlag", "asked for and left out"},
-		{"the parts are lost", "use", "E2E_REAL_CARD_USE_PARTS=", "0 names, and the number says 4"},
-		{"no time", "whole", "E2E_TIMEOUT=", "E2E_TIMEOUT"},
+		{"no names", with(2, ""), passed, 0, 0, false, "0 names, and the number says 2"},
+		{"no names and no number", []string{"group", "0", "", "0", "", "0", ""}, passed, 0, 0, false, "is empty"},
+		{"no number", with(1, ""), passed, 0, 0, false, "the number of"},
+		{"a name that is a pattern", with(2, "TestA Test.*"), passed, 0, 0, false, "no name of a test"},
+		{"a name that is every file", with(2, "TestA *"), passed, 0, 0, false, "no name of a test"},
+		{"what is left out is lost", with(4, ""), passed, 0, 0, false, "0 names, and the number says 1"},
+		{"the parts are lost", with(6, ""), passed, 0, 0, false, "0 names, and the number says 1"},
+		{"asked for and left out", with(4, part), passed, 0, 0, false, "asked for and left out"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			out, calls, err := targetRun{dir: t.TempDir(), args: append(strings.Fields(tt.settings), "GROUP="+tt.group)}.make(t)
-			if err == nil || calls != 0 || !strings.Contains(out, tt.want) {
-				t.Errorf("make: %v with go started %d times, want it red, go never started and %q in:\n%s", err, calls, tt.want, out)
-			}
-		})
-	}
-	for _, command := range []string{"missing", "not-runnable"} {
-		t.Run("go is "+command, func(t *testing.T) {
-			dir := t.TempDir()
-			out, calls, err := targetRun{dir: dir, goCommand: filepath.Join(dir, command), args: []string{"GROUP=whole"}}.make(t)
-			if err == nil || calls != 0 || !strings.Contains(out, "0 of 5 scenarios passed") {
-				t.Errorf("make: %v, go started %d times:\n%s", err, calls, out)
+			out, calls, err := runScript(t, tt.output, tt.exit, tt.args...)
+			if (err == nil) != tt.green || calls != tt.calls || !strings.Contains(out, tt.want) {
+				t.Errorf("%v with go started %d times, want green %v, %d and %q in:\n%s", err, calls, tt.green, tt.calls, tt.want, out)
 			}
 		})
 	}

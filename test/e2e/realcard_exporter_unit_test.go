@@ -74,6 +74,8 @@ func TestParseExporter(t *testing.T) {
 	}{
 		{"a load", exporterAnswer(busy, held), to, 1, ""},
 		{"the profile as another version writes it", exporterAnswer(strings.ReplaceAll(busy, "2g.20gb", "MIG 2g.20gb"), strings.ReplaceAll(held, "2g.20gb", "MIG 2g.20gb")), to, 1, ""},
+		{"one slice under both spellings", exporterAnswer(busy, held, series(use, strings.ReplaceAll(one, "2g.20gb", "MIG 2g.20gb"), "0.03", good...)), to, 1, ""},
+		{"one slice, busy and quiet under two spellings", exporterAnswer(busy, held, series(use, strings.ReplaceAll(one, "2g.20gb", "MIG 2g.20gb"), "0", good...)), to, 0, "0.03 and 0"},
 		{"a new exporter pod gives a second series", exporterAnswer(busy, held, series(use, one+`,"pod":"new"`, "0.01", 10*time.Second)), to, 1, ""},
 		{"two slices", exporterAnswer(busy, held, series(use, two, "0", good...), series(memory, two, "1", good...)), to, 2, ""},
 		{"a whole card", exporterAnswer(series(use, labels("gpu-operator", "GPU-1", "", ""), "1", good...), series(memory, labels("gpu-operator", "GPU-1", "", ""), "5", good...)), whole, 1, ""},
@@ -100,8 +102,10 @@ func TestParseExporter(t *testing.T) {
 		{"no value", exporterAnswer(series(use, one, "x", good...), held), to, 0, "the sample"},
 		{"a quiet slice with a value that is none", exporterAnswer(busy, held, series(use, two, "NaN", good...), series(memory, two, "1", good...)), to, 0, "NaN"},
 		{"two values of one moment", exporterAnswer(busy, held, series(use, one+`,"pod":"new"`, "0.5", 30*time.Second)), to, 0, "0.03 and 0.5"},
-		{"only samples of before", exporterAnswer(series(use, one, "0.03", 3*time.Minute), series(memory, one, "1", 3*time.Minute)), to, 0, "want both"},
-		{"samples of a later time", exporterAnswer(busy, held, series(use, one, "0", -2*time.Minute)), to, 0, "and it is"},
+		{"a sample of before", exporterAnswer(busy, held, series(use, one, "0.03", 121*time.Second)), to, 0, "outside"},
+		{"a sample of a second later", exporterAnswer(busy, held, series(use, one, "0", -time.Second)), to, 0, "outside"},
+		{"a sample of three parts", strings.Replace(exporterAnswer(busy, held), `"0.03"]`, `"0.03","0.9"]`, 1), to, 0, "3 parts"},
+		{"a sample of one part", strings.Replace(exporterAnswer(busy, held), `,"0.03"]`, `]`, 1), to, 0, "1 parts"},
 	} {
 		got, err := tt.to.parseExporter([]byte(tt.answer), from, now)
 		if len(got) != tt.devices || (err == nil) != (tt.devices > 0) || err != nil && !strings.Contains(err.Error(), tt.want) {
@@ -114,7 +118,9 @@ func TestParseExporter(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, err := oneDevice(got)
-	if want := (exporterRead{samples: 3, percent: 3, bytes: 3009413120, newest: now.Add(-time.Minute)}); err != nil || math.Abs(r.percent-3) > 1e-9 || r.samples != want.samples || r.bytes != want.bytes || !r.newest.Equal(want.newest) {
+	// Both series are there at one moment only.
+	if want := (exporterRead{samples: 3, percent: 3, bytes: 3009413120, oldest: now.Add(-time.Minute), newest: now.Add(-time.Minute)}); err != nil || math.Abs(r.percent-3) > 1e-9 ||
+		r.samples != want.samples || r.bytes != want.bytes || !r.oldest.Equal(want.oldest) || !r.newest.Equal(want.newest) {
 		t.Errorf("got %+v, %v; want %+v", r, err, want)
 	}
 	// Over a long time the newest sample must still be young: an exporter that
@@ -129,13 +135,17 @@ func TestParseExporter(t *testing.T) {
 }
 
 func TestBusyAndQuiet(t *testing.T) {
+	at := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
 	read := func(percents ...float64) map[exporterDevice]exporterRead {
 		m := map[exporterDevice]exporterRead{}
 		for i, p := range percents {
-			m[exporterDevice{instance: fmt.Sprint(i)}] = exporterRead{samples: 2, percent: p}
+			m[exporterDevice{instance: fmt.Sprint(i)}] = exporterRead{samples: 2, percent: p, oldest: at, newest: at.Add(time.Minute)}
 		}
 		return m
 	}
+	apart := read(3, 0)
+	apart[exporterDevice{instance: "1"}] = exporterRead{samples: 2, oldest: at.Add(time.Minute), newest: at.Add(2 * time.Minute)}
+	same := map[exporterDevice]exporterRead{{instance: "3", profile: "a"}: read(3)[exporterDevice{instance: "0"}], {instance: "3", profile: "b"}: read(0)[exporterDevice{instance: "0"}]}
 	for _, tt := range []struct {
 		name string
 		read map[exporterDevice]exporterRead
@@ -146,6 +156,8 @@ func TestBusyAndQuiet(t *testing.T) {
 		{"none", read(0, 0), false},
 		{"both", read(3, 3), false},
 		{"one alone", read(3), false},
+		{"one after the other", apart, false},
+		{"one instance under two names", same, false},
 		{"nothing", nil, false},
 	} {
 		if err := busyAndQuiet(tt.read); (err == nil) != tt.ok {
@@ -157,5 +169,25 @@ func TestBusyAndQuiet(t *testing.T) {
 	}
 	if _, err := oneDevice(nil); err == nil {
 		t.Error("no device passes for one")
+	}
+}
+
+// TestQuietFor: a device is quiet for a time only when samples reach over it.
+func TestQuietFor(t *testing.T) {
+	at := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name string
+		r    exporterRead
+		ok   bool
+	}{
+		{"two minutes", exporterRead{samples: 5, oldest: at, newest: at.Add(2 * time.Minute)}, true},
+		{"a second less", exporterRead{samples: 5, oldest: at, newest: at.Add(119 * time.Second)}, false},
+		{"one sample", exporterRead{samples: 1, oldest: at, newest: at.Add(2 * time.Minute)}, false},
+		{"in use", exporterRead{samples: 5, percent: 1, oldest: at, newest: at.Add(2 * time.Minute)}, false},
+		{"nothing", exporterRead{}, false},
+	} {
+		if got := tt.r.quietFor(2 * time.Minute); got != tt.ok {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.ok)
+		}
 	}
 }
