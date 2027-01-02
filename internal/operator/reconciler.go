@@ -621,7 +621,7 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 	if refused == "" {
 		msg := "the spec is valid"
 		if cr.Spec.Idle.Release == v1alpha1.IdleReleaseOn || cr.Spec.Idle.ReleaseDelay != nil {
-			msg += "; idle.release and idle.releaseDelay have no effect in 0.3: no reservation is released for inactivity"
+			msg += "; idle.release and idle.releaseDelay have no effect: no reservation is released for inactivity"
 		}
 		setCondition(cr, ConditionSpecValid, true, "Valid", msg)
 		st.AppliedSpec = cr.Spec.DeepCopy()

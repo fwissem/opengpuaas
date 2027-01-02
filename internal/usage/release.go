@@ -6,14 +6,13 @@ import (
 )
 
 // The params keys idleRelease and idleReleaseDelay of the release of idle
-// reservations, which has no effect since 0.3: nothing is released for
+// reservations, which has no effect: nothing is released for
 // inactivity. The operator still writes both, the release always Off.
 const (
 	ParamIdleRelease      = "idleRelease"
 	ParamIdleReleaseDelay = "idleReleaseDelay"
 	DefaultReleaseDelay   = 48 * time.Hour
 	MinReleaseDelay       = 2 * time.Minute
-	MaxReleaseDelay       = 720 * time.Hour
 	// MaxReleaseLead is the longest warning before pods are stopped.
 	MaxReleaseLead = 24 * time.Hour
 
@@ -32,5 +31,5 @@ type Settings struct {
 func DefaultSettings() Settings { return Settings{Threshold: DefaultThreshold} }
 
 // ReleaseAsked tells whether the idleRelease setting says On, which has no
-// effect: the log and the Settings page say so.
+// effect: the log says so.
 func ReleaseAsked(s string) bool { return strings.EqualFold(strings.TrimSpace(s), "On") }

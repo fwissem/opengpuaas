@@ -149,8 +149,7 @@ func ReleaseStopAt(ga *v1alpha1.GPUReservation, delay time.Duration, now time.Ti
 }
 
 // StopWarningLead is how long before a stop date the users are warned:
-// half the stop delay, at most a day, as before an idle release. No delay,
-// no warning.
+// half the stop delay, at most a day. No delay, no warning.
 func StopWarningLead(delay time.Duration) time.Duration {
 	return min(usage.MaxReleaseLead, max(delay, 0)/2)
 }

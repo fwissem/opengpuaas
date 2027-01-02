@@ -287,7 +287,7 @@ spec:
                 properties:
                   release:
                     description: |-
-                      Release has no effect since 0.3: no reservation is released for
+                      Release has no effect: no reservation is released for
                       inactivity, and the operator writes Off into the policy parameters (key
                       idleRelease) whatever it says.
                     enum:
@@ -296,7 +296,7 @@ spec:
                     type: string
                   releaseDelay:
                     description: |-
-                      ReleaseDelay has no effect since 0.3, like release. From 2m to 720h.
+                      ReleaseDelay has no effect, like release. From 2m to 720h.
                       Empty: 48h. Written into the policy parameters (key
                       idleReleaseDelay).
                     maxLength: 32
@@ -1223,7 +1223,7 @@ spec:
                     properties:
                       release:
                         description: |-
-                          Release has no effect since 0.3: no reservation is released for
+                          Release has no effect: no reservation is released for
                           inactivity, and the operator writes Off into the policy parameters (key
                           idleRelease) whatever it says.
                         enum:
@@ -1232,7 +1232,7 @@ spec:
                         type: string
                       releaseDelay:
                         description: |-
-                          ReleaseDelay has no effect since 0.3, like release. From 2m to 720h.
+                          ReleaseDelay has no effect, like release. From 2m to 720h.
                           Empty: 48h. Written into the policy parameters (key
                           idleReleaseDelay).
                         maxLength: 32

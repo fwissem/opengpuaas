@@ -317,7 +317,7 @@ func (p *usagePoller) poll(ctx context.Context) (err error) {
 		}
 		f = f.Fold(rs, ok, window, now, start)
 		p.figures[ga.UID] = f
-		want, cond := desiredUsage(ga, f, sizes[ga.Spec.Pool], settings, now)
+		want, cond := desiredUsage(ga, f, sizes[ga.Spec.Pool], settings)
 		if usageDue(ga, want, cond, now) {
 			due = append(due, ga)
 		}
@@ -464,7 +464,7 @@ func statusTime(t time.Time) *metav1.Time {
 // under the live settings s. The hint is the pool's
 // published size that holds the peak (sizes, from GPUPool status.sizes).
 func desiredUsage(ga *v1alpha1.GPUReservation, f usage.Figures, sizes []resource.Quantity,
-	s usage.Settings, now time.Time) (*v1alpha1.GPUReservationUsage, metav1.Condition) {
+	s usage.Settings) (*v1alpha1.GPUReservationUsage, metav1.Condition) {
 	threshold := s.Threshold
 	u := &v1alpha1.GPUReservationUsage{
 		GPUSeconds:      int64(math.Round(f.GPUSeconds)),
@@ -486,7 +486,7 @@ func desiredUsage(ga *v1alpha1.GPUReservation, f usage.Figures, sizes []resource
 	}
 	text := func(t time.Time) string { return t.UTC().Truncate(time.Second).Format(time.RFC3339) }
 	c := metav1.Condition{Type: v1alpha1.ConditionIdle}
-	switch f.State(threshold, now) {
+	switch f.State(threshold) {
 	case usage.StateIdle:
 		c.Status, c.Reason = metav1.ConditionTrue, v1alpha1.ReasonNoActivity
 		c.Message = "no GPU activity since " + text(f.IdleSince)
@@ -513,28 +513,57 @@ const eventGPUIdle = "GPUIdle"
 // (warnIdle); the start of the idle time it told of follows.
 const warnedIdle = "idle_told@"
 
-// warnIdle tells the users of a reservation that has just been flagged idle so,
-// with a Warning event: once per idle period, which lasts until the GPU is
-// used or given anew. An outage of the source starts the idle clock again, not
-// the period, so the marker is compared with the last activity.
-func (r *GPUReservationReconciler) warnIdle(ga *v1alpha1.GPUReservation) {
-	st := &ga.Status
+// idlePeriod is when the present unused time of a held GPU began at the
+// earliest: its last use, or the hold. An outage of the source starts the idle
+// clock (status.usage.idleSince) again, not the period.
+func idlePeriod(ga *v1alpha1.GPUReservation) time.Time {
 	period := reservedAt(ga)
-	if last := timeOf(st.Usage.LastActivity); last.After(period) {
-		period = last
+	if u := ga.Status.Usage; u != nil && timeOf(u.LastActivity).After(period) {
+		period = u.LastActivity.Time
 	}
-	isWarned := func(m string) bool { return strings.HasPrefix(m, warnedIdle) }
-	if i := slices.IndexFunc(st.Notified, isWarned); i >= 0 {
-		told, err := time.Parse(time.RFC3339, strings.TrimPrefix(st.Notified[i], warnedIdle))
-		if err == nil && !told.Before(period.Truncate(time.Second)) {
-			return
+	return period.UTC().Truncate(time.Second)
+}
+
+// flaggedIdle reports whether ga is held, not past its end, and flagged idle:
+// only then are its users told.
+func flaggedIdle(ga *v1alpha1.GPUReservation) bool {
+	return ga.Status.Phase == v1alpha1.PhaseReserved && meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdle) &&
+		ga.Status.Usage != nil && !ga.Status.Usage.IdleSince.IsZero()
+}
+
+// newIdleMarker returns the marker prefix@time of the idle period of ga, empty
+// when its users were told of this period already.
+func newIdleMarker(ga *v1alpha1.GPUReservation, prefix string) string {
+	period := idlePeriod(ga)
+	for _, m := range ga.Status.Notified {
+		raw, ok := strings.CutPrefix(m, prefix)
+		if told, err := time.Parse(time.RFC3339, raw); ok && err == nil && !told.Before(period) {
+			return ""
 		}
 	}
-	since := st.Usage.IdleSince.UTC().Format(time.RFC3339)
-	st.Notified = slices.DeleteFunc(slices.Clone(st.Notified), isWarned)
-	rememberReservationNotice(st, warnedIdle+since)
+	since := ga.Status.Usage.IdleSince.Time
+	if since.Before(period) { // by another clock: it must count as told
+		since = period
+	}
+	return prefix + since.UTC().Format(time.RFC3339)
+}
+
+// warnIdle tells the users of a reservation that is flagged idle so, with a
+// Warning event: once per idle period (idlePeriod), at the latest when it is
+// renewed after its end.
+func (r *GPUReservationReconciler) warnIdle(ga *v1alpha1.GPUReservation) {
+	if !flaggedIdle(ga) {
+		return
+	}
+	marker := newIdleMarker(ga, warnedIdle)
+	if marker == "" {
+		return
+	}
+	st := &ga.Status
+	st.Notified = slices.DeleteFunc(slices.Clone(st.Notified), func(m string) bool { return strings.HasPrefix(m, warnedIdle) })
+	rememberReservationNotice(st, marker)
 	r.recorder.Eventf(ga, corev1.EventTypeWarning, eventGPUIdle,
-		"no GPU use seen since %s; release the reservation if it is no longer needed", since)
+		"no GPU use seen since %s; release the reservation if it is no longer needed", strings.TrimPrefix(marker, warnedIdle))
 }
 
 // isExpired reports whether the reservation is expired at now: its expiry
@@ -572,17 +601,29 @@ func (r *GPUReservationReconciler) idleSettings() usage.Settings {
 	return s
 }
 
-// withdrawIdleRelease clears a stored release for inactivity, its date and its
-// condition, whichever of the two is there: nothing is released for
-// inactivity. It needs no activity source, and changes nothing else.
+// withdrawIdleRelease takes back a stored release for inactivity, whichever
+// part of it is there: nothing is released for inactivity. An end that the
+// expiry did not write (applyExpiry) goes with its deletion and stop dates,
+// unless the release of a deleted reservation has published its own since.
 func withdrawIdleRelease(ga *v1alpha1.GPUReservation) {
-	if ga.Status.Usage != nil {
-		ga.Status.Usage.ReleaseAt = nil
+	const why = "no reservation is released for inactivity"
+	st := &ga.Status
+	if st.Usage != nil {
+		st.Usage.ReleaseAt = nil
 	}
-	if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled) {
-		setCondition(ga, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled,
-			"no reservation is released for inactivity")
+	if meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionIdleReleaseScheduled) {
+		setCondition(ga, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled, why)
 	}
+	if _, told := toldExpiry(ga); told || !meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionExpired) {
+		return
+	}
+	setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled, why)
+	c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionReleased)
+	if st.PodsStopAt != nil && c != nil && slices.Contains([]string{v1alpha1.ReasonClaimInUse, v1alpha1.ReasonReclaimed, v1alpha1.ReasonStoppingPods}, c.Reason) {
+		return
+	}
+	st.DeleteAfter = nil
+	clearPodsStop(ga)
 }
 
 // applyUsage writes the poller's figures of a measured reservation into its
@@ -591,7 +632,6 @@ func withdrawIdleRelease(ga *v1alpha1.GPUReservation) {
 // it removes the figures and the condition; before the first poll that saw the
 // reservation it changes nothing.
 func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.GPUReservation) {
-	withdrawIdleRelease(ga)
 	var p *usagePoller
 	if r.usage != nil {
 		p = r.usage.Load()
@@ -613,15 +653,9 @@ func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.
 	if err := r.client.Get(ctx, client.ObjectKey{Name: ga.Spec.Pool}, &gp); err == nil {
 		sizes = gp.Status.Sizes
 	}
-	now := p.now()
-	want, cond := desiredUsage(ga, f, sizes, p.settings(), now)
-	if !usageDue(ga, want, cond, now) {
-		return
+	if want, cond := desiredUsage(ga, f, sizes, p.settings()); usageDue(ga, want, cond, p.now()) {
+		ga.Status.Usage = want
+		setCondition(ga, cond.Type, cond.Status, cond.Reason, cond.Message)
 	}
-	flagged := cond.Status == metav1.ConditionTrue && !meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdle)
-	ga.Status.Usage = want
-	setCondition(ga, cond.Type, cond.Status, cond.Reason, cond.Message)
-	if flagged && ga.Status.Phase == v1alpha1.PhaseReserved {
-		r.warnIdle(ga)
-	}
+	r.warnIdle(ga)
 }

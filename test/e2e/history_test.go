@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -362,38 +361,32 @@ func TestUsageHistoryControllerRestart(t *testing.T) {
 	}
 }
 
-// restartController deletes the controller's pods and waits for a new one
-// to be ready.
+// restartController deletes the controller's pods, and only those, and waits
+// until their Deployment has all its pods ready again, none of the old ones
+// left. It stops, with nothing deleted, when another workload's pod has the
+// controller's label or the Deployment does not have its pods ready.
 func restartController(t *testing.T) {
 	t.Helper()
-	selector := client.MatchingLabels{"app.kubernetes.io/component": "controller"}
-	var pods corev1.PodList
-	if err := k8sClient.List(opContext(t), &pods, client.InNamespace(policyNamespace), selector); err != nil || len(pods.Items) == 0 {
-		t.Fatalf("list the controller pods: %d, %v", len(pods.Items), err)
+	dep, pods, err := controllerPods(opContext(t), k8sClient, policyNamespace, controllerDeployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controllerReady(dep, pods); err != nil {
+		t.Fatalf("before the restart: %v", err)
 	}
 	old := map[string]bool{}
 	for i := range pods.Items {
 		old[string(pods.Items[i].UID)] = true
-		if err := k8sClient.Delete(opContext(t), &pods.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+		if err := k8sClient.Delete(opContext(t), &pods.Items[i], client.Preconditions{UID: &pods.Items[i].UID}); err != nil && !apierrors.IsNotFound(err) {
 			t.Fatalf("delete controller pod %s: %v", pods.Items[i].Name, err)
 		}
 	}
-	poll(t, 3*time.Minute, "a new controller pod ready", func(ctx context.Context) (bool, string) {
-		var now corev1.PodList
-		if err := k8sClient.List(ctx, &now, client.InNamespace(policyNamespace), selector); err != nil {
-			return false, err.Error()
+	poll(t, 3*time.Minute, "the controller's pods replaced and ready", func(ctx context.Context) (bool, string) {
+		now, pods, err := controllerPods(ctx, k8sClient, policyNamespace, controllerDeployment)
+		if err == nil {
+			err = controllerReplaced(now, dep.UID, pods, old)
 		}
-		for _, p := range now.Items {
-			if old[string(p.UID)] || !p.DeletionTimestamp.IsZero() {
-				continue
-			}
-			for _, c := range p.Status.Conditions {
-				if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
-					return true, ""
-				}
-			}
-		}
-		return false, fmt.Sprintf("%d pods", len(now.Items))
+		return err == nil, fmt.Sprint(err)
 	})
 }
 

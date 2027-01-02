@@ -641,7 +641,7 @@ spec:
                     x-kubernetes-int-or-string: true
                   releaseAt:
                     description: |-
-                      ReleaseAt has no effect since 0.3: no reservation is released for
+                      ReleaseAt has no effect: no reservation is released for
                       inactivity. The controller removes it.
                     format: date-time
                     type: string

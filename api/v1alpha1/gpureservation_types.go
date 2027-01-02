@@ -239,7 +239,7 @@ const (
 	// measured. Absent when the controller has no activity source. The flag
 	// never releases the reservation.
 	ConditionIdle = "Idle"
-	// ConditionIdleReleaseScheduled has no effect since 0.3: no reservation is
+	// ConditionIdleReleaseScheduled has no effect: no reservation is
 	// released for inactivity. The controller sets a True it finds False
 	// (IdleReleaseCancelled).
 	ConditionIdleReleaseScheduled = "IdleReleaseScheduled"
@@ -352,7 +352,9 @@ const (
 	ReasonSourceUnavailable = "SourceUnavailable"
 )
 
-// ReasonIdleReleaseCancelled is the reason of condition IdleReleaseScheduled.
+// ReasonIdleReleaseCancelled is the reason of condition
+// IdleReleaseScheduled, and of condition Expired when a stored end was not the
+// expiry's.
 const ReasonIdleReleaseCancelled = "IdleReleaseCancelled"
 
 // Condition reasons of a GPUReservation.
@@ -956,7 +958,7 @@ type GPUReservationUsage struct {
 	// the source is unavailable or reports nothing for its device.
 	// +optional
 	UnknownSince *metav1.Time `json:"unknownSince,omitempty"`
-	// ReleaseAt has no effect since 0.3: no reservation is released for
+	// ReleaseAt has no effect: no reservation is released for
 	// inactivity. The controller removes it.
 	// +optional
 	ReleaseAt *metav1.Time `json:"releaseAt,omitempty"`

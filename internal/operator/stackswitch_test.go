@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -109,9 +110,14 @@ func TestStackSwitchOfAnEarlierVersion(t *testing.T) {
 func TestIdleReleaseHasNoEffect(t *testing.T) {
 	t.Parallel()
 	g := newPassRig(t)
-	for release, told := range map[v1alpha1.IdleRelease]bool{v1alpha1.IdleReleaseOn: true, v1alpha1.IdleReleaseOff: false} {
-		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Idle.Release, cr.Spec.Idle.ReleaseDelay = release, nil })
-		g.passes(string(release))
+	for _, c := range []struct {
+		release v1alpha1.IdleRelease
+		delay   *metav1.Duration
+		told    bool
+	}{{v1alpha1.IdleReleaseOn, nil, true}, {v1alpha1.IdleReleaseOff, nil, false}, {"", &metav1.Duration{Duration: time.Hour}, true}} {
+		release, told := c.release, c.told
+		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Idle.Release, cr.Spec.Idle.ReleaseDelay = release, c.delay })
+		g.passes(fmt.Sprintf("release %q, delay %v", release, c.delay))
 		c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionSpecValid)
 		if c == nil || c.Status != metav1.ConditionTrue || strings.Contains(c.Message, "have no effect") != told {
 			t.Errorf("%s: SpecValid %+v; want it true, the note %t", release, c, told)

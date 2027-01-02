@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -11,12 +12,15 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/notify"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
@@ -105,6 +109,102 @@ func TestNothingIsReleasedForInactivity(t *testing.T) {
 	}
 }
 
+// TestStrayEndWithoutADate: an end stored on a reservation that has no end
+// date, in a namespace without a level, is taken back; the look does not fail on
+// it, whoever's end it says it is.
+func TestStrayEndWithoutADate(t *testing.T) {
+	for _, reason := range []string{"IdleReleased", v1alpha1.ReasonDurationElapsed} {
+		for _, held := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, held %t", reason, held), func(t *testing.T) {
+				n := running(t, 10*time.Minute, held)
+				n.withoutLevel()
+				ga := n.asStored(t)
+				strays["a whole release"](ga, time.Now().Add(-time.Hour).Truncate(time.Second))
+				meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired).Reason = reason
+				ga.Status.ExpiresAt = nil
+				n.put(ga)
+				for range 2 {
+					ga = n.reconciled(t)
+					noRelease(t, ga)
+					c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
+					if c == nil || c.Status != metav1.ConditionFalse || ga.Status.Phase == v1alpha1.PhaseExpired || ga.Status.DeleteAfter != nil || ga.Status.PodsStopAt != nil {
+						t.Errorf("%s, Expired %+v, deleteAfter %v; want the end taken back", describe(ga), c, ga.Status.DeleteAfter)
+					}
+					if reason == "IdleReleased" && c != nil && strings.Contains(c.Message, "renewed") {
+						t.Errorf("%q: nobody renewed it", c.Message)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestReleaseWithStoredDates: somebody releases a reservation whose pod runs. A
+// stored release for inactivity changes nothing: the pod has the whole release
+// delay. The stop date of a real end, of Reclaim now and of the release itself
+// hold.
+func TestReleaseWithStoredDates(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	past, soon := now.Add(-time.Hour), now.Add(5*time.Minute)
+	mark, err := ReclaimValue(now, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := func(ga *v1alpha1.GPUReservation, at time.Time) {
+		ga.Status.DeleteAfter, ga.Status.PodsStopAt = statusTime(at), statusTime(at)
+		setCondition(ga, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse, "waiting")
+	}
+	for name, c := range map[string]struct {
+		stored func(ga *v1alpha1.GPUReservation)
+		want   time.Time // zero: the release delay from now
+	}{
+		"nothing stored":    {stored: func(*v1alpha1.GPUReservation) {}},
+		"an idle release":   {stored: func(ga *v1alpha1.GPUReservation) { strays["a whole release"](ga, past) }},
+		"the release's own": {stored: func(ga *v1alpha1.GPUReservation) { waits(ga, soon) }, want: soon},
+		"an idle release, the release's own": {stored: func(ga *v1alpha1.GPUReservation) {
+			strays["a whole release"](ga, past)
+			waits(ga, soon)
+		}, want: soon},
+		"a real end": {stored: func(ga *v1alpha1.GPUReservation) {
+			strays["a whole release"](ga, past)
+			meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired).Reason = v1alpha1.ReasonDurationElapsed
+			ga.Status.ExpiresAt, ga.Status.PodsStopAt, ga.Status.DeleteAfter = statusTime(past), statusTime(soon), statusTime(now.Add(time.Hour))
+		}, want: soon},
+		"Reclaim now": {stored: func(ga *v1alpha1.GPUReservation) {
+			ga.Annotations = map[string]string{v1alpha1.AnnotationReclaim: mark}
+		}, want: now},
+		"Reclaim now, an idle release": {stored: func(ga *v1alpha1.GPUReservation) {
+			strays["a whole release"](ga, past)
+			ga.Annotations = map[string]string{v1alpha1.AnnotationReclaim: mark}
+		}, want: now},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := running(t, 10*time.Minute, true)
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: n.ga.Namespace, Name: "user", UID: "user-uid"},
+				Spec:   corev1.PodSpec{NodeName: "a", ResourceClaims: []corev1.PodResourceClaim{{Name: "g", ResourceClaimName: &n.claim.Name}}},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+			claim := n.stored(t)
+			claim.Status.ReservedFor = append(claim.Status.ReservedFor, resourcev1.ResourceClaimConsumerReference{Resource: "pods", Name: pod.Name, UID: pod.UID})
+			ga := n.asStored(t)
+			ga.DeletionTimestamp = statusTime(now)
+			c.stored(ga)
+			n.put(pod, claim, ga)
+			ga = n.reconciled(t)
+			var p corev1.Pod
+			if err := n.slotWorld.Get(t.Context(), client.ObjectKeyFromObject(pod), &p); err != nil || !p.DeletionTimestamp.IsZero() {
+				t.Errorf("its pod: %v, deletion %v; want it running", err, p.DeletionTimestamp)
+			}
+			lo, hi := c.want, c.want.Add(5*time.Second)
+			if c.want.IsZero() {
+				lo, hi = now.Add(DefaultReleaseStopDelay), now.Add(DefaultReleaseStopDelay+time.Minute)
+			}
+			if at := ga.Status.PodsStopAt; at == nil || at.Time.Before(lo) || at.After(hi) {
+				t.Errorf("its pods stop at %v, want between %s and %s", at, lo, hi)
+			}
+		})
+	}
+}
+
 // TestStrayReleaseAndTheRealEnd: past its own end a reservation with a stray
 // release expires as any other: the whole grace from now, its pods stopped at
 // the normal stop date, its Lifetime request open.
@@ -187,50 +287,166 @@ func TestIdleWarningMarkerStays(t *testing.T) {
 	}
 }
 
-// TestIdleWarningOncePerPeriod: one Warning event when the flag turns on,
-// without a date of a release; none again while the GPU stays unused, over an
-// outage of the source that restarts the idle clock, or in a controller that
-// starts; one more after it was used.
+// sentNotices keeps the webhook notices a controller queues.
+type sentNotices []notify.Event
+
+func (s *sentNotices) Enqueue(e notify.Event) { *s = append(*s, e) }
+
+// idleSteps looks at a reservation with the figures of one step after another,
+// each with a new poller, as after a start of the controller.
+type idleSteps struct {
+	*nodesWorld
+	sent    *sentNotices
+	webhook bool
+}
+
+func newIdleSteps(t *testing.T, ago time.Duration, webhook bool) *idleSteps {
+	t.Helper()
+	n := &idleSteps{running(t, ago, true), &sentNotices{}, webhook}
+	n.reservationNotices = n.sent
+	if webhook {
+		s := n.teamPublisher.Settings()
+		s.NotificationEvents, s.notificationPolicyUID = []string{"idle_warning"}, "policy"
+		n.teamPublisher.settings.Store(&s)
+	}
+	return n
+}
+
+// look checks the flag after f, and how many warnings came of it: as many
+// events as webhook notices, none of those with the notices off.
+func (n *idleSteps) look(t *testing.T, name string, f usage.Figures, flagged metav1.ConditionStatus, warnings int) *v1alpha1.GPUReservation {
+	t.Helper()
+	n.measure(f)
+	*n.sent = nil
+	var ga *v1alpha1.GPUReservation
+	for range 2 {
+		ga = n.reconciled(t)
+		if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle); c == nil || c.Status != flagged {
+			t.Errorf("%s: Idle %+v, want %s", name, c, flagged)
+		}
+	}
+	said := slices.DeleteFunc(recorded(n.told(t)), func(e string) bool { return !strings.Contains(e, eventGPUIdle) })
+	if len(said) != warnings {
+		t.Errorf("%s: %q, want %d events", name, said, warnings)
+	}
+	for _, e := range said {
+		if !strings.HasPrefix(e, "Warning GPUIdle no GPU use seen since ") || strings.Contains(e, "will be") || strings.Contains(e, "unless") {
+			t.Errorf("%s: %q promises a release or names no time", name, e)
+		}
+	}
+	if !n.webhook {
+		warnings = 0
+	}
+	if len(*n.sent) != warnings {
+		t.Errorf("%s: webhook notices %+v, want %d", name, *n.sent, warnings)
+	}
+	return ga
+}
+
+// TestIdleWarningOncePerPeriod: one warning when the flag turns on, by event
+// and by webhook, without a date of a release; none again while the GPU stays
+// unused, over an outage of the source that starts the idle clock again, or in
+// a controller that starts; one more after it was used.
 func TestIdleWarningOncePerPeriod(t *testing.T) {
-	n := running(t, 10*time.Minute, true)
+	for _, webhook := range []bool{false, true} {
+		t.Run("webhook "+strconv.FormatBool(webhook), func(t *testing.T) {
+			n := newIdleSteps(t, 10*time.Minute, webhook)
+			now := time.Now().Truncate(time.Second)
+			unused := []usage.Reading{{}}
+			at := func(minutes int) time.Time { return now.Add(time.Duration(minutes) * time.Minute) }
+			used := at(-30 * 60)
+			f := usage.Figures{SampledAt: at(-20 * 60), LastActivity: used, IdleSince: used}
+			early := f
+			early.IdleSince = at(-21 * 60)
+			n.look(t, "below the threshold", early, metav1.ConditionFalse, 0)
+			n.look(t, "flagged", f, metav1.ConditionTrue, 1)
+			f = f.Fold(nil, false, time.Minute, at(-19*60), used)
+			n.look(t, "source down", f, metav1.ConditionUnknown, 0)
+			f = f.Fold(unused, true, time.Minute, at(-18*60), used)
+			if !f.IdleSince.After(used) {
+				t.Fatalf("idle since %s: the outage did not start the clock again", f.IdleSince)
+			}
+			n.look(t, "back, a first reading", f, metav1.ConditionFalse, 0)
+			f = f.Fold(unused, true, 5*time.Hour, at(-13*60), used)
+			n.look(t, "flagged again, never used between", f, metav1.ConditionTrue, 0)
+			f.LastActivity, f.IdleSince, f.SampledAt = at(-6*60), time.Time{}, at(-6*60)
+			n.look(t, "used", f, metav1.ConditionFalse, 0)
+			f = f.Fold(unused, true, 5*time.Hour, at(-60), used)
+			n.look(t, "unused again", f, metav1.ConditionTrue, 1)
+			if got := n.asStored(t).Status.Notified; !webhook && slices.ContainsFunc(got, func(m string) bool { return strings.HasPrefix(m, "idle@") }) {
+				t.Errorf("markers %v: a webhook notice with the notices off", got)
+			}
+		})
+	}
+}
+
+// TestIdleFlagNeedsAReading: time that passes without a reading flags and tells
+// nothing; a reading at the threshold does, and the flag stays as last known.
+func TestIdleFlagNeedsAReading(t *testing.T) {
+	n := newIdleSteps(t, 10*time.Minute, true)
 	now := time.Now().Truncate(time.Second)
-	unused := []usage.Reading{{}}
-	step := func(name string, f usage.Figures, flagged metav1.ConditionStatus, warnings int) {
+	at := func(h int) time.Time { return now.Add(time.Duration(-h) * time.Hour) }
+	n.look(t, "3 h unused, then no reading for 10 h", usage.Figures{SampledAt: at(10), LastActivity: at(13), IdleSince: at(13)}, metav1.ConditionFalse, 0)
+	n.look(t, "used", usage.Figures{SampledAt: at(9), LastActivity: at(9)}, metav1.ConditionFalse, 0)
+	f := usage.Figures{SampledAt: at(6), LastActivity: at(9), IdleSince: at(9)}
+	n.look(t, "3 h unused again", f, metav1.ConditionFalse, 0)
+	f.SampledAt = at(5)
+	n.look(t, "a reading after 4 h", f, metav1.ConditionTrue, 1)
+	n.look(t, "no reading since", f, metav1.ConditionTrue, 0)
+}
+
+// TestIdleWarningWaitsForARenewal: flagged past its end a reservation is not
+// told; renewed in its grace it is, once.
+func TestIdleWarningWaitsForARenewal(t *testing.T) {
+	n := newIdleSteps(t, 20*time.Hour, true)
+	now := time.Now().Truncate(time.Second)
+	f := usage.Figures{SampledAt: now, IdleSince: now.Add(-10 * time.Hour), LastActivity: now.Add(-10 * time.Hour)}
+	if ga := n.look(t, "flagged in the grace", f, metav1.ConditionTrue, 0); ga.Status.Phase != v1alpha1.PhaseExpired {
+		t.Fatalf("%s, want it expired", describe(ga))
+	}
+	n.longer(t, 40*time.Hour)
+	if ga := n.look(t, "renewed", f, metav1.ConditionTrue, 1); ga.Status.Phase != v1alpha1.PhaseReserved {
+		t.Fatalf("%s, want it reserved", describe(ga))
+	}
+	n.look(t, "renewed, the next look", f, metav1.ConditionTrue, 0)
+}
+
+// TestQueuedIdleNotice: a queued idle notice stands over an outage, and no more
+// once the GPU was used and is unused again, or past the reservation's end.
+func TestQueuedIdleNotice(t *testing.T) {
+	stands := func(ga *v1alpha1.GPUReservation, e notify.Event, want bool) {
 		t.Helper()
-		n.measure(f) // a new poller each time, as after a start
-		for range 2 {
-			if c := meta.FindStatusCondition(n.reconciled(t).Status.Conditions, v1alpha1.ConditionIdle); c == nil || c.Status != flagged {
-				t.Errorf("%s: Idle %+v, want %s", name, c, flagged)
-			}
-		}
-		said := slices.DeleteFunc(recorded(n.told(t)), func(e string) bool { return !strings.Contains(e, "GPUIdle") })
-		if len(said) != warnings {
-			t.Errorf("%s: %q, want %d warnings", name, said, warnings)
-		}
-		for _, e := range said {
-			if !strings.HasPrefix(e, "Warning GPUIdle no GPU use seen since ") || strings.Contains(e, "will be") || strings.Contains(e, "unless") {
-				t.Errorf("%s: %q promises a release or names no time", name, e)
-			}
+		if got := reservationNoticeStands(ga, e, time.Now()); got != want {
+			t.Errorf("%s: the notice of %s stands %t, want %t", describe(ga), e.From, got, want)
 		}
 	}
-	used := now.Add(-20 * time.Hour)
-	f := usage.Figures{SampledAt: now.Add(-11 * time.Hour), LastActivity: used, IdleSince: used}
-	active := f
-	active.IdleSince = now
-	step("below the threshold", active, metav1.ConditionFalse, 0)
-	step("flagged", f, metav1.ConditionTrue, 1)
-	f = f.Fold(nil, false, time.Minute, now.Add(-10*time.Hour), used)
-	step("source down", f, metav1.ConditionUnknown, 0)
-	f = f.Fold(unused, true, time.Minute, now.Add(-9*time.Hour), used)
-	if f.State(usage.DefaultThreshold, now.Add(-9*time.Hour)) != usage.StateActive {
-		t.Error("flagged at the first reading after the outage")
+	n := newIdleSteps(t, 10*time.Minute, true)
+	now := time.Now().Truncate(time.Second)
+	f := usage.Figures{SampledAt: now.Add(-10 * time.Hour), IdleSince: now.Add(-20 * time.Hour), LastActivity: now.Add(-20 * time.Hour)}
+	ga := n.look(t, "flagged", f, metav1.ConditionTrue, 1)
+	first := (*n.sent)[0]
+	stands(ga, first, true)
+	down := f.Fold(nil, false, time.Minute, now.Add(-9*time.Hour), time.Time{})
+	stands(n.look(t, "source down", down, metav1.ConditionUnknown, 0), first, true)
+	f = usage.Figures{SampledAt: now, IdleSince: now.Add(-5 * time.Hour), LastActivity: now.Add(-5 * time.Hour)}
+	ga = n.look(t, "used, and unused again", f, metav1.ConditionTrue, 1)
+	second := (*n.sent)[0]
+	stands(ga, first, false)
+	stands(ga, second, true)
+	n.longer(t, 5*time.Minute) // shorter: its end has passed
+	if ga = n.look(t, "past its end", f, metav1.ConditionTrue, 0); ga.Status.Phase != v1alpha1.PhaseExpired {
+		t.Fatalf("%s, want it expired", describe(ga))
 	}
-	step("flagged again, never used between", f, metav1.ConditionTrue, 0)
-	f.LastActivity, f.IdleSince = now.Add(-6*time.Hour), time.Time{}
-	step("used", f, metav1.ConditionFalse, 0)
-	f.IdleSince = f.LastActivity
-	step("unused again", f, metav1.ConditionTrue, 1)
-	if got := n.asStored(t).Status.Notified; slices.ContainsFunc(got, func(m string) bool { return strings.HasPrefix(m, "idle@") }) {
-		t.Errorf("markers %v: a webhook notice with the notices off", got)
-	}
+	stands(ga, second, false)
+}
+
+// TestIdleWarningOfTwoClocks: an idle time that by another node's clock began
+// before the hold is told once, not at every look.
+func TestIdleWarningOfTwoClocks(t *testing.T) {
+	n := newIdleSteps(t, 10*time.Minute, true)
+	now := time.Now().Truncate(time.Second)
+	ga := n.asStored(t)
+	meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved).LastTransitionTime = metav1.NewTime(now.Add(-5 * time.Hour))
+	n.put(ga)
+	n.look(t, "flagged", usage.Figures{SampledAt: now, IdleSince: now.Add(-5*time.Hour - 3*time.Second)}, metav1.ConditionTrue, 1)
 }

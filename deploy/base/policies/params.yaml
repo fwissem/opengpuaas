@@ -113,7 +113,7 @@ data:
   # limit (Failed, OverCreationLimit) and reads the value live; no policy
   # reads it.
   reservationCreationsPerHour: "30"
-  # No effect since 0.3: no reservation is released for inactivity, whatever
+  # No effect: no reservation is released for inactivity, whatever
   # these two say.
   idleRelease: "Off"
   idleReleaseDelay: 48h

@@ -130,7 +130,7 @@ type Settings struct {
 	// controller.
 	IdleThreshold time.Duration
 	// IdleReleaseDelay is the params key idleReleaseDelay, which has no
-	// effect since 0.3, like idleRelease, always written Off.
+	// effect, like idleRelease, always written Off.
 	IdleReleaseDelay time.Duration
 	// ActivitySource is the controller's --activity-source, none or
 	// prometheus; with prometheus, ActivityURL and ActivityNamespace (the
@@ -494,9 +494,6 @@ func (s Settings) Validate(operatorNamespace, ingressDomain string) error {
 	}
 	if s.IdleThreshold < usage.MinThreshold || s.IdleThreshold > usage.MaxThreshold {
 		add("idle.threshold must be from %s to %s", formatDuration(usage.MinThreshold), formatDuration(usage.MaxThreshold))
-	}
-	if s.IdleReleaseDelay < usage.MinReleaseDelay || s.IdleReleaseDelay > usage.MaxReleaseDelay {
-		add("idle.releaseDelay must be from %s to %s", formatDuration(usage.MinReleaseDelay), formatDuration(usage.MaxReleaseDelay))
 	}
 	switch s.ActivitySource {
 	case v1alpha1.ActivitySourceNone:

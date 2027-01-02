@@ -281,13 +281,13 @@ type OpenGPUaaSIdle struct {
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('720h')",message="idle.threshold must be from 1m to 720h"
 	Threshold *metav1.Duration `json:"threshold,omitempty"`
-	// Release has no effect since 0.3: no reservation is released for
+	// Release has no effect: no reservation is released for
 	// inactivity, and the operator writes Off into the policy parameters (key
 	// idleRelease) whatever it says.
 	// +optional
 	// +kubebuilder:validation:Enum=On;Off
 	Release IdleRelease `json:"release,omitempty"`
-	// ReleaseDelay has no effect since 0.3, like release. From 2m to 720h.
+	// ReleaseDelay has no effect, like release. From 2m to 720h.
 	// Empty: 48h. Written into the policy parameters (key
 	// idleReleaseDelay).
 	// +optional
@@ -506,7 +506,7 @@ type OpenGPUaaSReservations struct {
 	DurationFrom string `json:"durationFrom,omitempty"`
 }
 
-// IdleRelease is a value of spec.idle.release, which has no effect since 0.3.
+// IdleRelease is a value of spec.idle.release, which has no effect.
 type IdleRelease string
 
 // The values of OpenGPUaaS spec.idle.release.

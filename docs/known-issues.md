@@ -203,7 +203,7 @@ Each one is rare, or has a workaround. Nothing here changes the install.
 - **Benign finalizer error.** After a deletion race the reconciler logs "remove finalizer ... not found". It is harmless; ignore it.
 - **Preflight MIG-mode check may WARN, then PASS.** It can do so right after a plugin restart. Run the check again after a minute.
 - **"No free 9.5 GB slice" wording.** The wording is known to be unclear; the refusal is right. Free a slice or ask the administrator, as for any full pool.
-- **The idle flag can miss short use.** Very short work may fall between two readings, and the reservation is flagged Idle. It is only a warning: this version never releases a reservation for inactivity.
+- **The idle flag can miss short use.** Very short work may fall between two readings, and the reservation is flagged Idle. It is only a warning: a reservation is never released automatically because its GPU is unused.
 - **NoDevicesPublished only with a running plugin.** It fires only once the plugin runs, not while the node is down.
 - **`install.sh` resets idle settings.** It restarts the portal on every run and resets the idle settings of the policy parameters to the defaults. Set them again after each run.
 - **Release offered on Expired.** Release is still offered on an Expired reservation. It frees the quota before the deletion date, by design.

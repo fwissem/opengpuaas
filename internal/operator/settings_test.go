@@ -652,10 +652,10 @@ func TestIdleReleaseSettings(t *testing.T) {
 		}
 	}
 	s := FromSpec(spec, Images{})
-	for _, d := range []time.Duration{time.Minute, 721 * time.Hour} {
+	for _, d := range []time.Duration{time.Minute, 721 * time.Hour} { // no effect, so no reason to refuse the rest
 		s.IdleReleaseDelay = d
-		if err := s.Validate("opengpuaas-operator", "apps.example.com"); err == nil || !strings.Contains(err.Error(), "idle.releaseDelay") {
-			t.Errorf("idle.releaseDelay %s: %v, want refused", d, err)
+		if err := s.Validate("opengpuaas-operator", "apps.example.com"); err != nil {
+			t.Errorf("idle.releaseDelay %s: %v, want it ignored", d, err)
 		}
 	}
 }
