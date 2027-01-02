@@ -74,7 +74,7 @@ func (e Event) reservationBody() ([]byte, error) {
 	case "request_served":
 		text = "A waiting request" + where + " received a GPU at " + when + "."
 	case "idle_warning":
-		text = "A reservation" + where + " has been idle since " + when + "."
+		text = "A reservation" + where + " was flagged: no GPU use seen since " + when + "."
 	default:
 		return nil, errReservationNotice
 	}

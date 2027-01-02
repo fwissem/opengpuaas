@@ -524,46 +524,37 @@ func idlePeriod(ga *v1alpha1.GPUReservation) time.Time {
 	return period.UTC().Truncate(time.Second)
 }
 
-// flaggedIdle reports whether ga is held, not past its end, and flagged idle:
-// only then are its users told.
-func flaggedIdle(ga *v1alpha1.GPUReservation) bool {
-	return ga.Status.Phase == v1alpha1.PhaseReserved && meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionIdle) &&
-		ga.Status.Usage != nil && !ga.Status.Usage.IdleSince.IsZero()
-}
-
-// newIdleMarker returns the marker prefix@time of the idle period of ga, empty
-// when its users were told of this period already.
-func newIdleMarker(ga *v1alpha1.GPUReservation, prefix string) string {
+// warnIdle tells the users of a reservation that is flagged idle so, once per
+// idle period (idlePeriod) and never at or after its end: with a Warning event
+// and, when that notice is on, the webhook's. Flagged past its end, it is told
+// when it is renewed. The marker in status.notified alone says whether the
+// period was told, so both are told or neither.
+func (r *GPUReservationReconciler) warnIdle(ga *v1alpha1.GPUReservation, now time.Time) {
+	st := &ga.Status
+	if st.Phase != v1alpha1.PhaseReserved || isExpired(ga, now) || !meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionIdle) ||
+		st.Usage == nil || st.Usage.IdleSince.IsZero() {
+		return
+	}
 	period := idlePeriod(ga)
-	for _, m := range ga.Status.Notified {
-		raw, ok := strings.CutPrefix(m, prefix)
-		if told, err := time.Parse(time.RFC3339, raw); ok && err == nil && !told.Before(period) {
-			return ""
+	isTold := func(m string) bool { return strings.HasPrefix(m, warnedIdle) }
+	if i := slices.IndexFunc(st.Notified, isTold); i >= 0 {
+		told, err := time.Parse(time.RFC3339, strings.TrimPrefix(st.Notified[i], warnedIdle))
+		if err == nil && !told.Before(period) {
+			return
 		}
 	}
-	since := ga.Status.Usage.IdleSince.Time
-	if since.Before(period) { // by another clock: it must count as told
-		since = period
+	from := st.Usage.IdleSince.Time
+	if from.Before(period) { // by another clock: it must count as told
+		from = period
 	}
-	return prefix + since.UTC().Format(time.RFC3339)
-}
-
-// warnIdle tells the users of a reservation that is flagged idle so, with a
-// Warning event: once per idle period (idlePeriod), at the latest when it is
-// renewed after its end.
-func (r *GPUReservationReconciler) warnIdle(ga *v1alpha1.GPUReservation) {
-	if !flaggedIdle(ga) {
-		return
+	since := from.UTC().Format(time.RFC3339)
+	st.Notified = slices.DeleteFunc(slices.Clone(st.Notified), isTold)
+	rememberReservationNotice(st, warnedIdle+since)
+	if slices.Contains(r.teamPublisher.Settings().NotificationEvents, "idle_warning") {
+		rememberReservationNotice(st, "idle@"+since)
 	}
-	marker := newIdleMarker(ga, warnedIdle)
-	if marker == "" {
-		return
-	}
-	st := &ga.Status
-	st.Notified = slices.DeleteFunc(slices.Clone(st.Notified), func(m string) bool { return strings.HasPrefix(m, warnedIdle) })
-	rememberReservationNotice(st, marker)
 	r.recorder.Eventf(ga, corev1.EventTypeWarning, eventGPUIdle,
-		"no GPU use seen since %s; release the reservation if it is no longer needed", strings.TrimPrefix(marker, warnedIdle))
+		"no GPU use seen since %s; release the reservation if it is no longer needed", since)
 }
 
 // isExpired reports whether the reservation is expired at now: its expiry
@@ -657,5 +648,5 @@ func (r *GPUReservationReconciler) applyUsage(ctx context.Context, ga *v1alpha1.
 		ga.Status.Usage = want
 		setCondition(ga, cond.Type, cond.Status, cond.Reason, cond.Message)
 	}
-	r.warnIdle(ga)
+	r.warnIdle(ga, time.Now()) // read again: its end may have passed since
 }

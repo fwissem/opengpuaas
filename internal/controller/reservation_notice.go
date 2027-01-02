@@ -109,10 +109,6 @@ func recordReservationTransitions(orig, next *v1alpha1.GPUReservation, s Setting
 		st.Phase == v1alpha1.PhaseReserved && meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionReserved) {
 		rememberReservationNotice(st, "served")
 	}
-	if slices.Contains(s.NotificationEvents, "idle_warning") &&
-		flaggedIdle(next) && !flaggedIdle(orig) {
-		rememberReservationNotice(st, newIdleMarker(next, "idle@")) // once per idle period, as the event
-	}
 }
 
 // rememberReservationNotice evicts the oldest inactive cause first. A gap
@@ -204,7 +200,7 @@ func reservationNoticeStands(ga *v1alpha1.GPUReservation, e notify.Event, now ti
 		// The marker, not status.usage.idleSince, names the idle period: an
 		// outage starts that clock again, and the notice stands meanwhile.
 		c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionIdle)
-		if st.Phase != v1alpha1.PhaseReserved || c == nil || c.Status == metav1.ConditionFalse || e.From.Before(idlePeriod(ga)) {
+		if st.Phase != v1alpha1.PhaseReserved || isExpired(ga, now) || c == nil || c.Status == metav1.ConditionFalse || e.From.Before(idlePeriod(ga)) {
 			return false
 		}
 		for _, old := range slices.Backward(st.Notified) {
