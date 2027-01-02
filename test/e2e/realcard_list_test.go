@@ -34,7 +34,9 @@ var realCardGroups = []struct{ name, size, layout string }{
 	{"small", "9728Mi", smallCut},
 	{"journeys", "9728Mi", smallCut},
 	{"mixed", "9728Mi", mixedCut},
+	{settingsGroup, "9728Mi", smallCut},
 	{"use", "19968Mi", mixedCut},
+	{idleSettingsGroup, "19968Mi", mixedCut},
 	{"recut", "9728Mi", smallCut},
 	{"whole", "81920Mi", "81920Mi"},
 }
@@ -52,11 +54,6 @@ var leftOutParts = map[string]string{
 
 // journeysNowhere are the journeys that no cut of one real card can show.
 var journeysNowhere = []string{"A-observe", "B-no-access", "U-offline-pool"}
-
-// changesSetting is the reason of the scenarios that need a policy parameter at
-// another value while the others run: on a real card the session owns the
-// parameters, and the suite changes none.
-const changesSetting = "changes a setting of the whole cluster on its way"
 
 // notOnOneCard are the scenarios that use a card and are in no group, with the
 // reason.
@@ -87,16 +84,6 @@ var notOnOneCard = map[string]string{
 	"TestPortalPoolsShowsDynamicBadge": "slicing on demand, not on OpenShift 4.22",
 	"TestPositionOrder":                "slicing on demand, not on OpenShift 4.22",
 	"TestCountersBlockPartitions":      "slicing on demand, not on OpenShift 4.22",
-
-	"TestForcedStopCapsGracePeriod":          changesSetting,
-	"TestTimedExtensionStopsAtMaximum":       changesSetting,
-	"TestLevelMaximumLoweredKeepsEndDate":    changesSetting,
-	"TestTeamLabelKeyChange":                 changesSetting,
-	"TestMIGModeMismatch":                    changesSetting,
-	"TestOpenShiftAIOption":                  changesSetting,
-	"TestReservationNoticesReachTheReceiver": changesSetting,
-	"TestIdleReleaseOff":                     changesSetting,
-	"TestIdleFlag":                           "the parts Lifetime and CancelledOnActivity of TestIdleRelease show the flag and its end",
 
 	"TestManagedPool":              "needs an install by the operator and two card models",
 	"TestGPUStackSwitchSimulated":  "writes the answers of the node's MIG Manager by hand, which a real one would fight",
@@ -396,10 +383,11 @@ func TestCheckRealCardList(t *testing.T) {
 }
 
 // runScript runs hack/e2e-real-card.sh with a stand-in for go that notes its call
-// and its arguments, prints output and ends with exit. make does not run: it asks
+// and its arguments, prints output and ends with exit; changes is the value of
+// changeSettingsEnv. make does not run: it asks
 // the machine's own go and git when it reads the Makefile. That the recipe gives
 // the script these arguments is read, not run.
-func runScript(t *testing.T, output string, exit int, args ...string) (out string, calls int, err error) {
+func runScript(t *testing.T, changes, output string, exit int, args ...string) (out string, calls int, err error) {
 	t.Helper()
 	_, functions, env := shellWith(t, "cat", "tee", "tr", "sed", "mktemp", "rm")
 	bash, err := exec.LookPath("bash")
@@ -425,7 +413,7 @@ func runScript(t *testing.T, output string, exit int, args ...string) (out strin
 	cmd := exec.CommandContext(ctx, bash, append([]string{"-c", functions + `. "$0"`, filepath.ToSlash(script), at("stand-in")}, args...)...) //nolint:gosec // G204: the script under test
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = dir
-	cmd.Env = append(env, "E2E_TIMEOUT=10m", "E2E_PARALLEL=1", "TMPDIR="+filepath.ToSlash(dir), "TMP="+dir, "TEMP="+dir)
+	cmd.Env = append(env, "E2E_TIMEOUT=10m", "E2E_PARALLEL=1", changeSettingsEnv+"="+changes, "TMPDIR="+filepath.ToSlash(dir), "TMP="+dir, "TEMP="+dir)
 	raw, err := cmd.CombinedOutput()
 	note, readErr := os.ReadFile(filepath.Join(dir, "called")) //nolint:gosec // G304: a file of this test
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
@@ -479,9 +467,35 @@ func TestRealCardScript(t *testing.T) {
 		{"asked for and left out", with(4, part), passed, 0, 0, false, "asked for and left out"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			out, calls, err := runScript(t, tt.output, tt.exit, tt.args...)
+			out, calls, err := runScript(t, "", tt.output, tt.exit, tt.args...)
 			if (err == nil) != tt.green || calls != tt.calls || !strings.Contains(out, tt.want) {
 				t.Errorf("%v with go started %d times, want green %v, %d and %q in:\n%s", err, calls, tt.green, tt.calls, tt.want, out)
+			}
+		})
+	}
+}
+
+// TestRealCardScriptChangeSettings: only the two groups for it run with the right
+// to change policy parameters, each with its own, and never without.
+func TestRealCardScriptChangeSettings(t *testing.T) {
+	const passed = "--- PASS: TestA (1.00s)\n"
+	for _, tt := range []struct {
+		group, changes string
+		green          bool
+	}{
+		{settingsGroup, settingsGroup, true},
+		{idleSettingsGroup, idleSettingsGroup, true},
+		{settingsGroup, "", false},
+		{idleSettingsGroup, "", false},
+		{settingsGroup, idleSettingsGroup, false},
+		{"small", settingsGroup, false},
+		{"use", idleSettingsGroup, false},
+		{"small", "1", false},
+	} {
+		t.Run(tt.group+" with "+tt.changes, func(t *testing.T) {
+			out, calls, err := runScript(t, tt.changes, passed, 0, tt.group, "1", "TestA", "0", "", "0", "")
+			if (err == nil) != tt.green || (calls == 1) != tt.green || !tt.green && !strings.Contains(out, changeSettingsEnv) {
+				t.Errorf("%v with go started %d times, want green %v:\n%s", err, calls, tt.green, out)
 			}
 		})
 	}

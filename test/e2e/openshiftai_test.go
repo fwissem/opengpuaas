@@ -32,12 +32,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
-// fixtureLabel marks every cluster-wide object the OpenShift AI scenario
-// makes: the stand-ins of the vendor's kinds and the option itself. What
-// carries it is the scenario's to delete, also when an earlier run was
-// interrupted; what does not is never touched.
-const fixtureLabel = "opengpuaas.io/test-fixture"
-
 var vendorCRDs = []string{"notebooks.kubeflow.org", "inferenceservices.serving.kserve.io", "llminferenceservices.serving.kserve.io", "hardwareprofiles.infrastructure.opendatahub.io"}
 
 // controllerRight names the ClusterRole, and its binding, of the controller
@@ -273,6 +267,7 @@ func closePoolOfInterruptedRun(t *testing.T, pool string) {
 // turns off first (closePoolOfInterruptedRun). The user namespaces are those of newTestNamespace. Five to eight minutes, the
 // first scrape of the metrics included.
 func TestOpenShiftAIOption(t *testing.T) {
+	requireChange(t, hwprofile.ParamProfiles)
 	requireAssignmentAPI(t)
 	option := removalOrder(openShiftAIOption(t))
 	var crds []*unstructured.Unstructured

@@ -31,12 +31,13 @@ func paramValue(t *testing.T, key string) (string, bool) {
 }
 
 // setParam sets a key of the policy parameters as the cluster administrator
-// and restores its value when the test ends. On a real card it changes nothing:
-// the session has set it for the whole run, or the test fails.
+// and restores its value when the test ends. On a real card only the two groups
+// for it change anything (changeSettingsEnv); in the others the session has set it
+// for the whole run, or the test fails.
 func setParam(t *testing.T, key, value string) {
 	t.Helper()
 	old, had := paramValue(t, key)
-	if card.real {
+	if !card.mayChange(key) {
 		if !had || !sameSetting(old, value) {
 			t.Fatalf("the policy parameter %s is %q, want %q: on a real card the session sets it before the run: %s", key, old, value, paramsCommand(map[string]string{key: value}))
 		}
@@ -72,6 +73,15 @@ func setParam(t *testing.T, key, value string) {
 	})
 	if err := patch(value); err != nil {
 		t.Fatalf("set %s: %v", key, err)
+	}
+}
+
+// requireChange fails the test, before it writes anything, unless it may change
+// the policy parameter key: for a scenario that writes it without setParam.
+func requireChange(t *testing.T, key string) {
+	t.Helper()
+	if !card.mayChange(key) {
+		t.Fatalf("this test changes the policy parameter %s: on a real card it runs only with %s=%s", key, changeSettingsEnv, settingsGroup)
 	}
 }
 

@@ -19,12 +19,14 @@ import (
 	"testing"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/discovery"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -131,9 +133,10 @@ func run(m *testing.M) int {
 		return 1
 	}
 
-	// On a real card the suite changes no setting of the cluster: it only checks
-	// that the session has set what the run needs, and refuses what an interrupted
-	// run left. Nothing is written before.
+	// On a real card the suite itself changes no setting of the cluster: it only
+	// checks that the session has set what the run needs, and refuses what an
+	// interrupted run left. Nothing is written before. Scenarios change one only in
+	// the groups for it (changeSettingsEnv), and the end check wants it back.
 	var before cardState
 	restore := func() error { return nil }
 	if card.real {
@@ -394,6 +397,9 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		return s, fmt.Errorf("look for the objects of the GPU stack switch scenario: %w", err)
 	}
 	s.cluster, s.reader, s.params, s.published, s.claims = string(system.UID), string(reader.UID), params.Data, published.Items, claims.Items
+	if s.leftovers, err = settingsLeft(ctx, r); err != nil {
+		return s, err
+	}
 	s.pools = map[string]string{}
 	for _, p := range pools.Items {
 		s.pools[p.Name] = string(p.UID)
@@ -416,6 +422,49 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		s.leftovers = append(s.leftovers, fmt.Sprintf("%T %s", o, o.GetName()))
 	}
 	return s, nil
+}
+
+// fixtureLabel marks every cluster-wide object the OpenShift AI scenario
+// makes: the stand-ins of the vendor's kinds and the option itself. What
+// carries it is the scenario's to delete, also when an earlier run was
+// interrupted; what does not is never touched.
+const fixtureLabel = "opengpuaas.io/test-fixture"
+
+// settingsLeft is what an interrupted run of settingsGroup left beside the policy
+// parameters: the policies with its team label key, the webhook's Secret, and what
+// TestOpenShiftAIOption made or opened. It reads no content of a Secret.
+func settingsLeft(ctx context.Context, r client.Reader) ([]string, error) {
+	var left []string
+	var policies admissionregistrationv1.ValidatingAdmissionPolicyList
+	if err := r.List(ctx, &policies); err != nil {
+		return nil, fmt.Errorf("list the policies: %w", err)
+	}
+	for _, p := range policies.Items {
+		if i := teamLabelVariable(p.Spec.Variables); i >= 0 && strings.Contains(p.Spec.Variables[i].Expression, candidateKeyPrefix) {
+			left = append(left, "a team label key in the policy "+p.Name)
+		}
+	}
+	for _, k := range []struct{ group, version, kind, label string }{
+		{"", "v1", "Secret", "opengpuaas/test"},
+		{"apiextensions.k8s.io", "v1", "CustomResourceDefinition", fixtureLabel},
+		{"admissionregistration.k8s.io", "v1", "MutatingWebhookConfiguration", fixtureLabel},
+		{"admissionregistration.k8s.io", "v1", "ValidatingAdmissionPolicy", fixtureLabel},
+		{"admissionregistration.k8s.io", "v1", "ValidatingAdmissionPolicyBinding", fixtureLabel},
+		{"rbac.authorization.k8s.io", "v1", "ClusterRole", fixtureLabel},
+		{"rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", fixtureLabel},
+		{"apps", "v1", "Deployment", fixtureLabel},
+		{v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, "GPUPool", fixtureLabel},
+	} {
+		var list metav1.PartialObjectMetadataList
+		list.SetGroupVersionKind(schema.GroupVersionKind{Group: k.group, Version: k.version, Kind: k.kind + "List"})
+		if err := r.List(ctx, &list, client.MatchingLabels{k.label: "true"}); err != nil {
+			return nil, fmt.Errorf("list each %s of the scenarios: %w", k.kind, err)
+		}
+		for _, o := range list.Items {
+			left = append(left, k.kind+" "+o.Name)
+		}
+	}
+	return left, nil
 }
 
 // checkRealCardAfter waits until the cluster is again as before the run: ready

@@ -168,6 +168,7 @@ func gpuTeamNamespaces(t *testing.T, name string, want ...string) {
 // cleanup restores the four values, so a failing scenario leaves the cluster
 // as it was.
 func TestTeamLabelKeyChange(t *testing.T) {
+	requireChange(t, "teamLabel")
 	requireAssignmentAPI(t)
 	password := userPassword(t)
 	host := portalHost(t)

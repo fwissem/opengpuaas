@@ -16,6 +16,11 @@ fail() { echo "FAIL: $1"; exit 1; }
 [ $# -eq 8 ] || fail "want 8 arguments, got $#: run make e2e-real-card GROUP=..."
 go="$1" group="$2" want="$3" timeout="${E2E_TIMEOUT:-}" parallel="${E2E_PARALLEL:-}"
 [ -n "$go" ] || fail "no go command"
+# The right to change policy parameters: these two groups need it, each its own, and
+# no other group runs with it.
+right=""
+case "$group" in settings | idlesettings) right="$group" ;; esac
+[ "${E2E_CHANGE_SETTINGS:-}" = "$right" ] || fail "E2E_CHANGE_SETTINGS is '${E2E_CHANGE_SETTINGS:-}', want '$right' for the group $group"
 [[ $timeout =~ ^[1-9][0-9]*[hms]([0-9]+[ms])*$ ]] || fail "E2E_TIMEOUT is '$timeout', want a time as 120m"
 [[ $parallel =~ ^[1-9][0-9]*$ ]] || fail "E2E_PARALLEL is '$parallel', want a number"
 

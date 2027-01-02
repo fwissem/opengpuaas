@@ -27,6 +27,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
@@ -49,6 +50,15 @@ const (
 	// idle times of the run (idleThresholdEnv, idleReleaseDelayEnv).
 	exporterReaderEnv    = "E2E_EXPORTER_READER"
 	exporterReaderUIDEnv = "E2E_EXPORTER_READER_UID"
+
+	// The one right to change policy parameters on a real card: the name of the
+	// group that runs, settingsGroup or idleSettingsGroup. hack/e2e-real-card.sh
+	// refuses it with any other group, and these two without it. The session saves
+	// the parameters before, and restores and compares them after, also after a
+	// run that was killed; each scenario puts its own change back too.
+	changeSettingsEnv = "E2E_CHANGE_SETTINGS"
+	settingsGroup     = "settings"
+	idleSettingsGroup = "idlesettings"
 
 	// Only TestStaticLayoutChangeFlagsReservation needs these two. The suite
 	// cannot cut a real card: the command does, as bash <command> away, then
@@ -79,6 +89,23 @@ type cardSettings struct {
 	cluster                         string         // real: the uid of the cluster the run is for
 	idle                            usage.Settings // real: the idle settings the cluster must have
 	reader, readerUID               string         // real: who reads the metrics; "" for a run that reads none
+	changes                         string         // real: the group that may change parameters, a key of changeable; "" for none
+}
+
+// changeable are the policy parameters that each of the two groups may change on
+// a real card, and no other group may change any.
+var changeable = map[string][]string{
+	settingsGroup: {
+		"stopGracePeriod", "timedDefault.default", "timedMaximum.default", "teamLabel", "migMode", "migTechnologyPreviewAcknowledged",
+		hwprofile.ParamProfiles, "expiryNoticeHours", "notificationEvents",
+	},
+	idleSettingsGroup: {usage.ParamIdleThreshold, usage.ParamIdleRelease, usage.ParamIdleReleaseDelay},
+}
+
+// mayChange reports whether the suite may change a policy parameter: each one
+// with the simulated driver, and on a real card those of the group that runs.
+func (c cardSettings) mayChange(key string) bool {
+	return !c.real || slices.Contains(changeable[c.changes], key)
 }
 
 var (
@@ -104,6 +131,7 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 		{gpuPoolEnv, &set.first.name}, {gpuDriverEnv, &set.first.driver}, {gpuModelEnv, &set.first.model},
 		{driverVersionEnv, &set.first.driverVersion}, {cudaVersionEnv, &set.first.cudaVersion}, {clusterUIDEnv, &set.cluster},
 	}
+	changes := getenv(changeSettingsEnv)
 
 	switch v := getenv(realCardEnv); v {
 	case "", "0":
@@ -111,6 +139,9 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 			if getenv(n.env) != "" {
 				return zero, fmt.Errorf("%s is set but %s is not 1: it names a real card", n.env, realCardEnv)
 			}
+		}
+		if changes != "" {
+			return zero, fmt.Errorf("%s is set but %s is not 1: it is for a real card", changeSettingsEnv, realCardEnv)
 		}
 	case "1":
 		set.real = true
@@ -131,6 +162,9 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 		}
 		if set.cluster != "" && !uidText.MatchString(set.cluster) {
 			errs = append(errs, fmt.Errorf("%s=%q is no uid of a Namespace", clusterUIDEnv, set.cluster))
+		}
+		if set.changes = changes; changes != "" && changeable[changes] == nil {
+			errs = append(errs, fmt.Errorf("%s=%q: want %s or %s", changeSettingsEnv, changes, settingsGroup, idleSettingsGroup))
 		}
 		errs = append(errs, set.ofSession(getenv)...)
 		if err := errors.Join(errs...); err != nil {
@@ -156,18 +190,19 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 }
 
 // ofSession reads what the session set for a run with use and idle: all of it or
-// nothing. With nothing the cluster must have the product's own idle settings.
+// nothing. With nothing the cluster must have the product's own idle settings, and
+// also in a group that changes parameters: there the scenarios set the idle times.
 func (c *cardSettings) ofSession(getenv func(string) string) (errs []error) {
 	c.idle = usage.DefaultSettings()
 	envs := []string{idleThresholdEnv, idleReleaseDelayEnv, exporterReaderEnv, exporterReaderUIDEnv}
 	var missing []error
 	for _, env := range envs {
 		if getenv(env) == "" {
-			missing = append(missing, fmt.Errorf("%s is not set, and another one of %v is", env, envs))
+			missing = append(missing, fmt.Errorf("%s is not set: a run with use and idle needs all of %v, another one none", env, envs))
 		}
 	}
 	if len(missing) > 0 {
-		if len(missing) == len(envs) {
+		if len(missing) == len(envs) && c.changes != idleSettingsGroup {
 			return nil
 		}
 		return missing
@@ -183,6 +218,9 @@ func (c *cardSettings) ofSession(getenv func(string) string) (errs []error) {
 	}
 	if c.idle.ReleaseDelay, err = usage.ParseReleaseDelay(getenv(idleReleaseDelayEnv)); err != nil {
 		errs = append(errs, fmt.Errorf("%s: %w", idleReleaseDelayEnv, err))
+	}
+	if c.changes != "" {
+		c.idle = usage.DefaultSettings()
 	}
 	return errs
 }

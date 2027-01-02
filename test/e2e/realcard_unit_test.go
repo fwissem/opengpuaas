@@ -137,6 +137,9 @@ func TestCardSettingsRefused(t *testing.T) {
 		{name: "idle times without a reader", env: realEnv(map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m"}), want: []string{exporterReaderEnv, exporterReaderUIDEnv}},
 		{name: "a reader that is no account", env: realEnv(map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m", exporterReaderEnv: "reader", exporterReaderUIDEnv: readerUID}), want: []string{exporterReaderEnv, `"reader"`}},
 		{name: "an idle time that is none", env: realEnv(map[string]string{idleThresholdEnv: "two", idleReleaseDelayEnv: "5m", exporterReaderEnv: "a/b", exporterReaderUIDEnv: readerUID}), want: []string{idleThresholdEnv}},
+		{name: "a right to change settings that is none", env: realEnv(map[string]string{changeSettingsEnv: "1"}), want: []string{changeSettingsEnv, `"1"`}},
+		{name: "a right to change settings, switch off", env: fake(map[string]string{changeSettingsEnv: settingsGroup}), want: []string{changeSettingsEnv, realCardEnv}},
+		{name: "changed idle settings without times and a reader", env: realEnv(map[string]string{changeSettingsEnv: idleSettingsGroup}), want: []string{idleThresholdEnv, idleReleaseDelayEnv, exporterReaderEnv, exporterReaderUIDEnv}},
 		{name: "real card with a simulated pool", env: realEnv(map[string]string{gpuPoolEnv: "gpu-a.example.com"}), want: []string{gpuPoolEnv, "simulated"}},
 		{name: "real card with the simulated driver", env: realEnv(map[string]string{gpuDriverEnv: "gpu-a.example.com"}), want: []string{gpuDriverEnv, "simulated"}},
 		{name: "real card with a simulated model", env: realEnv(map[string]string{gpuModelEnv: "SIM-A-80GB"}), want: []string{gpuModelEnv, "simulated"}},
@@ -189,6 +192,38 @@ func TestCardSettingsRecut(t *testing.T) {
 	}
 	if got.recutCommand != "recut.sh" || got.recutSizes != "19968Mi,40192Mi" {
 		t.Errorf("re-cut by %q to sizes %q, want recut.sh and 19968Mi,40192Mi", got.recutCommand, got.recutSizes)
+	}
+}
+
+// TestMayChange: on a real card a policy parameter is changed only in the group
+// for it, which starts from the product's own idle settings.
+func TestMayChange(t *testing.T) {
+	session := map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m", exporterReaderEnv: "a/b", exporterReaderUIDEnv: readerUID}
+	idle := maps.Clone(session)
+	idle[changeSettingsEnv] = idleSettingsGroup
+	for _, tt := range []struct {
+		name               string
+		env                func(string) string
+		migMode, threshold bool
+		start              time.Duration
+	}{
+		{"the simulated driver", func(string) string { return "" }, true, true, 0},
+		{"small, use, whole", realEnv(session), false, false, 2 * time.Minute},
+		{"journeys, mixed, recut", realEnv(nil), false, false, usage.DefaultThreshold},
+		{settingsGroup, realEnv(map[string]string{changeSettingsEnv: settingsGroup}), true, false, usage.DefaultThreshold},
+		{idleSettingsGroup, realEnv(idle), false, true, usage.DefaultThreshold},
+	} {
+		c, err := readCardSettings(tt.env)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		if c.mayChange("migMode") != tt.migMode || c.mayChange(usage.ParamIdleThreshold) != tt.threshold || c.mayChange("minimumDuration") == c.real {
+			t.Errorf("%s: may change migMode %v, the idle threshold %v, the minimum duration %v", tt.name, c.mayChange("migMode"), c.mayChange(usage.ParamIdleThreshold), c.mayChange("minimumDuration"))
+		}
+		if c.idle.Threshold != tt.start {
+			t.Errorf("%s: starts with the idle threshold %s, want %s", tt.name, c.idle.Threshold, tt.start)
+		}
 	}
 }
 

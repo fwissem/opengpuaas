@@ -40,8 +40,8 @@ import (
 // that starts and stops in it: to be honest proof every scenario must see the
 // exporter agree before it waits for the product. With one slice of the asked
 // size they run one after the other (TestMain). The settings are then the
-// session's for the whole run (setParam), and TestIdleReleaseOff, which changes
-// them on the way, is not run there.
+// session's for the whole run (setParam); TestIdleReleaseOff, which changes them
+// on the way, runs in the group that may (changeSettingsEnv).
 
 // releaseSlack covers the poll interval (10s in the development component),
 // the status write and the requeue around a date.
