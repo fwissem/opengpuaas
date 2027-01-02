@@ -36,7 +36,7 @@ func TestUsageSettings(t *testing.T) {
 		{"simulated, as always", nil, false, usageSettings{threshold: time.Minute, delay: 2 * time.Minute, wait: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}, ""},
 		{"simulated with a real card's setting", with(idleThresholdEnv, "2m"), false, usageSettings{}, "is for a real card"},
 		{"real", env, true, usageSettings{loadImage: env[loadImageEnv], threshold: 2 * time.Minute, delay: 5 * time.Minute, wait: 210 * time.Second,
-			slack: time.Minute, lookback: 2 * time.Minute, early: 90 * time.Second}, ""},
+			slack: time.Minute, apart: time.Minute, lookback: 2 * time.Minute, early: 90 * time.Second}, ""},
 		{"real without an image", with(loadImageEnv, ""), true, usageSettings{}, loadImageEnv + " is not set"},
 		{"real without a threshold", with(idleThresholdEnv, ""), true, usageSettings{}, idleThresholdEnv + " is not set"},
 		{"real without a delay", with(idleReleaseDelayEnv, ""), true, usageSettings{}, idleReleaseDelayEnv + " is not set"},

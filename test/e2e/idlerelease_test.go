@@ -245,6 +245,33 @@ func staysIdle(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time, uuid,
 	}
 }
 
+// waitTold waits for the warning that the reservation is idle.
+func waitTold(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	told := waitForReservationEvent(t, ga, corev1.EventTypeWarning, "GPUIdle", time.Minute)
+	if !strings.HasPrefix(told.Message, "no GPU use seen since ") {
+		t.Errorf("warning %q", told.Message)
+	}
+}
+
+// toldOnce fails the test unless the reservation has that warning once.
+func toldOnce(t *testing.T, ga *v1alpha1.GPUReservation) {
+	t.Helper()
+	var list corev1.EventList
+	if err := k8sClient.List(opContext(t), &list, client.InNamespace(ga.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	times := int32(0)
+	for _, e := range list.Items {
+		if e.InvolvedObject.UID == ga.UID && e.Reason == "GPUIdle" {
+			times += max(e.Count, 1)
+		}
+	}
+	if times != 1 {
+		t.Errorf("told %d times that the GPU is unused, want once", times)
+	}
+}
+
 // runConsumer starts a pod on the reservation's claim and waits until it runs.
 func runConsumer(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 	t.Helper()
@@ -377,64 +404,12 @@ func idleNotReleased(t *testing.T, set usageSettings) {
 	pages := idlePages(t, ga.Namespace)
 	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
 	until := waitFlagged(t, ga, set)
-	told := waitForReservationEvent(t, ga, corev1.EventTypeWarning, "GPUIdle", time.Minute)
-	if !strings.HasPrefix(told.Message, "no GPU use seen since ") {
-		t.Errorf("warning %q", told.Message)
-	}
+	waitTold(t, ga)
 	pages.showIdle(t, ga)
 	if now := held(t, staysIdle(t, ga, until, uuid, instance, 1), pod); now != before {
 		t.Errorf("%s\nwant %s", now, before)
 	}
-	var list corev1.EventList
-	if err := k8sClient.List(opContext(t), &list, client.InNamespace(ga.Namespace)); err != nil {
-		t.Fatal(err)
-	}
-	times := int32(0)
-	for _, e := range list.Items {
-		if e.InvolvedObject.UID == ga.UID && e.Reason == "GPUIdle" {
-			times += max(e.Count, 1)
-		}
-	}
-	if times != 1 {
-		t.Errorf("told %d times, want once", times)
-	}
-}
-
-// TestIdleReleaseOff: the same reservation, its claim and its running pod stay
-// with the stored release Off, switched On while it has been idle longer than
-// the delay, over an outage of the source longer than the delay, and over a
-// restart of the controller. Each step ends with a reading later than the time
-// at which a release would have been due. About 20 minutes; 40 when each
-// reading waits for the 5 minutes of a write of figures alone.
-func TestIdleReleaseOff(t *testing.T) {
-	set := setIdleRelease(t, "Off")
-	ga, uuid, instance := reservedIdleable(t, "idle-off")
-	pod := runConsumer(t, ga)
-	before := held(t, stillUnreleased(t, ga), pod)
-	same := func(step string, cur *v1alpha1.GPUReservation) {
-		t.Helper()
-		if now := held(t, cur, pod); now != before {
-			t.Fatalf("%s: %s\nwant %s", step, now, before)
-		}
-	}
-	idle := simSeries(uuid, instance, 0, 0)
-	setSimDevice(t, uuid, instance, idle)
-	same("release Off", staysIdle(t, ga, waitFlagged(t, ga, set), uuid, instance, 1))
-
-	setParam(t, usage.ParamIdleRelease, "On")
-	same("release On", staysIdle(t, ga, clusterNow(t).Add(set.delay+set.slack), uuid, instance, 2))
-
-	setSimDevice(t, uuid, instance, "")
-	waitForAssignment(t, ga, usageWait, "Idle Unknown", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable)
-	})
-	same("the source down", staysUnreleased(t, ga, clusterNow(t).Add(set.delay+set.slack)))
-	setSimDevice(t, uuid, instance, idle)
-	// The outage started the idle clock again: a release is due after it.
-	same("the source back", staysIdle(t, ga, waitFlagged(t, ga, set), uuid, instance, 3))
-
-	restartController(t)
-	same("the controller restarted", staysIdle(t, ga, clusterNow(t).Add(set.delay+set.slack), uuid, instance, 4))
+	toldOnce(t, ga)
 }
 
 // idleClearedByActivity: GPU activity clears the flag.

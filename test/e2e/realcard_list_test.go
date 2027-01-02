@@ -66,8 +66,7 @@ var notOnOneCard = map[string]string{
 	"TestWholeCardsStrictOrder":            "needs two cards",
 	"TestMaintenanceWholeCards":            "needs two cards",
 
-	"TestIdleRelease":    "writes figures, or needs several slices alone of their size; TestIdleFlag shows the same of one",
-	"TestIdleReleaseOff": "writes figures; TestIdleFlag shows the same of a real load",
+	"TestIdleRelease": "writes figures, or needs several slices alone of their size; TestIdleFlag shows the same of one",
 
 	"TestPoolNotGranted":           "compares two pools",
 	"TestTeamPoolSwitches":         "compares two pools",

@@ -635,40 +635,6 @@ func realUsageFigures(t *testing.T, set usageSettings) {
 	})
 }
 
-// TestIdleFlag: with the idle threshold at 1m (the params key idleThreshold,
-// restored afterwards), a reservation whose device reads 0 % is flagged idle,
-// and activity clears the flag. On a real card a load runs first, so that the idle
-// time is the scenario's, the threshold is the setting's,
-// and to be honest proof the 0 % is the exporter's for a slice with a running
-// pod, and the activity a load in that same pod.
-func TestIdleFlag(t *testing.T) {
-	set := requireActivitySource(t)
-	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
-	ns, ga := reservedAssignment(t, "idle")
-	u := inUse(t, ga)
-	u.idle(t)
-
-	idle := waitForAssignment(t, ga, set.threshold+set.wait, "Idle True (NoActivity) with idleSince", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
-	})
-	t.Logf("idle since %s in %s", idle.Status.Usage.IdleSince, ns)
-	if err := set.idleAfterLoad(idle.Status.Usage.IdleSince.Time, u.started, u.stopped); err != nil {
-		t.Error(err)
-	}
-	if idle.Status.Phase != v1alpha1.PhaseReserved {
-		t.Errorf("phase %s after the idle flag, want Reserved: the flag releases nothing", idle.Status.Phase)
-	}
-
-	u.busy(t)
-	waitForAssignment(t, ga, set.wait, "Idle False (Active) on activity", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionFalse, v1alpha1.ReasonActive) && g.Status.Usage != nil &&
-			g.Status.Usage.IdleSince == nil && g.Status.Usage.LastActivity != nil
-	})
-	if u.pod != nil {
-		stillRunning(t, u.pod)
-	}
-}
-
 // TestUsageUnknown: a device the simulated source does not list, with
 // unlisted devices unknown, makes the reservation's usage unknown: Idle
 // Unknown (SourceUnavailable) with unknownSince, never idle. On a real card:

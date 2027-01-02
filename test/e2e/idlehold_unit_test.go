@@ -67,6 +67,7 @@ func TestUnreleasedAndHolding(t *testing.T) {
 		"being deleted":       func(g *v1alpha1.GPUReservation) { g.DeletionTimestamp = &at },
 		"a deletion date":     func(g *v1alpha1.GPUReservation) { g.Status.DeleteAfter = &at },
 		"a stop date":         func(g *v1alpha1.GPUReservation) { g.Status.PodsStopAt = &at },
+		"the bill stopped":    func(g *v1alpha1.GPUReservation) { g.Status.BillingPausedAt = &at },
 		"a release date":      func(g *v1alpha1.GPUReservation) { g.Status.Usage.ReleaseAt = &at },
 		"a release scheduled": func(g *v1alpha1.GPUReservation) { g.Status.Conditions[0].Type = v1alpha1.ConditionIdleReleaseScheduled },
 		"the end told":        func(g *v1alpha1.GPUReservation) { g.Status.Conditions[0].Type = v1alpha1.ConditionExpired },
@@ -117,5 +118,136 @@ func TestUnreleasedAndHolding(t *testing.T) {
 		if got, err := holding(g, c, p); err == nil && got == want {
 			t.Errorf("%s: taken for the same hold", name)
 		}
+	}
+}
+
+// oldRelease is the course of the product that released for inactivity: a copy of
+// the rules of its Figures.Decide and releaseForInactivity (commit b1875e07) for a
+// reservation that is idle since since, looked at by the controller every interval.
+type oldRelease struct {
+	threshold, delay time.Duration
+	since, ends      time.Time // ends: the normal end, zero for none
+	lifetime         string    // "", asked or approved; it kept only an approved one
+	on               bool
+	at, published    time.Time
+}
+
+// poll is one reading at now, and the reservation as it then was.
+func (o *oldRelease) poll(g *v1alpha1.GPUReservation, now time.Time) {
+	t := metav1.NewTime(now)
+	g.Status.Usage = &v1alpha1.GPUReservationUsage{SampledAt: &t}
+	if g.Status.Phase == v1alpha1.PhaseExpired || !o.on || o.lifetime == "approved" || now.Sub(o.since) < o.threshold {
+		return
+	}
+	delay := max(o.delay, o.threshold)
+	lead := min(24*time.Hour, delay/2)
+	if o.at.IsZero() && now.Before(o.since.Add(delay-lead)) {
+		return
+	}
+	first, at := now, o.since.Add(delay)
+	if !o.at.IsZero() {
+		first = o.published
+		if o.at.After(at) {
+			at = o.at
+		}
+	}
+	if least := first.Add(lead); least.After(at) {
+		at = least
+	}
+	if !o.ends.IsZero() && !o.ends.After(at) {
+		return // it ends before
+	}
+	stands := at.Equal(o.at) && !now.Before(at)
+	o.at, o.published = at, first
+	date := metav1.NewTime(at)
+	g.Status.Usage.ReleaseAt = &date
+	if stands {
+		g.Status.Phase, g.Status.DeleteAfter = v1alpha1.PhaseExpired, &date
+	}
+}
+
+// TestIdleLifeRed runs the steps of TestIdleFlag on a test clock against the product
+// that released. The setting set to On (step 3) and a Lifetime that waits for its
+// approval (step 4) are red there, and also for who looks only when the time of the
+// step is over, so the release lies inside it. What the product kept by its own rules is green:
+// an approved Lifetime, the release Off, and a reservation that ends before the
+// date, which is why TestIdleFlag has its end far behind. So is the product that
+// releases nothing.
+func TestIdleLifeRed(t *testing.T) {
+	simulated, onCard := usageRuns(t)
+	start := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, run := range []struct {
+		name     string
+		set      usageSettings
+		interval time.Duration
+	}{{"simulated", simulated, 10 * time.Second}, {"real", onCard, time.Minute}} {
+		for _, tt := range []struct {
+			name string
+			old  oldRelease
+			red  bool
+		}{
+			{"3, set to On", oldRelease{on: true, ends: start.Add(idleLifeEnd - time.Hour)}, true},
+			{"4, a Lifetime not approved", oldRelease{on: true, lifetime: "asked", ends: start.Add(idleLifeEnd - time.Hour)}, true},
+			{"6, an approved Lifetime", oldRelease{on: true, lifetime: "approved"}, false},
+			{"2, Off", oldRelease{ends: start.Add(idleLifeEnd)}, false},
+			{"an end before the date", oldRelease{on: true, ends: start.Add(run.set.delay / 2)}, false},
+		} {
+			for _, late := range []bool{false, true} {
+				o := tt.old
+				o.threshold, o.delay, o.since = run.set.threshold, run.set.delay, start.Add(-20*time.Minute)
+				if got := oldCourse(t, &o, run.set, run.interval, start, late); (got != nil) != tt.red {
+					t.Errorf("%s, step %s, looked at only when the time is over %v: %v, want it red %v", run.name, tt.name, late, got, tt.red)
+				}
+			}
+		}
+	}
+}
+
+// oldCourse is what the watch of one step says of o: nil when it ends without an
+// error. The first reading comes a moment after the step began.
+func oldCourse(t *testing.T, o *oldRelease, set usageSettings, interval time.Duration, start time.Time, late bool) error {
+	t.Helper()
+	w := idleWatch{until: start.Add(set.delay + set.slack), apart: set.apart}
+	g, _, _ := idleHeld(start)
+	for now := start.Add(interval - time.Second); now.Before(start.Add(time.Hour)); now = now.Add(interval) {
+		if o.poll(g, now); late && !now.After(w.until) {
+			continue
+		}
+		if over, err := w.look(g, nil); err != nil || over {
+			return err
+		}
+	}
+	t.Errorf("the watch never ended: %+v", w)
+	return nil
+}
+
+// TestIdleWatchReadsTheHistory: two readings are slots of different reads, after the
+// time, without use; a slot without a reading is none.
+func TestIdleWatchReadsTheHistory(t *testing.T) {
+	until := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name string
+		end  time.Duration // the start of the last slot, after until
+		used []int32
+		over bool
+	}{
+		{"90 seconds apart", 2 * time.Minute, []int32{0, 0, 0, 0}, true},
+		{"one read filled both", 90 * time.Second, []int32{0, 0, 0}, false},
+		{"before the time", 0, []int32{0, 0, 0, 0, 0, 0, 0}, false},
+		{"no reading between", 2 * time.Minute, []int32{0, -1, -1, 0}, true},
+		{"one reading, then none", 4 * time.Minute, []int32{0, 0, -1, -1, -1, -1, -1}, false},
+		{"none", 2 * time.Minute, []int32{-1, -1, -1, -1}, false},
+	} {
+		g, _, _ := idleHeld(until)
+		w := idleWatch{until: until, apart: time.Minute}
+		fine := &v1alpha1.UsageSeries{StepSeconds: 30, End: metav1.NewTime(until.Add(tt.end)), UtilizationPercent: tt.used, MemoryMiB: make([]int32, len(tt.used))}
+		if over, err := w.look(g, fine); err != nil || over != tt.over {
+			t.Errorf("%s: over %v, %v; want %v", tt.name, over, err, tt.over)
+		}
+	}
+	g, _, _ := idleHeld(until)
+	g.Status.Conditions[0].Status = metav1.ConditionUnknown
+	if _, err := (&idleWatch{until: until}).look(g, nil); err == nil {
+		t.Error("a reservation of unknown use passes for an idle one")
 	}
 }

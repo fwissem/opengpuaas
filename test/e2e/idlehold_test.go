@@ -17,14 +17,14 @@ import (
 )
 
 // unreleased returns an error unless the reservation is Reserved, not being
-// deleted, and without any date of a stop, a release or a deletion.
+// deleted, billed, and without any date of a stop, a release or a deletion.
 func unreleased(g *v1alpha1.GPUReservation) error {
 	st := &g.Status
-	if !g.DeletionTimestamp.IsZero() || st.Phase != v1alpha1.PhaseReserved || st.DeleteAfter != nil || st.PodsStopAt != nil ||
+	if !g.DeletionTimestamp.IsZero() || st.Phase != v1alpha1.PhaseReserved || st.DeleteAfter != nil || st.PodsStopAt != nil || st.BillingPausedAt != nil ||
 		st.Usage != nil && st.Usage.ReleaseAt != nil || meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionIdleReleaseScheduled) != nil ||
 		meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionExpired) {
-		return fmt.Errorf("%s: phase %s, deletion %v, deleteAfter %v, podsStopAt %v, usage %+v, conditions %+v; want it Reserved with no release",
-			g.Name, st.Phase, g.DeletionTimestamp, st.DeleteAfter, st.PodsStopAt, st.Usage, st.Conditions)
+		return fmt.Errorf("%s: phase %s, deletion %v, deleteAfter %v, podsStopAt %v, billingPausedAt %v, usage %+v, conditions %+v; want it Reserved with no release",
+			g.Name, st.Phase, g.DeletionTimestamp, st.DeleteAfter, st.PodsStopAt, st.BillingPausedAt, st.Usage, st.Conditions)
 	}
 	return nil
 }
@@ -40,6 +40,56 @@ func idleAfter(g *v1alpha1.GPUReservation, deadline time.Time) error {
 		return fmt.Errorf("no reading after %s: %+v", deadline.UTC().Format(time.TimeOnly), u)
 	}
 	return nil
+}
+
+// idleLifeEnd is how long the reservation of TestIdleFlag lasts by its own end. A
+// product that releases plans nothing for one that ends before its date, so the end
+// must lie behind every step.
+const idleLifeEnd = 2 * time.Hour
+
+// idleWatch watches an unused reservation until two readings of its GPU lie behind
+// the time at which a release would have come: a product that releases does it at a
+// reading, so the time alone proves nothing.
+type idleWatch struct {
+	until       time.Time     // a release would have come by then
+	apart       time.Duration // readings further apart than this are two
+	first, last time.Time     // the readings after until
+}
+
+// look judges one look at the reservation. fine is its history, read before it;
+// nil: the readings are those of its status, as the simulated source makes one
+// appear at once. It reports whether the watch is over, and is an error when the
+// reservation is released, or to be, or no longer called idle.
+func (w *idleWatch) look(g *v1alpha1.GPUReservation, fine *v1alpha1.UsageSeries) (bool, error) {
+	if err := unreleased(g); err != nil {
+		return false, err
+	}
+	c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionIdle)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonNoActivity || g.Status.Usage == nil {
+		return false, fmt.Errorf("condition Idle %+v, usage %+v; want it idle all the time", c, g.Status.Usage)
+	}
+	if fine == nil {
+		if at := g.Status.Usage.SampledAt; at != nil {
+			w.saw(at.Time)
+		}
+	} else {
+		for i, used := range fine.UtilizationPercent {
+			if used == 0 {
+				w.saw(slotStart(fine, i))
+			}
+		}
+	}
+	return w.last.Sub(w.first) > w.apart, nil
+}
+
+func (w *idleWatch) saw(at time.Time) {
+	if !at.After(w.until) {
+		return
+	}
+	if w.first.IsZero() {
+		w.first = at
+	}
+	w.last = at
 }
 
 // holding names what a reservation of one device holds: itself, its present

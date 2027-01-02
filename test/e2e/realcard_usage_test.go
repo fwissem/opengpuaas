@@ -54,6 +54,7 @@ type usageSettings struct {
 	threshold, delay time.Duration // the idle threshold, and the stored delay of a release
 	wait             time.Duration // until a change of use is in the status
 	slack            time.Duration // after delay, until a release would have been seen
+	apart            time.Duration // readings further apart than this are two
 	lookback         time.Duration // longer than the time one read of the product covers
 	early            time.Duration // how long before the end of a load the idle time may begin
 }
@@ -139,7 +140,7 @@ func readUsageSettings(getenv func(string) string, onCard bool, interval time.Du
 	}
 	// Two reads, and the exporter's and Prometheus' own half minutes.
 	set.wait, set.lookback = 2*interval+90*time.Second, interval+time.Minute
-	set.slack, set.early = interval, sampleAge
+	set.slack, set.apart, set.early = interval, interval, sampleAge
 	if set.threshold < time.Minute || set.threshold > set.delay {
 		return usageSettings{}, fmt.Errorf("%s=%s: want from 1m to %s=%s", idleThresholdEnv, set.threshold, idleReleaseDelayEnv, set.delay)
 	}
