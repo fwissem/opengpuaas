@@ -369,8 +369,8 @@ func changeMade(c ownClient, atEnd func(func() error), obj client.Object, oursOn
 	if live == nil {
 		return false, nil
 	}
-	if oursOnly && !made(live) {
-		return true, fmt.Errorf("%s exists: %w", name, errNotOurs)
+	if oursOnly && (!made(live) || live.UID == "" || live.DeletionTimestamp != nil) {
+		return true, fmt.Errorf("%s is not of this run, has no uid or is being deleted: %w", name, errNotOurs)
 	}
 	obj.SetUID(live.UID)
 	// Whoever changed the run's own object since, the portal for instance.

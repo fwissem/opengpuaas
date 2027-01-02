@@ -220,7 +220,7 @@ func TestEndedReservationReclaim(t *testing.T) {
 	})
 
 	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+	if err := stillThere(k8sClient, ga, &cur); err != nil {
 		t.Fatal(err)
 	}
 	if err := changeSame(k8sClient, &cur, map[string]any{"metadata": map[string]any{"annotations": map[string]any{
@@ -229,7 +229,7 @@ func TestEndedReservationReclaim(t *testing.T) {
 		t.Fatalf("mark the reservation for Reclaim now: %v", err)
 	}
 	reclaimed := time.Now()
-	if err := deleteSame(k8sClient, &cur); err != nil {
+	if err := k8sClient.Delete(opContext(t), &cur, client.Preconditions{UID: &cur.UID}); err != nil {
 		t.Fatalf("delete the reservation: %v", err)
 	}
 	waitForEndedDenial(t, ns, claim, ga.Name)

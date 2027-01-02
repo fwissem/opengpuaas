@@ -352,7 +352,7 @@ func TestUsageHistoryGoesWithReservation(t *testing.T) {
 		u.seenBusy(t)
 		settleLoad(t, u.pod) // it goes with the reservation
 	}
-	if err := deleteSame(k8sClient, ga); err != nil {
+	if err := k8sClient.Delete(opContext(t), ga, client.Preconditions{UID: &ga.UID}); err != nil {
 		t.Fatalf("delete the reservation: %v", err)
 	}
 	poll(t, 2*time.Minute, "the billing record ended", func(ctx context.Context) (bool, string) {
