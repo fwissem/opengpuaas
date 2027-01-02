@@ -158,13 +158,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	form.fields.Set("name", name)
 	ga := &v1alpha1.GPUReservation{}
 	ga.Namespace, ga.Name = mine, name
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete assignment %s: %v", name, err)
-		}
-	})
+	t.Cleanup(func() { deleteAssignment(t, ga) }) // with the uid of the one that the portal makes below
 	// The same valid form, as no browser sends it: without Origin and
 	// Referer, or from another origin, it is refused before any write.
 	for what, header := range map[string]http.Header{
@@ -187,6 +181,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 	reserved := waitForAssignment(t, ga, 3*time.Minute, "the portal's assignment Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device != "" && g.Status.ExpiresAt != nil
 	})
+	ga.UID = reserved.UID
 	if reserved.Spec.Requester != testUser || reserved.Labels["app.kubernetes.io/managed-by"] != "opengpuaas" ||
 		reserved.Annotations["opengpuaas.io/requested-by"] != testUser {
 		t.Errorf("the assignment does not record its requester: spec %+v labels %v annotations %v", reserved.Spec, reserved.Labels, reserved.Annotations)

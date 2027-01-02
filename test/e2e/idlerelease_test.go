@@ -216,8 +216,8 @@ func staysUnreleased(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time)
 func stillUnreleased(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
 	t.Helper()
 	var cur v1alpha1.GPUReservation
-	if err := again(func(ctx context.Context) error { return k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur) }); err != nil {
-		t.Fatalf("read %s: %v", ga.Name, err)
+	if err := again(func(ctx context.Context) error { return same(k8sClient, ga).into(ctx, &cur) }); err != nil {
+		t.Fatal(err)
 	}
 	if err := unreleased(&cur); err != nil {
 		t.Fatal(err)

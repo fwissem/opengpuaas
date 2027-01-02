@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os/exec"
 	"slices"
@@ -129,6 +130,9 @@ func waitForHistory(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.Dura
 // the same slot.
 func TestUsageHistoryWritten(t *testing.T) {
 	requireHistoryStep(t)
+	if card.real && strings.Contains(flag.Lookup("test.run").Value.String(), "TestCardLeftEmpty") {
+		requireCardTool(t) // that one reads the tool at the end of the group use, which starts here
+	}
 	ga, instance, u := wholeCardReservation(t, "history")
 	if instance != "" {
 		t.Logf("the largest size is a slice (instance %q): power and temperature are not kept", instance)

@@ -411,7 +411,7 @@ func TestUserCannotCreateAllocationPod(t *testing.T) {
 // deleteAssignment deletes the reservation that ga was read as, and no other of its name.
 func deleteAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	if err := deleteIf(k8sClient, ga, func(live metav1.Object) bool { return live.GetUID() == ga.UID }); err != nil {
+	if err := deleteSame(k8sClient, ga); err != nil {
 		t.Errorf("delete assignment %s: %v", ga.Name, err)
 	}
 }

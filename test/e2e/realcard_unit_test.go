@@ -14,6 +14,8 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -249,9 +251,9 @@ func cardDevice(model, card, profile, memory string) resourcev1.Device {
 	return d
 }
 
-// publishedBy is a pool of one slice, in its second generation.
+// publishedBy is a pool of one slice on the node, in its second generation.
 func publishedBy(driver string, devices ...resourcev1.Device) resourcev1.ResourceSlice {
-	return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: driver, Devices: devices,
+	return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: driver, Devices: devices, NodeName: ptr.To("node"),
 		Pool: resourcev1.ResourcePool{Name: "node", Generation: 2, ResourceSliceCount: 1}}}
 }
 
@@ -299,7 +301,7 @@ func TestCheckPublished(t *testing.T) {
 		{"a second pool", settings, settings.first.name + ",gpu-a.example.com", []resourcev1.ResourceSlice{publishedBy(driver, large, small)}, "gpu-a.example.com"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := tt.c.checkPublished(cmp.Or(tt.pools, tt.c.first.name), tt.slices)
+			_, _, err := tt.c.checkPublished(cmp.Or(tt.pools, tt.c.first.name), tt.slices)
 			if (err == nil) != (tt.want == "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("checkPublished = %v, want an error with %q", err, tt.want)
 			}
@@ -350,20 +352,24 @@ func TestReady(t *testing.T) {
 		{"another cut", c, func(s *cardState) { s.published[1].Spec.Devices = nil }, cardLayoutEnv},
 		{"another pool", c, func(s *cardState) { s.pools["second"] = "uid" }, "want only"},
 		{"no pool", c, func(s *cardState) { s.pools = nil }, "want only"},
+		{"the card on two nodes", c, func(s *cardState) { s.published[1].Spec.NodeName = ptr.To("other") }, "on one node"},
+		{"its node gone or being deleted", c, func(s *cardState) { s.nodes = map[string]types.UID{"other": "other-uid"} }, "the node node has the uid"},
+		{"the controller's Deployment being deleted", c, func(s *cardState) { s.controller = "" }, "Deployment"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := cardState{
-				cluster:   thisCluster,
-				reader:    readerUID,
-				params:    map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "Off", "idleReleaseDelay": "48h", "minimumDuration": "1s"},
-				pools:     map[string]string{c.first.name: "uid"},
+				cluster: thisCluster,
+				reader:  readerUID,
+				params:  map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "Off", "idleReleaseDelay": "48h", "minimumDuration": "1s"},
+				pools:   map[string]string{c.first.name: "uid"},
+				nodes:   map[string]types.UID{"node": "node-uid", "other": "other-uid"}, controller: "controller-uid",
 				published: inTwo(publishedBy(c.first.driver, cardDevice(model, "GPU-1", "3g.40gb", "40192Mi")), publishedBy(c.first.driver, cardDevice(model, "GPU-1", "1g.10gb", "9728Mi"))),
 			}
 			tt.change(&s)
 			if err := tt.c.ready(&s); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("ready = %v, want an error with %q", err, tt.want)
-			} else if err == nil && s.parent != "GPU-1" {
-				t.Errorf("the card is %q, want GPU-1", s.parent)
+			} else if err == nil && (s.parent != "GPU-1" || s.node != "node") {
+				t.Errorf("the card is %q on %q, want GPU-1 on node", s.parent, s.node)
 			}
 		})
 	}
@@ -430,6 +436,29 @@ func TestSuiteNames(t *testing.T) {
 	for name, want := range map[string]bool{"e2e-ptp-0a1b2c3d": true, "e2e-ptp": false, "vision-0a1b2c3d": false} {
 		if suiteTeam.MatchString(name) != want {
 			t.Errorf("team %s: %v", name, !want)
+		}
+	}
+}
+
+// TestAsBeforeWantsTheSameNodeAndController: a node or a Deployment that took the name of
+// the one of the start, and another node of the card, are seen at the end.
+func TestAsBeforeWantsTheSameNodeAndController(t *testing.T) {
+	state := func(node, uid, controller types.UID) cardState {
+		return cardState{node: string(node), nodes: map[string]types.UID{string(node): uid, "beside": controller}, controller: controller}
+	}
+	before := state("n", "1", "c")
+	for _, tt := range []struct {
+		name  string
+		after cardState
+		want  string
+	}{
+		{"the same", state("n", "1", "c"), ""},
+		{"another node", state("m", "1", "c"), "the node of the card"},
+		{"the node made again", state("n", "2", "c"), "the node of the card"},
+		{"the controller made again", state("n", "1", "d"), "the controller's Deployment"},
+	} {
+		if err := tt.after.asBefore(before); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: %v, want an error with %q", tt.name, err, tt.want)
 		}
 	}
 }

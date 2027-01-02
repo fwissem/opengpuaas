@@ -253,22 +253,65 @@ func TestIdleWatchReadsTheHistory(t *testing.T) {
 	for name, tt := range map[string]struct {
 		release string
 		ends    time.Duration // after until
-		reason  string        // of the condition Lifetime
 		right   bool
 	}{
-		"as it was set":                 {"On", time.Hour, v1alpha1.ReasonAwaitingApproval, true},
-		"the setting ignored or undone": {"Off", time.Hour, v1alpha1.ReasonAwaitingApproval, false},
-		"an end within the step":        {"On", 0, v1alpha1.ReasonAwaitingApproval, false},
-		"approved by somebody":          {"On", time.Hour, v1alpha1.ReasonLifetimeActive, false},
-		"no Lifetime any more":          {"On", time.Hour, "", false},
+		"as it was set":                 {"On", time.Hour, true},
+		"the setting ignored or undone": {"Off", time.Hour, false},
+		"an end within the step":        {"On", 0, false},
 	} {
 		g, _, _ := idleHeld(until)
 		ends := metav1.NewTime(until.Add(tt.ends))
 		g.Status.ExpiresAt = &ends
-		g.Status.Conditions = append(g.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime, Reason: tt.reason})
-		w := idleWatch{until: until, release: "On", lifetime: v1alpha1.ReasonAwaitingApproval}
+		w := idleWatch{until: until, release: "On"}
 		if _, err := w.look(g, nil, tt.release); (err == nil) != tt.right {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// TestIdleWatchWantsItsLifetime: in each step the kind, the approval and both the status
+// and the reason of the condition say the same; one alone that says another thing is red.
+func TestIdleWatchWantsItsLifetime(t *testing.T) {
+	until := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	const timed, lifetime = v1alpha1.KindTimed, v1alpha1.KindLifetime
+	const waits, active, no, yes = v1alpha1.ReasonAwaitingApproval, v1alpha1.ReasonLifetimeActive, metav1.ConditionFalse, metav1.ConditionTrue
+	approved, refused := &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: "a"}, &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "a"}
+	for _, tt := range []struct {
+		name, step string
+		kind       v1alpha1.ReservationKind
+		approval   *v1alpha1.Approval
+		status     metav1.ConditionStatus // "" for no condition
+		reason     string
+		right      bool
+	}{
+		{"none asked", "", timed, nil, "", "", true},
+		{"none asked, by default", "", "", nil, "", "", true},
+		{"asked meanwhile", "", lifetime, nil, "", "", false},
+		{"approved without being asked", "", timed, approved, "", "", false},
+		{"a condition that nobody asked for", "", timed, nil, no, waits, false},
+		{"waits", waits, lifetime, nil, no, waits, true},
+		{"waits, and the status is true", waits, lifetime, nil, yes, waits, false},
+		{"waits, and the kind went back", waits, timed, nil, no, waits, false},
+		{"waits, and was approved", waits, lifetime, approved, no, waits, false},
+		{"waits, and was refused", waits, lifetime, refused, no, waits, false},
+		{"waits, and is active", waits, lifetime, nil, yes, active, false},
+		{"waits, without a condition", waits, lifetime, nil, "", "", false},
+		{"active", active, lifetime, approved, yes, active, true},
+		{"active, and the status is false", active, lifetime, approved, no, active, false},
+		{"active, and the kind went back", active, timed, approved, yes, active, false},
+		{"active, and the approval is gone", active, lifetime, nil, yes, active, false},
+		{"active, and was refused", active, lifetime, refused, yes, active, false},
+		{"active, and waits again", active, lifetime, approved, no, waits, false},
+		{"a step that nobody knows", "another", lifetime, approved, yes, "another", false},
+	} {
+		g, _, _ := idleHeld(until)
+		g.Spec.Kind, g.Spec.Approval = tt.kind, tt.approval
+		if tt.status != "" {
+			g.Status.Conditions = append(g.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime, Status: tt.status, Reason: tt.reason})
+		}
+		w := idleWatch{until: until, lifetime: tt.step}
+		if _, err := w.look(g, nil, ""); (err == nil) != tt.right {
+			t.Errorf("%s: %v", tt.name, err)
 		}
 	}
 }

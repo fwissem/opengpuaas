@@ -26,6 +26,7 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -346,47 +347,47 @@ func onCard(published []resourcev1.ResourceSlice, driver, uuid string) (node str
 
 // checkPublished compares a real card's settings with the cluster: the pools
 // of the policies, and what the driver publishes. Everything of the driver
-// must be of the one physical card: parts of two cards can add up to its cut. It
-// returns the card's uuid.
-func (c cardSettings) checkPublished(pools string, published []resourcev1.ResourceSlice) (string, error) {
+// must be of the one physical card, on one node: parts of two cards can add up to its
+// cut. It returns the card's uuid and its node.
+func (c cardSettings) checkPublished(pools string, published []resourcev1.ResourceSlice) (parent, node string, err error) {
 	p := c.first
 	if strings.TrimSpace(pools) != p.name {
-		return "", fmt.Errorf("the policies offer the pools %q, want only %s=%s", pools, gpuPoolEnv, p.name)
+		return "", "", fmt.Errorf("the policies offer the pools %q, want only %s=%s", pools, gpuPoolEnv, p.name)
 	}
 	devices, err := currentDevices(published, p.driver)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	var memories []resource.Quantity
-	parent := ""
 	for _, d := range devices {
 		if model := deviceText(d.Device, p.driver, c.productAttribute); model != p.model {
-			return "", fmt.Errorf("device %s of %s has the %s %q, want %s=%s", d.Name, p.driver, c.productAttribute, model, gpuModelEnv, p.model)
+			return "", "", fmt.Errorf("device %s of %s has the %s %q, want %s=%s", d.Name, p.driver, c.productAttribute, model, gpuModelEnv, p.model)
 		}
 		of := deviceText(d.Device, p.driver, "parentUUID")
 		if of == "" && deviceText(d.Device, p.driver, "profile") == "" {
 			of = deviceText(d.Device, p.driver, "uuid") // a card that is not cut
 		}
 		if of == "" {
-			return "", fmt.Errorf("device %s of %s does not say which card it is of", d.Name, p.driver)
+			return "", "", fmt.Errorf("device %s of %s does not say which card it is of", d.Name, p.driver)
 		}
 		if parent != "" && of != parent {
-			return "", fmt.Errorf("the driver %s publishes devices of the cards %s and %s, want one card", p.driver, parent, of)
+			return "", "", fmt.Errorf("the driver %s publishes devices of the cards %s and %s, want one card", p.driver, parent, of)
 		}
 		parent = of
 		memory, ok := deviceMemory(d.Device, p.driver)
 		if !ok {
-			return "", fmt.Errorf("device %s of %s publishes no memory", d.Name, p.driver)
+			return "", "", fmt.Errorf("device %s of %s publishes no memory", d.Name, p.driver)
 		}
 		memories = append(memories, memory)
 	}
 	if len(memories) == 0 {
-		return "", fmt.Errorf("the driver %s=%s publishes no device", gpuDriverEnv, p.driver)
+		return "", "", fmt.Errorf("the driver %s=%s publishes no device", gpuDriverEnv, p.driver)
 	}
 	if got := layoutText(memories); got != p.layout {
-		return "", fmt.Errorf("the driver %s publishes the slices %s, want %s=%s", p.driver, got, cardLayoutEnv, p.layout)
+		return "", "", fmt.Errorf("the driver %s publishes the slices %s, want %s=%s", p.driver, got, cardLayoutEnv, p.layout)
 	}
-	return parent, nil
+	node, _, err = onCard(published, p.driver, parent)
+	return parent, node, err
 }
 
 // cardState is what a run on a real card reads of the cluster before it writes
@@ -396,7 +397,9 @@ type cardState struct {
 	reader       string            // the uid of the ServiceAccount that reads the metrics
 	params       map[string]string // the policy parameters
 	published    []resourcev1.ResourceSlice
-	parent       string // the uuid of the card, set by ready
+	parent, node string               // the uuid of the card and its node, set by ready
+	nodes        map[string]types.UID // the nodes that are not being deleted
+	controller   types.UID            // the Deployment of the controller; "" when it is being deleted
 	claims       []resourcev1.ResourceClaim
 	reservations []string          // every GPUReservation, as namespace/name
 	pools        map[string]string // the uid and the spec of each GPUPool, by its name
@@ -419,8 +422,11 @@ func (c cardSettings) ready(s *cardState) error {
 		return err
 	}
 	var err error
-	if s.parent, err = c.checkPublished(s.params["pools"], s.published); err != nil {
+	if s.parent, s.node, err = c.checkPublished(s.params["pools"], s.published); err != nil {
 		return err
+	}
+	if s.nodes[s.node] == "" || s.controller == "" {
+		return fmt.Errorf("the node %s has the uid %q and the controller's Deployment %q: one of them is not there or is being deleted", s.node, s.nodes[s.node], s.controller)
 	}
 	if _, ok := s.pools[c.first.name]; !ok || len(s.pools) != 1 {
 		return fmt.Errorf("the cluster has the GPUPools %v, want only %s", s.pools, c.first.name)
@@ -482,11 +488,17 @@ func sameSetting(a, b string) bool {
 const suiteMinimum = "1s"
 
 // asBefore is an error when the cluster is not as it was at the start: another
-// policy parameter, GPUPool, GPUTeam, administrator or card.
+// policy parameter, GPUPool, GPUTeam, administrator, card, node of the card or controller.
 func (s cardState) asBefore(before cardState) error {
 	err := restored(before.params, s.params)
 	if s.parent != before.parent {
 		err = errors.Join(err, fmt.Errorf("the card was %s and is %s", before.parent, s.parent))
+	}
+	if was, is := before.nodes[before.node], s.nodes[s.node]; s.node != before.node || is != was {
+		err = errors.Join(err, fmt.Errorf("the node of the card was %s, uid %s, and is %s, uid %s", before.node, was, s.node, is))
+	}
+	if s.controller != before.controller {
+		err = errors.Join(err, fmt.Errorf("the controller's Deployment was %s and is %s", before.controller, s.controller))
 	}
 	if !maps.Equal(s.pools, before.pools) {
 		err = errors.Join(err, fmt.Errorf("the GPUPools were %v and are %v", before.pools, s.pools))

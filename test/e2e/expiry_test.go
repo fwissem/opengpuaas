@@ -83,7 +83,7 @@ func TestReleaseStopDelay(t *testing.T) {
 	if err := k8sClient.Delete(opContext(t), ga.DeepCopy()); err != nil {
 		t.Fatalf("release the reservation: %v", err)
 	}
-	waiting := waitForAssignment(t, ga, time.Minute, "a published stop date", func(g *v1alpha1.GPUReservation) bool {
+	waiting := waitReleased(t, ga, time.Minute, "a published stop date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.PodsStopAt != nil && condition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
 	if waiting.DeletionTimestamp == nil {

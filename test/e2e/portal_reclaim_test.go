@@ -89,11 +89,7 @@ func TestPortalAdminReclaimNow(t *testing.T) {
 	// Whatever happens below, the reservation and the consumer go at the end
 	// (registered after reservedFor's cleanup, so it runs before it).
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete reservation %s: %v", ga.Name, err)
-		}
+		deleteAssignment(t, ga)
 		deletePodAndWait(t, consumer)
 	})
 	poll(t, 3*time.Minute, "the consumer Running", func(ctx context.Context) (bool, string) {

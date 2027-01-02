@@ -73,13 +73,7 @@ func ocCreate(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservatio
 	if err := json.Unmarshal(out, got); err != nil {
 		t.Fatalf("oc create output: %v", err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, got); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete assignment %s: %v", got.Name, err)
-		}
-	})
+	t.Cleanup(func() { deleteAssignment(t, got) })
 	return got
 }
 

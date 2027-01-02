@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -157,36 +158,25 @@ func TestLifetimeNeverExpires(t *testing.T) {
 	ga := lifetimeRequest(t, ns, "forever")
 	reserved(t, ga)
 	approveAsClusterAdmin(t, ga)
-	waitActive(t, ga)
+	active := waitActive(t, ga)
 
 	shortened := time.Now()
-	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
-			return err
-		}
-		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
-		return k8sClient.Update(opCtx(t), &cur)
-	})
-	if err != nil {
+	if err := changeSame(k8sClient, active, map[string]any{"spec": map[string]any{"duration": &metav1.Duration{Duration: time.Second}}}); err != nil {
 		t.Fatalf("shorten the duration: %v", err)
 	}
 	// Treated as Timed, it would be Expired with its deletion date published
 	// within seconds and deleted one grace later: the window is the grace plus
-	// the slack of a few polls; each poll checks it is still there and not
-	// being deleted, instead of one sleep. Other read errors (a timeout, a
+	// the slack of a few polls; each poll checks the same one is still there and
+	// not being deleted, instead of one sleep. Other read errors (a timeout, a
 	// 5xx) do not fail the test: the next poll reads again.
 	var lastErr error
 	for end := shortened.Add(grace + releaseSlack); time.Now().Before(end); time.Sleep(pollInterval) {
-		var cur v1alpha1.GPUReservation
-		err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur)
+		err := same(k8sClient, active).stays(opCtx(t), &v1alpha1.GPUReservation{})
 		switch {
-		case apierrors.IsNotFound(err):
-			t.Fatalf("an active Lifetime with a one-second duration was deleted (last read error: %v)", lastErr)
+		case apierrors.IsNotFound(err) || errors.Is(err, errNotOurs):
+			t.Fatalf("an active Lifetime with a one-second duration did not stay: %v (last read error: %v)", err, lastErr)
 		case err != nil:
 			lastErr = err
-		case !cur.DeletionTimestamp.IsZero():
-			t.Fatalf("an active Lifetime with a one-second duration is being deleted since %s", cur.DeletionTimestamp)
 		}
 	}
 	got := waitActive(t, ga)
