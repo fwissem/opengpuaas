@@ -50,6 +50,7 @@ The alerts component (`deploy/components/alerts`) is optional. An installation w
 
 ### Changed
 
+- **An unused GPU is flagged, never taken back.** No reservation is released for inactivity, and no setting turns that on. My reservations shows a banner, and the event `GPUIdle` comes once for each unused period. The reservation keeps its normal end. `spec.idle.release` and `spec.idle.releaseDelay` stay valid and have no effect. Two metrics and `releaseAt` in the JSON answers are gone. (#352)
 - **Billing pause, now on by default.** A card that becomes unhealthy during a reservation is not billed until it is healthy again. The reservation keeps its end date. Of several whole cards only the unhealthy ones are not billed; before, one unhealthy card of 8 stopped the bill of all 8. The exports show the cards and the memory that were billed. (#310, #312, decision 113)
 - **Durations, now counted from the first GPU hold by default.** Waiting no longer shortens a reservation. The service level's maximum counts from the same moment. A request still waiting expires at its creation plus its duration. (#312)
 - To go back to the 0.2 defaults, set `spec.billing.pauseWhileCardUnhealthy: false` and `spec.reservations.durationFrom: Creation`. For a manifest install, set `billingPauseWhileCardUnhealthy: "false"` and `reservationDurationFrom: Creation` in the policy parameters.
@@ -153,7 +154,7 @@ Billing:
 Observe and alerts:
 
 - Usage history is kept for 512 cards at most; the pages say how many cards have none. Uncorrected memory errors show only if the GPU exporter publishes them.
-- Two slices of the same size on one card show no usage and are never released as idle.
+- Two slices of the same size on one card show no usage and are never flagged as unused.
 - The alerts for a stopped controller, portal or login were checked with the Prometheus engine on made-up data, not yet on a cluster.
 
 OpenShift AI:
