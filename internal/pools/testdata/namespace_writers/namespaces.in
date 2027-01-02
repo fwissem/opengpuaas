@@ -1,0 +1,8 @@
+# ack=
+@@ns default
+@@ns openshift
+@@ns openshift-infra
+@@ns kube-system
+@@ns team-a
+@@ns openshift-operators
+@@ns opengpuaas

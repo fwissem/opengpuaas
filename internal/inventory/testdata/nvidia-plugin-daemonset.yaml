@@ -1,0 +1,29 @@
+# The node rule of the DaemonSet that made nvidia-plugin-pod.yaml, read in the
+# same session: the five terms of NVIDIA's chart, to each of which an
+# administrator had added the expression docs/install.md asks for. Its
+# containers and volumes are the pod's.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {namespace: gpu, name: dra, uid: dra-uid}
+spec:
+  template:
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: feature.node.kubernetes.io/pci-10de.present, operator: In, values: ["true"]}
+                  - {key: opengpuaas.io/gpu-stack, operator: NotIn, values: [whole]}
+              - matchExpressions:
+                  - {key: feature.node.kubernetes.io/pci-0302_10de.present, operator: In, values: ["true"]}
+                  - {key: opengpuaas.io/gpu-stack, operator: NotIn, values: [whole]}
+              - matchExpressions:
+                  - {key: feature.node.kubernetes.io/pci-0300_10de.present, operator: In, values: ["true"]}
+                  - {key: opengpuaas.io/gpu-stack, operator: NotIn, values: [whole]}
+              - matchExpressions:
+                  - {key: feature.node.kubernetes.io/cpu-model.vendor_id, operator: In, values: [NVIDIA]}
+                  - {key: opengpuaas.io/gpu-stack, operator: NotIn, values: [whole]}
+              - matchExpressions:
+                  - {key: nvidia.com/gpu.present, operator: In, values: ["true"]}
+                  - {key: opengpuaas.io/gpu-stack, operator: NotIn, values: [whole]}

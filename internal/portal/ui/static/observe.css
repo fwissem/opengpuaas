@@ -1,0 +1,58 @@
+/* OpenGPUaaS Observe pages (F3), linked by them alone, after portal.css.
+   Every colour and size is a token of portal.css section 1; no colour, font,
+   file or import of its own (observe_test.go). */
+
+/* A note keeps its distance from the line above it. */
+.page-header > .alert { margin-block-start: var(--gp-s3); }
+
+/* The pages of Observe, side by side under the title. */
+.observe-tabs { display: flex; flex-wrap: wrap; gap: 0 var(--gp-s4); margin: 0 0 var(--gp-s3); border-block-end: 1px solid var(--gp-line); }
+.observe-tabs a { padding: var(--gp-s2) 0; border-block-end: 3px solid transparent; white-space: nowrap; }
+.observe-tabs a[aria-current="page"] { color: var(--gp-ink); border-block-end-color: var(--gp-accent); text-decoration: none; }
+
+/* The files of Over time, on one line where there is room. */
+.observe-files { display: flex; flex-wrap: wrap; gap: var(--gp-s1) var(--gp-s4); margin: 0 0 var(--gp-s3); padding: 0; list-style: none; }
+.observe-files a { white-space: nowrap; }
+
+/* Five numbers on one line; a card in slices has three. */
+.observe-tiles .tiles { grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); }
+/* "last error: 79" is words: it takes two lines rather than leave its tile. */
+.observe-tiles .tile-figure { white-space: normal; }
+
+/* A card per row: the slice bar keeps its words, the figures one line. */
+.observe-cards td:has(.slicebar) { min-width: 18rem; }
+.observe-cards .label { white-space: normal; }
+#cards th[scope="row"] { min-width: 8.5rem; }
+/* A problem is a sentence, not a name: it wraps. */
+#problems th[scope="row"] { min-width: 16rem; white-space: normal; }
+#problems td[data-label="Where"] { min-width: 11rem; }
+.observe-cards .muted { font-size: var(--gp-fs-label); font-weight: var(--pf-t--global--font--weight--body--default); }
+.observe-holders { display: flex; flex-wrap: wrap; gap: 0 var(--gp-s3); margin: var(--gp-s1) 0 0; }
+.observe-cards td[data-label="Read"] { white-space: nowrap; }
+.observe-cards td[data-label="Health"] { min-width: 8.5rem; }
+#models :is(th, td):last-child:not(:first-child) { padding-inline-start: var(--gp-s5); }
+.observe-pages { display: flex; justify-content: space-between; gap: var(--gp-s3); margin-block-start: var(--gp-s3); }
+#slices > .slicebar { margin-block-end: var(--gp-s3); }
+
+/* On a phone each row is a block, each figure under its own name. */
+@media (max-width: 699.98px) {
+  .observe-tabs { column-gap: var(--gp-s3); }
+  .observe-tiles .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  /* The odd tile out has the line: "last error: 79" is wider than half of it. */
+  .observe-tiles .tiles > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .card > .observe-tiles .tiles { grid-template-columns: minmax(0, 1fr); }
+  .observe-cards, .observe-cards tbody, .observe-cards tr, .observe-cards th[scope="row"], .observe-cards td { display: block; }
+  .observe-cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .observe-cards tr { padding-block: var(--gp-s3); border-block-end: 1px solid var(--gp-line-strong); }
+  .observe-cards th[scope="row"], .observe-cards td { min-width: 0; padding: var(--gp-s1) 0; border: 0; }
+  .observe-cards td:has(.slicebar), #problems :is(th[scope="row"], td[data-label="Where"]) { min-width: 0; }
+  .observe-cards td[data-label]:not(:has(.slicebar))::before { content: attr(data-label) ": "; color: var(--gp-subtle); }
+  .observe-cards td.num { text-align: start; }
+  #models td:last-child:not(:first-child) { padding-inline-start: 0; }
+  .observe-cards td > div.muted { display: inline; }
+  #driver .facts { grid-template-columns: minmax(0, 1fr); }
+  #driver .facts dd { margin-block-end: var(--gp-s2); }
+  .filters .filter { width: 100%; }
+  .filters .filter label { flex: none; width: 4rem; }
+  .filters .filter select { flex: 1; min-width: 0; }
+}

@@ -15,7 +15,7 @@ const (
 	// CSRFCookieName is the cookie holding the token. The __Host- prefix
 	// makes the browser accept it only when Secure, for path /, without a
 	// Domain, so a sibling host cannot plant its own token.
-	CSRFCookieName = "__Host-gaas-csrf"
+	CSRFCookieName = "__Host-opengpuaas-csrf"
 	// CSRFFieldName is the form field that carries the token back.
 	CSRFFieldName = "csrf_token"
 	// CSRFHeaderName is the header that may carry it instead.

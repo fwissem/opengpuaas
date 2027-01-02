@@ -1,0 +1,219 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gpupoolhistories.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUPoolHistory
+    listKind: GPUPoolHistoryList
+    plural: gpupoolhistories
+    shortNames:
+    - gpuph
+    singular: gpupoolhistory
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.hourly.end
+      name: Last hour
+      type: string
+    - jsonPath: .spec.daily.end
+      name: Last day
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUPoolHistory is the bounded history of one pool (decision 38): its
+          capacity, held, idle, unavailable and unmeasured memory by the hour over 30 days, and
+          its refusals and waits by day. Named like the pool, owned by its GPUPool,
+          written only by the controller.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'GPUPoolHistorySpec is the whole history of a pool: it has
+              no status.'
+            properties:
+              daily:
+                description: Daily is the pool's demand by UTC day.
+                properties:
+                  end:
+                    description: End is 00:00 UTC of the newest day.
+                    format: date-time
+                    type: string
+                  refused:
+                    description: Refused are the requests refused, by reason.
+                    items:
+                      description: PoolReasonDays is a reason's count by day.
+                      properties:
+                        counts:
+                          items:
+                            format: int32
+                            maximum: 999999
+                            minimum: 0
+                            type: integer
+                          maxItems: 30
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        reason:
+                          maxLength: 64
+                          minLength: 1
+                          pattern: ^[A-Za-z]+$
+                          type: string
+                      required:
+                      - counts
+                      - reason
+                      type: object
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - reason
+                    x-kubernetes-list-type: map
+                  waits:
+                    description: |-
+                      Waits are the requests reserved, by their wait from creation to
+                      reserved: one entry per bucket of WaitBucketSeconds, then one above.
+                    items:
+                      description: PoolDayCounts is a count by day.
+                      properties:
+                        counts:
+                          items:
+                            format: int32
+                            maximum: 999999
+                            minimum: 0
+                            type: integer
+                          maxItems: 30
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - counts
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - end
+                type: object
+              hourly:
+                description: Hourly is the pool's capacity and its use by the hour.
+                properties:
+                  capacityMiB:
+                    description: CapacityMiB is the memory of the pool's cards.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  end:
+                    description: End is the start of the newest slot, UTC.
+                    format: date-time
+                    type: string
+                  heldMiB:
+                    description: HeldMiB is the memory the pool's reservations hold.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  idleMiB:
+                    description: IdleMiB is the part of HeldMiB whose reservations
+                      are idle.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  stepSeconds:
+                    description: |-
+                      StepSeconds is an hour; twelve fine steps of a usage history where
+                      that step is shortened (development overlays).
+                    format: int32
+                    maximum: 3600
+                    minimum: 360
+                    type: integer
+                  unavailableMiB:
+                    description: |-
+                      UnavailableMiB is the free memory of unhealthy cards and of cards in
+                      maintenance.
+                    items:
+                      format: int32
+                      maximum: 268435455
+                      minimum: -1
+                      type: integer
+                    maxItems: 720
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  unmeasured:
+                    description: |-
+                      Unmeasured is the part of HeldMiB whose use was not measured; absent in
+                      a history written before it was kept.
+                    properties:
+                      end:
+                        description: End is the start of the newest slot of MemoryMiB,
+                          UTC.
+                        format: date-time
+                        type: string
+                      memoryMiB:
+                        description: MemoryMiB is the time-weighted mean of the hour.
+                        items:
+                          format: int32
+                          maximum: 268435455
+                          minimum: -1
+                          type: integer
+                        maxItems: 720
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    required:
+                    - end
+                    - memoryMiB
+                    type: object
+                required:
+                - capacityMiB
+                - end
+                - heldMiB
+                - idleMiB
+                - stepSeconds
+                - unavailableMiB
+                type: object
+                x-kubernetes-validations:
+                - message: every array of the hourly series has the same length
+                  rule: size(self.heldMiB) == size(self.capacityMiB) && size(self.idleMiB)
+                    == size(self.capacityMiB) && size(self.unavailableMiB) == size(self.capacityMiB)
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

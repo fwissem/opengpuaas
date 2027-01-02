@@ -1,0 +1,80 @@
+# What the controller's ServiceAccount may do with ResourceQuotas
+# (docs/architecture.md, section 9, "Constraining the controller itself";
+# decision 70). The controller keeps one quota, opengpuaas-reservations, in
+# every namespace with a team: it bounds, at the API server and before
+# storage, how many GPUReservations the namespace stores. Its ClusterRole
+# grants create on any quota (RBAC cannot narrow create by name) and every
+# other verb on that name only. This policy admits only that name, and on a
+# create or an update a quota that counts GPUReservations and nothing else,
+# with no scope, no finalizer (one would hang the deletion of the namespace)
+# and no owner reference. A stolen controller token can therefore only set,
+# lower, raise or remove the reservation bound of a namespace: it cannot
+# limit any other resource, nor touch an administrator's own quota.
+#
+# The policy takes no parameters and matches only ResourceQuota writes; its
+# validations judge only the controller's ServiceAccount (a literal variable
+# that overlays patch and the operator sets), so nobody else's quota write is
+# refused, and a cluster administrator's write never meets it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controller-restrictions-quotas
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE", "DELETE"]
+        resources: ["resourcequotas"]
+  matchConditions:
+    - name: is-a-service-account
+      expression: request.userInfo.username.startsWith("system:serviceaccount:")
+  variables:
+    # Settings: overlays patch this variable (keep it first, the example
+    # overlay addresses it by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    # The one quota the controller keeps (internal/controller,
+    # ReservationQuotaName) and the one resource it counts.
+    - name: quotaName
+      expression: '"opengpuaas-reservations"'
+    - name: countedResource
+      expression: '"count/gpureservations.opengpuaas.io"'
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: checkWrite
+      expression: variables.isController && request.operation in ["CREATE", "UPDATE"]
+    # spec.hard as dyn: the type checker of Kubernetes 1.35 (OpenShift 4.22)
+    # knows no field 'hard' on ResourceQuota (map of quantities) and reports
+    # the policy as not type-checked, which install.sh and the operator refuse.
+    - name: spec
+      expression: dyn(object.spec)
+  validations:
+    - expression: "!variables.isController || request.name == variables.quotaName"
+      message: "the GPU portal controller may write only the ResourceQuota opengpuaas-reservations"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkWrite ||
+        (has(variables.spec.hard) && size(variables.spec.hard) == 1 && variables.countedResource in variables.spec.hard &&
+         (!has(object.spec.scopes) || size(object.spec.scopes) == 0) && !has(object.spec.scopeSelector))
+      message: "the ResourceQuota opengpuaas-reservations of the GPU portal controller may only count GPUReservations (count/gpureservations.opengpuaas.io), with no scope"
+      reason: Forbidden
+    - expression: >-
+        !variables.checkWrite ||
+        ((!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0) &&
+         (!has(object.metadata.ownerReferences) || size(object.metadata.ownerReferences) == 0))
+      message: "the ResourceQuota opengpuaas-reservations of the GPU portal controller may carry no finalizer and no owner reference"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controller-restrictions-quotas
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: controller-restrictions-quotas
+  validationActions: ["Deny"]

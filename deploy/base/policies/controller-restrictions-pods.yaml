@@ -2,24 +2,26 @@
 # section 9, "Constraining the controller itself"). Its ClusterRole has to
 # allow pod writes in every namespace, since RBAC cannot scope a right to
 # labelled namespaces. This policy narrows pod creation to the allocation pod
-# exactly as internal/controller/allocationpod.go builds it, in opted-in
-# namespaces, so a stolen controller token cannot run anything else; deletion
-# to allocation pods in any namespace (an assignment whose namespace was opted
-# out must still be released), and to the pods that use a GPU claim, which the
+# exactly as internal/controller/allocationpod.go builds it, in namespaces
+# with a team (the team label set, not empty), so a stolen controller token
+# cannot run anything else; deletion to allocation pods in any namespace (an
+# assignment whose namespace lost its team must still be released), and to the pods that use a GPU claim, which the
 # controller stops once an expired assignment's deletion date has passed; and
 # forbids updates, which the controller never makes. Exec and attach are
 # refused by pod-access-protection.
 #
 # A policy cannot see other objects, so it cannot check that the claim a pod
-# uses belongs to a GPUAssignment, or that the namespace holds one. Deleting
+# uses belongs to a GPUReservation, or that the namespace holds one. Deleting
 # a pod that is not an allocation pod is therefore bounded by what the policy
 # can see: the pod must reference, in spec.resourceClaims, a claim by a name
-# of the shape ClaimName gives (internal/controller/names.go: "gpua-", at most
+# of the shape ClaimName gives (internal/controller/names.go: "gpur-", at most
 # 63 characters); the namespace must not be a system namespace (default,
-# openshift, openshift-*, kube-*) unless it is opted in, which covers opted-out
-# namespaces whose assignments still expire and are deleted; and the deletion
+# openshift, openshift-*, kube-*) unless it has a team, which covers
+# namespaces that lost their team and whose assignments still expire and are
+# deleted; and the deletion
 # must be graceful, never shorter than the pod's terminationGracePeriodSeconds
-# (the API server sets the period it applies before this policy runs, zero for
+# unless at least minStopGracePeriodSeconds, the lowest stopGracePeriod (the
+# API server sets the period it applies before this policy runs, zero for
 # a pod not yet on a node or already terminated, which is no force).
 #
 # The policy takes no parameters (a missing ConfigMap must not block pod
@@ -57,11 +59,16 @@ spec:
     # Settings: overlays patch these variables (keep them first, the example
     # overlay addresses them by index).
     - name: controllerServiceAccount
-      expression: '"system:serviceaccount:dra-gpu-portal:dra-gpu-portal-controller"'
-    - name: optInLabel
-      expression: '"gaas/enabled"'
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    # The team label key: the example overlay's replacements copy
+    # data.teamLabel of the parameter ConfigMap here, the operator sets it.
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
+    # The project image, the controller's own (the allocation pod runs its
+    # /usr/local/bin/hold): an overlay's replacements copy the controller
+    # Deployment's image here (deploy/overlays/example), the operator sets it.
     - name: allocationPodImage
-      expression: '"registry.access.redhat.com/ubi9/ubi-micro@sha256:dbd325b96bcd432dd42816d31412bdf1dc0fb973b79ed310344bc23c76c068db"'
+      expression: '"example.invalid/opengpuaas:latest"'
     # The taint keys of --allocation-pod-tolerations, as a list of strings in
     # the same order (["nvidia.com/gpu"] for the GPU Operator's taint).
     - name: allocationPodTolerationKeys
@@ -73,35 +80,41 @@ spec:
       expression: variables.isController && request.operation == "CREATE"
     - name: checkDelete
       expression: variables.isController && request.operation == "DELETE"
-    - name: optedIn
+    # The namespace has a team: the team label set, not empty.
+    - name: teamed
       expression: >-
         has(namespaceObject.metadata.labels) &&
-        variables.optInLabel in namespaceObject.metadata.labels &&
-        namespaceObject.metadata.labels[variables.optInLabel] == "true"
+        variables.teamLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.teamLabel] != ""
     # The pod being created, or the one being deleted.
     - name: pod
       expression: 'request.operation == "DELETE" ? oldObject : object'
     - name: hasAllocationLabel
       expression: >-
         has(variables.pod.metadata.labels) &&
-        "gaas.dra-gpu-portal.io/role" in variables.pod.metadata.labels &&
-        variables.pod.metadata.labels["gaas.dra-gpu-portal.io/role"] == "allocation"
+        "opengpuaas.io/role" in variables.pod.metadata.labels &&
+        variables.pod.metadata.labels["opengpuaas.io/role"] == "allocation"
     - name: ownerReferences
       expression: "has(variables.pod.metadata.ownerReferences) ? variables.pod.metadata.ownerReferences : []"
     - name: assignmentControllerRefs
       expression: >-
         variables.ownerReferences.filter(o,
           has(o.controller) && o.controller &&
-          o.kind == "GPUAssignment" && o.apiVersion.startsWith("gaas.dra-gpu-portal.io/"))
-    # Deletion of a pod that uses a GPU claim (deletion after expiry).
+          o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/"))
+    # The allocation pod: the label, which allocation-pod-write-protection
+    # lets only the controller set, and the controller reference to its
+    # GPUReservation, as the controller recognises it (isAllocationPod in
+    # internal/controller/expiry.go). A controller reference alone is not
+    # enough: whoever creates a pod writes its owner references (F9).
     - name: isAllocationPod
-      expression: variables.hasAllocationLabel || size(variables.assignmentControllerRefs) == 1
+      expression: variables.hasAllocationLabel && size(variables.assignmentControllerRefs) == 1
+    # Deletion of a pod that uses a GPU claim (deletion after expiry).
     - name: usesProjectClaim
       expression: >-
         has(variables.pod.spec.resourceClaims) &&
         variables.pod.spec.resourceClaims.exists(c,
           has(c.resourceClaimName) && size(c.resourceClaimName) <= 63 &&
-          c.resourceClaimName.matches(r'^gpua-[a-z0-9]([-.a-z0-9]*[a-z0-9])?$'))
+          c.resourceClaimName.matches(r'^gpur-[a-z0-9]([-.a-z0-9]*[a-z0-9])?$'))
     - name: systemNamespace
       expression: >-
         request.namespace in ["default", "openshift"] ||
@@ -117,6 +130,13 @@ spec:
     - name: podGrace
       expression: >-
         has(variables.pod.spec.terminationGracePeriodSeconds) ? variables.pod.spec.terminationGracePeriodSeconds : 30
+    # The shortest grace period the controller may impose on a pod whose own
+    # is longer: the minimum of the controller's stopGracePeriod setting
+    # (MinStopGracePeriod in internal/controller/config.go, F4). A policy
+    # cannot read that setting, so this is its lower bound, which every valid
+    # setting meets.
+    - name: minStopGracePeriodSeconds
+      expression: "60"
     - name: immediateAnyway
       expression: >-
         !has(variables.pod.spec.nodeName) || variables.pod.spec.nodeName == "" ||
@@ -138,19 +158,19 @@ spec:
       message: "the GPU portal controller never updates pods"
       reason: Forbidden
     # Creation: where and what.
-    - expression: "!variables.checkCreate || variables.optedIn"
+    - expression: "!variables.checkCreate || variables.teamed"
       messageExpression: >-
-        "the GPU portal controller may create pods only in namespaces labelled " +
-        variables.optInLabel + "=true, and " + request.namespace + " is not"
-      message: "the GPU portal controller may create pods only in opted-in namespaces"
+        "the GPU portal controller may create pods only in namespaces with a team (label " +
+        variables.teamLabel + "), and " + request.namespace + " has none"
+      message: "the GPU portal controller may create pods only in namespaces with a team"
       reason: Forbidden
     - expression: "!variables.checkCreate || variables.hasAllocationLabel"
-      message: "a pod created by the GPU portal controller must carry the label gaas.dra-gpu-portal.io/role=allocation"
+      message: "a pod created by the GPU portal controller must carry the label opengpuaas.io/role=allocation"
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
         (size(variables.ownerReferences) == 1 && size(variables.assignmentControllerRefs) == 1)
-      message: "a pod created by the GPU portal controller must have exactly one owner reference, a controller reference to its GPUAssignment"
+      message: "a pod created by the GPU portal controller must have exactly one owner reference, a controller reference to its GPUReservation"
       reason: Forbidden
     # The container.
     - expression: >-
@@ -163,9 +183,9 @@ spec:
     - expression: >-
         !variables.checkCreate ||
         (variables.singleContainer &&
-         has(variables.container.command) && variables.container.command == ["/usr/bin/sleep", "infinity"] &&
+         has(variables.container.command) && variables.container.command == ["/usr/local/bin/hold"] &&
          (!has(variables.container.args) || size(variables.container.args) == 0))
-      message: "a pod created by the GPU portal controller must run /usr/bin/sleep infinity, with no other arguments"
+      message: "a pod created by the GPU portal controller must run /usr/local/bin/hold, with no arguments"
       reason: Forbidden
     - expression: >-
         !variables.checkCreate ||
@@ -237,13 +257,13 @@ spec:
       message: "a pod created by the GPU portal controller must reference exactly one claim by name, and no claim template"
       reason: Forbidden
     # Claim names come from ClaimName in internal/controller/names.go, which
-    # always starts with the prefix "gpua-".
+    # always starts with the prefix "gpur-".
     - expression: >-
         !variables.checkCreate ||
         (has(object.spec.resourceClaims) && size(object.spec.resourceClaims) == 1 &&
          has(object.spec.resourceClaims[0].resourceClaimName) &&
-         object.spec.resourceClaims[0].resourceClaimName.startsWith("gpua-"))
-      message: "a pod created by the GPU portal controller must reference a claim named gpua-*, the portal's claim"
+         object.spec.resourceClaims[0].resourceClaimName.startsWith("gpur-"))
+      message: "a pod created by the GPU portal controller must reference a claim named gpur-*, the portal's claim"
       reason: Forbidden
     - expression: "!variables.checkCreate || !has(object.spec.nodeSelector) || size(object.spec.nodeSelector) == 0"
       message: "a pod created by the GPU portal controller must not set a nodeSelector"
@@ -273,10 +293,25 @@ spec:
         ((!has(object.spec.nodeName) || object.spec.nodeName == "") &&
          (!has(object.spec.priorityClassName) || object.spec.priorityClassName == "") &&
          (!has(object.spec.runtimeClassName) || object.spec.runtimeClassName == "") &&
-         !has(object.spec.affinity) &&
          (!has(object.spec.hostAliases) || size(object.spec.hostAliases) == 0) &&
          (!has(object.spec.schedulingGates) || size(object.spec.schedulingGates) == 0))
-      message: "a pod created by the GPU portal controller must not set nodeName, priorityClassName, runtimeClassName, affinity, hostAliases or schedulingGates"
+      message: "a pod created by the GPU portal controller must not set nodeName, priorityClassName, runtimeClassName, hostAliases or schedulingGates"
+      reason: Forbidden
+    # The one affinity: the nodes chosen for a managed pool (nodeAffinity in
+    # internal/controller/chosennodes.go). It can only take nodes away. That the
+    # nodes are the claim's own is chosen-node-claims' to judge.
+    - expression: >-
+        !variables.checkCreate || !has(object.spec.affinity) ||
+        (!has(object.spec.affinity.podAffinity) && !has(object.spec.affinity.podAntiAffinity) &&
+         has(object.spec.affinity.nodeAffinity) &&
+         !has(object.spec.affinity.nodeAffinity.preferredDuringSchedulingIgnoredDuringExecution) &&
+         has(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution) &&
+         size(object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms) > 0 &&
+         object.spec.affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms.all(t,
+           !has(t.matchExpressions) && has(t.matchFields) && size(t.matchFields) == 1 &&
+           t.matchFields[0].key == "metadata.name" && t.matchFields[0].operator == "In" &&
+           has(t.matchFields[0].values) && size(t.matchFields[0].values) == 1))
+      message: "a pod created by the GPU portal controller may have no affinity but a required node affinity whose terms each name one node (matchFields metadata.name In [name])"
       reason: Forbidden
     # Only tolerations the platform injects, and those of the GPU nodes'
     # taints the controller is configured with. DefaultTolerationSeconds
@@ -299,26 +334,26 @@ spec:
             (!has(t.effect) || t.effect == ""))))
       message: "a pod created by the GPU portal controller must not set tolerations (only the platform's node.kubernetes.io/ Exists tolerations, and Exists tolerations without value or effect of the taint keys in allocationPodTolerationKeys, are accepted)"
       reason: Forbidden
-    # Deletion: allocation pods, in any namespace. A pod controlled by a
-    # GPUAssignment counts too, so the controller can still remove an
-    # allocation pod whose label an allowed writer removed. Any other pod
-    # only if it uses a GPU claim, outside system namespaces unless opted
-    # in, and gracefully.
+    # Deletion: allocation pods, in any namespace. Any other pod only if it
+    # uses a GPU claim, outside system namespaces unless they have a team,
+    # and gracefully; an allocation pod whose label an allowed writer removed
+    # still uses its gpur-* claim, so the controller can still remove it.
     - expression: >-
         !variables.checkDelete || variables.isAllocationPod || variables.usesProjectClaim
-      message: "the GPU portal controller may delete only allocation pods (label gaas.dra-gpu-portal.io/role=allocation or controlled by a GPUAssignment) and pods that use a GPU claim (spec.resourceClaims names a claim gpua-*)"
+      message: "the GPU portal controller may delete only allocation pods (label opengpuaas.io/role=allocation and controlled by a GPUReservation) and pods that use a GPU claim (spec.resourceClaims names a claim gpur-*)"
       reason: Forbidden
     - expression: >-
-        !variables.checkDelete || variables.isAllocationPod || variables.optedIn || !variables.systemNamespace
+        !variables.checkDelete || variables.isAllocationPod || variables.teamed || !variables.systemNamespace
       messageExpression: >-
-        "the GPU portal controller may stop pods in the system namespace " + request.namespace + " only if it is labelled " +
-        variables.optInLabel + "=true"
-      message: "the GPU portal controller may stop pods in a system namespace only if it is opted in"
+        "the GPU portal controller may stop pods in the system namespace " + request.namespace +
+        " only if it has a team (label " + variables.teamLabel + ")"
+      message: "the GPU portal controller may stop pods in a system namespace only if it has a team"
       reason: Forbidden
     - expression: >-
         !variables.checkDelete || variables.isAllocationPod || variables.immediateAnyway ||
-        variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace
-      message: "the GPU portal controller must stop a pod gracefully: the grace period may not be shorter than the pod's terminationGracePeriodSeconds"
+        variables.deleteGrace < 0 || variables.deleteGrace >= variables.podGrace ||
+        variables.deleteGrace >= variables.minStopGracePeriodSeconds
+      message: "the GPU portal controller must stop a pod gracefully: the grace period may not be shorter than the pod's terminationGracePeriodSeconds, nor than 60 seconds (the minimum stopGracePeriod)"
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

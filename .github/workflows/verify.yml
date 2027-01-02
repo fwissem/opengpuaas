@@ -1,9 +1,39 @@
 name: verify
 
+# GitHub Actions minutes are rationed (private repository, monthly budget): no run for
+# changes that only touch documentation, none on pushes to dev (the merge gate tests the
+# exact tree that reaches dev and checks its tree hash), none on draft pull requests
+# (work in progress pushed to keep it safe; marking the pull request ready runs it), none
+# for pull requests into main (the release pull request from dev: after each merge the
+# merge script makes sure one green run checked the dev tree, and the release check reads
+# that run; the push to main runs it again), and a run on demand through workflow_dispatch.
+# The two guides are not only documentation: the portal embeds them (internal/portal/ui/docs),
+# so a change to them runs the checks (the negated patterns, which come last, win).
 on:
   push:
-    branches: [dev, main]
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "playgrounds/**"
+      - "!docs/user/**"
+      - "!docs/admin/**"
+      - "!docs/user-guide.md"
+      - "!docs/admin-guide.md"
+      - "!internal/portal/ui/docs/**"
   pull_request:
+    branches-ignore: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "playgrounds/**"
+      - "!docs/user/**"
+      - "!docs/admin/**"
+      - "!docs/user-guide.md"
+      - "!docs/admin-guide.md"
+      - "!internal/portal/ui/docs/**"
+  workflow_dispatch:
 
 concurrency:
   group: verify-${{ github.ref }}
@@ -15,21 +45,81 @@ permissions:
 
 jobs:
   verify:
+    # A skipped run is not a passed run: the merge rules ask for a successful one.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
+    # A full run takes about 25 minutes; a hung one stops here instead of using the budget.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          # Third-party code runs in later steps: keep the job token out of .git/config.
+          # Nothing after this pushes or fetches; gitleaks gets its token from env.
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # Exact patch release, kept in step with the developer workstations and
-          # at or above the UBI Go toolset image. go.mod stays at go 1.27.0 with
-          # no toolchain line so offline builds never try to download a toolchain.
-          go-version: "1.27.4"
+          # Exact patch release, the same as the toolchain line of go.mod, so every
+          # build (workstation, WSL, CI) uses it. The image build stage sets
+          # GOTOOLCHAIN=local (Containerfile): it never downloads a toolchain.
+          go-version: "1.27.5"
           cache: true
       - run: go version
       - run: make tools
-      - run: make verify
+      # make verify in two steps: the quick checks fail in minutes; each check's
+      # duration goes to the job summary.
+      - name: make fast
+        id: fast
+        run: make fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
+      - name: Portal journeys
+        id: journeys
+        if: ${{ !cancelled() && steps.fast.outcome == 'success' }}
+        timeout-minutes: 15
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          JOURNEYS_BROWSER: /usr/bin/google-chrome
+          JOURNEYS_OUT: ${{ runner.temp }}/journeys
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          # Checkout includes the PR merge commit and its base. Only a
+          # successful, empty diff may skip this check. Include both sides
+          # of renames and run unconditionally on main and manual runs.
+          # What counts: every package of this module the portal is built
+          # from, the journeys and what builds and runs them.
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            module="$(go list -m)"
+            packages="$(go list -deps -f '{{with .Module}}{{if .Main}}{{$.ImportPath}}{{end}}{{end}}' ./cmd/portal)"
+            mapfile -t paths <<< "${packages//"$module/"/}"
+            case " ${paths[*]} " in
+              *" cmd/portal "*) ;;
+              *) echo "cannot tell what the portal is built from" >&2; exit 1 ;;
+            esac
+            if git diff --quiet --no-renames "${BASE_SHA:?}" HEAD -- "${paths[@]}" \
+              test/workflows test/e2e test/a11y go.mod go.sum vendor Makefile .github/workflows/verify.yml; then
+              echo "journeys: NOT RUN (no change to the portal, the packages it is built from or the journeys)" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            else
+              status=$?
+              if [ "$status" -ne 1 ]; then exit "$status"; fi
+            fi
+          fi
+          node --version >> "$GITHUB_STEP_SUMMARY"
+          "$JOURNEYS_BROWSER" --version >> "$GITHUB_STEP_SUMMARY"
+          (cd test/workflows && npm ci --ignore-scripts --no-audit --no-fund)
+          make journeys
+      - name: Upload failed journey reports and screenshots
+        if: failure() && steps.journeys.outcome == 'failure'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: journey-failures
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/journeys/**/workflows-report.json
+            ${{ runner.temp }}/journeys/**/*.png
+      - name: make verify-after-fast
+        if: ${{ !cancelled() && steps.fast.outcome == 'success' }}
+        run: make verify-after-fast TIMINGS_FILE="$GITHUB_STEP_SUMMARY"
       - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        if: ${{ !cancelled() }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

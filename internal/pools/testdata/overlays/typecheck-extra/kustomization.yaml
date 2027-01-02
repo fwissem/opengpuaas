@@ -1,0 +1,10 @@
+# The example overlay plus a policy and a CustomResourceDefinition it does
+# not ship, for install.sh --typecheck-only (TestInstallTypecheckOnly): a
+# policy added later is type-checked with no list to edit, and the CRD
+# exercises the create, update and served-schema paths.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../../deploy/overlays/example
+  - widget-crd.yaml
+  - widget-policy.yaml

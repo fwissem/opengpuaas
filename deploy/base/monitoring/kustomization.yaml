@@ -5,18 +5,20 @@
 # is the scraper, it reads ServiceMonitors in namespaces labelled
 # openshift.io/cluster-monitoring=true (controller/namespace.yaml) and finds
 # their targets with the Role in prometheus-rbac.yaml, and its
-# pods are the only peers the NetworkPolicies here admit. A site that
-# scrapes with another stack (user workload monitoring, an external
-# Prometheus) replaces this directory in its overlay: the Services, the
-# serving certificates and the token check on /metrics stay as they are.
+# pods are the only peers the NetworkPolicies here admit. User workload
+# monitoring is the install option deploy/components/user-workload-monitoring
+# (decision 84), which patches these objects; a site that scrapes with an
+# external Prometheus replaces this directory in its overlay the same way: the
+# Services, the serving certificates and the token check on /metrics stay as
+# they are.
 # deploy/base already ships other OpenShift objects (Route, OAuthClient,
 # serving-certificate annotations), so this follows the existing pattern.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 labels:
   - pairs:
-      app.kubernetes.io/name: dra-gpu-portal
-      app.kubernetes.io/part-of: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
+      app.kubernetes.io/part-of: opengpuaas
     includeSelectors: false
 resources:
   - metrics-reader.yaml

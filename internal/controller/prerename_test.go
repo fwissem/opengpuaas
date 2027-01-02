@@ -16,12 +16,12 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-const assignmentCRD = "gpuassignments.gaas.dra-gpu-portal.io"
+const assignmentCRD = "gpureservations.opengpuaas.io"
 
-// setPoolRequired makes spec.pool required in the GPUAssignment CRD, or not,
+// setPoolRequired makes spec.pool required in the GPUReservation CRD, or not,
 // and waits until the API server validates accordingly.
 func setPoolRequired(ctx context.Context, required bool, ns string) error {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -73,19 +73,19 @@ func setPoolRequired(ctx context.Context, required bool, ns string) error {
 func poolless(ns, name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": v1alpha1.GroupVersion.String(),
-		"kind":       "GPUAssignment",
+		"kind":       "GPUReservation",
 		"metadata":   map[string]any{"name": name, "namespace": ns},
 		"spec":       map[string]any{"memory": "20Gi", "duration": "1h"},
 	}}
 }
 
-// TestPolicyGPUAssignmentWithoutPool: an assignment stored before the rename
+// TestPolicyGPUReservationWithoutPool: an assignment stored before the rename
 // has no spec.pool. A metadata-only UPDATE of it, as the controller makes to
-// remove its finalizer, must not fail in gpuassignment-policy. Such an object
+// remove its finalizer, must not fail in gpureservation-policy. Such an object
 // cannot be created any more, so the test makes spec.pool optional in the CRD
 // for a moment, creates one in a namespace the policy binding does not cover,
 // restores the CRD and brings the namespace under the binding.
-func TestPolicyGPUAssignmentWithoutPool(t *testing.T) {
+func TestPolicyGPUReservationWithoutPool(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "pol-legacy-" + randomSuffix(t)}}
@@ -116,13 +116,13 @@ func TestPolicyGPUAssignmentWithoutPool(t *testing.T) {
 	}
 	restored = true
 
-	// Bring the namespace under the gpuassignment-policy binding and wait
+	// Bring the namespace under the gpureservation-policy binding and wait
 	// until the policy answers there.
 	ns.Labels = map[string]string{policyTestLabel: "true"}
 	if err := adminClient.Update(ctx, ns); err != nil {
 		t.Fatalf("label namespace: %v", err)
 	}
-	eventually(t, waitTimeout, "gpuassignment-policy applies in the namespace", func(ctx context.Context) (bool, string) {
+	eventually(t, waitTimeout, "gpureservation-policy applies in the namespace", func(ctx context.Context) (bool, string) {
 		probe := plainAssignment(ns.Name, "probe", time.Hour)
 		probe.Spec.Pool = "other.example.com"
 		err := adminClient.Create(ctx, probe, client.DryRunAll)

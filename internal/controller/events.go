@@ -18,8 +18,9 @@ type eventBuffer struct {
 	// events: a reconcile whose status write fails does not count twice.
 	counts []func()
 	// committed is set once the status of the reconcile is written, or
-	// needed no write. dropped is set when the write failed.
-	committed, dropped bool
+	// needed no write. dropped is set when the write failed; unanswered with
+	// it when the status may be written all the same.
+	committed, dropped, unanswered bool
 }
 
 type bufferedEvent struct {

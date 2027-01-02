@@ -1,0 +1,29 @@
+# One class per card model of driver gpu-d.example.com (the shape of a
+# pool: pinned to the driver, one product name each), and the broad class
+# that selects the whole driver, listed as protected (decision 48).
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: sim-d1-80gb.gpu-d.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "gpu-d.example.com" && device.attributes["gpu-d.example.com"].model == "SIM-D1-80GB"'
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: sim-d2-80gb.gpu-d.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "gpu-d.example.com" && device.attributes["gpu-d.example.com"].model == "SIM-D2-80GB"'
+---
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: vendor.gpu-d.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "gpu-d.example.com"'

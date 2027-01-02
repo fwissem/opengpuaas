@@ -1,0 +1,180 @@
+# The alerts of the administrator guide. Every expression names only metrics
+# the controller or the portal serves (a unit test checks it). The rules are
+# numbered from 0 in this order; the component's kustomization.yaml shows how
+# an overlay patches a threshold.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: opengpuaas
+  # Set, so this file applied alone lands beside the application; an overlay's
+  # namespace transformer replaces it.
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+spec:
+  groups:
+    - name: opengpuaas
+      rules:
+        # 0. No portal replica finds a namespace-label-fence policy (or binding)
+        # that still fences: a stolen administrator token could change any
+        # field of a namespace its user may patch.
+        - alert: OpenGPUaaSLabelFenceMissing
+          expr: max(opengpuaas_namespace_label_fence_present) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The namespace label fence is missing
+            description: namespace-label-fence or its binding was deleted or no longer guards. Restore it from deploy/base/policies.
+        # 1. The controller could not write a usage history (admin guide,
+        # "Metrics"). Any failure for 5 minutes.
+        - alert: OpenGPUaaSHistoryWritesFailed
+          expr: sum by (kind) (rate(opengpuaas_usage_history_writes_total{result="failed"}[15m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Usage history writes of kind {{ $labels.kind }} are failing
+            description: The usage history of kind {{ $labels.kind }} could not be stored; the controller log names the error.
+        # 2. The portal's sign-out list holds its 100,000 entries: every
+        # sign-out is refused until entries expire.
+        - alert: OpenGPUaaSSignOutListFull
+          expr: sum(increase(opengpuaas_portal_signouts_refused_total{reason="list"}[10m])) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: The portal refuses sign-outs, its list is full
+            description: The sign-out list of a portal replica is full, so users stay signed in when they sign out. It clears as entries expire.
+        # 3. The first reservation of a waiting list has waited 6 hours: the
+        # list does not move and the pool needs capacity.
+        - alert: OpenGPUaaSWaitingListStuck
+          expr: max by (pool, size) (opengpuaas_waiting_list_oldest_seconds) > 21600
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: A reservation has waited over 6 hours in pool {{ $labels.pool }}
+            description: The waiting list of pool {{ $labels.pool }}, size {{ $labels.size }}, does not move. See the Fragmentation page; free or add capacity.
+        # 4. The driver reports a card faulty: it takes no new reservation.
+        - alert: OpenGPUaaSCardUnhealthy
+          expr: sum by (pool, reason) (opengpuaas_cards_unhealthy) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: A card of pool {{ $labels.pool }} is unhealthy ({{ $labels.reason }})
+            description: The driver reports a card of pool {{ $labels.pool }} faulty ({{ $labels.reason }}). It takes no new reservation until the driver reports it healthy again.
+        # 5. No portal reports the fence at all (every portal down, or its
+        # read refused or failing): alert 0 cannot fire without a series, so
+        # this warns that the state is unknown. The portal reads the fence at
+        # start, so a rollout does not trip it.
+        - alert: OpenGPUaaSLabelFenceUnknown
+          expr: absent(opengpuaas_namespace_label_fence_present)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: No portal reports the namespace label fence
+            description: No portal has read namespace-label-fence for 15 minutes (the portal is down, or its read fails; its log says why), so the alert on a missing fence cannot fire.
+        # 6. The parameter ConfigMap of gpureservation-policy is missing
+        # (decision 67): every GPUReservation create is refused (decision 79:
+        # updates pass, judged by gpureservation-static-policy).
+        # Only the controller's leader serves the series, once it has read.
+        - alert: OpenGPUaaSPolicyParamsMissing
+          expr: max(opengpuaas_policy_params_present) == 0
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The policy parameter ConfigMap is missing
+            description: opengpuaas-policy-params is gone, so gpureservation-policy refuses every GPUReservation create and no longer judges updates (renewals are held by the controller). Run scripts/install.sh with the overlay again (the operator re-creates it by itself); the administrator guide, "The policy parameters", says how.
+        # 7. No controller reports the parameter ConfigMap (the controller is
+        # down, has no leader, or has not read it yet): alert 6 cannot fire.
+        - alert: OpenGPUaaSPolicyParamsUnknown
+          expr: absent(opengpuaas_policy_params_present)
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: No controller reports the policy parameter ConfigMap
+            description: No controller leader has reported opengpuaas-policy-params for 15 minutes (the controller is down or has no leader; its log says why), so the alert on a missing parameter ConfigMap cannot fire.
+        # 8. A node of a pool's driver advertises device-plugin GPUs (decision
+        # 69): a pod of a namespace with no team can take a card there outside
+        # any reservation. Preflight check 23 checks the same at install.
+        - alert: OpenGPUaaSDevicePluginGPUsOnPoolNode
+          expr: max by (driver) (opengpuaas_pool_nodes_with_device_plugin_gpus) > 0
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: A node of driver {{ $labels.driver }} advertises device-plugin GPUs
+            description: A node holding cards of the pools of driver {{ $labels.driver }} also advertises nvidia.com/gpu, nvidia.com/gpu.shared or nvidia.com/mig-* through a device plugin, so a pod of a namespace with no team can take a card there outside any reservation. The Warning event DevicePluginGPUs names the node; switch the device plugin off on it.
+        # 9. No controller answers the scrape: stopped, scaled to 0, refused, or
+        # never started (absent), or down for most of the last 10 minutes (a
+        # crash loop that answers now and then; 15 samples, so that a slow
+        # first start stays quiet). An interruption under five minutes does
+        # not fire. up is Prometheus' own series; its job is the name of the
+        # metrics Service. The namespace keeps a namesake elsewhere from hiding
+        # a stopped controller: an overlay that renames the namespace includes
+        # alerts-namespace.yaml of the example overlay, or this fires for good.
+        # A stopped monitoring stack evaluates no rule, so nothing here can
+        # report that. The login proxy's alert is in prometheus-rule-login.yaml.
+        - alert: OpenGPUaaSControllerDown
+          expr: absent(up{namespace="opengpuaas",job="opengpuaas-controller-metrics"} == 1) or (max(avg_over_time(up{namespace="opengpuaas",job="opengpuaas-controller-metrics"}[10m])) < 0.5 and max(count_over_time(up{namespace="opengpuaas",job="opengpuaas-controller-metrics"}[10m])) >= 15)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenGPUaaS controller is down
+            description: New reservations wait, and releases, renewals and expiry are not carried out; running pods keep their GPU. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=controller"; if the pod restarts, "oc -n <application namespace> logs deployment/opengpuaas-controller --previous" says why; if it is ready, monitoring cannot read it, so see Observe, Targets in the console.
+        # 10. The same for the portal.
+        - alert: OpenGPUaaSPortalDown
+          expr: absent(up{namespace="opengpuaas",job="opengpuaas-portal-metrics"} == 1) or (max(avg_over_time(up{namespace="opengpuaas",job="opengpuaas-portal-metrics"}[10m])) < 0.5 and max(count_over_time(up{namespace="opengpuaas",job="opengpuaas-portal-metrics"}[10m])) >= 15)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenGPUaaS portal is down
+            description: Users cannot open the portal to reserve, renew or release a GPU; reservations and running pods are not affected. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=portal"; if the pod restarts, "oc -n <application namespace> logs deployment/opengpuaas-portal --previous" says why; if it is ready, monitoring cannot read it, so see Observe, Targets in the console.
+        # 11. The clock of the controller's node is over a minute away from
+        # the API server's, measured at each write of a billing record
+        # (decision 103): from 5 minutes, bills are set aside. After the repair
+        # it clears at the next such write.
+        - alert: OpenGPUaaSBillingClockWrong
+          expr: max(abs(opengpuaas_billing_clock_difference_seconds)) > 60
+          labels:
+            severity: warning
+          annotations:
+            summary: The clock of the controller's node differs from the API server's by {{ $value | humanizeDuration }}
+            description: While they differ, bills can miss that much time at the start and the end of each hold. Correct the time synchronisation of the controller's node, or of the control plane, now. The alert clears at the next billing write after the repair.
+        # 12. A bill was set aside in the last day: more hours than the
+        # reservation can have held (decision 103). The gauge keeps its value
+        # for the month, so the alert is on its rise, not on its value.
+        - alert: OpenGPUaaSBillNotCharged
+          expr: max by (month) (opengpuaas_billing_not_charged_intervals) > (max by (month) (opengpuaas_billing_not_charged_intervals offset 1d) or max by (month) (opengpuaas_billing_not_charged_intervals) * 0)
+          labels:
+            severity: warning
+          annotations:
+            summary: Bills of {{ $labels.month }} have hours that cannot be right and are not charged
+            description: The clock of the controller's node was wrong when they were written. The Usage and billing page names them; the administrator guide, "A bill with more hours than possible", says how to bill the right hours. This alert ends by itself a day after the last new one.
+        # 13. A controller that has started does not see the whole cluster
+        # yet, so it places nobody. Normal for a second at a start.
+        - alert: OpenGPUaaSRequestsHeld
+          expr: max(opengpuaas_new_requests_held) > 0
+          for: 2m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenGPUaaS controller places no new reservation
+            description: The controller has started and its copy of the cluster is still behind, so new reservations wait and no Lifetime is activated; releases, renewals and expiry go on, and running pods keep their GPU. "oc -n <application namespace> logs deployment/opengpuaas-controller" names what is missing. It goes on by itself once the copy is complete; if it does not, restart the controller and check the API server.
+        # 14. A pool with a GPUPoolClass places nobody. Normal for up to two
+        # minutes after a request the API server gave no answer to.
+        - alert: OpenGPUaaSPoolRequestsHeld
+          expr: max by (pool) (opengpuaas_pool_requests_held) > 0
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: Pool {{ $labels.pool }} places no new reservation
+            description: The controller cannot tell what became of a request for a GPU in this pool, or cannot read or write the pool's GPUPoolClass, or the write protection of the pools (policy gpupoolclass-write-protection) is not in place, so new reservations there wait; running ones keep their GPU. "oc get gpupoolclass {{ $labels.pool }} -o yaml" shows the request under status.allocation, and "oc -n <application namespace> logs deployment/opengpuaas-controller" the error. It goes on by itself once the API server answers or the operator has put the protection back; if it does not, restart the controller.

@@ -1,0 +1,26 @@
+{{define "title"}}Usage and billing - OpenGPUaaS{{end}}
+{{define "head"}}<link rel="stylesheet" href="/static/charts.css">{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Usage and billing</h1>
+  <p class="muted" id="capacity">{{/* The id keeps old links to the charts that moved. */}}Monthly reservations and costs by team{{if .Billing.OrgOn}} and organisation{{end}} from billing records. The capacity, idle memory and demand of each pool are in Observe, under <a href="/admin/observe/time">Over time</a>. All dates and hours use UTC.</p>
+  {{/* The requests waiting (decision 42), with the bell. */}}{{if .ApprovalsWaiting}}<p><a href="/admin/approvals">{{.ApprovalsWaiting}} Lifetime request{{if ne .ApprovalsWaiting 1}}s{{end}} waiting</a></p>{{end}}
+</div>
+{{with .Billing}}{{template "billingreport" .}}{{end}}
+{{with .AdminO}}
+<section class="card overview" id="gb-hours">
+  <div class="card-title"><h2>GB-hours this month</h2></div>
+  <p class="muted">Memory reserved against each team’s quota for elapsed hours this month. See the <a href="#report">full report above</a>.</p>
+  {{if .GBHoursEmpty}}<p class="muted chart-empty">{{.GBHoursEmpty}}</p>{{else}}
+  <div class="chart-pair overview-charts">{{range .GBHours}}{{.Chart}}{{end}}</div>
+  {{range .GBHours}}{{.Table}}{{end}}
+  {{end}}
+</section>
+<section class="card overview" id="started">
+  <div class="card-title"><h2>Reservations started and ended</h2></div>
+  <p class="muted">Daily figures by pool from billing records. See <a href="/admin">Reservations</a> for individual reservations.</p>
+  <div class="chart-pair overview-charts">{{template "overviewchart" .Started}}</div>
+  {{.Started.Table}}
+</section>
+{{end}}
+{{end}}

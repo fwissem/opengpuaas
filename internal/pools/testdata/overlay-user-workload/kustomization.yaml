@@ -1,0 +1,11 @@
+# Test fixture (decision 84): the example overlay with the alerts and the
+# user workload monitoring component, in the order docs/install.md gives
+# (user-workload-monitoring after alerts). Read by the tests of
+# internal/pools, internal/portal and internal/operator.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../deploy/overlays/example
+components:
+  - ../../../../deploy/components/alerts
+  - ../../../../deploy/components/user-workload-monitoring

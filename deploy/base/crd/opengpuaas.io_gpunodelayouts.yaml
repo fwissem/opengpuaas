@@ -1,0 +1,240 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: gpunodelayouts.opengpuaas.io
+spec:
+  group: opengpuaas.io
+  names:
+    kind: GPUNodeLayout
+    listKind: GPUNodeLayoutList
+    plural: gpunodelayouts
+    shortNames:
+    - gpunl
+    singular: gpunodelayout
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      type: string
+    - jsonPath: .status.observedGeneration
+      name: Observed generation
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUNodeLayout is a cluster-scoped layout request. Its name is exactly the
+          node name. Cluster administrators own spec; the controller owns status.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              GPUNodeLayoutSpec is the request for the node named by metadata.name.
+              An empty card list asks only for observation. An omitted card is not a
+              request to change it. No saved configuration or version is written here.
+            properties:
+              cards:
+                items:
+                  description: |-
+                    GPUNodeLayoutCard names a physical card by both its MIG Manager index and
+                    its UUID. A profile map counts the instances of each driver profile.
+                    The preview checks structure only. A future apply step must verify model
+                    support before saving any profile combination.
+                  properties:
+                    index:
+                      format: int32
+                      maximum: 255
+                      minimum: 0
+                      type: integer
+                    mode:
+                      enum:
+                      - Whole
+                      - Mig
+                      type: string
+                    profiles:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      maxProperties: 32
+                      type: object
+                      x-kubernetes-validations:
+                      - message: profile names and counts must be bounded and nonempty
+                        rule: self.all(p, size(p) > 0 && size(p) <= 64 && self[p]
+                          > 0 && self[p] <= 128)
+                    uuid:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - index
+                  - mode
+                  - uuid
+                  type: object
+                maxItems: 64
+                type: array
+                x-kubernetes-list-map-keys:
+                - index
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: whole cards have no profiles and MIG requests need profiles
+                  rule: 'self.all(c, c.mode == ''Whole'' ? (!has(c.profiles) || size(c.profiles)
+                    == 0) : (has(c.profiles) && size(c.profiles) > 0))'
+            type: object
+          status:
+            description: |-
+              GPUNodeLayoutStatus is an observation and a plan, never an assertion that
+              the node or MIG Manager's file has been changed. A refused observation
+              cannot be used to apply a plan.
+            properties:
+              blocked:
+                items:
+                  type: string
+                maxItems: 256
+                type: array
+              cards:
+                items:
+                  description: |-
+                    GPUNodeLayoutObservedCard reports a card and every reservation or foreign
+                    claim known to hold part of it. MIG may be enabled with no slices cut.
+                  properties:
+                    claims:
+                      items:
+                        type: string
+                      maxItems: 256
+                      type: array
+                    index:
+                      format: int32
+                      maximum: 255
+                      minimum: 0
+                      type: integer
+                    mode:
+                      enum:
+                      - Whole
+                      - Mig
+                      type: string
+                    model:
+                      maxLength: 128
+                      type: string
+                    profiles:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      maxProperties: 32
+                      type: object
+                      x-kubernetes-validations:
+                      - message: profile names and counts must be bounded and nonempty
+                        rule: self.all(p, size(p) > 0 && size(p) <= 64 && self[p]
+                          > 0 && self[p] <= 128)
+                    reservations:
+                      items:
+                        type: string
+                      maxItems: 256
+                      type: array
+                    uuid:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - index
+                  - mode
+                  - uuid
+                  type: object
+                maxItems: 64
+                type: array
+              changed:
+                items:
+                  format: int32
+                  type: integer
+                maxItems: 64
+                type: array
+              modeChanges:
+                items:
+                  format: int32
+                  type: integer
+                maxItems: 64
+                type: array
+              nodeUID:
+                maxLength: 128
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              phase:
+                enum:
+                - Ready
+                - Refused
+                type: string
+              plan:
+                items:
+                  description: |-
+                    GPUNodeLayoutCard names a physical card by both its MIG Manager index and
+                    its UUID. A profile map counts the instances of each driver profile.
+                    The preview checks structure only. A future apply step must verify model
+                    support before saving any profile combination.
+                  properties:
+                    index:
+                      format: int32
+                      maximum: 255
+                      minimum: 0
+                      type: integer
+                    mode:
+                      enum:
+                      - Whole
+                      - Mig
+                      type: string
+                    profiles:
+                      additionalProperties:
+                        format: int32
+                        type: integer
+                      maxProperties: 32
+                      type: object
+                      x-kubernetes-validations:
+                      - message: profile names and counts must be bounded and nonempty
+                        rule: self.all(p, size(p) > 0 && size(p) <= 64 && self[p]
+                          > 0 && self[p] <= 128)
+                    uuid:
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - index
+                  - mode
+                  - uuid
+                  type: object
+                maxItems: 64
+                type: array
+              reason:
+                maxLength: 4096
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

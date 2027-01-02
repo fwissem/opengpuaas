@@ -1,20 +1,34 @@
-{{define "title"}}{{.Confirm.Verb}} {{.Confirm.Name}} - GPU portal{{end}}
+{{define "title"}}{{.Confirm.Verb}} {{.Confirm.Name}} - OpenGPUaaS{{end}}
 {{define "content"}}
 {{with .Confirm}}
+<div class="narrow">
 <div class="page-header">
   <h1>{{.Verb}} {{.Namespace}}/{{.Name}}?</h1>
 </div>
-<div class="alert alert-warning" role="alert">Pods use this GPU{{if .Device}} (device {{.Device}}){{end}}: once it is deleted, nobody can renew it, and the GPU goes back to the pool when these pods stop. The controller waits for them until a stop date, then stops them, each within its own termination grace period: {{if .StopText}}on {{.StopText}}, the assignment's deletion date{{else}}the later of the assignment's expiry plus the controller's grace (--expiry-grace, three days by default) and this deletion plus that grace. The date is shown on the page once the release starts{{end}}.</div>
+{{/* Decision 45: every release, delete and reclaim is confirmed here; the page names what goes and says what happens. */}}
+<dl class="facts">
+  <dt>Reservation</dt><dd>{{.Name}}</dd>
+  <dt>Namespace</dt><dd>{{.Namespace}}</dd>
+  <dt>Pool and slice</dt><dd>{{gb .PoolSlice}}</dd>
+  {{if .Device}}<dt>Device</dt><dd><code>{{.Device}}</code></dd>{{end}}
+</dl>
+{{if .Reclaim}}<div class="alert alert-danger" role="alert">The pods listed are stopped now, each with its own time to shut down, and the GPU goes back to the pool. The reservation and its claim are deleted; this cannot be undone. Pods that do not use this reservation are not touched. The reason is shown to the namespace's users.</div>
+{{else if .Consumers}}<div class="alert alert-warning" role="alert">Pods use this GPU. They keep it until they stop. {{if .StopSet}}Pods still running on {{template "localtime" .StopAt}} are stopped then.{{else if not .Delay}}Pods still running are stopped as soon as you confirm.{{else if .StopAt}}Pods still running on {{template "localtime" .StopAt}} ({{.Delay}} after the release, if you confirm now) are stopped then.{{else}}Pods still running {{.Delay}} after the release are stopped then.{{end}} It counts in your team's limit until then. This cannot be undone.{{if $.Admin}} To free the GPU at once, use <a href="/admin/assignments/{{.Namespace}}/{{.Name}}/reclaim?uid={{.UID}}">Reclaim now</a> instead: it stops the pods now.{{end}}</div>
+{{else}}<div class="alert alert-warning" role="alert">{{if .Device}}The GPU is freed at once{{else}}The reservation is deleted{{end}}; this cannot be undone.</div>{{end}}
 <section class="card">
-  <h2>Pods using it</h2>
-  <ul>{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>
-  <form method="post" action="{{.Action}}" class="inline-form">
+  {{if .Consumers}}<h2>Pods using it</h2>
+  <ul class="pod-list">{{range .Consumers}}<li><code>{{.}}</code></li>{{end}}</ul>{{else}}<p class="muted">No pod uses it now.</p>{{end}}
+  <form method="post" action="{{.Action}}" class="inline-form confirm-actions">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
     <input type="hidden" name="uid" value="{{.UID}}">
+    <input type="hidden" name="resourceVersion" value="{{.Version}}">
+    <input type="hidden" name="pods" value="{{.Pods}}">
     <input type="hidden" name="confirm" value="yes">
-    <button type="submit" class="btn btn-danger">{{.Verb}} it</button>
-    <a href="{{.Back}}">Keep it</a>
+    {{if .Reclaim}}<label>Reason <input type="text" name="reason" maxlength="200" size="60" required></label>{{end}}
+    <button type="submit" class="btn btn-danger">{{.Verb}}</button>
+    <a href="{{.Back}}">Cancel</a>
   </form>
 </section>
+</div>
 {{end}}
 {{end}}

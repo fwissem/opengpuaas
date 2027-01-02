@@ -58,7 +58,8 @@ const (
 func newReviewer() *fakeTokenReviewer {
 	return &fakeTokenReviewer{users: map[string]authenticationv1.UserInfo{
 		aliceToken: {Username: "alice", UID: "uid-alice", Groups: []string{"team-a", "system:authenticated:oauth", "system:authenticated"},
-			Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: {"user:info", "user:check-access"}}},
+			// The scopes of a token the proxy forwards (DefaultRequiredScopes).
+			Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: {"user:info", "user:check-access", "role:" + LabelerRole + ":*"}}},
 		bobToken: {Username: "bob", Groups: []string{"system:authenticated"}},
 	}}
 }
@@ -129,7 +130,7 @@ func TestAuthenticateTakesTheReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{"team-a", "system:authenticated:oauth", "system:authenticated"}
-	if id.UID != "uid-alice" || !slices.Equal(id.Groups, want) || len(id.Extra[scopesExtraKey]) != 2 {
+	if id.UID != "uid-alice" || !slices.Equal(id.Groups, want) || len(id.Extra[scopesExtraKey]) != 3 {
 		t.Fatalf("identity = %+v, want the review's user, UID, groups (as returned) and extra", id)
 	}
 }
@@ -320,7 +321,9 @@ func TestLateWaiterHonoursRefusalAndRevocation(t *testing.T) {
 	b.beforeFlight = func() {
 		onceB.Do(func() {
 			b.cache.Set(TokenKey(aliceToken), Identity{User: "alice"})
-			b.revoked.add(TokenKey(aliceToken), "alice", time.Now().Add(time.Hour))
+			if err := b.revoked.add(TokenKey(aliceToken), "alice", time.Now().Add(time.Hour)); err != nil {
+				t.Error(err)
+			}
 		})
 	}
 	if _, err := b.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); !errors.Is(err, ErrUnauthenticated) {
@@ -359,6 +362,38 @@ func TestRequiredScopes(t *testing.T) {
 			}
 			if !tt.ok && !errors.Is(err, ErrUnauthenticated) {
 				t.Fatalf("err = %v, want ErrUnauthenticated", err)
+			}
+		})
+	}
+}
+
+// TestAlsoAcceptedScopes: with two sets exactly these two are accepted.
+func TestAlsoAcceptedScopes(t *testing.T) {
+	t.Parallel()
+	today, more := ParseScopes(DefaultRequiredScopes), ParseScopes(PoolScopes)
+	for _, tt := range []struct {
+		name         string
+		also, scopes []string
+		ok           bool
+	}{
+		{"today's", more, today, true},
+		{"with the pool scope", more, more, true},
+		{"the pool scope in place of the labeler's", more, append(slices.Clone(today[:2]), more[3]), false},
+		{"less than today's", more, today[:2], false},
+		{"more than both", more, append(slices.Clone(more), "user:full"), false},
+		{"another role", more, append(slices.Clone(today), "role:admin:*"), false},
+		{"none", more, []string{}, false},
+		{"no second set: today's", nil, today, true},
+		{"no second set: with the pool scope", nil, more, false},
+		{"no second set: none", nil, []string{}, false},
+		{"an empty second set: none", []string{}, []string{}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			u := authenticationv1.UserInfo{Username: "alice", Groups: []string{"system:authenticated"}, Extra: map[string]authenticationv1.ExtraValue{scopesExtraKey: tt.scopes}}
+			a := NewAuthenticator(&fakeTokenReviewer{users: map[string]authenticationv1.UserInfo{aliceToken: u}}, AuthenticatorOptions{CacheTTL: time.Minute, AlsoAcceptedScopes: tt.also})
+			if _, err := a.Authenticate(tokenRequest(DefaultTokenHeader, aliceToken)); (err == nil) != tt.ok || (err != nil && !errors.Is(err, ErrUnauthenticated)) {
+				t.Errorf("%v, want accepted %v", err, tt.ok)
 			}
 		})
 	}
@@ -426,6 +461,26 @@ func TestAuthenticateFresh(t *testing.T) {
 	}
 	if r.count() != 2 {
 		t.Fatalf("reviews = %d, want 2", r.count())
+	}
+}
+
+// TestToken: Token gives the forwarded token only as the authenticator
+// reads it (the header, checked), never something else of the request.
+func TestToken(t *testing.T) {
+	t.Parallel()
+	a := NewAuthenticator(newReviewer(), AuthenticatorOptions{})
+	if tok, err := a.Token(tokenRequest(DefaultTokenHeader, aliceToken, "Authorization", "Bearer "+bobToken)); err != nil || tok != aliceToken {
+		t.Errorf("Token = %q, %v; want the header's token", tok, err)
+	}
+	for name, r := range map[string]*http.Request{
+		"none":         tokenRequest(),
+		"bearer only":  tokenRequest("Authorization", "Bearer "+bobToken),
+		"twice":        tokenRequest(DefaultTokenHeader, aliceToken, DefaultTokenHeader, bobToken),
+		"invalid char": tokenRequest(DefaultTokenHeader, "sha256~a b"),
+	} {
+		if tok, err := a.Token(r); !errors.Is(err, ErrUnauthenticated) || tok != "" {
+			t.Errorf("%s: Token = %q, %v; want unauthenticated", name, tok, err)
+		}
 	}
 }
 

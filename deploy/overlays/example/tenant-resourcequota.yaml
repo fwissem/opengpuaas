@@ -1,0 +1,33 @@
+# Example ResourceQuota for a namespace that uses GPUs (F3, F8): it bounds,
+# at the API server, how many GPUReservations and ResourceClaims the
+# namespace's users can store. Not part of the overlay's resources: apply it
+# in each namespace you give GPU access, with your own numbers, e.g.
+#   oc apply -n <namespace> -f tenant-resourcequota.yaml
+# or put it in the template of new projects.
+#
+# Why: the controller caches every GPUReservation, and every ResourceClaim
+# labelled app.kubernetes.io/part-of=opengpuaas, of the cluster. The
+# GPUReservations are already bounded at the API server without this file:
+# the controller keeps its own quota, opengpuaas-reservations, in every
+# namespace with a team, at reservationsPerNamespace plus
+# reservationCreationsPerHour (decision 70). This example adds the bound on
+# the claims, and a reservation bound of your own if you want a lower one:
+# both quotas apply, the stricter refusing. Do not name yours
+# opengpuaas-reservations, which the controller rewrites.
+#
+# Numbers: a count/gpureservations above the controller's bound changes
+# nothing; below it, keep it above reservationsPerNamespace, with room for
+# the refusals waiting for their deletion. Every admitted
+# reservation has one ResourceClaim in the namespace, made by the controller
+# and counted here: count/resourceclaims must leave room for those as well as
+# the namespace's own claims. A claim the quota refuses makes the
+# reservation wait with the reason NamespaceResourceQuota; nothing running
+# is stopped.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: opengpuaas-objects
+spec:
+  hard:
+    count/gpureservations.opengpuaas.io: "150"
+    count/resourceclaims.resource.k8s.io: "200"

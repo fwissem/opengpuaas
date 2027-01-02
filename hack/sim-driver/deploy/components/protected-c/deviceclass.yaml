@@ -1,0 +1,10 @@
+# Every device of pool C's driver, as gpu.nvidia.com is every GPU of the
+# NVIDIA driver: protected, never a pool (decision 48).
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: vendor.gpu-c.example.com
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "gpu-c.example.com"'

@@ -1,0 +1,6 @@
+# ack=
+@@who patch - user system:serviceaccount:opengpuaas-operator:opengpuaas-operator
+@@who patch - user system:serviceaccount:opengpuaas-operator:opengpuaas-operator-x
+@@who patch - user system:serviceaccount:openshift-operators:opengpuaas-operator
+@@who patch - user system:serviceaccount:team-a:opengpuaas-operator
+@@who create - user system:serviceaccount:opengpuaas-operator:opengpuaas-operator

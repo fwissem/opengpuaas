@@ -1,55 +1,38 @@
 package controller
 
 import (
-	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/fwissem/dra-gpu-portal/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/pools"
 )
 
 // DriverName returns the DRA driver a DeviceClass selects (pools.DriverName).
 func DriverName(class *resourcev1.DeviceClass) string { return pools.DriverName(class) }
 
 // CELSelector returns the CEL expression that selects a device of the given
-// driver with exactly the given memory capacity.
+// driver with exactly the given memory capacity. A device that publishes no
+// memory (a card passed through whole to a virtual machine) is no match: without
+// the presence test it would be an error, which stops the allocation of every
+// claim that is judged against it. The text of a claim is claimText's.
 func CELSelector(driver string, memory resource.Quantity) string {
-	return fmt.Sprintf("device.capacity[%q].memory == quantity(%q)", driver, memory.String())
-}
-
-// ValidateDuration checks that an assignment's duration is positive and not
-// longer than the maximum.
-func ValidateDuration(d, maxDuration time.Duration) error {
-	switch {
-	case d <= 0:
-		return errors.New("duration must be positive")
-	case d > maxDuration:
-		return fmt.Errorf("duration %s exceeds the maximum of %s", d, maxDuration)
-	}
-	return nil
-}
-
-// ExpiresAt is when an assignment created at created with duration d ends.
-// It is never later than created + maxDuration, whatever the spec says.
-func ExpiresAt(created time.Time, d, maxDuration time.Duration) time.Time {
-	return created.Add(min(d, maxDuration))
+	return fmt.Sprintf("\"memory\" in device.capacity[%q] && device.capacity[%q].memory == quantity(%q)", driver, driver, memory.String())
 }
 
 // Consumers returns the sorted names of the pods in reservedFor, leaving out
-// the entry of the allocation pod, identified by its UID. An empty
-// allocationPodUID leaves out nothing: an entry is never dropped for its name.
-func Consumers(reservedFor []resourcev1.ResourceClaimConsumerReference, allocationPodUID types.UID) []string {
+// the entries of the allocation pods, identified by their UIDs. An empty UID
+// leaves out nothing: an entry is never dropped for its name.
+func Consumers(reservedFor []resourcev1.ResourceClaimConsumerReference, allocationPodUIDs ...types.UID) []string {
 	var names []string
 	for _, ref := range reservedFor {
 		if ref.APIGroup != "" || ref.Resource != "pods" {
 			continue
 		}
-		if allocationPodUID != "" && ref.UID == allocationPodUID {
+		if ref.UID != "" && slices.Contains(allocationPodUIDs, ref.UID) {
 			continue
 		}
 		names = append(names, ref.Name)

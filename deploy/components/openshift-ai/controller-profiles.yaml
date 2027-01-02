@@ -1,0 +1,195 @@
+# The hardware profiles the controller keeps for the marked reservations
+# (docs/architecture.md, decision 102): its right to write them, which exists
+# only with the OpenShift AI option, and the policy that narrows it. RBAC
+# cannot narrow create and update by a part of a name; the policy admits, from
+# the controller's ServiceAccount alone:
+#  1. a profile named gpur-..., as a reservation's claim is;
+#  2. owned by one GPUReservation, labelled as the product's, with no
+#     finalizer; created only in a namespace with a team (one that lost its
+#     team keeps its profiles, which must still be disabled);
+#  3. on an update, a profile that was the same reservation's before: never
+#     one that an administrator made;
+#  4. CPU and memory, and the tolerations of the allocation pod: no device
+#     count, claim template, queue or node selector. An update that leaves
+#     the spec as it was is not judged by it: a profile must be disabled
+#     whatever it holds, also with a toleration that is no longer, or not
+#     yet, in this policy. For the same reason rules 2 and 3 pass over an
+#     update that disables a GPUReservation's profile and leaves its spec, its
+#     labels, its owners and its finalizers as they were: an administrator may
+#     have added a finalizer or an owner, or taken the label off.
+#  5. offered (not disabled) only while the variable mayOffer is true. The
+#     removal of the option closes it first and rests on it: a controller that
+#     has not read the option's switch yet, or an old one that still runs, can
+#     offer nothing from then on. An API server learns of the change a moment
+#     later, so whoever removes the option asks with a dry run of the profile
+#     opengpuaas-switch-probe, which this rule judges whoever sends it, until
+#     it is refused; only then does "no reservation has a profile" mean that
+#     none will.
+# Nobody else's write is refused, but for the probe's. A stolen controller
+# token could still change or disable the profiles the controller itself keeps.
+#
+# spec is read as dyn: the claim template (dra) is not in the schema of
+# OpenShift AI 3.5, where a typed read would fail the type check.
+#
+# The binding of the right is applied last and deleted first, so the
+# controller never holds the right without the policy, nor offers a profile
+# before the helper attaches GPUs.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: controller-restrictions-profiles
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Equivalent
+    resourceRules:
+      - apiGroups: ["infrastructure.opendatahub.io"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["hardwareprofiles"]
+  matchConditions:
+    - name: is-a-service-account-or-the-probe
+      expression: >-
+        request.userInfo.username.startsWith("system:serviceaccount:") ||
+        (has(object.metadata.name) && object.metadata.name == "opengpuaas-switch-probe")
+  variables:
+    # Settings: the operator sets these variables, an overlay patches them
+    # (keep them first, the example overlay addresses them by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: teamLabel
+      expression: '"opengpuaas.io/team"'
+    - name: allocationPodTolerationKeys
+      expression: "[]"
+    # No setting: the removal of the option writes "false" here (the operator,
+    # and scripts/openshift-ai.sh by the index 3), an install "true" again.
+    - name: mayOffer
+      expression: "true"
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: isProbe
+      expression: has(object.metadata.name) && object.metadata.name == "opengpuaas-switch-probe"
+    - name: disabled
+      expression: >-
+        has(object.metadata.annotations) && "opendatahub.io/disabled" in object.metadata.annotations &&
+        object.metadata.annotations["opendatahub.io/disabled"] == "true"
+    - name: teamed
+      expression: >-
+        has(namespaceObject.metadata.labels) &&
+        variables.teamLabel in namespaceObject.metadata.labels &&
+        namespaceObject.metadata.labels[variables.teamLabel] != ""
+    - name: owners
+      expression: "has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []"
+    - name: onlyDisables
+      expression: >-
+        request.operation == "UPDATE" && variables.disabled &&
+        variables.owners.exists(o, o.kind == "GPUReservation" && o.apiVersion.startsWith("opengpuaas.io/") &&
+          has(o.controller) && o.controller) &&
+        has(oldObject.metadata.ownerReferences) && variables.owners == oldObject.metadata.ownerReferences &&
+        (has(object.metadata.labels) ? object.metadata.labels : {}) ==
+          (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}) &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+          (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+        dyn(object.spec) == dyn(oldObject.spec)
+    - name: spec
+      expression: dyn(object.spec)
+    - name: identifiers
+      expression: "has(variables.spec.identifiers) ? variables.spec.identifiers : []"
+    - name: scheduling
+      expression: "has(variables.spec.scheduling) ? variables.spec.scheduling : dyn({})"
+    - name: node
+      expression: "has(variables.scheduling.node) ? variables.scheduling.node : dyn({})"
+    - name: tolerations
+      expression: "has(variables.node.tolerations) ? variables.node.tolerations : dyn([])"
+  validations:
+    # First: whoever asks for the state of the switch reads this message
+    # (hwprofile.OffRefusal).
+    - expression: "!(variables.isController || variables.isProbe) || variables.disabled || variables.mayOffer"
+      message: "the hardware profiles of reservations are switched off: none may be offered"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || (has(object.metadata.name) && object.metadata.name.startsWith("gpur-"))
+      message: "the GPU portal controller may write only the hardware profiles of reservations, named gpur-..."
+      reason: Forbidden
+    - expression: "!variables.isController || request.operation != \"CREATE\" || variables.teamed"
+      message: "the GPU portal controller may create a hardware profile only in a namespace with a team"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || variables.onlyDisables || (
+          size(variables.owners) == 1 && variables.owners[0].kind == "GPUReservation" &&
+          variables.owners[0].apiVersion.startsWith("opengpuaas.io/") &&
+          has(variables.owners[0].controller) && variables.owners[0].controller &&
+          has(object.metadata.labels) && "app.kubernetes.io/part-of" in object.metadata.labels &&
+          object.metadata.labels["app.kubernetes.io/part-of"] == "opengpuaas" &&
+          (!has(object.metadata.finalizers) || size(object.metadata.finalizers) == 0))
+      message: "a hardware profile of the GPU portal controller must belong to one GPUReservation, carry the product's label and no finalizer"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController || request.operation != "UPDATE" || variables.onlyDisables || (
+          has(oldObject.metadata.ownerReferences) && size(oldObject.metadata.ownerReferences) == 1 &&
+          size(variables.owners) == 1 && oldObject.metadata.ownerReferences[0].uid == variables.owners[0].uid &&
+          has(oldObject.metadata.labels) && "app.kubernetes.io/part-of" in oldObject.metadata.labels &&
+          oldObject.metadata.labels["app.kubernetes.io/part-of"] == "opengpuaas")
+      message: "the GPU portal controller may change only a hardware profile it made for the same reservation"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController ||
+        (request.operation == "UPDATE" && variables.spec == dyn(oldObject.spec)) || (
+          variables.spec.all(k, k in ["identifiers", "scheduling"]) &&
+          size(variables.identifiers) == 2 &&
+          variables.identifiers.exists_one(i, i.identifier == "cpu") &&
+          variables.identifiers.exists_one(i, i.identifier == "memory") &&
+          variables.identifiers.all(i, !has(i.resourceType) || i.resourceType in ["CPU", "Memory"]) &&
+          variables.scheduling.all(k, k in ["type", "node"]) &&
+          variables.node.all(k, k == "tolerations") &&
+          variables.tolerations.all(t, has(t.key) && t.key in variables.allocationPodTolerationKeys))
+      message: "a hardware profile of the GPU portal controller may hold only CPU, memory and the tolerations of the allocation pod"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: controller-restrictions-profiles
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+spec:
+  policyName: controller-restrictions-profiles
+  validationActions: ["Deny"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: opengpuaas-controller-openshift-ai
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+rules:
+  # No list and no watch: one profile is read by name when its reservation is
+  # looked at. No delete: a profile is disabled, and goes with its owner.
+  - apiGroups: ["infrastructure.opendatahub.io"]
+    resources: ["hardwareprofiles"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: opengpuaas-controller-openshift-ai
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: opengpuaas-controller-openshift-ai
+subjects:
+  - kind: ServiceAccount
+    name: opengpuaas-controller
+    namespace: opengpuaas

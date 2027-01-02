@@ -9,7 +9,7 @@
 #   --print       print the oc commands and run nothing (no cluster access)
 #
 # The users and groups become (or with --remove stop being) subjects of one
-# ClusterRoleBinding, dra-gpu-portal-admins, to the ClusterRole gaas-admin
+# ClusterRoleBinding, opengpuaas-admins, to the ClusterRole opengpuaas-admin
 # (docs/install.md, "Portal administrators"). Subjects already in the
 # binding are kept; adding a subject twice or removing an absent one changes
 # nothing. When the last subject goes, oc deletes the binding (one left
@@ -23,7 +23,7 @@
 # the binding and writes it back with its resource version, so a concurrent
 # change makes it fail instead of losing subjects, and a binding of that name
 # to another role is refused. "oc label" then marks the binding as part of
-# the portal. Other ClusterRoleBindings to gaas-admin are never changed; the
+# the portal. Other ClusterRoleBindings to opengpuaas-admin are never changed; the
 # script lists them at the end.
 #
 # Takes oc from $OC, else from PATH. Needs a login that may write
@@ -32,9 +32,9 @@
 
 set -u
 
-binding=dra-gpu-portal-admins
-role=gaas-admin
-part_of=app.kubernetes.io/part-of=dra-gpu-portal
+binding=opengpuaas-admins
+role=opengpuaas-admin
+part_of=app.kubernetes.io/part-of=opengpuaas
 OC="${OC:-oc}"
 
 usage() {

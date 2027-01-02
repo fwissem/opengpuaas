@@ -1,0 +1,8 @@
+# deploy/base with the maintenance webhook component, for
+# TestMaintenanceWebhookComponentMatchesOperator.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../deploy/base
+components:
+  - ../../../../deploy/components/maintenance-webhook

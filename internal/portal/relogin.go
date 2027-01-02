@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // The way back to a usable login when the proxy holds a session whose
@@ -26,7 +26,7 @@ const (
 	// reloginCookie marks a browser just sent to sign out. When a page is
 	// refused again while it is set, the fresh login did not help, and the
 	// portal shows a page instead of redirecting again.
-	reloginCookie = "__Host-gaas-relogin"
+	reloginCookie = "__Host-opengpuaas-relogin"
 	// reloginMaxAge bounds, in seconds, the time a sign-out and a new login
 	// may take before another refusal counts as a new one.
 	reloginMaxAge = 120
@@ -88,16 +88,16 @@ func clearRelogin(w http.ResponseWriter, r *http.Request) {
 // link to sign in again. The reason logged never holds the token.
 func (s *Server) refuseIdentity(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, auth.ErrUnavailable) || !isPageRequest(r) {
-		s.log.Info("authentication refused", "path", r.URL.Path, "reason", err.Error())
+		s.log.Info("authentication refused", "path", r.URL.Path, "reason", auth.RefusalCategory(err))
 		s.refuseAuth(w, r, err)
 		return
 	}
 	if hasReloginCookie(r) {
-		s.log.Info("authentication refused after a new login; showing the sign-in page", "path", r.URL.Path, "reason", err.Error())
+		s.log.Info("authentication refused after a new login; showing the sign-in page", "path", r.URL.Path, "reason", auth.RefusalCategory(err))
 		s.renderStatus(w, r, http.StatusUnauthorized, "relogin", pageData{})
 		return
 	}
-	s.log.Info("authentication refused; sending the browser to sign out and log in again", "path", r.URL.Path, "reason", err.Error())
+	s.log.Info("authentication refused; sending the browser to sign out and log in again", "path", r.URL.Path, "reason", auth.RefusalCategory(err))
 	setReloginCookie(w, reloginMaxAge)
 	w.Header().Set("Location", signOutPath)
 	w.WriteHeader(http.StatusFound)

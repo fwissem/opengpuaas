@@ -59,24 +59,24 @@ import (
 // skip when either is missing).
 
 const (
-	portalNamespace   = "dra-gpu-portal"
-	portalRouteName   = "dra-gpu-portal"
-	portalOAuthClient = "dra-gpu-portal"
+	portalNamespace   = "opengpuaas"
+	portalRouteName   = "opengpuaas"
+	portalOAuthClient = "opengpuaas"
 	challengingClient = "openshift-challenging-client"
 	adminTestUser     = "gpu-admin"
-	adminRole         = "gaas-admin"
+	adminRole         = "opengpuaas-admin"
 	passwordEnv       = "E2E_USER_PASSWORD"
 	identityEnv       = "E2E_IDENTITY_PROVIDER"
 	ingressAddrEnv    = "E2E_INGRESS_ADDR"
 	maxBody           = 1 << 20
 )
 
-// userPassword returns the test users' password, or skips the test.
+// userPassword returns the test users' password; TestMain has checked it is set.
 func userPassword(t *testing.T) string {
 	t.Helper()
 	pw := os.Getenv(passwordEnv)
 	if pw == "" {
-		t.Skipf("%s is not set: the portal scenarios log in as %s and %s through the OAuth server and need their password", passwordEnv, testUser, adminTestUser)
+		t.Fatalf("%s is not set: export it as the password of %s and %s", passwordEnv, testUser, adminTestUser)
 	}
 	return pw
 }
@@ -306,8 +306,15 @@ func deleteExistingAccessToken(t *testing.T, name, what string) {
 // Neither the password nor the token is logged.
 func challengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, user, password string) string {
 	t.Helper()
+	return clientChallengeToken(t, tr, oauth, challengingClient, "user:info user:check-access", user, password)
+}
+
+// clientChallengeToken is challengeToken for any OAuth client that answers
+// with challenges, and any scope that client may grant.
+func clientChallengeToken(t *testing.T, tr *http.Transport, oauth oauthServer, clientID, scope, user, password string) string {
+	t.Helper()
 	u := *oauth.authorize
-	u.RawQuery = url.Values{"client_id": {challengingClient}, "response_type": {"token"}, "scope": {"user:info user:check-access"}}.Encode()
+	u.RawQuery = url.Values{"client_id": {clientID}, "response_type": {"token"}, "scope": {scope}}.Encode()
 	if !oauth.onIssuer(&u) {
 		t.Fatalf("authorization endpoint %s is not on the issuer", u.Host)
 	}
@@ -422,7 +429,8 @@ func portalLogin(t *testing.T, host string, tr *http.Transport, oauth oauthServe
 
 	// Start where a user would, at a portal page: the proxy sends the login
 	// back there afterwards. (Starting at /oauth/start would make the proxy
-	// return to /oauth/start, which begins a new login.)
+	// return to /oauth/start, which begins a new login.) The lab gate starts
+	// the suite only once the OAuth server has rolled out and answers a login.
 	resp, err := browser.Get("https://" + host + "/api/v1/me")
 	if err != nil {
 		t.Fatalf("open the portal login: %v", err)
@@ -627,10 +635,10 @@ func TestPortalUserThroughRoute(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 
 	mine := newTestNamespace(t, "e2e-portal")
-	optInOnly(t, mine)
+	labelTeam(t, mine)
 	grantEdit(t, mine)
 	notMine := newTestNamespace(t, "e2e-portal-none")
-	optInOnly(t, notMine)
+	labelTeam(t, notMine)
 
 	token := challengeToken(t, tr, oauth, testUser, password)
 	session := portalLogin(t, host, tr, oauth, testUser, password)
@@ -684,8 +692,9 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		var inv struct {
 			MarkingKnown bool `json:"markingKnown"`
 			Pools        []struct {
-				Name  string            `json:"name"`
-				Sizes []json.RawMessage `json:"sizes"`
+				Name    string            `json:"name"`
+				Problem string            `json:"problem"`
+				Sizes   []json.RawMessage `json:"sizes"`
 			} `json:"pools"`
 		}
 		if err := portalJSON(session, host, "/api/v1/inventory", nil, &inv); err != nil {
@@ -694,9 +703,20 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		if !inv.MarkingKnown {
 			t.Error("markingKnown is false: the portal cannot read the policy parameters")
 		}
-		for _, pool := range []string{"gpu-a.example.com", "gpu-b.example.com"} {
-			if !strings.Contains(string(body), pool) {
-				t.Errorf("the inventory page does not show pool %s", pool)
+		// The page shows every pool the API lists, by its title: one line of
+		// sizes per pool that has its class, and never a DeviceClass (F15 c).
+		shown, want := strings.Count(string(body), `<p class="pool-sizes">`), 0
+		for _, p := range inv.Pools {
+			if p.Problem == "" {
+				want++
+			}
+		}
+		if shown != want {
+			t.Errorf("the inventory page shows %d pools, the API %d with their class", shown, want)
+		}
+		for _, pool := range []string{"gpu-a.example.com", secondPool, thirdPool} {
+			if strings.Contains(textOfHTML(string(body)), pool) {
+				t.Errorf("the inventory page shows the DeviceClass %s", pool)
 			}
 			found := false
 			for _, p := range inv.Pools {
@@ -777,9 +797,9 @@ const (
 	// forwarded token it refuses; the proxy's sign-out drops the session.
 	proxySignOut = "/oauth/sign_out"
 	// reloginCookie is the portal's guard against a sign-out loop.
-	reloginCookie = "__Host-gaas-relogin"
+	reloginCookie = "__Host-opengpuaas-relogin"
 	// proxyCookie is the oauth-proxy's session cookie (--cookie-name).
-	proxyCookie = "dra-gpu-portal"
+	proxyCookie = "opengpuaas"
 )
 
 // TestPortalRefusedSessionSignsOut logs alice in, then deletes the session's
@@ -847,7 +867,7 @@ func TestPortalRefusedSessionSignsOut(t *testing.T) {
 	wantLoginRedirect(t, session, oauth, host, loc.Path, browserPage, "after the sign-out")
 }
 
-// TestPortalAdminThroughRoute grants gaas-admin to gpu-admin for the time of
+// TestPortalAdminThroughRoute grants opengpuaas-admin to gpu-admin for the time of
 // the test with scripts/grant-admin.sh, as the install does with
 // --admin-user, and checks that the portal reports gpu-admin as
 // administrator.
@@ -932,29 +952,48 @@ func chooseProvider(t *testing.T, page *url.URL, body string, oauth oauthServer)
 // that tell the test where bash and oc are (default: from PATH). On Windows
 // set E2E_BASH to Git Bash, because PATH may find the WSL launcher first.
 const (
-	adminBinding = "dra-gpu-portal-admins"
+	adminBinding = "opengpuaas-admins"
 	ocEnv        = "E2E_OC"
 	bashEnv      = "E2E_BASH"
 )
 
+// lookTool finds the executable named by the environment variable env, else
+// def, on PATH; the error says which variable to set.
+func lookTool(env, def string) (string, error) {
+	name := os.Getenv(env)
+	if name == "" {
+		name = def
+	}
+	p, err := exec.LookPath(name)
+	if err != nil {
+		shown := def
+		if name != def {
+			shown = def + " (" + name + ")"
+		}
+		return "", fmt.Errorf("%s not found: put it on the PATH or set %s to its path: %w", shown, env, err)
+	}
+	return p, nil
+}
+
+// toolPath returns the tool as a slash path, failing the test, saying why the
+// tool is needed, when it is missing.
+func toolPath(t *testing.T, env, def, why string) string {
+	t.Helper()
+	p, err := lookTool(env, def)
+	if err != nil {
+		t.Fatalf("%s: %v", why, err)
+	}
+	return filepath.ToSlash(p)
+}
+
 // grantAdminScript runs scripts/grant-admin.sh with args, through bash with
-// OC set from E2E_OC (default oc), and returns its output. It skips the test
+// OC set from E2E_OC (default oc), and returns its output. It fails the test
 // when bash or oc is missing.
 func grantAdminScript(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	tool := func(env, def string) string {
-		name := os.Getenv(env)
-		if name == "" {
-			name = def
-		}
-		p, err := exec.LookPath(name)
-		if err != nil {
-			t.Skipf("%s (%s, or set %s) not found: the admin scenarios grant gaas-admin with scripts/grant-admin.sh: %v", def, name, env, err)
-		}
-		return filepath.ToSlash(p)
-	}
-	bash := tool(bashEnv, "bash")
-	oc := tool(ocEnv, "oc")
+	const why = "the admin scenarios grant opengpuaas-admin with scripts/grant-admin.sh"
+	bash := toolPath(t, bashEnv, "bash", why)
+	oc := toolPath(t, ocEnv, "oc", why)
 	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "grant-admin.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -1011,10 +1050,8 @@ func bindPortalAdmin(t *testing.T) {
 		// still fail (label step, timeout), and the grant must not outlive
 		// the test. Removing an absent subject is a no-op.
 		t.Cleanup(func() {
-			out, err := grantAdminScript(t, "--remove", "--user", adminTestUser)
-			t.Logf("grant-admin.sh --remove --user %s:\n%s", adminTestUser, out)
-			if err != nil {
-				t.Errorf("grant-admin.sh --remove --user %s: %v", adminTestUser, err)
+			if out, err := grantAdminScript(t, "--remove", "--user", adminTestUser); err != nil {
+				t.Errorf("grant-admin.sh --remove --user %s: %v\n%s", adminTestUser, err, out)
 			}
 		})
 	}
@@ -1032,8 +1069,8 @@ func bindPortalAdmin(t *testing.T) {
 		t.Fatalf("ClusterRoleBinding %s refers to %s %s, want ClusterRole %s", adminBinding, crb.RoleRef.Kind, crb.RoleRef.Name, adminRole)
 	case !holdsAdminUser(crb):
 		t.Fatalf("ClusterRoleBinding %s subjects %v do not name user %s", adminBinding, crb.Subjects, adminTestUser)
-	case crb.Labels["app.kubernetes.io/part-of"] != "dra-gpu-portal":
-		t.Errorf("ClusterRoleBinding %s labels %v, want app.kubernetes.io/part-of=dra-gpu-portal", adminBinding, crb.Labels)
+	case crb.Labels["app.kubernetes.io/part-of"] != "opengpuaas":
+		t.Errorf("ClusterRoleBinding %s labels %v, want app.kubernetes.io/part-of=opengpuaas", adminBinding, crb.Labels)
 	}
 
 	poll(t, time.Minute, adminTestUser+" holds the admin marker", func(ctx context.Context) (bool, string) {
@@ -1041,7 +1078,7 @@ func bindPortalAdmin(t *testing.T) {
 			User:   adminTestUser,
 			Groups: []string{"system:authenticated"},
 			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Verb: "administer", Group: "gaas.dra-gpu-portal.io", Resource: "gpuassignments", Subresource: "admin",
+				Verb: "administer", Group: "opengpuaas.io", Resource: "gpureservations", Subresource: "admin",
 			},
 		}}
 		if err := k8sClient.Create(ctx, sar); err != nil {

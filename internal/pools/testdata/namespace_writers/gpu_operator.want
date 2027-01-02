@@ -1,0 +1,7 @@
+@@report serviceaccount nvidia-gpu-operator/gpu-operator (update, cluster-wide)
+@@report serviceaccount nvidia-gpu-operator/gpu-operator (patch, cluster-wide)
+@@report user alice (patch, namespace team-a)
+@@report group system:authenticated (patch, cluster-wide)
+@@ignored 0 0 0
+@@acknowledged group ops
+@@ackline serviceaccount:nvidia-gpu-operator/gpu-operator,user:alice

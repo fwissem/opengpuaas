@@ -1,7 +1,7 @@
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: dra-gpu-portal
+  name: opengpuaas
   labels:
     # Restricted Pod Security Standard: the controller and portal run as non-root,
     # with no added capabilities and a RuntimeDefault seccomp profile.

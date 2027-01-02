@@ -10,8 +10,8 @@ import (
 	dracel "k8s.io/dynamic-resource-allocation/cel"
 	"k8s.io/utils/ptr"
 
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
-	"github.com/fwissem/dra-gpu-portal/internal/placement"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/placement"
 )
 
 // TestCardSelectorGuard: a 20Gi device of the pool that lacks the card

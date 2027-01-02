@@ -1,0 +1,106 @@
+# What the controller's ServiceAccount may write on a Node (decision 90,
+# F13 part 3). The GPU stack switch, when the setting switchGPUStack is on,
+# patches the nodes outside OpenGPUaaS and those coming back: the labels
+# opengpuaas.io/gpu-stack (whole, or removed), nvidia.com/mig.config and
+# nvidia.com/gpu.deploy.device-plugin (true or false) and the annotation
+# opengpuaas.io/saved-mig-config. Its ClusterRole grants patch on every node,
+# which RBAC cannot narrow; this policy admits only those keys, nothing else
+# of the node (no other label or annotation, no spec field, no finalizer, no
+# owner), and only on a node labelled opengpuaas.io/managed=false or one the
+# switch has marked (the label opengpuaas.io/gpu-stack or the annotation
+# before the write). A stolen controller token can therefore only move the
+# GPU stack of such nodes, never take a node in or out of OpenGPUaaS
+# (managed-label-protection refuses that too) nor touch any other node.
+# Limit (security review L6): blind to slices, a stolen token may still turn the device plugin on beside a marked node's DRA plugin.
+#
+# It matches Node updates of ServiceAccounts only (the match condition), and
+# its validations judge only the controller's (a literal variable that
+# overlays patch and the operator sets): a kubelet's or a person's write
+# never meets it, and another platform ServiceAccount's (the GPU Operator's
+# own labels) passes. nodes/status is another resource: the kubelet's
+# heartbeats are not matched. The policy takes no parameters.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: gpu-stack-node-writes
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["nodes"]
+  matchConditions:
+    - name: is-a-service-account
+      expression: request.userInfo.username.startsWith("system:serviceaccount:")
+  variables:
+    # Settings: overlays patch this variable (keep it first, the example
+    # overlay addresses it by index).
+    - name: controllerServiceAccount
+      expression: '"system:serviceaccount:opengpuaas:opengpuaas-controller"'
+    - name: isController
+      expression: request.userInfo.username == variables.controllerServiceAccount
+    - name: labelKeys
+      expression: '["opengpuaas.io/gpu-stack", "nvidia.com/mig.config", "nvidia.com/gpu.deploy.device-plugin"]'
+    - name: annotationKey
+      expression: '"opengpuaas.io/saved-mig-config"'
+    - name: newLabels
+      expression: "has(object.metadata.labels) ? object.metadata.labels : {}"
+    - name: oldLabels
+      expression: "has(oldObject.metadata.labels) ? oldObject.metadata.labels : {}"
+    - name: newAnnotations
+      expression: "has(object.metadata.annotations) ? object.metadata.annotations : {}"
+    - name: oldAnnotations
+      expression: "has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {}"
+  validations:
+    - expression: >-
+        !variables.isController ||
+        ("opengpuaas.io/managed" in variables.oldLabels && variables.oldLabels["opengpuaas.io/managed"] == "false") ||
+        "opengpuaas.io/gpu-stack" in variables.oldLabels || variables.annotationKey in variables.oldAnnotations
+      message: "the GPU portal controller may write only nodes outside OpenGPUaaS or those its GPU stack switch has marked"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController ||
+        (variables.newLabels.all(k, k in variables.labelKeys ||
+          (k in variables.oldLabels && variables.oldLabels[k] == variables.newLabels[k])) &&
+        variables.oldLabels.all(k, k in variables.labelKeys || k in variables.newLabels))
+      message: "the GPU portal controller may change only the labels opengpuaas.io/gpu-stack, nvidia.com/mig.config and nvidia.com/gpu.deploy.device-plugin of a node"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController ||
+        ((!("opengpuaas.io/gpu-stack" in variables.newLabels) || variables.newLabels["opengpuaas.io/gpu-stack"] == "whole") &&
+        (!("nvidia.com/gpu.deploy.device-plugin" in variables.newLabels) ||
+          variables.newLabels["nvidia.com/gpu.deploy.device-plugin"] in ["true", "false"] ||
+          ("nvidia.com/gpu.deploy.device-plugin" in variables.oldLabels &&
+            variables.oldLabels["nvidia.com/gpu.deploy.device-plugin"] == variables.newLabels["nvidia.com/gpu.deploy.device-plugin"])))
+      message: "the GPU portal controller may set opengpuaas.io/gpu-stack only to whole and nvidia.com/gpu.deploy.device-plugin only to true or false"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController ||
+        (variables.newAnnotations.all(k, k == variables.annotationKey ||
+          (k in variables.oldAnnotations && variables.oldAnnotations[k] == variables.newAnnotations[k])) &&
+        variables.oldAnnotations.all(k, k == variables.annotationKey || k in variables.newAnnotations))
+      message: "the GPU portal controller may change only the annotation opengpuaas.io/saved-mig-config of a node"
+      reason: Forbidden
+    - expression: >-
+        !variables.isController ||
+        (object.spec == oldObject.spec &&
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []) ==
+        (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []) &&
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : []) ==
+        (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : []))
+      message: "the GPU portal controller may change nothing of a node but the GPU stack switch's labels and annotation"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: gpu-stack-node-writes
+  labels:
+    app.kubernetes.io/component: admission-policies
+spec:
+  policyName: gpu-stack-node-writes
+  validationActions: ["Deny"]

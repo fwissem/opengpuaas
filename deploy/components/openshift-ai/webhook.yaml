@@ -1,0 +1,63 @@
+# The webhook that sends a workload to the helper (helper.yaml). Never a pod:
+# only the two kinds below, and of those only an object whose hardware profile
+# is a reservation's (gpur-...), now or before the write, in a namespace with
+# a team, and that is not being deleted. The match conditions are those of the
+# policies (policy-*.yaml).
+#
+# failurePolicy Ignore: a helper that is down, slow or without a certificate
+# lets the write go on, and the policies refuse it when the workload is not
+# complete. reinvocationPolicy IfNeeded: OpenShift AI's own webhooks write the
+# same fields, and may run after this one.
+#
+# caBundle is written by OpenShift's service CA (the annotation), and by
+# nobody else: the operator never applies it. The operator may write only
+# this configuration, with this content (OpenGPUaaS operator, policy
+# operator-restrictions-webhook).
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: opengpuaas-openshift-ai
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/component: openshift-ai
+  annotations:
+    service.beta.openshift.io/inject-cabundle: "true"
+webhooks:
+  - name: attach.openshift-ai.opengpuaas.io
+    admissionReviewVersions: ["v1"]
+    clientConfig:
+      service:
+        name: opengpuaas-openshift-ai
+        namespace: opengpuaas
+        path: /attach
+        port: 443
+    rules:
+      - apiGroups: ["kubeflow.org"]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["notebooks"]
+        scope: Namespaced
+      - apiGroups: ["serving.kserve.io"]
+        apiVersions: ["v1beta1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["inferenceservices"]
+        scope: Namespaced
+    matchPolicy: Equivalent
+    namespaceSelector:
+      matchExpressions:
+        - {key: opengpuaas.io/team, operator: Exists}
+        - {key: opengpuaas.io/team, operator: NotIn, values: [""]}
+    matchConditions:
+      - name: not-being-deleted
+        expression: "!has(object.metadata.deletionTimestamp)"
+      - name: names-a-reservation-profile
+        expression: >-
+          (has(object.metadata.annotations) && "opendatahub.io/hardware-profile-name" in object.metadata.annotations &&
+            object.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-")) ||
+          (oldObject != null && has(oldObject.metadata.annotations) && "opendatahub.io/hardware-profile-name" in oldObject.metadata.annotations &&
+            oldObject.metadata.annotations["opendatahub.io/hardware-profile-name"].startsWith("gpur-"))
+    failurePolicy: Ignore
+    reinvocationPolicy: IfNeeded
+    sideEffects: None
+    timeoutSeconds: 3

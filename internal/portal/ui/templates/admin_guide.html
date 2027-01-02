@@ -1,0 +1,44 @@
+{{define "title"}}{{if eq .Guide.Root .Guide.Path}}Guide{{else}}{{.Guide.Title}}{{end}} - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>{{if eq .Guide.Root .Guide.Path}}Guide{{else}}{{.Guide.Title}}{{end}}</h1>
+  <p class="muted">{{.Guide.Title}} / How to manage the platform. This guide matches <code>docs/admin-guide.md</code> for this release.</p>
+</div>
+{{if eq .Guide.Root .Guide.Path}}
+<form role="search" action="/admin/guide" method="get" class="card">
+  <label for="guide-search">Search the administrator guide</label>
+  <input id="guide-search" name="q" type="search" value="{{.Help.Query}}">
+  <button type="submit" class="btn btn-primary">Search</button>
+</form>
+{{end}}
+{{if .Help.Query}}
+<section class="card guide">
+  <h2>Results for &ldquo;{{.Help.Query}}&rdquo;</h2>
+  {{if .Help.Matches}}
+  <ul>
+    {{range .Help.Matches}}<li><a href="{{.Topic.Path}}">{{.Topic.Title}}</a> &mdash; {{.Line}}</li>
+    {{end}}
+  </ul>
+  {{else}}
+  <p>No matching lines. Try a different word.</p>
+  {{end}}
+  <p><a href="/admin/guide">Read the complete guide</a></p>
+</section>
+{{else}}
+<div class="guide-layout">
+{{template "guide-topics" .Guide}}
+<div>
+<section class="card guide">
+  {{with .Guide.Contents}}<nav class="toc" aria-label="Contents of the guide">
+    <h2 class="toc-title">Contents</h2>
+    <ol class="toc-list">
+    {{range .}}<li><a href="#{{.ID}}">{{.Text}}</a></li>
+    {{end}}</ol>
+  </nav>{{end}}
+{{.Guide.Body}}
+</section>
+{{template "guide-links" .Guide}}
+</div>
+</div>
+{{end}}
+{{end}}

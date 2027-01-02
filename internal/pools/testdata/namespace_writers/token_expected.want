@@ -1,0 +1,13 @@
+@@report serviceaccount opengpuaas/opengpuaas-controller (create:pods/exec, namespace opengpuaas)
+@@report serviceaccount opengpuaas/deployer (create:pods, cluster-wide)
+@@report serviceaccount opengpuaas/deployer2 (create:pods, namespace opengpuaas)
+@@report serviceaccount opengpuaas-x/deployer (create:pods, namespace opengpuaas)
+@@report serviceaccount xopengpuaas/deployer (create:pods, namespace opengpuaas)
+@@report group system:serviceaccounts:opengpuaas (create:pods, namespace opengpuaas)
+@@report user deployer (create:pods, namespace opengpuaas)
+@@report user serviceaccount:opengpuaas/deployer (create:pods, namespace opengpuaas)
+@@report group serviceaccount:opengpuaas/deployer (create:pods, namespace opengpuaas)
+@@report user system:serviceaccount:opengpuaas:deployer create:pods opengpuaas (create:pods, namespace opengpuaas)
+@@ignored 0 0 0
+@@ackline serviceaccount:opengpuaas/opengpuaas-controller,serviceaccount:opengpuaas/deployer,serviceaccount:opengpuaas/deployer2,serviceaccount:opengpuaas-x/deployer,serviceaccount:xopengpuaas/deployer,group:system:serviceaccounts:opengpuaas,user:deployer,user:serviceaccount:opengpuaas/deployer,group:serviceaccount:opengpuaas/deployer
+@@ackskip user system:serviceaccount:opengpuaas:deployer create:pods opengpuaas

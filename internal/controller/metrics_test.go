@@ -5,11 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // gather returns the metric families of the controller-runtime registry by name.
@@ -78,7 +79,9 @@ func TestMetricsRegistered(t *testing.T) {
 		}
 		return out
 	}
-	if want := []string{"pool=" + pool + ",size=20Gi,state=free", "pool=" + pool + ",size=20Gi,state=held", "pool=" + pool + ",size=20Gi,state=total"}; !slices.Equal(poolSeries(metricPoolDevices), want) {
+	if want := []string{"pool=" + pool + ",size=20Gi,state=free", "pool=" + pool + ",size=20Gi,state=held",
+		"pool=" + pool + ",size=20Gi,state=maintenance", "pool=" + pool + ",size=20Gi,state=total",
+		"pool=" + pool + ",size=20Gi,state=unhealthy"}; !slices.Equal(poolSeries(metricPoolDevices), want) {
 		t.Errorf("%s series = %v, want %v", metricPoolDevices, poolSeries(metricPoolDevices), want)
 	}
 	if want := []string{"card=node/gpu-0,pool=" + pool, "card=node/gpu-1,pool=" + pool}; !slices.Equal(cardSeries(got[metricCardRemainingRatio], pool), want) {
@@ -126,4 +129,45 @@ func cardSeries(f *dto.MetricFamily, pool string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// TestActivitySourceInfoHelp: the help text of activity_source_info names
+// every value of --activity-source.
+func TestActivitySourceInfoHelp(t *testing.T) {
+	ch := make(chan *prometheus.Desc, 1)
+	activitySourceInfo.Describe(ch)
+	desc := (<-ch).String()
+	for _, source := range []string{ActivityNone, ActivityPrometheus, ActivitySimulated} {
+		if !strings.Contains(desc, source) {
+			t.Errorf("the help of %s does not name the source %q: %s", metricActivitySourceInfo, source, desc)
+		}
+	}
+}
+
+// pool_info has one series per pool: a new name replaces the old one.
+func TestPoolInfo(t *testing.T) {
+	const pool = "info-pool.example.com"
+	t.Cleanup(func() { poolInfo.DeletePartialMatch(prometheus.Labels{"pool": pool}) })
+	series := func() []string {
+		f := gather(t)[metricPoolInfo]
+		if f == nil {
+			return nil
+		}
+		var out []string
+		for _, m := range f.GetMetric() {
+			s := labelSets(&dto.MetricFamily{Metric: []*dto.Metric{m}})[0]
+			if strings.Contains(s, "pool="+pool) && m.GetGauge().GetValue() == 1 {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	recordPoolInfo(pool, "SIM-A-80GB 80 GB", "SIM-A-80GB")
+	if want := []string{"model=SIM-A-80GB,name=SIM-A-80GB 80 GB,pool=" + pool}; !slices.Equal(series(), want) {
+		t.Fatalf("series = %v, want %v", series(), want)
+	}
+	recordPoolInfo(pool, "Sim A", "SIM-A-80GB")
+	if want := []string{"model=SIM-A-80GB,name=Sim A,pool=" + pool}; !slices.Equal(series(), want) {
+		t.Errorf("after a rename: series = %v, want %v", series(), want)
+	}
 }

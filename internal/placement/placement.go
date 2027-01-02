@@ -15,7 +15,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/fwissem/dra-gpu-portal/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/inventory"
 )
 
 // MemoryCounter is the counter shown in a reason, when the card has it.
@@ -82,13 +82,25 @@ func reservedFor(c inventory.Card, size resource.Quantity) bool {
 
 // Excluded returns the cards a request of the size must never land on: the
 // cards reserved for whole-card use that have devices of the size although
-// it is not their full size, sorted by card attribute. Only cards whose
-// devices all carry the card attribute are listed, since a claim can name a
-// card by that attribute only; the inventory reserves no other card.
+// it is not their full size, and the unhealthy cards that have devices of the
+// size (the driver may taint one slice and leave its siblings untainted),
+// the cards withdrawn for maintenance (inventory.Card.Withdrawn), and the
+// cards of nodes outside OpenGPUaaS (inventory.Pool.Unmanaged), sorted by
+// card attribute. Only cards whose devices all carry the card attribute
+// are listed, since a claim can name a card by that attribute only; the
+// inventory reserves or withdraws no other card, the scheduler keeps
+// claims off the tainted devices of the others, and the admission policy
+// unmanaged-node-claims refuses an allocation on a node outside OpenGPUaaS.
 func Excluded(pool *inventory.Pool, size resource.Quantity) []inventory.Card {
 	var out []inventory.Card
 	for _, c := range pool.Cards {
-		if c.FullCardOnly && c.Attribute != "" && c.Offers(size) && !c.IsFullSize(size) {
+		reserved := c.FullCardOnly && !c.IsFullSize(size)
+		if (reserved || c.Health != inventory.HealthOK || c.Withdrawn) && c.Attribute != "" && c.Offers(size) {
+			out = append(out, c)
+		}
+	}
+	for _, c := range pool.Unmanaged {
+		if c.Attribute != "" && c.Offers(size) {
 			out = append(out, c)
 		}
 	}

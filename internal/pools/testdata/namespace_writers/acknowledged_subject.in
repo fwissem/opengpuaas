@@ -1,0 +1,5 @@
+# ack=serviceaccount:gitops/argocd-application-controller,group:ops
+@@who patch - user system:serviceaccount:gitops:argocd-application-controller
+@@who create - user system:serviceaccount:gitops:argocd-application-controller
+@@who update - group ops
+@@who update - user bob

@@ -1,0 +1,8 @@
+# The example overlay with the OpenShift AI option (decision 101), read by the
+# tests of the scripts.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../../deploy/overlays/example
+components:
+  - ../../../../../deploy/components/openshift-ai

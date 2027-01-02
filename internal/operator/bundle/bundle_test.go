@@ -14,7 +14,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"sigs.k8s.io/yaml"
 
-	"github.com/fwissem/dra-gpu-portal/internal/operator"
+	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
 var (
@@ -139,7 +139,7 @@ func TestClusterServiceVersion(t *testing.T) {
 	for _, ri := range csv.Spec.RelatedImages {
 		images[ri.Name] = ri.Image
 	}
-	want := map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauth-proxy": r.Images.OAuthProxy, "allocation-pod": r.Images.AllocationPod}
+	want := map[string]string{"operator": r.Images.Operator, "application": r.Images.Application, "oauth-proxy": r.Images.OAuthProxy}
 	if !reflect.DeepEqual(images, want) {
 		t.Errorf("relatedImages %v, want %v", images, want)
 	}
@@ -152,10 +152,14 @@ func TestClusterServiceVersion(t *testing.T) {
 	for _, e := range c.Env {
 		env[e.Name] = e.Value
 	}
-	for name, img := range map[string]string{"RELATED_IMAGE_APPLICATION": r.Images.Application, "RELATED_IMAGE_OAUTH_PROXY": r.Images.OAuthProxy, "RELATED_IMAGE_ALLOCATION_POD": r.Images.AllocationPod} {
+	for name, img := range map[string]string{"RELATED_IMAGE_APPLICATION": r.Images.Application, "RELATED_IMAGE_OAUTH_PROXY": r.Images.OAuthProxy} {
 		if env[name] != img {
 			t.Errorf("operator env %s=%q, want %q", name, env[name], img)
 		}
+	}
+	// The allocation pod runs the application image: no image of its own.
+	if _, ok := env["RELATED_IMAGE_ALLOCATION_POD"]; ok {
+		t.Error("operator env still sets RELATED_IMAGE_ALLOCATION_POD")
 	}
 	if c.Image != r.Images.Operator || deps[0].Spec.Template.Spec.ServiceAccountName != OperatorServiceAccount {
 		t.Errorf("operator image %s, ServiceAccount %s", c.Image, deps[0].Spec.Template.Spec.ServiceAccountName)
@@ -238,7 +242,7 @@ func TestCheckCatalog(t *testing.T) {
 	}
 	digest := "@sha256:" + strings.Repeat("ab", 32)
 	cf := "FROM registry.redhat.io/openshift4/ose-operator-registry-rhel9:v4.21" + digest + "\n"
-	cat := "schema: olm.package\nname: " + Package + "\n---\nschema: olm.bundle\nname: " + CSVName("0.1.0") + "\nimage: quay.io/fer_wissem/dra-gpu-portal-bundle" + digest + "\n"
+	cat := "schema: olm.package\nname: " + Package + "\n---\nschema: olm.bundle\nname: " + CSVName("0.1.0") + "\nimage: quay.io/fer_wissem/opengpuaas-bundle" + digest + "\n"
 	write := func(rel, content string) {
 		if err := os.WriteFile(filepath.Join(dir, rel), []byte(content), 0o644); err != nil {
 			t.Fatal(err)

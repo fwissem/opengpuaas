@@ -1,0 +1,744 @@
+{
+  "title": "Consumption and cost per team",
+  "uid": "opengpuaas-billing",
+  "description": "Example dashboard of the billing metrics of OpenGPUaaS (decision 16). The figures are month-to-date gauges labelled with the month (the current and the previous one, UTC): read by value, never with rate(). Cost units are not money. The portal's billing report and its exports are the reference; this dashboard is a view of the same record.",
+  "tags": [
+    "opengpuaas",
+    "billing"
+  ],
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "version": 1,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "timepicker": {},
+  "timezone": "utc",
+  "refresh": "5m",
+  "fiscalYearStartMonth": 0,
+  "liveNow": false,
+  "links": [],
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Data source",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0,
+        "includeAll": false,
+        "multi": false,
+        "options": [],
+        "refresh": 1,
+        "regex": ""
+      },
+      {
+        "name": "month",
+        "label": "Month (UTC)",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(opengpuaas_billing_reserved_gb_hours, month)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "definition": "label_values(opengpuaas_billing_reserved_gb_hours, month)",
+        "refresh": 2,
+        "includeAll": false,
+        "multi": false,
+        "current": {},
+        "sort": 2,
+        "regex": "",
+        "hide": 0,
+        "options": []
+      },
+      {
+        "name": "team",
+        "label": "Team",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(opengpuaas_billing_reserved_gb_hours, team)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "definition": "label_values(opengpuaas_billing_reserved_gb_hours, team)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 1,
+        "regex": "",
+        "hide": 0,
+        "options": []
+      },
+      {
+        "name": "pool",
+        "label": "Pool",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(opengpuaas_billing_reserved_gb_hours, pool)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "definition": "label_values(opengpuaas_billing_reserved_gb_hours, pool)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "sort": 1,
+        "regex": "",
+        "hide": 0,
+        "options": []
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Per team",
+      "id": 1,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "panels": []
+    },
+    {
+      "type": "bargauge",
+      "title": "Cost per team",
+      "description": "The month's cost to date (the last value in the time range), over the hours that had a price: one bar for the cost units, which are not money, and one for each currency. Never add them. Each figure is deduplicated across the controller's replicas (max without instance and pod) before it is summed.",
+      "id": 2,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "expr": "sum by (team) (max without (instance, pod) (last_over_time(opengpuaas_billing_cost_units{month=\"$month\", team=~\"$team\", pool=~\"$pool\"}[$__range])))",
+          "legendFormat": "{{team}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "expr": "sum by (team, currency) (max without (instance, pod) (last_over_time(opengpuaas_billing_amount{month=\"$month\", team=~\"$team\", pool=~\"$pool\"}[$__range])))",
+          "legendFormat": "{{team}} ({{currency}})"
+        }
+      ]
+    },
+    {
+      "type": "bargauge",
+      "title": "Reserved GB-hours per team and pool",
+      "description": "GPU memory reserved in the month to date, in GiB-hours: what is billed.",
+      "id": 3,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 1
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "expr": "sum by (team, pool) (max without (instance, pod) (last_over_time(opengpuaas_billing_reserved_gb_hours{month=\"$month\", team=~\"$team\", pool=~\"$pool\"}[$__range])))",
+          "legendFormat": "{{team}} {{pool}}"
+        }
+      ]
+    },
+    {
+      "type": "bargauge",
+      "title": "Reserved card-hours per team",
+      "description": "Whole cards reserved in the month to date, in card-hours: whole-card pools only.",
+      "id": 4,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "expr": "sum by (team) (max without (instance, pod) (last_over_time(opengpuaas_billing_reserved_card_hours{month=\"$month\", team=~\"$team\", pool=~\"$pool\"}[$__range])))",
+          "legendFormat": "{{team}}"
+        }
+      ]
+    },
+    {
+      "type": "bargauge",
+      "title": "Used GPU-hours per team (best effort)",
+      "description": "GPU-hours of activity of the month's closed intervals, from GPU monitoring: best effort, never billed, and only with an activity source. Shown beside the reserved figures rather than as a ratio: GPU-hours of activity and reserved GiB-hours are not the same unit.",
+      "id": 5,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "options": {
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true,
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "expr": "sum by (team) (max without (instance, pod) (last_over_time(opengpuaas_billing_used_gpu_hours{month=\"$month\", team=~\"$team\", pool=~\"$pool\"}[$__range])))",
+          "legendFormat": "{{team}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Reserved GB-hours over the month",
+      "description": "The month-to-date figure as it grows. A step down is a record closed or split at an earlier stored time than the last scrape: the figure is corrected, never a counter reset.",
+      "id": 6,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "range": true,
+          "expr": "sum by (team) (max without (instance, pod) (opengpuaas_billing_reserved_gb_hours{month=\"$month\", team=~\"$team\", pool=~\"$pool\"}))",
+          "legendFormat": "{{team}}"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "title": "Top 20 namespaces by cost units",
+      "description": "Cost units only: prices in a currency have no figure by namespace, so this table is empty once they replace the cost units; the portal's report has the amounts. Namespaces that have a team now. A deleted namespace has no series; the portal's report keeps its figures. The platform Prometheus stores the metric's namespace label as exported_namespace.",
+      "id": 7,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 25
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "format": "table",
+          "expr": "topk(20, sum by (exported_namespace) (max without (instance, pod) (last_over_time(opengpuaas_billing_namespace_cost_units{month=\"$month\", pool=~\"$pool\"}[$__range]))))",
+          "legendFormat": "{{exported_namespace}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Unpriced GB-hours",
+      "description": "GiB-hours of the month that had no price weight: they are in no cost or amount and are never counted as 0. Should be 0: set a price weight on the pool (Pools page of the portal).",
+      "id": 8,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 25
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 2,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.000001
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "instant": true,
+          "range": false,
+          "expr": "sum(max without (instance, pod) (last_over_time(opengpuaas_billing_unpriced_gb_hours{month=\"$month\", team=~\"$team\", pool=~\"$pool\"}[$__range])))",
+          "legendFormat": "unpriced"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Health of the record",
+      "id": 9,
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 33
+      },
+      "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Open intervals per pool",
+      "description": "Billing records with an open interval: reservations holding GPU memory or cards now.",
+      "id": 10,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 34
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "range": true,
+          "expr": "max by (pool) (opengpuaas_billing_open_intervals{pool=~\"$pool\"})",
+          "legendFormat": "{{pool}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Ledger ready",
+      "description": "1 once the leader's ledger is rebuilt from the record; while it is 0 no billing figure is served. Alert idea: == 0 for 10 minutes.",
+      "id": 11,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 34
+      },
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "range": true,
+          "expr": "max(opengpuaas_billing_ledger_ready)",
+          "legendFormat": "ready"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Record write errors",
+      "description": "Writes of the billing record that did not succeed: Put attempts by result (conflict, error) and failed writes of the store by operation. Event counters, so increase() applies. Alert idea: increase of the store write failures over 15 minutes above 0.",
+      "id": 12,
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 34
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "editorMode": "code",
+          "range": true,
+          "expr": "sum by (result) (increase(opengpuaas_billing_record_writes_total{result!=\"ok\"}[$__rate_interval]))",
+          "legendFormat": "put {{result}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "editorMode": "code",
+          "range": true,
+          "expr": "sum by (operation) (increase(opengpuaas_billing_store_write_failures_total[$__rate_interval]))",
+          "legendFormat": "failed {{operation}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "Per organisation (empty while the organisation key is off)",
+      "id": 13,
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 42
+      },
+      "panels": [
+        {
+          "type": "bargauge",
+          "title": "Cost per organisation",
+          "description": "With the organisation key off the series carry no organisation label, and this panel stays empty.",
+          "id": 14,
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 43
+          },
+          "options": {
+            "orientation": "horizontal",
+            "displayMode": "basic",
+            "showUnfilled": true,
+            "reduceOptions": {
+              "calcs": [
+                "lastNotNull"
+              ],
+              "fields": "",
+              "values": false
+            }
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "none",
+              "decimals": 2
+            },
+            "overrides": []
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "refId": "A",
+              "editorMode": "code",
+              "instant": true,
+              "range": false,
+              "expr": "sum by (organisation) (max without (instance, pod) (last_over_time(opengpuaas_billing_cost_units{month=\"$month\", organisation!=\"\", pool=~\"$pool\"}[$__range])))",
+              "legendFormat": "{{organisation}}"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "refId": "B",
+              "editorMode": "code",
+              "instant": true,
+              "range": false,
+              "expr": "sum by (organisation, currency) (max without (instance, pod) (last_over_time(opengpuaas_billing_amount{month=\"$month\", organisation!=\"\", pool=~\"$pool\"}[$__range])))",
+              "legendFormat": "{{organisation}} ({{currency}})"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

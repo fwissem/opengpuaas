@@ -21,7 +21,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/fwissem/dra-gpu-portal/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
 // deviceLine matches the environment a DRA driver injects for a device, for
@@ -60,16 +60,16 @@ func opContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// reservedAssignment creates an assignment in a new opted-in namespace and
+// reservedAssignment creates an assignment in a new namespace with a team and
 // waits until it is Reserved with a device.
-func reservedAssignment(t *testing.T, prefix string) (string, *v1alpha1.GPUAssignment) {
+func reservedAssignment(t *testing.T, prefix string) (string, *v1alpha1.GPUReservation) {
 	t.Helper()
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, prefix)
-	optIn(t, ns)
+	joinTeam(t, ns)
 	ga := newAssignment(ns, "e2e")
 	createAssignment(t, ga)
-	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with claim and device", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with claim and device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != "" && g.Status.Device != ""
 	})
 	t.Logf("assignment reserved claim %s, device %s", got.Status.ClaimName, got.Status.Device)
@@ -115,6 +115,7 @@ func deletePodAndWait(t *testing.T, pod *corev1.Pod) {
 // by the kubelet gets the same device again, and that the restarts disturb
 // neither the assignment nor the claim.
 func TestConsumerRestartKeepsDevice(t *testing.T) {
+	t.Parallel()
 	ns, ga := reservedAssignment(t, "restart")
 	claimName, device := ga.Status.ClaimName, ga.Status.Device
 	allocBefore := allocatedDevice(getClaim(t, ns, claimName))
@@ -135,7 +136,7 @@ func TestConsumerRestartKeepsDevice(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		var cur v1alpha1.GPUAssignment
+		var cur v1alpha1.GPUReservation
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
 			cancel()
 			t.Fatalf("get assignment: %v", err)
@@ -172,7 +173,8 @@ func TestConsumerRestartKeepsDevice(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("restartCount >= 2 with the first run's log: not reached within 3m; restarts=%d firstRun=%v", restarts, firstRun)
+			t.Fatalf("restartCount >= 2 with the first run's log: not reached within 3m; restarts=%d firstRun=%v; pod %s%s",
+				restarts, firstRun, podSeen(&p), namespaceEvents(t))
 		}
 		time.Sleep(5 * time.Second)
 	}
@@ -209,6 +211,7 @@ func TestConsumerRestartKeepsDevice(t *testing.T) {
 // pod gets the same device through the same claim, and that the claim follows
 // the change of consumer without losing its allocation.
 func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
+	t.Parallel()
 	ns, ga := reservedAssignment(t, "deploy")
 	claimName, device := ga.Status.ClaimName, ga.Status.Device
 	allocBefore := allocatedDevice(getClaim(t, ns, claimName))
@@ -248,7 +251,7 @@ func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
 			}
 			var seen []string
 			for _, p := range pods.Items {
-				seen = append(seen, fmt.Sprintf("%s(%s,%s,deleting=%v)", p.Name, p.UID, p.Status.Phase, p.DeletionTimestamp != nil))
+				seen = append(seen, fmt.Sprintf("%s(%s) %s", p.Name, p.UID, podSeen(&p)))
 				if p.UID == exclude || p.DeletionTimestamp != nil || p.Status.Phase != corev1.PodRunning {
 					continue
 				}
@@ -274,7 +277,7 @@ func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
 	second := runningPod("replacement pod Running with the same device", first.UID)
 	t.Logf("replacement pod %s (%s) sees device %s", second.Name, second.UID, device)
 
-	got := waitForAssignment(t, ga, 90*time.Second, "reservedFor and consumers list the replacement pod", func(g *v1alpha1.GPUAssignment) bool {
+	got := waitForAssignment(t, ga, 90*time.Second, "reservedFor and consumers list the replacement pod", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Contains(g.Status.Consumers, second.Name)
 	})
 	if got.Status.Phase != v1alpha1.PhaseReserved || got.Status.ClaimName != claimName || got.Status.Device != device {
@@ -312,7 +315,7 @@ func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
 	deleteAssignment(t, ga)
 	poll(t, 2*time.Minute, "claim and assignment gone", func(ctx context.Context) (bool, string) {
 		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ns, Name: claimName}, &resourcev1.ResourceClaim{})
-		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUAssignment{})
+		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
 		return apierrors.IsNotFound(cerr) && apierrors.IsNotFound(gerr), fmt.Sprintf("claim: %v, assignment: %v", cerr, gerr)
 	})
 }

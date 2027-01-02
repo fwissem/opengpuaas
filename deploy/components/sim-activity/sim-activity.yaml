@@ -1,0 +1,54 @@
+# The simulated activity (development only, see kustomization.yaml). Each
+# value is the current one; the controller reads it every --activity-interval.
+#   series: DCGM series in Prometheus text format, labelled by UUID (the card's
+#     uuid attribute) and GPU_I_ID (the slice's partition; absent or "" for a
+#     whole card):
+#       DCGM_FI_PROF_GR_ENGINE_ACTIVE  activity, a ratio from 0 to 1
+#       DCGM_FI_DEV_GPU_UTIL           activity in percent (when the above is absent)
+#       DCGM_FI_DEV_FB_USED            memory used, in MiB
+#     for example:
+#       DCGM_FI_PROF_GR_ENGINE_ACTIVE{UUID="<card uuid>",GPU_I_ID="2"} 0.35
+#       DCGM_FI_DEV_FB_USED{UUID="<card uuid>",GPU_I_ID="2"} 9216
+#   unlisted: what a device without a series reads: unknown (never idle) or
+#     idle (0 % and no memory).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: opengpuaas-sim-activity
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/component: controller
+data:
+  unlisted: unknown
+  series: ""
+---
+# The controller reads that one ConfigMap by name, uncached (a get per poll),
+# nothing else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: opengpuaas-controller-sim-activity
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/component: controller
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["opengpuaas-sim-activity"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: opengpuaas-controller-sim-activity
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/component: controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opengpuaas-controller-sim-activity
+subjects:
+  - kind: ServiceAccount
+    name: opengpuaas-controller
+    namespace: opengpuaas

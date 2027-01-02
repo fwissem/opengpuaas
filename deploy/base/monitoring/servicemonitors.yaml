@@ -13,13 +13,13 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: dra-gpu-portal-controller
+  name: opengpuaas-controller
   labels:
     app.kubernetes.io/component: controller
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
       app.kubernetes.io/component: controller
   endpoints:
     - port: metrics
@@ -32,18 +32,18 @@ spec:
           configMap:
             name: openshift-service-ca.crt
             key: service-ca.crt
-        serverName: dra-gpu-portal-controller-metrics.dra-gpu-portal.svc
+        serverName: opengpuaas-controller-metrics.opengpuaas.svc
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: dra-gpu-portal-portal
+  name: opengpuaas-portal
   labels:
     app.kubernetes.io/component: portal
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
       app.kubernetes.io/component: portal-metrics
   endpoints:
     - port: metrics
@@ -56,4 +56,4 @@ spec:
           configMap:
             name: openshift-service-ca.crt
             key: service-ca.crt
-        serverName: dra-gpu-portal-portal-metrics.dra-gpu-portal.svc
+        serverName: opengpuaas-portal-metrics.opengpuaas.svc

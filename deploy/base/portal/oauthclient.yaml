@@ -1,18 +1,23 @@
 # The proxy's own OAuth client, so the proxy's ServiceAccount needs no role
 # and the proxy holds no cluster rights. Cluster-scoped.
 #  - grantMethod auto: users are not asked to approve; the client can only
-#    obtain the two scopes below.
-#  - scopeRestrictions: tokens issued to this client carry user:info and
-#    user:check-access at most (the portal's --required-token-scopes).
+#    obtain the scopes below.
+#  - scopeRestrictions: tokens issued to this client carry user:info,
+#    user:check-access and role:opengpuaas-namespace-labeler:* at most (the
+#    portal's --required-token-scopes). The role scope (decision 24,
+#    labeler-clusterrole.yaml) narrows the token to get and patch on
+#    namespaces, within its user's own rights, and cannot escalate; the
+#    policy namespace-label-fence limits it to the team, organisation and
+#    level labels and the trail annotation.
 #  - redirectURIs and secret are deliberately absent, so that applying the
 #    base again never resets them. The install step sets redirectURIs to
 #    ["https://<route host>/oauth/callback"] and secret to the random value it
-#    also stores in the Secret dra-gpu-portal-portal-oauth-client (key
+#    also stores in the Secret opengpuaas-portal-oauth-client (key
 #    client_secret); see the comment at the top of proxy-deployment.yaml.
 apiVersion: oauth.openshift.io/v1
 kind: OAuthClient
 metadata:
-  name: dra-gpu-portal
+  name: opengpuaas
   labels:
     app.kubernetes.io/component: portal
 grantMethod: auto
@@ -23,3 +28,9 @@ scopeRestrictions:
   - literals:
       - user:info
       - user:check-access
+  - clusterRole:
+      roleNames:
+        - opengpuaas-namespace-labeler
+      namespaces:
+        - "*"
+      allowEscalation: false

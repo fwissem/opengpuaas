@@ -1,0 +1,43 @@
+# The alert on the login proxy, the only way into the portal. The proxy serves
+# no metrics, so this reads the count of its ready pods from the platform's
+# kube-state-metrics (one sample a minute). It is a PrometheusRule of its own
+# because the user-workload Prometheus does not hold that series: the component
+# user-workload-monitoring pins the other rules to that Prometheus and leaves
+# this one to the Thanos Ruler, which reads the platform's series too. With the
+# platform monitoring, the platform Prometheus evaluates both. The alert on the
+# OpenShift AI helper is here for the same series.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: opengpuaas-login
+  # Set, so this file applied alone lands beside the application; an overlay's
+  # namespace transformer replaces it.
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/name: opengpuaas
+    app.kubernetes.io/part-of: opengpuaas
+spec:
+  groups:
+    - name: opengpuaas-login
+      rules:
+        # No ready proxy pod for 5 minutes, or none for most of the last 10 (a
+        # crash loop). Silent when the Deployment or kube-state-metrics is gone.
+        - alert: OpenGPUaaSLoginDown
+          expr: max(kube_deployment_status_replicas_available{namespace="opengpuaas",deployment="opengpuaas-proxy"}) < 1 or (max(avg_over_time((kube_deployment_status_replicas_available{namespace="opengpuaas",deployment="opengpuaas-proxy"} > bool 0)[10m:1m])) < 0.5 and max(count_over_time(kube_deployment_status_replicas_available{namespace="opengpuaas",deployment="opengpuaas-proxy"}[10m:1m])) >= 8)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The login of the OpenGPUaaS portal is down
+            description: Users cannot sign in to the portal to reserve, renew or release a GPU; reservations and running pods are not affected. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=proxy"; if the pod restarts, "oc -n <application namespace> logs deployment/opengpuaas-proxy --previous" says why.
+        # The same for the helper of the OpenShift AI option (decision 101).
+        # Its metrics cannot tell: with the option off there is no helper, and
+        # nothing to say.
+        - alert: OpenGPUaaSOpenShiftAIHelperDown
+          expr: max(kube_deployment_status_replicas_available{namespace="opengpuaas",deployment="opengpuaas-openshift-ai"}) < 1 or (max(avg_over_time((kube_deployment_status_replicas_available{namespace="opengpuaas",deployment="opengpuaas-openshift-ai"} > bool 0)[10m:1m])) < 0.5 and max(count_over_time(kube_deployment_status_replicas_available{namespace="opengpuaas",deployment="opengpuaas-openshift-ai"}[10m:1m])) >= 8)
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: The OpenShift AI helper of OpenGPUaaS is down
+            description: In OpenShift AI, a new workbench or model server with the hardware profile of a reservation is refused, and none can change to such a profile or away from it; running ones keep their GPU and can be stopped, and other hardware profiles are not affected. First run "oc -n <application namespace> get pods -l app.kubernetes.io/component=openshift-ai"; if the pod restarts, "oc -n <application namespace> logs deployment/opengpuaas-openshift-ai --previous" says why.

@@ -1,0 +1,31 @@
+# The portal reads the billing records (decision 16) for the billing report
+# and its exports (step 8e), in the application namespace only: a Role, get
+# and list, no watch, no write. Who may see whose figures is the portal's
+# check on every request.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: opengpuaas-portal-billing
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/component: portal
+rules:
+  - apiGroups: ["opengpuaas.io"]
+    resources: ["gpuusagerecords"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: opengpuaas-portal-billing
+  namespace: opengpuaas
+  labels:
+    app.kubernetes.io/component: portal
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: opengpuaas-portal-billing
+subjects:
+  - kind: ServiceAccount
+    name: opengpuaas-portal
+    namespace: opengpuaas

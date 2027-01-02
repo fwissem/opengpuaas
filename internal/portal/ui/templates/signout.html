@@ -1,13 +1,16 @@
-{{define "title"}}{{if .SignOut.Done}}Signed out{{else}}Sign out{{end}} - GPU portal{{end}}
+{{define "title"}}{{if .SignOut.Done}}Signed out{{else}}Sign out{{end}} - OpenGPUaaS{{end}}
 {{define "head"}}{{if .SignOut.Done}}<meta http-equiv="refresh" content="1;url=/oauth/sign_out">{{end}}{{end}}
 {{define "content"}}
 {{if .SignOut.Done}}
-<div class="page-header">
-  <h1>Signed out</h1>
-</div>
-<p>You are signed out of the portal. The login proxy's sign-out opens next, then the OpenShift login page.</p>
-<p>On a shared computer, close the browser when you are done.</p>
-<p><a href="/oauth/sign_out">Continue</a></p>
+<section class="card card-narrow">
+  <p class="signin-brand">{{template "logo"}}</p>
+  <div class="page-header">
+    <h1>Signed out</h1>
+  </div>
+  <p>You are signed out of the portal and are being signed out of the cluster's login; press Continue if nothing happens.</p>
+  <p>On a shared computer, close the browser when you are done.</p>
+  <p class="signin-action"><a href="/oauth/sign_out">Continue</a></p>
+</section>
 {{else}}
 <div class="page-header">
   <h1>Sign out</h1>

@@ -1,0 +1,4 @@
+# Test-only values the full-history scan of a workflow_dispatch run flags (generic-api-key). Both are built for the
+# tests and are not secrets; one fingerprint per line (commit:file:rule:line).
+c9872178588b64f1c72d9a221fa52a92f56a5496:internal/pools/preflight_monitoring_test.go:generic-api-key:45
+e386bc525622fa3bf4b7dd84e5e91fa21365d4a8:internal/notify/notify_test.go:generic-api-key:37

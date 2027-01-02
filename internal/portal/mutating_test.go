@@ -1,18 +1,22 @@
 package portal
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 const testWritePath = "/api/v1/test-write"
@@ -27,7 +31,7 @@ type writeProbe struct {
 // withWriteRoute registers a fake POST route through mutating.
 func withWriteRoute(s testServer) *writeProbe {
 	p := &writeProbe{}
-	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, r *http.Request, id auth.Identity, fresh FreshChecker) {
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, id auth.Identity, fresh FreshChecker) {
 		p.called, p.id, p.fresh = true, id, fresh
 
 		w.WriteHeader(http.StatusNoContent)
@@ -109,7 +113,7 @@ func TestMutatingRoute(t *testing.T) {
 	if ok, err := p.fresh.CanCreatePodsFresh(context.Background(), p.id, "team-b"); !ok || err != nil {
 		t.Errorf("CanCreatePodsFresh = %v, %v", ok, err)
 	}
-	if list, err := p.fresh.UserNamespacesFresh(context.Background(), p.id); err != nil || len(list) != 2 {
+	if list, err := p.fresh.UserNamespacesFresh(context.Background(), p.id); err != nil || len(list) != 3 {
 		t.Errorf("UserNamespacesFresh = %+v, %v", list, err)
 	}
 	if ok, _ := p.fresh.IsAdminFresh(context.Background(), p.id); ok {
@@ -163,10 +167,16 @@ func TestMutatingRouteRefusals(t *testing.T) {
 	// A failing token review is 503.
 	s.tokens.mu.Lock()
 	s.tokens.revoked[tokenAlice] = false
-	s.tokens.err = errors.New("api down")
+	s.tokens.err = errors.New("synthetic-review-detail")
 	s.tokens.mu.Unlock()
 	if rec := postWrite(s, tokenAlice, cookie, tok, ""); rec.Code != http.StatusServiceUnavailable || p.called {
 		t.Fatalf("write during a review outage: %d", rec.Code)
+	}
+	if strings.Contains(s.logs.String(), "synthetic-review-detail") {
+		t.Fatal("authentication refusal logged external error details")
+	}
+	if !strings.Contains(s.logs.String(), "identity unavailable") {
+		t.Fatal("missing authentication outage category")
 	}
 }
 
@@ -190,6 +200,172 @@ func TestMutatingBodyLimit(t *testing.T) {
 	}
 }
 
+// TestWriteBurstIsLimitedBeforeTheTokenReview (F7): a burst of writes with
+// one token costs at most tokenWriteRateLimit fresh token reviews, on a
+// route whose handler applies no limit of its own (as sign-out); the rest
+// are 429 before any review.
+func TestWriteBurstIsLimitedBeforeTheTokenReview(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	before := s.tokens.calls
+	codes := map[int]int{}
+	for range 100 {
+		r := httptest.NewRequest("POST", testWritePath, nil)
+		r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+		r.Header.Set(auth.CSRFHeaderName, tok)
+		r.Header.Set("Origin", testPublicURL)
+		r.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		s.handler.ServeHTTP(rec, r)
+		codes[rec.Code]++
+	}
+	if got := s.tokens.calls - before; got > 60 {
+		t.Errorf("%d token reviews for 100 writes with one token, want at most 60", got)
+	}
+	if codes[http.StatusTooManyRequests] == 0 || codes[http.StatusNoContent] == 0 {
+		t.Errorf("answers %v, want writes then 429", codes)
+	}
+}
+
+// TestMultipartWriteIsRefused: no page posts multipart, so a multipart body,
+// which the field cap's ParseForm does not read, is refused with 415 before
+// any handler parses it.
+func TestMultipartWriteIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	for k, v := range map[string]string{auth.CSRFFieldName: tok, fieldNamespace: "team-b", fieldPool: "pool-a", fieldSize: "20Gi",
+		fieldDuration: "1h", fieldName: strings.Repeat("a", 900<<10)} {
+		if err := mw.WriteField(k, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("POST", routeAssign, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set(auth.DefaultTokenHeader, tokenAlice)
+	r.Header.Set("Origin", testPublicURL)
+	r.AddCookie(cookie)
+	if rec := serve(s, r); rec.Code != http.StatusUnsupportedMediaType || len(s.kube.created) != 0 {
+		t.Errorf("a multipart write with a 900 KB field: %d, want 415", rec.Code)
+	}
+}
+
+// writeAs posts to testWritePath with token, its CSRF cookie and token, from
+// origin.
+func writeAs(s testServer, token string, cookie *http.Cookie, csrf, origin string) int {
+	r := httptest.NewRequest("POST", testWritePath, nil)
+	r.Header.Set(auth.DefaultTokenHeader, token)
+	if cookie != nil {
+		r.Header.Set(auth.CSRFHeaderName, csrf)
+		r.AddCookie(cookie)
+	}
+	r.Header.Set("Origin", origin)
+	return serve(s, r).Code
+}
+
+// TestCrossOriginWritesDoNotDrainTheLimit: forged cross-origin admin writes
+// carrying the victim's token (the proxy forwards it) are counted apart, so
+// the victim's own writes are not refused.
+func TestCrossOriginWritesDoNotDrainTheLimit(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenRoot)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutatingAdmin(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	// Refused (403), and past 60 a minute limited in their own count (429).
+	for range 100 {
+		if code := writeAs(s, tokenRoot, cookie, tok, "https://evil.example.com"); code != http.StatusForbidden && code != http.StatusTooManyRequests {
+			t.Fatalf("a cross-origin write: %d, want 403 or 429", code)
+		}
+	}
+	if code := writeAs(s, tokenRoot, cookie, tok, testPublicURL); code != http.StatusNoContent {
+		t.Errorf("root's own write after 100 forged ones: %d, want 204", code)
+	}
+}
+
+// TestUnknownTokensDoNotEvictKnownBuckets: 10,001 requests with tokens never
+// reviewed do not evict the bucket of a user whose identity is known, so
+// they neither reset nor lose it.
+func TestUnknownTokensDoNotEvictKnownBuckets(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	for range TokenWriteRateLimit {
+		writeAs(s, tokenAlice, cookie, tok, testPublicURL)
+	}
+	if code := writeAs(s, tokenAlice, cookie, tok, testPublicURL); code != http.StatusTooManyRequests {
+		t.Fatalf("alice past her limit: %d, want 429", code)
+	}
+	for i := range 10_001 {
+		s.clk.Advance(time.Microsecond) // alice's bucket is the oldest; 10 ms refill nothing
+		writeAs(s, fmt.Sprint("sha256~junk-", i), nil, "", testPublicURL)
+	}
+	if code := writeAs(s, tokenAlice, cookie, tok, testPublicURL); code != http.StatusTooManyRequests {
+		t.Errorf("alice after 10,001 unknown tokens: %d, want still 429 (her bucket kept)", code)
+	}
+}
+
+// TestUnknownTokenReviewsAreBoundedTogether: tokens without a cached
+// identity share one bucket of UnknownTokenReviewRateLimit reviews a minute
+// for the whole portal, so 1,000 made-up tokens cost at most that many
+// reviews; alice, whose identity is cached, still writes.
+func TestUnknownTokenReviewsAreBoundedTogether(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenAlice)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutating(func(w http.ResponseWriter, _ *http.Request, _ auth.Identity, _ FreshChecker) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	before := s.tokens.calls
+	for i := range 1000 {
+		writeAs(s, fmt.Sprint("sha256~junk-", i), nil, "", testPublicURL)
+	}
+	if got := s.tokens.calls - before; got > 300 {
+		t.Errorf("%d token reviews for 1,000 made-up tokens in a minute, want at most 300", got)
+	}
+	if code := writeAs(s, tokenAlice, cookie, tok, testPublicURL); code != http.StatusNoContent {
+		t.Errorf("alice after the flood: %d, want 204", code)
+	}
+}
+
+// TestUnparsableWriteFormIs400: a form the write guard cannot parse (a body
+// over MaxWriteBodyBytes) is refused there with 400: Go's ParseForm keeps
+// its first result, so a handler parsing again would not see the error.
+func TestUnparsableWriteFormIs400(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	cookie, tok := csrfFor(t, s, tokenRoot)
+	s.srv.writes["POST "+testWritePath] = s.srv.mutatingAdmin(func(w http.ResponseWriter, r *http.Request, _ auth.Identity, _ FreshChecker) {
+		if err := r.ParseForm(); err != nil { // as the admin handlers do
+			s.srv.refuseBadForm(w, r)
+			return
+		}
+		s.srv.refuseNotFound(w, r)
+	})
+	r := httptest.NewRequest("POST", testWritePath, strings.NewReader("a="+strings.Repeat("b", MaxWriteBodyBytes)))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set(auth.DefaultTokenHeader, tokenRoot)
+	r.Header.Set(auth.CSRFHeaderName, tok)
+	r.Header.Set("Origin", testPublicURL)
+	r.AddCookie(cookie)
+	if rec := serve(s, r); rec.Code != http.StatusBadRequest {
+		t.Errorf("a body over the limit: %d, want 400", rec.Code)
+	}
+}
+
 func TestMethodsOnWritePath(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
@@ -209,9 +385,8 @@ func TestMethodsOnWritePath(t *testing.T) {
 func TestEveryWriteRouteIsWrapped(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew,
-		"POST " + routeAdminRenew, "POST " + routeAdminDelete, "POST " + routeAdminQuotaCreate, "POST " + routeAdminQuotaUpdate,
-		"POST " + routeAdminQuotaDelete} {
+	for _, want := range []string{"POST " + routeAssign, "POST " + routeRelease, "POST " + routeRenew, "POST " + routeExtend, "POST " + routeLifetime,
+		"POST " + routeAdminRenew, "POST " + routeAdminDelete} {
 		if _, ok := s.srv.writes[want]; !ok {
 			t.Errorf("write route %q is missing", want)
 		}
@@ -239,7 +414,7 @@ func TestEveryWriteRouteIsWrapped(t *testing.T) {
 
 // TestRefusedWriteLogsIdentity checks that a cross-origin or unauthenticated
 // write is logged with who it claims to be: the authenticated user on an
-// admin route, the claimed (never trusted) user and a token hash prefix on a
+// admin route, a header count and a token hash prefix on a
 // user route, and never the token itself.
 func TestRefusedWriteLogsIdentity(t *testing.T) {
 	t.Parallel()
@@ -257,19 +432,19 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 		want    map[string]string // attribute -> value; "" means absent
 	}{
 		{"user route, cross-origin", false, secret, "alice", "https://evil.example", false, false,
-			map[string]string{"claimedUser": "alice", "tokenHash": wantHash, "user": ""}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": wantHash, "user": ""}},
 		{"user route, no token", false, "", "mallory", testPublicURL, false, false,
-			map[string]string{"claimedUser": "mallory", "tokenHash": ""}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": ""}},
 		{"user route, hostile value", false, secret, "a\nb\x1b[31m" + strings.Repeat("x", 100), "https://evil.example", false, false,
-			map[string]string{"claimedUser": "a?b?[31m" + strings.Repeat("x", 64-8), "tokenHash": wantHash}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": wantHash}},
 		{"user route, bearer fallback", false, "", "alice", "https://evil.example", true, false,
-			map[string]string{"claimedUser": "alice", "tokenHash": wantHash}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1", "tokenHash": wantHash}},
 		{"user route, user header twice", false, secret, "alice", "https://evil.example", false, true,
-			map[string]string{"claimedUser": "alice", "claimedUserCount": "2"}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "2"}},
 		{"user route, bidi override", false, secret, "ali\xe2\x80\xaece\xe2\x80\x8b", "https://evil.example", false, false,
-			map[string]string{"claimedUser": "ali?ce?"}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1"}},
 		{"user route, character straddling the limit", false, secret, strings.Repeat("x", 63) + "\xc3\xa9y", "https://evil.example", false, false,
-			map[string]string{"claimedUser": strings.Repeat("x", 63)}},
+			map[string]string{"claimedUser": "", "claimedUserCount": "1"}},
 		{"admin route, cross-origin", true, tokenRoot, "root", "https://evil.example", false, false,
 			map[string]string{"user": "root", "claimedUser": "", "tokenHash": ""}},
 	} {
@@ -303,7 +478,7 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 			out := s.logs.String()
 			for _, banned := range []string{tt.token, secret, "cookie-secret"} {
 				if banned != "" && strings.Contains(out, banned) {
-					t.Fatalf("log carries %q: %s", banned, out)
+					t.Fatal("refusal log contains sensitive data")
 				}
 			}
 			var rec map[string]any
@@ -314,16 +489,16 @@ func TestRefusedWriteLogsIdentity(t *testing.T) {
 				}
 			}
 			if rec == nil {
-				t.Fatalf("no refusal logged: %s", out)
+				t.Fatal("no refusal logged")
 			}
 			for attr, want := range tt.want {
 				got, present := rec[attr].(string)
 				if f, ok := rec[attr].(float64); ok {
 					got, present = strconv.Itoa(int(f)), true
 				}
-				if want == "" && present {
-					t.Errorf("%s = %q, want absent", attr, got)
-				} else if want != "" && got != want {
+				if _, exists := rec[attr]; want == "" && exists {
+					t.Errorf("%s should be absent", attr)
+				} else if want != "" && (!present || got != want) {
 					t.Errorf("%s = %q, want %q", attr, got, want)
 				}
 			}

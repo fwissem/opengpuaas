@@ -1,0 +1,19 @@
+# Decision 48: a broad class over a pool's driver, the real NVIDIA shape
+# (the GPU Operator's gpu.nvidia.com selects every device of the driver that
+# also serves the per-model pools). vendor.gpu-c.example.com selects every
+# device of pool C's driver. A Component, added to overlays/static and
+# overlays/dynamic next to models-d.
+#
+# A class that can select a pool driver's devices and is not a pool must be
+# listed as protected: the development install lists it in
+# protectedDeviceClasses (the parameter ConfigMap and the three user-side
+# policies), or preflight check 14 fails and the operator holds the install.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+labels:
+  - pairs:
+      app.kubernetes.io/name: dra-example-driver
+      app.kubernetes.io/part-of: opengpuaas
+      opengpuaas/component: sim-driver
+resources:
+  - deviceclass.yaml

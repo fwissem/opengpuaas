@@ -1,0 +1,18 @@
+# An overlay that moves the application to another namespace but patches
+# only what the example overlay of an older version named: the binding
+# gpureservation-policy. Its updates binding, the identity literals and the
+# ConfigMap's identities still name opengpuaas, which install.sh refuses
+# (decision 79; TestInstallChecksOverlayIdentities).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: gpu-x
+resources:
+  - ../../../../../deploy/overlays/example
+patches:
+  - target:
+      kind: ValidatingAdmissionPolicyBinding
+      name: gpureservation-policy
+    patch: |-
+      - op: replace
+        path: /spec/paramRef/namespace
+        value: gpu-x

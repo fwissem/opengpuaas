@@ -1,0 +1,193 @@
+Device health (development-only simulated DRA driver, Part B card health).
+
+Applies on top of 0003-static-mig-layout.patch with `patch -p1`.
+
+Adds --unhealthy-cards (env UNHEALTHY_CARDS). Empty (the default) keeps
+today's behaviour byte for byte. Set, it is a comma list of
+<card index>=<reason>: memoryErrors or offBus put a NoSchedule taint
+<driver>/unhealthy=<reason> on every device of the card (Device.Taints, as a
+driver reports a faulty GPU); gone publishes none of the card's devices, as a
+card that dropped off the bus. An unknown reason or index panics at startup.
+The setting is read once at start, like MIG_LAYOUT.
+
+diff --git a/cmd/dra-example-kubeletplugin/main.go b/cmd/dra-example-kubeletplugin/main.go
+index 327de81..b4b6dad 100644
+--- a/cmd/dra-example-kubeletplugin/main.go
++++ b/cmd/dra-example-kubeletplugin/main.go
+@@ -67,6 +67,7 @@ type Flags struct {
+ 	gpuModel                      string
+ 	gpuMemory                     string
+ 	migLayout                     string
++	unhealthyCards                string
+ 	gpuDeviceStatus               bool
+ 	bindingConditions             bool
+ 	gpuAllowMultipleAllocations   bool
+@@ -87,7 +88,7 @@ type Config struct {
+ 
+ var validProfiles = map[string]func(flags Flags) profiles.Profile{
+ 	gpu.ProfileName: func(flags Flags) profiles.Profile {
+-		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel).WithMemory(flags.gpuMemory).WithMIGLayout(flags.migLayout)
++		return gpu.NewProfile(flags.nodeName, flags.numDevices, flags.gpuPartitions, flags.gpuDeviceStatus, flags.bindingConditions, flags.gpuAllowMultipleAllocations, flags.gpuPublishPCIeRoot, helpers.ParsePCIeRoots(flags.pcieRoots)).WithModel(flags.gpuModel).WithMemory(flags.gpuMemory).WithMIGLayout(flags.migLayout).WithUnhealthyCards(flags.unhealthyCards, flags.driverName)
+ 	},
+ 	cpu.ProfileName: func(flags Flags) profiles.Profile {
+ 		return cpu.NewProfile(flags.nodeName, flags.driverName, flags.cpuNUMANodes, flags.cpusPerNUMANode)
+@@ -241,6 +242,12 @@ func newApp() *cli.App {
+ 			Destination: &flags.migLayout,
+ 			EnvVars:     []string{"MIG_LAYOUT"},
+ 		},
++		&cli.StringFlag{
++			Name:        "unhealthy-cards",
++			Usage:       "Cards to report unhealthy: a comma list of <card index>=<reason>, reason memoryErrors or offBus (a NoSchedule taint on every device of the card) or gone (the card's devices are not published). Empty: every card is healthy.",
++			Destination: &flags.unhealthyCards,
++			EnvVars:     []string{"UNHEALTHY_CARDS"},
++		},
+ 		&cli.BoolFlag{
+ 			Name:        "gpu-device-status",
+ 			Usage:       "Enable adding allocated device attributes (e.g., model, uuid, driverVersion) into ResourceClaim.status.devices[].data. Disabled by default.",
+diff --git a/internal/profiles/gpu/gpu.go b/internal/profiles/gpu/gpu.go
+index 4c0526e..f5be4f7 100644
+--- a/internal/profiles/gpu/gpu.go
++++ b/internal/profiles/gpu/gpu.go
+@@ -22,6 +22,7 @@ import (
+ 	"fmt"
+ 	"maps"
+ 	"math/rand"
++	"strconv"
+ 	"strings"
+ 
+ 	"github.com/google/uuid"
+@@ -61,6 +62,8 @@ type Profile struct {
+ 	model                    string
+ 	memory                   string
+ 	migLayout                [][]resource.Quantity
++	unhealthy                map[int64]string
++	taintKey                 string
+ }
+ 
+ func NewProfile(nodeName string, numGPUs int, partitionsPerGPU int, enableDeviceStatus bool, bindingConditions bool, allowMultipleAllocations bool, publishPCIeRoot bool, pcieRoots []string) Profile {
+@@ -134,6 +137,55 @@ func (p Profile) WithMIGLayout(layout string) Profile {
+ 	return p
+ }
+ 
++// WithUnhealthyCards returns a copy of the profile that reports cards
++// unhealthy: a comma list of <card index>=<reason>. memoryErrors and offBus
++// put a NoSchedule taint <driver>/unhealthy=<reason> on every device of the
++// card, as a driver reports a faulty GPU; gone publishes none of the card's
++// devices, as a card that dropped off the bus. Empty keeps every card
++// healthy. An unknown reason or a bad index panics at startup.
++func (p Profile) WithUnhealthyCards(spec, driver string) Profile {
++	if spec == "" {
++		return p
++	}
++	p.unhealthy, p.taintKey = map[int64]string{}, driver+"/unhealthy"
++	for _, entry := range strings.Split(spec, ",") {
++		index, reason, ok := strings.Cut(strings.TrimSpace(entry), "=")
++		i, err := strconv.ParseInt(index, 10, 64)
++		switch {
++		case !ok || err != nil || i < 0 || i >= int64(p.numGPUs):
++			panic(fmt.Sprintf("UNHEALTHY_CARDS %q: %q is not <card index>=<reason> for one of the %d cards", spec, entry, p.numGPUs))
++		case reason != "memoryErrors" && reason != "offBus" && reason != "gone":
++			panic(fmt.Sprintf("UNHEALTHY_CARDS %q: reason %q is not memoryErrors, offBus or gone", spec, reason))
++		}
++		p.unhealthy[i] = reason
++	}
++	return p
++}
++
++// applyHealth taints or drops the devices of the unhealthy cards, found by
++// their index attribute.
++func (p Profile) applyHealth(devices []resourceapi.Device) []resourceapi.Device {
++	if len(p.unhealthy) == 0 {
++		return devices
++	}
++	var out []resourceapi.Device
++	for _, d := range devices {
++		reason := ""
++		if a, ok := d.Attributes["index"]; ok && a.IntValue != nil {
++			reason = p.unhealthy[*a.IntValue]
++		}
++		switch reason {
++		case "gone":
++			continue
++		case "":
++		default:
++			d.Taints = append(d.Taints, resourceapi.DeviceTaint{Key: p.taintKey, Value: reason, Effect: resourceapi.DeviceTaintEffectNoSchedule})
++		}
++		out = append(out, d)
++	}
++	return out
++}
++
+ // staticDevices returns the devices of card i under the static MIG layout:
+ // one plain device per slice, of type "mig" with its card in parentUUID, or
+ // for a card not in MIG mode one whole device of type "gpu". No counters: the
+@@ -301,6 +353,8 @@ func (p Profile) EnumerateDevices() (resourceslice.DriverResources, error) {
+ 		}
+ 	}
+ 
++	devices = p.applyHealth(devices)
++
+ 	if p.bindingConditions {
+ 		for i := range devices {
+ 			devices[i].BindingConditions = []string{BindingConditions}
+diff --git a/internal/profiles/gpu/health_test.go b/internal/profiles/gpu/health_test.go
+new file mode 100644
+index 0000000..646c84d
+--- /dev/null
++++ b/internal/profiles/gpu/health_test.go
+@@ -0,0 +1,55 @@
++package gpu
++
++import (
++	"testing"
++
++	resourceapi "k8s.io/api/resource/v1"
++)
++
++// TestWithUnhealthyCards: memoryErrors and offBus taint every device of the
++// card, gone drops them, other cards are untouched; empty changes nothing.
++func TestWithUnhealthyCards(t *testing.T) {
++	for _, layout := range []string{"", "40Gi,40Gi;80Gi", "none"} {
++		p := NewProfile("node", 3, 2, false, false, false, false, nil).WithMemory("80Gi").WithMIGLayout(layout).
++			WithUnhealthyCards("0=memoryErrors, 2=gone", "gpu-b.example.com")
++		res, err := p.EnumerateDevices()
++		if err != nil {
++			t.Fatal(err)
++		}
++		seen := map[int64]int{}
++		for _, s := range res.Pools["node"].Slices {
++			for _, d := range s.Devices {
++				i := *d.Attributes["index"].IntValue
++				seen[i]++
++				want := []resourceapi.DeviceTaint(nil)
++				if i == 0 {
++					want = []resourceapi.DeviceTaint{{Key: "gpu-b.example.com/unhealthy", Value: "memoryErrors", Effect: resourceapi.DeviceTaintEffectNoSchedule}}
++				}
++				if len(d.Taints) != len(want) || (len(want) == 1 && d.Taints[0] != want[0]) {
++					t.Errorf("layout %q, device %s: taints %v, want %v", layout, d.Name, d.Taints, want)
++				}
++			}
++		}
++		if seen[0] == 0 || seen[1] == 0 || seen[2] != 0 {
++			t.Errorf("layout %q: devices per card %v, want cards 0 and 1 only", layout, seen)
++		}
++	}
++	plain := NewProfile("node", 1, 0, false, false, false, false, nil).WithUnhealthyCards("", "x")
++	res, _ := plain.EnumerateDevices()
++	if d := res.Pools["node"].Slices[0].Devices[0]; len(d.Taints) != 0 {
++		t.Errorf("no setting: taints %v", d.Taints)
++	}
++}
++
++func TestWithUnhealthyCardsRefusesBadEntries(t *testing.T) {
++	for _, spec := range []string{"3=offBus", "x=offBus", "0", "0=hot", "-1=gone"} {
++		func() {
++			defer func() {
++				if recover() == nil {
++					t.Errorf("%q: no panic", spec)
++				}
++			}()
++			NewProfile("node", 3, 0, false, false, false, false, nil).WithUnhealthyCards(spec, "x")
++		}()
++	}
++}

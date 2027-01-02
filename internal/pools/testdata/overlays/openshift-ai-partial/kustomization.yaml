@@ -1,0 +1,16 @@
+# The OpenShift AI option without its webhook configuration: the bindings
+# would refuse every workload of a reservation. The preflight and install.sh
+# refuse it (decision 101; TestPreflightOpenShiftAI, TestInstallOpenShiftAI).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../../deploy/overlays/example
+components:
+  - ../../../../../deploy/components/openshift-ai
+patches:
+  - patch: |-
+      $patch: delete
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: MutatingWebhookConfiguration
+      metadata:
+        name: opengpuaas-openshift-ai

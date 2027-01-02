@@ -1,6 +1,6 @@
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: dra-gpu-portal
+namespace: opengpuaas
 resources:
   - crd
   - controller
@@ -11,5 +11,5 @@ resources:
   - monitoring
 labels:
   - pairs:
-      app.kubernetes.io/name: dra-gpu-portal
-      app.kubernetes.io/part-of: dra-gpu-portal
+      app.kubernetes.io/name: opengpuaas
+      app.kubernetes.io/part-of: opengpuaas

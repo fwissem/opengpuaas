@@ -1,0 +1,8 @@
+# The example overlay plus a CustomResourceDefinition whose schema gives
+# install.sh --typecheck-only no field path to wait for: it is refused before
+# anything is written (TestInstallTypecheckOnly).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../../deploy/overlays/example
+  - gadget-crd.yaml

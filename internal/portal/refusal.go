@@ -10,7 +10,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // Refusals. A refused request outside /api/ (a page, or a form's POST) gets
@@ -31,8 +31,8 @@ const (
 	textInternal     = "Something went wrong on the portal. Try again; if it keeps happening, tell an administrator."
 	textStale        = "This page was open too long, or your session changed. Reload the page and try again."
 	textTooMany      = "Too many changes in a short time. Wait a minute and try again."
-	textMethod       = "This address does not take that kind of request. Go back and use the page's own links and buttons."
-	textSignInAgain  = "Your session could not be used for this. Reload the page to sign in again, then try again."
+	textMethod       = "This link does not work that way. Go back and use the page's buttons."
+	textSignInAgain  = "Your session could not be used. Reload the page to sign in again."
 	textNoNamespace  = "The form names no namespace. Go back, choose one and try again."
 	textBadNamespace = "That is not a valid namespace name. Go back, choose a namespace from the list and try again."
 	textWriteFailEnd = ". Try again; if it keeps happening, tell an administrator."
@@ -43,9 +43,30 @@ func textNotAllowed(ns string) string {
 	return "You are not allowed to do this in namespace " + ns + "."
 }
 
-// textNotEnabled is the refusal of a write in a namespace not opted in.
-func textNotEnabled(ns string) string {
-	return "Namespace " + ns + " is not enabled for GPU assignments. An administrator must enable it."
+// textNoTeam is the refusal of a write in a namespace without a team: the
+// team label key is absent or empty there (or the namespace does not exist).
+// It does not name the key: the cluster administrator knows it.
+func textNoTeam(ns string) string {
+	return "Namespace " + ns + " has no team, so it cannot get GPUs. Ask a cluster administrator to add it to a team."
+}
+
+// textNoTeamYet is the row of a namespace without a team on My reservations
+// and the refusal of a request for it (decision 44).
+const textNoTeamYet = "This namespace has no team yet. Ask a cluster administrator to add it to one."
+
+// textNoLevel is what a namespace of a team with no GPU service level (no level
+// label, or one the levels do not name) shows on My reservations and Assign, and
+// the refusal of a write there. It does not name the administrator.
+const textNoLevel = "This namespace has no access level yet, so it cannot get GPUs. Ask an administrator to set one."
+
+// textLevelsUnreadable is what the pages show, and a write's refusal (503),
+// while the service level settings of the policy parameters cannot be read.
+const textLevelsUnreadable = "Access levels cannot be read now, so nothing can be reserved or changed. Try again in a moment."
+
+// textTeamDisabled is the refusal of a new assignment or a renewal in a team
+// an administrator switched off.
+func textTeamDisabled(team string) string {
+	return "An administrator switched team " + team + " off. It cannot reserve or add days until it is back on."
 }
 
 // isAPIPath tells whether r is under /api/, whose refusals stay plain.
@@ -84,9 +105,9 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, f refusal) {
 			data.User = id.User
 		}
 	}
-	// No identity for renderStatus: a refusal sets no cookie (no CSRF token
-	// is issued for the header's Sign out, which is then the link to GET
-	// /sign-out).
+	// No identity for renderStatus: a refusal sets no cookie and shows no
+	// user (its header's Sign out is the link to GET /sign-out, which needs
+	// no token).
 	s.renderStatus(w, r.WithContext(auth.WithIdentity(r.Context(), auth.Identity{})), f.code, "message", data)
 }
 
@@ -94,7 +115,21 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, f refusal) {
 // no user and leads to the inventory.
 func (s *Server) refuseNotFound(w http.ResponseWriter, r *http.Request) {
 	s.refuse(w, r, refusal{code: http.StatusNotFound, plain: "not found", title: "Not found", text: textNotFound,
-		back: routeInventory, backText: "Back to the inventory", anonymous: true})
+		back: routeInventory, backText: "Back to Free GPUs", anonymous: true})
+}
+
+// refuseReleased answers 404 for a reservation of a namespace the user may
+// act in that is gone: released in another tab, or never there. It says so
+// and leads to the page that lists the reservations (My reservations, or the
+// Admin view), not to the inventory.
+func (s *Server) refuseReleased(w http.ResponseWriter, r *http.Request) {
+	back, backText := routeNamespacesPage, "Back to My reservations"
+	if isAdminPath(r.URL.Path) {
+		back, backText = routeAdmin, "Back to Admin"
+	}
+	s.refuse(w, r, refusal{code: http.StatusNotFound, plain: "not found", title: "Already released",
+		text: "This reservation was already released, or it never existed. Nothing is left to change.",
+		back: back, backText: backText, anonymous: true})
 }
 
 // refuseUnavailable answers 503: an access review, the identity or the
@@ -122,9 +157,33 @@ func (s *Server) refuseNotAllowed(w http.ResponseWriter, r *http.Request, ns str
 	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Not allowed", text: text})
 }
 
-// refuseNotEnabled answers 403 for a write in a namespace not opted in.
-func (s *Server) refuseNotEnabled(w http.ResponseWriter, r *http.Request, ns string) {
-	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace not enabled", text: textNotEnabled(ns)})
+// refuseNoTeam answers 403 for a write in a namespace without a team.
+func (s *Server) refuseNoTeam(w http.ResponseWriter, r *http.Request, ns string) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Namespace without a team", text: textNoTeam(ns)})
+}
+
+// refuseNoTeamYet answers 422 to a request for a GPU in a namespace without
+// a team, with the sentence of its row on My reservations (decision 44).
+func (s *Server) refuseNoTeamYet(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusUnprocessableEntity, plain: "the namespace has no team", title: "Namespace without a team", text: textNoTeamYet})
+}
+
+// refuseNoLevel answers 403 for a user's write in a namespace of team
+// without a service level.
+func (s *Server) refuseNoLevel(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "No access level yet", text: textNoLevel})
+}
+
+// refuseLevelsUnreadable answers 503 for a user's write while the service
+// level settings cannot be read (levelSettingsOf logged why).
+func (s *Server) refuseLevelsUnreadable(w http.ResponseWriter, r *http.Request) {
+	s.refuse(w, r, refusal{code: http.StatusServiceUnavailable, plain: "service unavailable", title: "Access levels cannot be read", text: textLevelsUnreadable})
+}
+
+// refuseTeamDisabled answers 403 for a new assignment or a renewal in a team
+// switched off.
+func (s *Server) refuseTeamDisabled(w http.ResponseWriter, r *http.Request, team string) {
+	s.refuse(w, r, refusal{code: http.StatusForbidden, plain: "forbidden", title: "Team switched off", text: textTeamDisabled(team)})
 }
 
 // refuseStale answers 403 for a write whose CSRF token is missing, stale
@@ -208,13 +267,11 @@ func formPage(r *http.Request) (string, string) {
 		// The namespace of the form, when already read (formPage parses no
 		// body) and a valid name.
 		if ns := strings.TrimSpace(r.PostForm.Get(fieldNamespace)); ns != "" && len(validation.IsDNS1123Label(ns)) == 0 {
-			return routeAssign + "?" + url.Values{fieldNamespace: {ns}}.Encode(), "Back to the Assign form"
+			return routeAssign + "?" + url.Values{fieldNamespace: {ns}}.Encode(), "Back to Reserve a GPU"
 		}
-		return routeAssign, "Back to the Assign form"
+		return routeAssign, "Back to Reserve a GPU"
 	case strings.HasPrefix(p, routeNamespacesPage+"/"):
-		return routeNamespacesPage, "Back to My namespaces"
-	case p == routeAdminQuotas || strings.HasPrefix(p, routeAdminQuotas+"/") || strings.HasPrefix(p, routeAdminNamespaces+"/"):
-		return routeAdminQuotas, "Back to namespaces and quotas"
+		return routeNamespacesPage, "Back to My reservations"
 	case isAdminPath(p):
 		return routeAdmin, "Back to the Admin view"
 	}

@@ -7,7 +7,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: dra-gpu-portal-metrics-reader
+  name: opengpuaas-metrics-reader
   labels:
     app.kubernetes.io/component: monitoring
 rules:
@@ -17,13 +17,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: dra-gpu-portal-metrics-reader
+  name: opengpuaas-metrics-reader
   labels:
     app.kubernetes.io/component: monitoring
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: dra-gpu-portal-metrics-reader
+  name: opengpuaas-metrics-reader
 subjects:
   - kind: ServiceAccount
     name: prometheus-k8s

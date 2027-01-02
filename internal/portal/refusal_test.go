@@ -5,13 +5,12 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 // wantRefusalPage checks that rec is the message page of a refusal: code,
@@ -35,7 +34,7 @@ func wantRefusalPage(t *testing.T, rec *httptest.ResponseRecorder, code int, sen
 	if !strings.Contains(body, "<p><a href=\"/") {
 		t.Fatalf("no way back:\n%s", body)
 	}
-	if strings.Contains(body, `label-blue">Admin`) {
+	if strings.Contains(body, `pf-m-blue`) {
 		t.Fatalf("a refusal shows the Admin marker:\n%s", body)
 	}
 	checkSecurityHeaders(t, rec.Header())
@@ -58,7 +57,7 @@ func backLink(rec *httptest.ResponseRecorder) string {
 func isNotFoundPage(rec *httptest.ResponseRecorder) bool {
 	body := rec.Body.String()
 	return rec.Code == http.StatusNotFound && strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") &&
-		strings.Contains(body, textNotFound) && strings.Contains(body, `<a href="/inventory">Back to the inventory</a>`)
+		strings.Contains(body, textNotFound) && strings.Contains(body, `<a href="/inventory">Back to Free GPUs</a>`)
 }
 
 // TestRefusalPages drives every refusal of a browser request through the
@@ -92,11 +91,11 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("", "pool-a", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: namespace not opted in", code: 403, text: textNotEnabled("other"), back: "/assign?namespace=other",
+		{name: "assign: namespace without a team", code: 422, text: textNoTeamYet, back: "/assign?namespace=other",
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
 			}},
-		{name: "assign: namespace gone", code: 403, text: textNotEnabled("other"), back: "/assign?namespace=other",
+		{name: "assign: namespace gone", code: 403, text: textNoTeam("other"), back: "/assign?namespace=other",
 			setup: func(s testServer) { delete(s.kube.namespaces, "other") },
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeAssign, "alice", assignForm("other", "pool-a", "20Gi", "1h", ""), true)
@@ -178,7 +177,7 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, "/namespaces/team-b/assignments/gpu-x/release", "alice", releaseForm(s.kube.get("team-b", "gpu-x")), true)
 			}},
-		{name: "renew: not opted in any more", code: 403, text: textNotEnabled("team-b"), back: routeNamespacesPage,
+		{name: "renew: no team any more", code: 403, text: textNoTeam("team-b"), back: routeNamespacesPage,
 			setup: func(s testServer) {
 				idleAssignment(s, "team-b", "gpu-x")
 				s.kube.namespaces["team-b"].Labels = nil
@@ -204,8 +203,9 @@ func TestRefusalPages(t *testing.T) {
 			}},
 		{name: "write rate limit", code: 429, text: textTooMany, back: routeNamespacesPage,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+				// Only writes that reach the API use the budget (F8).
 				for range WriteRateLimit {
-					s.postForm(t, "/namespaces/team-b/assignments/nope/release", "alice", nil, true)
+					validAssign(t, s, "alice")
 				}
 				rec := s.postForm(t, "/namespaces/team-b/assignments/nope/release", "alice", nil, true)
 				if rec.Header().Get("Retry-After") == "" {
@@ -217,43 +217,43 @@ func TestRefusalPages(t *testing.T) {
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.postForm(t, routeSignOut, "alice", nil, false, "Referer", testPublicURL+"/inventory")
 			}},
-		{name: "page: method not taken", code: 405, text: "This address does not take that kind of request.", back: "/namespaces?x=1",
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+		{name: "page: method not taken", code: 405, text: "This link does not work that way. Go back and use the page's buttons.", back: "/namespaces?x=1",
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodPut, "/inventory", "alice", "Referer", testPublicURL+"/namespaces?x=1")
 			}},
-		{name: "page: Referer of another site is no way back", code: 405, text: "This address does not take that kind of request.", back: "/",
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+		{name: "page: Referer of another site is no way back", code: 405, text: "This link does not work that way.", back: "/",
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodPut, "/inventory", "alice", "Referer", "https://evil.example.com/namespaces")
 			}},
 		{name: "page: unknown path", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, "/no-such-page", "alice")
 			}},
 		{name: "page: release confirmation of a hidden namespace", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, "/namespaces/team-a/assignments/gpu-x/release", "alice")
 			}},
 		{name: "page: Admin view for a non-administrator", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.do(http.MethodGet, routeAdminQuotas, "alice")
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
+				return s.do(http.MethodGet, routeAdminPools, "alice")
 			}},
 		{name: "page: admin check fails", code: 503, text: textUnavailable, back: "/",
 			setup: func(s testServer) { s.sar.failNamespaces = []string{""} },
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, routeAdmin, "root")
 			}},
 		{name: "page: identity unavailable", code: 503, text: textUnavailable, back: "/",
 			setup: func(s testServer) { s.tokens.err = errors.New("timeout") },
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
+			req: func(_ *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.do(http.MethodGet, routeNamespacesPage, "alice")
 			}},
 		{name: "admin write: non-administrator", code: 404, text: textNotFound, back: routeInventory,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/team-b/create", "alice", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, true)
+				return s.adminPost(t, "/admin/assignments/team-b/gpu-x/delete", "alice", nil, true)
 			}},
-		{name: "admin write: stale token", code: 403, text: textStale, back: routeAdminQuotas,
+		{name: "admin write: stale token", code: 403, text: textStale, back: routeAdmin,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/team-b/create", "root", url.Values{fieldPool: {"pool-a"}, fieldDevices: {"1"}}, false)
+				return s.adminPost(t, "/admin/assignments/team-b/gpu-x/delete", "root", nil, false)
 			}},
 		{name: "admin write: foreign origin", code: 403, text: textStale, back: routeAdmin,
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
@@ -267,15 +267,6 @@ func TestRefusalPages(t *testing.T) {
 			setup: func(s testServer) { s.sar.failNamespaces = []string{"team-b"} },
 			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
 				return s.adminPost(t, "/admin/assignments/team-b/gpu-x/delete", "root", nil, true)
-			}},
-		{name: "admin write: quota write fails", code: 502, text: "The change could not be made: the cluster did not accept it.", back: routeAdminQuotas,
-			setup: func(s testServer) { s.kube.createErr = errors.New("connection reset") },
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/team-b/create", "root", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"1"}}, true)
-			}},
-		{name: "admin write: quota of a missing namespace", code: 404, text: textNotFound, back: routeInventory,
-			req: func(t *testing.T, s testServer) *httptest.ResponseRecorder {
-				return s.adminPost(t, "/admin/quotas/nowhere/create", "root", url.Values{fieldPool: {"pool-b"}, fieldDevices: {"1"}}, true)
 			}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -292,7 +283,7 @@ func TestRefusalPages(t *testing.T) {
 				body := rec.Body.String()
 				if rec.Code != tt.code || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") ||
 					!strings.Contains(body, html.EscapeString(tt.text)) || !strings.Contains(body, `class="alert alert-danger"`) ||
-					!strings.Contains(body, `name="csrf_token" value="`) || strings.Contains(body, `label-blue">Admin`) {
+					!strings.Contains(body, `name="csrf_token" value="`) || strings.Contains(body, `pf-m-blue`) {
 					t.Fatalf("code %d, want %d and the form with %q:\n%s", rec.Code, tt.code, tt.text, body)
 				}
 				checkSecurityHeaders(t, rec.Header())
@@ -413,7 +404,8 @@ func TestRefusalHelpers(t *testing.T) {
 		{"write failed", func(w http.ResponseWriter, r *http.Request) {
 			s.srv.refuseWriteFailed(w, r, "the quota could not be written", apierrors.NewServiceUnavailable("down"))
 		}, 502, "The change could not be made: the cluster's API is not available.", "the quota could not be written\n"},
-		{"not enabled", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseNotEnabled(w, r, "team-x") }, 403, textNotEnabled("team-x"), "forbidden\n"},
+		{"no team", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseNoTeam(w, r, "team-x") }, 403, textNoTeam("team-x"), "forbidden\n"},
+		{"team off", func(w http.ResponseWriter, r *http.Request) { s.srv.refuseTeamDisabled(w, r, "vision") }, 403, textTeamDisabled("vision"), "forbidden\n"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// serial: one server and its log buffer shared by the rows
@@ -428,6 +420,49 @@ func TestRefusalHelpers(t *testing.T) {
 			if rec.Code != tt.code || rec.Body.String() != tt.plain {
 				t.Fatalf("API: %d %q", rec.Code, rec.Body.String())
 			}
+		})
+	}
+}
+
+// TestMessagePageLook: the message page sits in a narrow column; its alert
+// is the success or the danger one by kind, with the same text, then the
+// code block and the way back.
+func TestMessagePageLook(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, tt := range []struct {
+		name  string
+		done  bool
+		alert string
+	}{
+		{name: "refusal", alert: `<div class="alert alert-danger" role="alert">x &amp; y</div>`},
+		{name: "success", done: true, alert: `<div class="alert alert-success" role="status">x &amp; y</div>`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			msg := &messagePage{
+				Title:    "Done or not",
+				Text:     "x & y",
+				Done:     tt.done,
+				Code:     "kubectl get pods",
+				Back:     routeInventory,
+				BackText: "Back to Free GPUs",
+			}
+			rec := httptest.NewRecorder()
+			s.srv.renderStatus(
+				rec,
+				httptest.NewRequest(http.MethodGet, "/x", nil),
+				http.StatusOK,
+				"message",
+				pageData{User: "alice", Message: msg},
+			)
+			wantInOrder(t, tt.name, mainContent(rec.Body.String()),
+				`<div class="narrow">`,
+				`<div class="page-header">`,
+				`<h1>Done or not</h1>`,
+				tt.alert,
+				`<pre class="snippet" tabindex="0">kubectl get pods</pre>`,
+				`<p><a href="/inventory">Back to Free GPUs</a></p>`,
+			)
 		})
 	}
 }

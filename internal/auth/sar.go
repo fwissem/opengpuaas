@@ -15,19 +15,19 @@ import (
 
 const (
 	// APIGroup is the API group of the portal's resources.
-	APIGroup = "gaas.dra-gpu-portal.io"
+	APIGroup = "opengpuaas.io"
 
 	// AdminResource and AdminVerb form the marker permission that makes a
 	// user a portal administrator: verb "administer" on the virtual
-	// subresource gpuassignments/admin of APIGroup, at cluster scope. The
+	// subresource gpureservations/admin of APIGroup, at cluster scope. The
 	// subresource does not exist and the verb is custom; the authorizer
 	// evaluates RBAC rules on the strings alone, so a rule naming them is
 	// enough. A custom verb keeps read-only wildcard roles (resources "*"
 	// with verbs get, list, watch) from qualifying. The admin ClusterRole
-	// (--admin-cluster-role, gaas-admin by default) must grant exactly this
+	// (--admin-cluster-role, opengpuaas-admin by default) must grant exactly this
 	// rule and be bound with a ClusterRoleBinding. A holder of verb "*" on
 	// it, such as cluster-admin, is an administrator too.
-	AdminResource = "gpuassignments/admin"
+	AdminResource = "gpureservations/admin"
 	AdminVerb     = "administer"
 
 	// SAR results, the values of the result label of portal_sar_total.
@@ -134,12 +134,25 @@ func (c *Checker) CanFresh(ctx context.Context, id Identity, verb, group, resour
 	return c.check(ctx, id, verb, group, resource, namespace, name, true)
 }
 
+// Cached is Can from the cache alone: ok is false when no answer is kept,
+// and nothing is asked of the API either way. For a reader that must never
+// start a review (the portal's version poll).
+func (c *Checker) Cached(id Identity, verb, group, resource, namespace, name string) (allowed, ok bool) {
+	return c.cache.Get(reviewKey(id, verb, group, resource, namespace, name))
+}
+
+// reviewKey is the cache key of one review.
+func reviewKey(id Identity, verb, group, resource, namespace, name string) string {
+	res, sub, _ := strings.Cut(resource, "/")
+	return id.Key() + "\x00" + strings.Join([]string{verb, group, res, sub, namespace, name}, "\x00")
+}
+
 func (c *Checker) check(ctx context.Context, id Identity, verb, group, resource, namespace, name string, fresh bool) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	res, sub, _ := strings.Cut(resource, "/")
-	key := id.Key() + "\x00" + strings.Join([]string{verb, group, res, sub, namespace, name}, "\x00")
+	key := reviewKey(id, verb, group, resource, namespace, name)
 	flightKey := "cached\x00" + key
 	if fresh {
 		// A fresh check never joins a review that started earlier for a

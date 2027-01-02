@@ -1,0 +1,15 @@
+# A pool: the cards of one model, as Admin > Pools proposes it for a model of
+# the NVIDIA driver without a pool. Pinned to the driver, one product name.
+# Replace the product name with yours (oc get resourceslices -o yaml shows
+# productName), and add one such file per card model.
+apiVersion: resource.k8s.io/v1
+kind: DeviceClass
+metadata:
+  name: nvidia-a100-sxm4-80gb.gpu.nvidia.com
+  labels:
+    app.kubernetes.io/part-of: opengpuaas
+    app.kubernetes.io/managed-by: opengpuaas
+spec:
+  selectors:
+    - cel:
+        expression: 'device.driver == "gpu.nvidia.com" && device.attributes["gpu.nvidia.com"].productName == "NVIDIA A100-SXM4-80GB"'

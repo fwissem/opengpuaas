@@ -1,18 +1,18 @@
 # The controller's metrics endpoint, HTTPS on 8443, scraped by the platform
 # Prometheus through the ServiceMonitor in deploy/base/monitoring. The
 # service CA signs a certificate for
-# dra-gpu-portal-controller-metrics.dra-gpu-portal.svc into the Secret named
+# opengpuaas-controller-metrics.opengpuaas.svc into the Secret named
 # below, which the controller serves (--metrics-cert-dir); the scraper
 # verifies it against the service CA. Every request needs a bearer token
 # allowed to get the non-resource URL /metrics.
 apiVersion: v1
 kind: Service
 metadata:
-  name: dra-gpu-portal-controller-metrics
+  name: opengpuaas-controller-metrics
   labels:
     app.kubernetes.io/component: controller
   annotations:
-    service.beta.openshift.io/serving-cert-secret-name: dra-gpu-portal-controller-metrics-tls
+    service.beta.openshift.io/serving-cert-secret-name: opengpuaas-controller-metrics-tls
 spec:
   type: ClusterIP
   selector:

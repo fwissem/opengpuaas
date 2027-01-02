@@ -1,0 +1,14 @@
+{{define "title"}}Billing - OpenGPUaaS{{end}}
+{{define "content"}}
+<div class="page-header">
+  <h1>Billing</h1>
+  <p class="muted">What your team reserved and what it cost, month by month.</p>
+</div>
+{{with .Billing}}
+{{if .NoTeam}}
+{{template "emptystate" (emptyState 2 "No team of yours" "None of your namespaces has a team yet. A cluster administrator adds a namespace to a team." "/help" "Read how to get GPU access")}}
+{{else}}
+{{template "billingreport" .}}
+{{end}}
+{{end}}
+{{end}}

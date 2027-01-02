@@ -9,6 +9,7 @@ package pools
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strings"
@@ -16,6 +17,15 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
+
+// WarnWithoutPools logs at the start of the controller and of the portal that
+// their list of pools is empty. That is what the removal of the last pool
+// leaves: nothing is offered, and what is still held is released as usual.
+func WarnWithoutPools(logger *slog.Logger, names []string) {
+	if len(names) == 0 {
+		logger.Warn("no pool is set (--pools): no GPU can be reserved until an administrator adds a pool; running reservations go on and are released as usual")
+	}
+}
 
 // driverSelector matches `device.driver == "<x>"` or `device.driver == '<x>'`
 // inside a CEL expression. The regexp is never modified after compilation.
@@ -186,19 +196,21 @@ func (b Bypass) Message() string {
 	return fmt.Sprintf("DeviceClass %s selects devices of pool driver %s but is not a pool; claims through it bypass the GPU portal", b.Class, b.Driver)
 }
 
-// Bypassing returns the classes, in the order of classes, that are not
-// pools and that no CEL selector proves to be outside the pool drivers
-// (drivers, from PoolDrivers). The only proof is a selector pinned (AnchoredPins) to a
+// Bypassing returns the classes, in the order of classes, that are neither
+// pools nor protected and that no CEL selector proves to be outside the
+// pool drivers (drivers, from PoolDrivers, which reads the pool classes
+// only). A protected class (decision 48) is not a pool but is covered by
+// the users' write protection, so it bypasses nothing. The only proof is a selector pinned (AnchoredPins) to a
 // driver that is not a pool driver; every other class bypasses, among them
 // a class without selectors, a selector of true, device.driver != "x",
 // startsWith or matches, and selectors on attributes only. A pool class
 // that pins no driver adds no driver: callers refuse it first.
 // scripts/preflight.sh ports the same rule to awk; keep them equal.
-func Bypassing(classes []resourcev1.DeviceClass, pools, drivers []string) []Bypass {
+func Bypassing(classes []resourcev1.DeviceClass, pools, protected, drivers []string) []Bypass {
 	var found []Bypass
 	for i := range classes {
 		c := &classes[i]
-		if slices.Contains(pools, c.Name) {
+		if slices.Contains(pools, c.Name) || slices.Contains(protected, c.Name) {
 			continue
 		}
 		pins := Pins(c)
@@ -238,16 +250,17 @@ func Partition(bs []Bypass, ack []string) (kept []Bypass, acknowledged, ignored 
 	return kept, slices.Compact(acknowledged), slices.Compact(ignored)
 }
 
-// Outside returns the classes, in the order of classes, that are not pools
-// and not acknowledged pin-less classes. While a pool has no DeviceClass
-// its drivers are unknown, so none of them can be proved safe; an
+// Outside returns the classes, in the order of classes, that are not pools,
+// not protected and not acknowledged pin-less classes. While a pool has no
+// DeviceClass its drivers are unknown, so none of them can be proved safe; an
 // acknowledgement covers only a class pinned to no driver, as in
-// Partition, since a pinned class may be pinned to that unknown driver.
-func Outside(classes []resourcev1.DeviceClass, pools, acknowledged []string) []string {
+// Partition, since a pinned class may be pinned to that unknown driver. A
+// protected class is covered by the write protection whatever it pins.
+func Outside(classes []resourcev1.DeviceClass, pools, protected, acknowledged []string) []string {
 	var names []string
 	for i := range classes {
 		c := &classes[i]
-		if slices.Contains(pools, c.Name) || (slices.Contains(acknowledged, c.Name) && len(Pins(c)) == 0) {
+		if slices.Contains(pools, c.Name) || slices.Contains(protected, c.Name) || (slices.Contains(acknowledged, c.Name) && len(Pins(c)) == 0) {
 			continue
 		}
 		names = append(names, c.Name)

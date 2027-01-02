@@ -1,2 +1,2 @@
-// Package controller holds the reconcilers of the DRA GPU Portal controller.
+// Package controller holds the reconcilers of the OpenGPUaaS controller.
 package controller

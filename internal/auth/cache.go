@@ -27,17 +27,17 @@ type cacheEntry[V any] struct {
 	expires time.Time
 }
 
-// NewCache returns a cache keeping entries for ttl, holding at most max
-// entries (DefaultCacheSize when max is not positive), and reading the time
+// NewCache returns a cache keeping entries for ttl, holding at most limit
+// entries (DefaultCacheSize when limit is not positive), and reading the time
 // from now (time.Now when nil).
-func NewCache[V any](ttl time.Duration, max int, now func() time.Time) *Cache[V] {
-	if max <= 0 {
-		max = DefaultCacheSize
+func NewCache[V any](ttl time.Duration, limit int, now func() time.Time) *Cache[V] {
+	if limit <= 0 {
+		limit = DefaultCacheSize
 	}
 	if now == nil {
 		now = time.Now
 	}
-	return &Cache[V]{ttl: ttl, max: max, now: now, order: list.New(), items: map[string]*list.Element{}}
+	return &Cache[V]{ttl: ttl, max: limit, now: now, order: list.New(), items: map[string]*list.Element{}}
 }
 
 // Get returns the value stored under key if it has not expired.

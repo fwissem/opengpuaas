@@ -2,13 +2,13 @@ package portal
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +17,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
-	"github.com/fwissem/dra-gpu-portal/internal/auth"
+	"github.com/fwissem/opengpuaas/internal/auth"
 )
 
 type testServer struct {
@@ -28,6 +28,8 @@ type testServer struct {
 	logs    *bytes.Buffer
 	clk     *fakeClock
 	kube    *fakeKube
+	// invr is the cluster behind the inventory (newInvReader).
+	invr *invReader
 }
 
 func newTestServer(t *testing.T) testServer {
@@ -41,25 +43,22 @@ func newTestServer(t *testing.T) testServer {
 	checker := auth.NewChecker(sar, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
 	tokens := &fakeTokens{revoked: map[string]bool{}}
 	authn := auth.NewAuthenticator(tokens, auth.AuthenticatorOptions{TokenHeader: cfg.TokenHeader, UserHeader: cfg.UserHeader, CacheTTL: cfg.IdentityCacheTTL, Timeout: cfg.RequestTimeout, Now: clk.Now})
-	ns := NewNamespaces(reader, checker, cfg.OptInLabel, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
+	ns := NewNamespaces(reader, checker, nil, cfg.NamespaceConcurrency, cfg.SARCacheTTL, cfg.RequestTimeout, clk.Now)
 	logs := &bytes.Buffer{}
 	csrf, err := auth.NewCSRF()
 	if err != nil {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	inv := NewInventory(newInvReader(), cfg, log, clk.Now)
+	invr := newInvReader()
+	inv := NewInventory(invr, cfg, log, clk.Now)
 	kube := newFakeKube()
 	srv, err := NewServer(cfg, authn, checker, ns, csrf, inv, kube, log)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv.now = clk.Now
-	// The quota fence check, as main runs it at start: the fake denies the
-	// probe as portal-quota-protection does.
-	srv.CheckQuotaFence(context.Background())
-	srv.CheckNamespaceFence(context.Background())
-	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk, kube: kube}
+	return testServer{handler: srv.Handler(), srv: srv, tokens: tokens, sar: sar, logs: logs, clk: clk, kube: kube, invr: invr}
 }
 
 func (s testServer) do(method, path, user string, extra ...string) *httptest.ResponseRecorder {
@@ -80,7 +79,7 @@ func (s testServer) do(method, path, user string, extra ...string) *httptest.Res
 func checkSecurityHeaders(t *testing.T, h http.Header) {
 	t.Helper()
 	want := map[string]string{
-		"Content-Security-Policy": "default-src 'self'; script-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+		"Content-Security-Policy": wantCSP,
 		"X-Content-Type-Options":  "nosniff",
 		"Referrer-Policy":         "same-origin",
 		"Cache-Control":           "no-store",
@@ -136,6 +135,35 @@ func TestRoutes(t *testing.T) {
 				t.Errorf("Allow = %q", rec.Header().Get("Allow"))
 			}
 		})
+	}
+}
+
+// TestLongPathIsCheap (F12): a 100 kB path, with or without /api/, is 404
+// without being split once per route pattern (tens of megabytes before the
+// guard). Not parallel: it reads the process's allocation counter.
+func TestLongPathIsCheap(t *testing.T) {
+	s := newTestServer(t)
+	for _, path := range []string{"/" + strings.Repeat("a/", 50_000), "/api/v1/" + strings.Repeat("a/", 50_000)} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		rec := s.do("GET", path, "alice")
+		runtime.ReadMemStats(&after)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%.12s... (%d bytes): %d, want 404", path, len(path), rec.Code)
+		}
+		if got := after.TotalAlloc - before.TotalAlloc; got > 4<<20 {
+			t.Errorf("%.12s... (%d bytes): %d bytes allocated, want at most 4 MiB", path, len(path), got)
+		}
+	}
+}
+
+// TestLongQueryOnUnknownPathIsNotFound: the field cap applies to a route's
+// query; an unknown path is 404 whatever its query.
+func TestLongQueryOnUnknownPathIsNotFound(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	if rec := s.do("GET", "/no-such-page?x="+strings.Repeat("a", maxFieldBytes+1), "alice"); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown path with a long query: %d, want 404", rec.Code)
 	}
 }
 
@@ -252,11 +280,11 @@ func TestNamespacesRoute(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	want := []Namespace{{Name: "team-b", Writable: true}, {Name: "team-c"}}
+	want := []Namespace{{Name: "other", Writable: true, NoTeam: true}, {Name: "team-b", Writable: true}, {Name: "team-c"}}
 	if !slices.Equal(got.Namespaces, want) {
 		t.Fatalf("namespaces = %+v, want %+v", got.Namespaces, want)
 	}
-	if !strings.Contains(rec.Body.String(), `"writable":true`) {
+	if !strings.Contains(rec.Body.String(), `"writable":true`) || !strings.Contains(rec.Body.String(), `"noTeam":true`) {
 		t.Errorf("body %s", rec.Body.String())
 	}
 
@@ -413,5 +441,27 @@ func TestTokenReviewOutageIs503(t *testing.T) {
 	s.tokens.mu.Unlock()
 	if rec := s.do("GET", "/api/v1/me", "nobody"); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("code = %d, want 401", rec.Code)
+	}
+}
+
+// wantCSP is the policy decided for the interface (owner's design pass of
+// 30 Nov 2026): own scripts, styles, fonts and images only.
+const wantCSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+
+func TestCSPOnEveryKindOfResponse(t *testing.T) {
+	t.Parallel()
+	s := newTestServer(t)
+	for _, tt := range []struct{ method, path, user string }{
+		{"GET", "/inventory", "alice"},
+		{"GET", "/static/portal.css", ""},
+		{"GET", "/static/nope.css", ""},
+		{"GET", "/nope", "alice"},
+		{"GET", "/inventory", ""},
+		{"POST", "/assign", "alice"},
+		{"GET", "/api/v1/me", "alice"},
+	} {
+		if got := s.do(tt.method, tt.path, tt.user).Header().Get("Content-Security-Policy"); got != wantCSP {
+			t.Errorf("%s %s: CSP = %q", tt.method, tt.path, got)
+		}
 	}
 }

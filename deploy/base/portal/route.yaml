@@ -6,7 +6,7 @@
 apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
-  name: dra-gpu-portal
+  name: opengpuaas
   labels:
     app.kubernetes.io/component: portal
   annotations:
@@ -15,7 +15,7 @@ metadata:
 spec:
   to:
     kind: Service
-    name: dra-gpu-portal
+    name: opengpuaas
     weight: 100
   port:
     targetPort: https

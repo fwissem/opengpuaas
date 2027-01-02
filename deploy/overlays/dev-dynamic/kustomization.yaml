@@ -1,0 +1,24 @@
+# Development only: the application on dynamic MIG (decision 26, Technology
+# Preview, not for production). A Component, so that it adds to the private
+# development overlay that sets the images and the rest:
+#   components:
+#     - ../../overlays/dev-dynamic    (the path from your overlay)
+# It sets migMode Dynamic with the Technology Preview acknowledgment in the
+# policy parameters, which the controller reads live. Pair it with the
+# simulated driver's hack/sim-driver/deploy/overlays/dynamic; without either
+# the pools are held (MIGModeMismatch). On a running cluster
+# make sim-mode MODE=dynamic sets the same two keys and restarts the driver.
+# An operator install sets spec.mig on the OpenGPUaaS instead.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: ConfigMap
+      name: opengpuaas-policy-params
+    patch: |-
+      - op: replace
+        path: /data/migMode
+        value: Dynamic
+      - op: replace
+        path: /data/migTechnologyPreviewAcknowledged
+        value: "true"
