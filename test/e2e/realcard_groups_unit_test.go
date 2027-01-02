@@ -306,7 +306,7 @@ func TestOwnEnd(t *testing.T) {
 		{"all gone after Expired", []step{before, at, {30, noPod}, {60, gone}}, true, false},
 		{"still there without pod and claim", []step{before, at, {30, func(l *endLook) { noPod(l); l.claim = seenObject{uid: "another"} }}}, true, false},
 		{"the claim stays", []step{before, at, {30, noPod}}, false, false},
-		{"gone, and never Expired", []step{before, {30, gone}}, false, false},
+		{"gone, and never Expired", []step{before, {20, gone}}, false, false},
 		{"another reservation of the name", []step{before, at, {30, func(l *endLook) { gone(l); l.reservation.uid = "another" }}}, false, true},
 		{"Expired, then being released", []step{before, at, {30, func(l *endLook) { l.phase, l.reservation.ending = v1alpha1.PhaseReleasing, true }}, {60, gone}}, true, false},
 		{"Reserved again after Expired", []step{before, at, {30, nil}}, false, true},

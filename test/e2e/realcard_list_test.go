@@ -472,7 +472,7 @@ func TestRealCardParts(t *testing.T) {
 		if m := testFunc.FindStringSubmatch(line); m != nil {
 			top = m[1]
 		}
-		if m := regexp.MustCompile(`t\.Run\("([^"]*)"`).FindStringSubmatch(line); m != nil {
+		for _, m := range regexp.MustCompile(`t\.Run\("([^"]*)"`).FindAllStringSubmatch(line, -1) {
 			inCode[top+"/"+m[1]] = true
 		}
 	}

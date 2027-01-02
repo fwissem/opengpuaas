@@ -129,8 +129,8 @@ func TestSourceReads(t *testing.T) {
 func TestMakeLoadPod(t *testing.T) {
 	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "other"}}}}
 	makeLoadPod(pod, "image")
-	if d := pod.Spec.ActiveDeadlineSeconds; d == nil || *d != 3600 {
-		t.Errorf("deadline %v, want an hour: after a time-out of go test nothing else ends the load", d)
+	if d := pod.Spec.ActiveDeadlineSeconds; d == nil || *d != 7200 {
+		t.Errorf("deadline %v, want two hours: after a time-out of go test nothing else ends the load", d)
 	}
 	if c := pod.Spec.Containers[0]; c.Image != "image" || !strings.Contains(strings.Join(c.Command, " "), loadProgram) {
 		t.Errorf("container %+v", c)
