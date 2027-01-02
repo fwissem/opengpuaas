@@ -2,7 +2,7 @@
 // U4-U5 (reserve a slice, and one that has a price), U6 (a whole card), U9 (add days), U12-U14
 // (release). The user is the persona "team": it edits one namespace that has
 // a team and the level default.
-import { datesOf, openHistory, openReserveForm, pickRow, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
+import { datesOf, openHistory, openReserveForm, pickRow, plainText, reservedAlert, row, setName, sliceRow, toast, zones } from '../lib/portal.mjs';
 
 const READY = /^Ready$/;
 
@@ -47,8 +47,8 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      // One row of the one list: "<GPU> - 20 GB slice - N of M free" (F9 PR 3).
-      await pickRow(w, fx.poolSlice, /20\s*GB slice - \d+ of \d+ free/, 'Size');
+      // One row of the one list: "<GPU> - 20 GB slice - N of M free" (F9 PR 3), with the size of the fixtures.
+      await pickRow(w, fx.poolSlice, sliceRow(w, ' - \\d+ of \\d+ free'), 'Size');
       await setName(w, fx.reservation);
       await w.click(page.getByRole('button', { name: 'Reserve', exact: true }), 'Reserve');
       const url = new URL(page.url());
@@ -79,7 +79,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickRow(w, fx.poolSlice, /20\s*GB slice - \d+ of \d+ free/, 'Size');
+      await pickRow(w, fx.poolSlice, sliceRow(w, ' - \\d+ of \\d+ free'), 'Size');
       await setName(w, fx.reservation);
       const box = page.getByLabel('Use with OpenShift AI');
       w.must(!(await box.isChecked()), 'the box Use with OpenShift AI is checked before the user chose it');

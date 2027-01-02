@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,10 +26,6 @@ import (
 // The fixtures of the browser journeys that need more than a namespace: each
 // function makes its objects with the helpers of this package and leaves the
 // cleanup to the test's t.Cleanup, so a journey leaves nothing behind.
-
-// slicesOfFirstPool is how many slices the simulated driver's first pool
-// offers (2 cards of 4 slices of 20 GB, docs/test-workflows.md section 1).
-const slicesOfFirstPool = 8
 
 // workflowReservedGA is workflowReserved with the reservation itself.
 func workflowReservedGA(t *testing.T, id workflowIdentity) (workflowFixtures, *v1alpha1.GPUReservation) {
@@ -70,50 +65,10 @@ func lifetimeTeamOf(t *testing.T, user, prefix, limit string) string {
 }
 
 // bindWorkflowAdmin is bindPortalAdmin for user, without its checks of the
-// binding (TestPortal's scenarios hold those): scripts/grant-admin.sh --user
-// user, a wait for the admin marker, and --remove at the end only when the
-// test added user.
+// binding (TestPortal's scenarios hold those).
 func bindWorkflowAdmin(t *testing.T, user string) {
 	t.Helper()
-	holds := func() bool {
-		crb := readAdminBinding(t)
-		return crb != nil && slices.ContainsFunc(crb.Subjects, func(s rbacv1.Subject) bool {
-			return s.Kind == rbacv1.UserKind && s.Name == user
-		})
-	}
-	if holds() {
-		t.Logf("%s was already a subject of %s: the cleanup keeps it", user, adminBinding)
-	} else {
-		// Before the grant: the script can add the subject and still fail.
-		t.Cleanup(func() {
-			out, err := grantAdminScript(t, "--remove", "--user", user)
-			t.Logf("grant-admin.sh --remove --user %s:\n%s", user, out)
-			if err != nil {
-				t.Errorf("grant-admin.sh --remove --user %s: %v", user, err)
-			}
-		})
-	}
-	out, err := grantAdminScript(t, "--user", user)
-	t.Logf("grant-admin.sh --user %s:\n%s", user, out)
-	if err != nil {
-		t.Fatalf("grant-admin.sh --user %s: %v", user, err)
-	}
-	if !holds() {
-		t.Fatalf("grant-admin.sh --user %s left %s without the user", user, adminBinding)
-	}
-	poll(t, time.Minute, user+" holds the admin marker", func(ctx context.Context) (bool, string) {
-		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:   user,
-			Groups: []string{"system:authenticated"},
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Verb: "administer", Group: "opengpuaas.io", Resource: "gpureservations", Subresource: "admin",
-			},
-		}}
-		if err := k8sClient.Create(ctx, sar); err != nil {
-			return false, err.Error()
-		}
-		return sar.Status.Allowed, fmt.Sprintf("allowed=%v reason=%q", sar.Status.Allowed, sar.Status.Reason)
-	})
+	grantPortalAdmin(t, user)
 }
 
 // bindNamespacePatcherOf is bindNamespacePatcher for user, under a name of
@@ -126,43 +81,36 @@ func bindNamespacePatcherOf(t *testing.T, user string) {
 	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
 		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
 		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}}
-	for _, obj := range []client.Object{role, binding} {
-		// A run that was aborted leaves the fixed-name objects: replace them.
-		if err := k8sClient.Delete(opCtx(t), obj.DeepCopyObject().(client.Object)); err != nil && !apierrors.IsNotFound(err) {
-			t.Fatalf("delete a leftover %s: %v", obj.GetName(), err)
-		}
-		if err := k8sClient.Create(opCtx(t), obj); err != nil {
-			t.Fatalf("create %s: %v", obj.GetName(), err)
-		}
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := k8sClient.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
-				t.Errorf("delete %s: %v", obj.GetName(), err)
+	if !card.real {
+		// A run that was aborted leaves the fixed-name objects: replace them. On a
+		// real card own refuses them.
+		for _, obj := range []client.Object{role, binding} {
+			if err := k8sClient.Delete(opCtx(t), obj.DeepCopyObject().(client.Object)); err != nil && !apierrors.IsNotFound(err) {
+				t.Fatalf("delete a leftover %s: %v", obj.GetName(), err)
 			}
-		})
+		}
 	}
+	own(t, role, binding)
 }
-
-// cardsOfThirdPool is how many whole cards the simulated driver's third pool
-// offers (docs/test-workflows.md section 1).
-const cardsOfThirdPool = 2
 
 // requirePoolHeadroom fails the parallel phase before it starts when a
 // leftover or standing reservation holds what its journeys need at once:
 // each worker's journey may hold 2 slices of the first pool, and
-// U-reserve-whole-card one of the third pool's cards. Without the check a
-// journey would wait on the waiting list and time out.
+// U-reserve-whole-card one of the third pool's cards (a real card is one
+// pool, and has no journey of both). Without the check a journey would wait on
+// the waiting list and time out.
 func requirePoolHeadroom(t *testing.T, workers int) {
 	t.Helper()
-	for _, p := range []struct {
+	type need struct {
 		pool       string
 		size, need int
 		unit       string
-	}{
-		{pool: firstPool(), size: slicesOfFirstPool, need: 2 * workers, unit: "20 GB slices"},
-		{pool: thirdPool, size: cardsOfThirdPool, need: 2, unit: "whole cards"},
-	} {
+	}
+	needs := []need{{pool: firstPool(), size: card.first.slices, need: 2 * workers, unit: gbLabel(card.first.slice) + " slices"}}
+	if !card.real {
+		needs = append(needs, need{pool: thirdPool, size: card.third.slices, need: 2, unit: "whole cards"})
+	}
+	for _, p := range needs {
 		what := fmt.Sprintf("%d free %s of %s for %d workers (a leftover or standing reservation holds them: release it, or lower %s)",
 			p.need, p.unit, p.pool, workers, workflowsWorkersEnv)
 		poll(t, time.Minute, what, func(ctx context.Context) (bool, string) {
@@ -175,7 +123,8 @@ func requirePoolHeadroom(t *testing.T, workers int) {
 	}
 }
 
-// workflowFull holds every slice of the first pool with another team.
+// workflowFull holds every slice of the first pool, of every size, with another
+// team.
 func workflowFull(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	fx := workflowNamed(t, id)
@@ -183,8 +132,9 @@ func workflowFull(t *testing.T, id workflowIdentity) workflowFixtures {
 	labelTeam(t, holder)
 	fx.OtherNamespace = holder
 	var held []*v1alpha1.GPUReservation
-	for i := range slicesOfFirstPool {
+	for i, size := range card.first.allSlices() {
 		ga := newAssignment(holder, fmt.Sprintf("hold-%d", i))
+		ga.Spec.Memory = sliceOf(size)
 		createAssignment(t, ga)
 		held = append(held, ga)
 	}
@@ -252,7 +202,7 @@ func workflowLifetime(limit string) func(*testing.T, workflowIdentity) workflowF
 // with a lifetime limit that fits it, to be made Lifetime by an administrator.
 func workflowTimedInLifetimeTeam(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
-	ns := lifetimeTeamOf(t, id.user, "wf-lt", "40Gi")
+	ns := lifetimeTeamOf(t, id.user, "wf-lt", card.first.times(2))
 	fx := workflowFixtures{Namespace: ns, Team: testTeamOf(t, ns), PoolSlice: firstPool(), Reservation: newTeam(t, "wf-r")}
 	waitUnchanged(t, reservedBy(t, id.user, ns, fx.Reservation, v1alpha1.KindTimed))
 	return fx
@@ -273,14 +223,14 @@ func workflowOwnRequest(t *testing.T, id workflowIdentity) workflowFixtures {
 	return fx
 }
 
-// workflowAtLimit is a reservation that fills the team's limit of 20 GB on the
-// first pool.
+// workflowAtLimit is a reservation that fills the team's limit on the first
+// pool: one slice.
 func workflowAtLimit(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	fx, _ := workflowReservedGA(t, id)
 	fx.Team = testTeamOf(t, fx.Namespace)
 	fx.PoolSecond = secondPool
-	setTeamPools(t, fx.Team, quotaPool(firstPool(), "20Gi"))
+	setTeamPools(t, fx.Team, quotaPool(firstPool(), card.first.slice))
 	return fx
 }
 
@@ -338,7 +288,7 @@ func workflowNoLevel(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // workflowTeam is a team of one namespace with a quota of 100 GB on the first
-// pool, holding one reservation of 20 GB.
+// pool, holding one slice.
 func workflowTeam(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	team := newTeam(t, "wf-team")
@@ -498,20 +448,21 @@ const (
 )
 
 // workflowIdleWarning is a Timed reservation of alice whose device the
-// simulated source reports at 0 %, with the idle threshold at 1 minute:
-// it returns when the controller has flagged it (the warning of My
-// reservations).
+// simulated source reports at 0 %, with the idle threshold at 1 minute: it
+// returns when the controller has flagged it (the warning of My reservations).
+// On a real card a pod holds the slice without a load, the exporter reads it at
+// 0 %, and the threshold is the run's setting.
 func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
-	requireSimulatedActivity(t)
-	setParam(t, usage.ParamIdleThreshold, "1m")
+	set := requireActivitySource(t)
+	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
 	fx, ga := workflowReservedGA(t, id)
 	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ClaimName != "" && g.Status.Device != ""
 	})
-	uuid, instance := simDevice(t, placed)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
-	waitFlagged(t, ga)
+	u := useOf(t, placed)
+	u.idle(t)
+	waitFlagged(t, ga, set)
 	return fx
 }
 
@@ -519,7 +470,9 @@ func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 // both windows of My reservations: the controller's own slots of the simulated
 // 35 % and 9 GiB (the history step is 30 s, requireHistoryStep) for the last
 // 24 hours, and hourly figures seeded as the cluster administrator, who may
-// write a history, for the last 14 days.
+// write a history, for the last 14 days. On a real card nothing is written by
+// hand: the slots are those of a load in a pod on the slice, and the 14 days
+// have no figure.
 func workflowUsageRange(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	requireHistoryStep(t)
@@ -527,11 +480,16 @@ func workflowUsageRange(t *testing.T, id workflowIdentity) workflowFixtures {
 	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ClaimName != "" && g.Status.Device != ""
 	})
-	seedHourlyHistory(t, placed)
-	uuid, instance := simDevice(t, placed)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.35, 9216))
-	waitForHistory(t, placed, historyWait, "a slot of 35 % and 9216 MiB", func(h *v1alpha1.GPUUsageHistory) bool {
-		return slices.Contains(h.Spec.Fine.MemoryMiB, 9216)
+	if card.real {
+		fx.NoHourly = true
+		inUse(t, placed)
+	} else {
+		seedHourlyHistory(t, placed)
+		uuid, instance := simDevice(t, placed)
+		setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.35, 9216))
+	}
+	waitForHistory(t, placed, slotWait(t), "a slot of 35 % and 9216 MiB, or of the load", func(h *v1alpha1.GPUUsageHistory) bool {
+		return loadSlots(h.Spec.Fine, card.real, 9216) >= 1
 	})
 	return fx
 }

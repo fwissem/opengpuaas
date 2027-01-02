@@ -118,6 +118,7 @@ vet: ## Run go vet, including the e2e package in both MIG modes.
 	go vet -tags e2e,dynamic ./test/e2e/...
 	go vet -tags e2e,managedpool ./test/e2e/...
 	go vet -tags e2e,labelerprobe ./test/e2e/...
+	go vet -tags e2e,realcard ./test/e2e/...
 
 .PHONY: staticcheck
 staticcheck: ## Run staticcheck alone (fast local loop; make lint runs the same checks).
@@ -131,6 +132,7 @@ lint: ## Run golangci-lint (.golangci.yml), including the e2e package in both MI
 	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e ./test/e2e/...
 	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e,dynamic ./test/e2e/...
 	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e,managedpool ./test/e2e/...
+	GOMAXPROCS=$(LINT_PROCS) $(GOLANGCI_LINT) run --concurrency $(LINT_PROCS) --build-tags e2e,realcard ./test/e2e/...
 
 # Every script must parse, and ShellCheck (installed by make tools on Linux
 # amd64) must report nothing at style level. SC2181 (check $$? indirectly) is
@@ -273,6 +275,178 @@ E2E_DYNAMIC_SMOKE ?= ^(TestAssignmentReservesClaim|TestPackingFillsUsedCardFirst
 .PHONY: e2e
 e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e).
 	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL)
+
+# The scenarios of the suite that run on one real A100, by the state the card
+# must be in, each group with its number. What the card is comes from the
+# environment (test/e2e/realcard_test.go): E2E_SLICE_SIZE, E2E_CARD_LAYOUT,
+# E2E_GPU_POOL, E2E_GPU_DRIVER, E2E_GPU_MODEL, E2E_DRIVER_VERSION,
+# E2E_CUDA_VERSION and E2E_CLUSTER_UID, the uid of the Namespace kube-system of
+# the one cluster the run may use. A name without a test, or a wrong number, fails
+# make test-unit (test/e2e/realcard_list_test.go), which also says what is left
+# out and why.
+#
+# Only settings and idle change policy parameters, and only outage stops and starts
+# the exporter and the controller, and only with E2E_CHANGE_SETTINGS=<that group>,
+# which no other group runs with. Whoever starts a
+# run saves the parameters and sets these before, and puts them back and compares
+# them after it, also after a run that was killed: minimumDuration 1s for every
+# group; for small, use, idle, outage, whole and wholecard the times of E2E_IDLE_THRESHOLD and
+# E2E_IDLE_RELEASE_DELAY with the release On, in idle Off, for the others the
+# install's own. The release does nothing, and that is what they show.
+# The run refuses to start otherwise, before it writes anything, and says the command.
+#
+# Every group needs E2E_EXPORTER_READER with E2E_EXPORTER_READER_UID: a
+# ServiceAccount, made for the run, that holds cluster-monitoring-view and
+# opengpuaas-metrics-reader. It alone reads metrics on a real card; the suite gives
+# no account a right to. What the suite makes cluster-wide has the label
+# opengpuaas.io/e2e-run (test/e2e/ownership_test.go).
+#
+# The scenarios of use, idle, outage, observe and wholecard (TestUsage*, TestIdle*,
+# TestPoolHistoryWritten, U-idle-warning, U-usage-range, TestCard*) put a real load on the card and read it back:
+# deploy/components/activity-prometheus, the controller with
+# --usage-history-step=30s, E2E_LOAD_IMAGE, and but for observe E2E_IDLE_THRESHOLD
+# and E2E_IDLE_RELEASE_DELAY (test/e2e/realcard_usage_test.go).
+#
+# A name with a slash is a part of a scenario, as one browser journey. Every
+# name must run and pass. What a group leaves out is named in its LEFT_OUT and
+# is not started; any other skip is red, whatever its reason.
+#
+# E2E_WORKFLOWS_WORKERS (default 1): each worker needs two free slices of the
+# asked size, so at most three in journeys, and only one in use and whole.
+#
+# small: seven slices of 9728Mi.
+E2E_REAL_CARD_SMALL_COUNT := 57
+E2E_REAL_CARD_SMALL := \
+	TestAssignmentReservesClaim TestBillingRecordLifecycle TestBillingMetricsAgree TestBillingTeamMove \
+	TestEndedReservationRenewal TestEndedReservationReclaim TestReleaseStopDelay TestExpiryStopDelay TestExpiryDeletion \
+	TestReservationNode TestNoLevelNoGPU TestLifetimeWaitsForApproval \
+	TestLifetimeBeyondTeamLimit TestLifetimeNeverExpires TestControllerMetricsShowAssignments \
+	TestGPUReservationPolicy TestPortalAdminTeamsAndPools TestPortalAdminPages \
+	TestPortalApprovesLifetime TestPortalApproveRefusedOverLimit TestPortalAssignThroughRoute TestPortalAssignThroughRouteAsAdmin TestBillingReportAndExport \
+	TestPortalExtendStopsAtMaximum TestPortalRequestLifetime TestPortalPastReservations TestPortalShowsTeamQuota \
+	TestPortalAdminReclaimNow TestQueuedThenReserved TestTeamQuotaSharedAcrossNamespaces TestTeamQuotaConcurrent \
+	TestTeamDefaultsOverrideAndCap TestQuotaLoweredKeepsRunning TestTeammatesNotShown \
+	TestTeamLabelRemovedKeepsRunning TestNamespaceMovedToAnotherTeam TestTeamDisabled \
+	TestStaticNoPacking TestPortalAdminPagesLoadQuickly TestPortalUserThroughRoute \
+	TestPoolsPageShowsTheDemandRow \
+	TestConsumerRestartKeepsDevice TestDeploymentReplacesPodOnSameClaim TestReadableNamesShownRawReachable \
+	TestPoolVersionsFromDriver TestGPUPoolsMirrorDriver \
+	TestDefaultPools TestDefaultLevelSeesDefaultPools TestPoolDisabled TestMaintenanceScheduledWarnsAndBounds \
+	TestMaintenanceStartsAndClears TestMaintenanceNodeShortcut TestUnmanagedNodeLeavesPoolB \
+	TestStaticMIGCardOffersNoWholeCard TestPortalPoolsShowsLayout \
+	TestUsageUnknown TestPoolHistoryWritten
+# settings: as small, one after the other; each changes a policy parameter on its
+# way and puts it back. TestReservationNoticesReachTheReceiver needs
+# deploy/components/maintenance-webhook and E2E_NOTIFICATIONS=1.
+E2E_REAL_CARD_SETTINGS_COUNT := 7
+E2E_REAL_CARD_SETTINGS := \
+	TestForcedStopCapsGracePeriod TestTimedExtensionStopsAtMaximum TestLevelMaximumLoweredKeepsEndDate \
+	TestTeamLabelKeyChange TestMIGModeMismatch TestOpenShiftAIOption TestReservationNoticesReachTheReceiver
+# journeys: the browser journeys, on the cut of small. Left out: a second pool
+# (U-offline-pool, B-no-access) and a card error (A-observe) cannot be had on one
+# real card; U-reserve-whole-card is in whole; U-idle-warning and U-usage-range
+# are in use, as the product measures a slice only when it is alone of its size.
+E2E_REAL_CARD_JOURNEYS_COUNT := 62
+E2E_REAL_CARD_JOURNEYS := \
+	TestWorkflows/U-inventory TestWorkflows/U-reserve-slice TestWorkflows/U-add-days TestWorkflows/U-release \
+	TestWorkflows/U-full-pool TestWorkflows/U-use-in-pod TestWorkflows/U-help-search TestWorkflows/U-help \
+	TestWorkflows/U-add-days-bound TestWorkflows/U-extend-expired TestWorkflows/U-release-with-pods \
+	TestWorkflows/U-lifetime-request TestWorkflows/U-ending-soon TestWorkflows/U-ending-amber \
+	TestWorkflows/U-past-reservations TestWorkflows/U-billing TestWorkflows/U-limit-table TestWorkflows/U-no-team \
+	TestWorkflows/U-theme TestWorkflows/U-sign-out TestWorkflows/U-no-reload-while-typing TestWorkflows/U-show-sizes \
+	TestWorkflows/A-home TestWorkflows/A-reservations TestWorkflows/A-pools-and-cards TestWorkflows/A-teams-namespaces \
+	TestWorkflows/A-renew TestWorkflows/A-delete TestWorkflows/A-reclaim TestWorkflows/A-make-lifetime \
+	TestWorkflows/A-past TestWorkflows/A-pool-settings TestWorkflows/A-price TestWorkflows/A-maintenance \
+	TestWorkflows/A-usage TestWorkflows/A-settings TestWorkflows/A-guide TestWorkflows/A-inventory \
+	TestWorkflows/T-approve-lifetime TestWorkflows/T-approve-needs-limit TestWorkflows/T-refuse-lifetime \
+	TestWorkflows/T-team-quota TestWorkflows/T-team-switches TestWorkflows/T-namespace-labels \
+	TestWorkflows/B-own-request TestWorkflows/B-approve-stale TestWorkflows/B-team-quota-invalid \
+	TestWorkflows/B-reclaim-no-reason TestWorkflows/B-other-team-namespace TestWorkflows/B-invalid-values \
+	TestWorkflows/B-double-click TestWorkflows/B-back-reload TestWorkflows/B-over-quota TestWorkflows/B-no-team-no-level \
+	TestWorkflows/B-stale-forms TestWorkflows/B-release-twice TestWorkflows/B-two-tabs TestWorkflows/B-session-expiry \
+	TestWorkflows/B-csrf TestWorkflows/B-not-found TestWorkflows/B-rate-limit TestWorkflows/B-admin-routes
+E2E_REAL_CARD_JOURNEYS_LEFT_OUT := \
+	TestWorkflows/U-offline-pool TestWorkflows/B-no-access TestWorkflows/A-observe \
+	TestWorkflows/U-reserve-whole-card TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
+# mixed: two slices of 9728Mi (the asked size), one of 19968Mi, one of 40192Mi.
+E2E_REAL_CARD_MIXED_COUNT := 9
+E2E_REAL_CARD_MIXED := \
+	TestNoCapacityThenRelease TestPortalPoolFullMessage TestPortalWaitingList TestDemandFiguresOnMetrics \
+	TestEndedReservationRelease TestEndedReservationExpiry TestUnknownSizeRejectedAtApply TestUnknownSizeRejected \
+	TestStaticSizesAreCutSlices
+# use: the same cut as mixed, no new one; the asked size is 19968Mi, which is
+# alone of its size.
+# TestCardLeftEmpty is the last scenario here, in idle and in outage: nothing is
+# left on the card.
+E2E_REAL_CARD_USE_COUNT := 7
+E2E_REAL_CARD_USE := \
+	TestUsageFigures TestCardLeftEmpty \
+	TestUsageHistoryWritten TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
+	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
+# idle: as use, with the same size and the same environment, but the release starts
+# Off, and the scenario sets it On. Not in settings: the product measures a slice
+# only when it is alone of its size, and scenarios there need two of one size.
+E2E_REAL_CARD_IDLE_COUNT := 2
+E2E_REAL_CARD_IDLE := TestIdleFlag TestCardLeftEmpty
+# outage: as use, and E2E_CHANGE_SETTINGS=outage: the scenario stops and starts the
+# exporter of the node and the controller. Its parts, and those of the three groups
+# below, must each be seen to pass.
+E2E_REAL_CARD_OUTAGE_COUNT := 2
+E2E_REAL_CARD_OUTAGE := TestCardOutage TestCardLeftEmpty
+E2E_REAL_CARD_OUTAGE_PARTS_COUNT := 9
+E2E_REAL_CARD_OUTAGE_PARTS := \
+	TestCardOutage/F12_11 TestCardOutage/F12_6b TestCardOutage/F3_4 TestCardOutage/F3_4b TestCardOutage/F12_11b \
+	TestCardOutage/F12_1 TestCardOutage/F12_6 TestCardOutage/F12_6c TestCardOutage/F12_6d
+# observe: the cut and the size of use, with the install's own idle settings.
+E2E_REAL_CARD_OBSERVE_COUNT := 1
+E2E_REAL_CARD_OBSERVE := TestCardObserve
+E2E_REAL_CARD_OBSERVE_PARTS_COUNT := 3
+E2E_REAL_CARD_OBSERVE_PARTS := TestCardObserve/F3_2 TestCardObserve/F3_5 TestCardObserve/F14_1
+# layout: the cut of mixed; the asked size is 40192Mi.
+E2E_REAL_CARD_LAYOUT_COUNT := 1
+E2E_REAL_CARD_LAYOUT := TestCardLayout
+E2E_REAL_CARD_LAYOUT_PARTS_COUNT := 4
+E2E_REAL_CARD_LAYOUT_PARTS := TestCardLayout/F1_1 TestCardLayout/F1_2 TestCardLayout/F1_3 TestCardLayout/F1_4
+# recut: as small; E2E_RECUT_COMMAND and E2E_RECUT_LAYOUT cut the card again.
+E2E_REAL_CARD_RECUT_COUNT := 1
+E2E_REAL_CARD_RECUT := TestStaticLayoutChangeFlagsReservation
+# whole: slicing off; the size and the layout are the whole memory.
+# TestUsageHistoryWritten is in use as well: power and temperature are kept for
+# a whole card only.
+E2E_REAL_CARD_WHOLE_COUNT := 5
+E2E_REAL_CARD_WHOLE := \
+	TestPoolModeRefusesWrongShape TestWholeCardQuotaCountsCards TestProtectedClassRefused \
+	TestUsageHistoryWritten TestWorkflows/U-reserve-whole-card
+
+# wholecard: as whole.
+E2E_REAL_CARD_WHOLECARD_COUNT := 1
+E2E_REAL_CARD_WHOLECARD := TestCardWhole
+E2E_REAL_CARD_WHOLECARD_PARTS_COUNT := 3
+E2E_REAL_CARD_WHOLECARD_PARTS := TestCardWhole/F1_5 TestCardWhole/F1_6 TestCardWhole/F3_1
+
+# GROUP when it is one of these words, else nothing: it goes into a shell command.
+E2E_REAL_CARD_GROUP = $(if $(filter 1,$(words $(GROUP))),$(filter small settings journeys mixed use idle outage observe layout recut whole wholecard,$(GROUP)))
+
+# skip and must are how many parts a group leaves out and has: a list that is
+# lost must not look like one that is empty. hack/e2e-real-card.sh has the rules.
+.PHONY: e2e-real-card
+e2e-real-card: ## Run GROUP=small|settings|journeys|mixed|use|idle|outage|observe|layout|recut|whole|wholecard of the scenarios for one real A100 on the cluster in KUBECONFIG.
+	@left=""; parts=""; skip=0; must=0; case "$(E2E_REAL_CARD_GROUP)" in \
+		small) names="$(E2E_REAL_CARD_SMALL)"; want=$(E2E_REAL_CARD_SMALL_COUNT) ;; \
+		settings) names="$(E2E_REAL_CARD_SETTINGS)"; want=$(E2E_REAL_CARD_SETTINGS_COUNT) ;; \
+		journeys) names="$(E2E_REAL_CARD_JOURNEYS)"; want=$(E2E_REAL_CARD_JOURNEYS_COUNT); left="$(E2E_REAL_CARD_JOURNEYS_LEFT_OUT)"; skip=6 ;; \
+		mixed) names="$(E2E_REAL_CARD_MIXED)"; want=$(E2E_REAL_CARD_MIXED_COUNT) ;; \
+		use) names="$(E2E_REAL_CARD_USE)"; want=$(E2E_REAL_CARD_USE_COUNT) ;; \
+		idle) names="$(E2E_REAL_CARD_IDLE)"; want=$(E2E_REAL_CARD_IDLE_COUNT) ;; \
+		outage) names="$(E2E_REAL_CARD_OUTAGE)"; want=$(E2E_REAL_CARD_OUTAGE_COUNT); parts="$(E2E_REAL_CARD_OUTAGE_PARTS)"; must=$(E2E_REAL_CARD_OUTAGE_PARTS_COUNT) ;; \
+		observe) names="$(E2E_REAL_CARD_OBSERVE)"; want=$(E2E_REAL_CARD_OBSERVE_COUNT); parts="$(E2E_REAL_CARD_OBSERVE_PARTS)"; must=$(E2E_REAL_CARD_OBSERVE_PARTS_COUNT) ;; \
+		layout) names="$(E2E_REAL_CARD_LAYOUT)"; want=$(E2E_REAL_CARD_LAYOUT_COUNT); parts="$(E2E_REAL_CARD_LAYOUT_PARTS)"; must=$(E2E_REAL_CARD_LAYOUT_PARTS_COUNT) ;; \
+		wholecard) names="$(E2E_REAL_CARD_WHOLECARD)"; want=$(E2E_REAL_CARD_WHOLECARD_COUNT); parts="$(E2E_REAL_CARD_WHOLECARD_PARTS)"; must=$(E2E_REAL_CARD_WHOLECARD_PARTS_COUNT) ;; \
+		recut) names="$(E2E_REAL_CARD_RECUT)"; want=$(E2E_REAL_CARD_RECUT_COUNT) ;; \
+		whole) names="$(E2E_REAL_CARD_WHOLE)"; want=$(E2E_REAL_CARD_WHOLE_COUNT) ;; \
+		*) echo "usage: make e2e-real-card GROUP=small|settings|journeys|mixed|use|idle|outage|observe|layout|recut|whole|wholecard"; exit 2 ;; esac; \
+	E2E_TIMEOUT="$(E2E_TIMEOUT)" E2E_PARALLEL="$(E2E_PARALLEL)" bash hack/e2e-real-card.sh \
+		go "$(E2E_REAL_CARD_GROUP)" "$$want" "$$names" "$$skip" "$$left" "$$must" "$$parts"
 
 # The managed pools need an application installed by the operator, so they are
 # not in the suite above. Green only when every expected test ran and passed.

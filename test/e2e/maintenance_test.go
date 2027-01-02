@@ -95,10 +95,10 @@ func maintenanceCondition(g *v1alpha1.GPUReservation) *metav1.Condition {
 	return meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionMaintenance)
 }
 
-// poolB40 asks for 40Gi of pool b for d.
+// poolB40 asks for 40Gi of pool b for d, or the size of the real card.
 func poolB40(ns, name string, d time.Duration) *v1alpha1.GPUReservation {
 	ga := newAssignment(ns, name)
-	ga.Spec.Pool, ga.Spec.Memory, ga.Spec.Duration = secondPool, sliceOf("40Gi"), &metav1.Duration{Duration: d}
+	ga.Spec.Pool, ga.Spec.Memory, ga.Spec.Duration = secondPool, sliceOf(card.second.slice), &metav1.Duration{Duration: d}
 	return ga
 }
 
@@ -118,6 +118,17 @@ func extendTo(t *testing.T, ga *v1alpha1.GPUReservation, d time.Duration) {
 	}
 }
 
+// keepMaintenance puts the second pool back when the test ends: the portal writes
+// its maintenance, so restorePool and not setPoolSpec. The simulated pool is first
+// cleared of what an interrupted run left; a real card's run does not start with it.
+func keepMaintenance(t *testing.T) {
+	t.Helper()
+	restorePool(t, secondPool)
+	if !card.real {
+		setPoolSpec(t, secondPool, map[string]any{"maintenance": nil})
+	}
+}
+
 // TestMaintenanceScheduledWarnsAndBounds (scenarios 1 to 3): a 3-day 40Gi
 // reservation on pool b; through the Admin editor its card goes into
 // maintenance in 2 days. The reservation is told (Scheduled, one event) and
@@ -130,8 +141,8 @@ func extendTo(t *testing.T, ga *v1alpha1.GPUReservation, d time.Duration) {
 func TestMaintenanceScheduledWarnsAndBounds(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
-	waitPoolBSizes(t, "40Gi,80Gi")
-	setPoolSpec(t, secondPool, map[string]any{"maintenance": nil})
+	waitPoolBSizes(t, card.second.sizes)
+	keepMaintenance(t)
 	ns := newTestNamespace(t, "e2e-maint")
 	joinTeam(t, ns)
 	grantEdit(t, ns)
@@ -254,8 +265,8 @@ func TestMaintenanceWholeCards(t *testing.T) {
 func TestMaintenanceStartsAndClears(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
-	waitPoolBSizes(t, "40Gi,80Gi")
-	setPoolSpec(t, secondPool, map[string]any{"maintenance": nil})
+	waitPoolBSizes(t, card.second.sizes)
+	keepMaintenance(t)
 	ns := newTestNamespace(t, "e2e-maint-start")
 	joinTeam(t, ns)
 	scrape := controllerScraper(t, ns)
@@ -301,7 +312,7 @@ func TestMaintenanceStartsAndClears(t *testing.T) {
 // the test ends.
 func TestMaintenanceNodeShortcut(t *testing.T) {
 	requireAssignmentAPI(t)
-	setPoolSpec(t, secondPool, map[string]any{"maintenance": nil})
+	keepMaintenance(t)
 	sl, err := poolBSlices(opContext(t))
 	if err != nil || len(sl) == 0 || sl[0].Spec.NodeName == nil {
 		t.Fatalf("pool b's slices: %v (%d)", err, len(sl))
@@ -323,8 +334,8 @@ func TestMaintenanceNodeShortcut(t *testing.T) {
 	for _, e := range gp.Spec.Maintenance {
 		got = append(got, e.Card)
 	}
-	if len(slices.Compact(slices.Clone(got))) != 2 {
-		t.Errorf("entries %v, want one per card of node %s: two", got, node)
+	if len(slices.Compact(slices.Clone(got))) != card.second.cards {
+		t.Errorf("entries %v, want one per card of node %s: %d", got, node, card.second.cards)
 	}
 	var nodeAfter corev1.Node
 	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: node}, &nodeAfter); err != nil {

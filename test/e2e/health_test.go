@@ -93,7 +93,7 @@ func poolBSlices(ctx context.Context) ([]resourcev1.ResourceSlice, error) {
 	}
 	var out []resourcev1.ResourceSlice
 	for _, s := range list.Items {
-		if s.Spec.Driver == secondPool {
+		if s.Spec.Driver == secondPoolDriver {
 			out = append(out, s)
 		}
 	}
@@ -196,11 +196,10 @@ func waitUnhealthyCards(t *testing.T, n int32) *v1alpha1.GPUPool {
 }
 
 // controllerScraper returns a scrape of the controller's /metrics as a
-// reader in the namespace.
+// reader in the namespace, on a real card as the session's (metricsToken).
 func controllerScraper(t *testing.T, ns string) func() (int, string) {
 	t.Helper()
-	reader := serviceAccountToken(t, ns, "metrics-reader")
-	bindMetricsReader(t, ns, "metrics-reader")
+	reader := metricsToken(t, ns, "metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)

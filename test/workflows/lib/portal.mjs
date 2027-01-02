@@ -58,6 +58,13 @@ export async function pickRow(w, pool, re, what) {
   await w.page.locator('select#size').selectOption(await rows.nth(i).getAttribute('value'));
 }
 
+// sliceRow matches the row of a slice by its size as the page says it, with
+// tail after the word "slice". The size is the fixtures' (a real card has other
+// sizes than the simulated ones), 20 GB without one. Nothing that only ends in
+// the size matches: "9.5 GB" is not found in "39.5 GB".
+export const sliceRow = (w, tail = '', text = w.fx.sliceText || '20 GB') =>
+  new RegExp(`(?<![\\d.])${text.replaceAll('.', '\\.').replaceAll(' ', '\\s*')} slice${tail}`);
+
 // chooseNamespace picks the namespace when alice may deploy to several: the
 // list of sizes follows the namespace, so the page loads again.
 export async function chooseNamespace(w, namespace) {

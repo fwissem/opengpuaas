@@ -73,7 +73,7 @@ func gpuPoolCardCount(ctx context.Context, pool string) (int, error) {
 		return 0, err
 	}
 	p, err := inventory.Build(ctx, &class, controller.DriverName(&class), slices.Items, nil,
-		inventory.Options{ProductAttribute: "model", CardAttribute: "uuid"})
+		inventory.Options{ProductAttribute: card.productAttribute, CardAttribute: card.cardAttribute})
 	if err != nil {
 		return 0, err
 	}
@@ -86,24 +86,20 @@ func gpuPoolCardCount(ctx context.Context, pool string) (int, error) {
 func TestGPUPoolsMirrorDriver(t *testing.T) {
 	t.Parallel()
 	requireAssignmentAPI(t)
-	for _, want := range []struct {
-		pool, model, size string
-		cards             int // 0: only that the row equals the slices
-	}{
-		{"gpu-a.example.com", "SIM-A-80GB", "20Gi", 0},
-		{secondPool, secondPoolModel, "40Gi", 0},
-		{thirdPool, thirdPoolModel, "80Gi", 2},
-	} {
-		poll(t, 2*time.Minute, "GPUPool "+want.pool+" mirrors the driver", func(ctx context.Context) (bool, string) {
+	for _, want := range card.pools() {
+		// The number of cards of the third pool is known (of the others,
+		// only that the row equals the slices), and that of a real card.
+		exact := card.real || want.name == thirdPool
+		poll(t, 2*time.Minute, "GPUPool "+want.name+" mirrors the driver", func(ctx context.Context) (bool, string) {
 			rows, err := gpuPoolTable(ctx)
 			if err != nil {
 				return false, err.Error()
 			}
-			row, ok := rows[want.pool]
+			row, ok := rows[want.name]
 			if !ok {
-				return false, fmt.Sprintf("no row %q in %v", want.pool, rows)
+				return false, fmt.Sprintf("no row %q in %v", want.name, rows)
 			}
-			cards, err := gpuPoolCardCount(ctx, want.pool)
+			cards, err := gpuPoolCardCount(ctx, want.name)
 			if err != nil {
 				return false, err.Error()
 			}
@@ -113,11 +109,11 @@ func TestGPUPoolsMirrorDriver(t *testing.T) {
 				return false, seen
 			case fmt.Sprint(row["Cards"]) != fmt.Sprint(cards) || cards == 0:
 				return false, fmt.Sprintf("cards %v, slices have %d: %s", row["Cards"], cards, seen)
-			case want.cards != 0 && cards != want.cards:
+			case exact && cards != want.cards:
 				return false, fmt.Sprintf("the slices have %d cards, want %d: %s", cards, want.cards, seen)
-			case !strings.Contains(fmt.Sprint(row["Sizes"]), want.size):
+			case !strings.Contains(fmt.Sprint(row["Sizes"]), want.slice):
 				return false, seen
-			case row["Model"] != want.model || row["Card memory"] != "80Gi" || row["DeviceClass"] != want.pool:
+			case row["Model"] != want.model || row["Card memory"] != want.cardMemory || row["DeviceClass"] != want.name:
 				return false, seen
 			}
 			return true, seen

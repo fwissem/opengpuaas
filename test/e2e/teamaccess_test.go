@@ -228,31 +228,7 @@ func TestNamespaceMovedToAnotherTeam(t *testing.T) {
 // administrator; the object is deleted when the test ends.
 func setTeamEnabled(t *testing.T, team string, on bool) {
 	t.Helper()
-	ctx := opCtx(t)
-	var gt v1alpha1.GPUTeam
-	err := k8sClient.Get(ctx, client.ObjectKey{Name: team}, &gt)
-	if apierrors.IsNotFound(err) {
-		gt = v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: on}}
-		if err := k8sClient.Create(ctx, &gt); err != nil {
-			t.Fatalf("create GPUTeam %s: %v", team, err)
-		}
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := k8sClient.Delete(ctx, &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}}); err != nil && !apierrors.IsNotFound(err) {
-				t.Errorf("delete GPUTeam %s: %v", team, err)
-			}
-		})
-		return
-	}
-	if err != nil {
-		t.Fatalf("get GPUTeam %s: %v", team, err)
-	}
-	before := gt.DeepCopy()
-	gt.Spec.Enabled = on
-	if err := k8sClient.Patch(ctx, &gt, client.MergeFrom(before)); err != nil {
-		t.Fatalf("switch GPUTeam %s: %v", team, err)
-	}
+	setTeamSpec(t, v1alpha1.GPUTeamSpec{Team: team, Enabled: on}, map[string]any{"enabled": on})
 }
 
 // TestTeamDisabled: a team switched off by its GPUTeam refuses a new request

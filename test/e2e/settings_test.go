@@ -16,6 +16,7 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -58,8 +59,8 @@ func teamLabelVariable(vars []admissionregistrationv1.Variable) int {
 }
 
 // writeTeamLabel sets the parameter and the three literals, as the cluster
-// administrator does. It reports the first failure and goes on, so that a
-// restore writes as many places as it can.
+// administrator does, to repair a simulated cluster. It reports the first failure
+// and goes on, so that it writes as many places as it can.
 func writeTeamLabel(t *testing.T, st teamLabelState) error {
 	t.Helper()
 	var first error
@@ -92,21 +93,43 @@ func writeTeamLabel(t *testing.T, st teamLabelState) error {
 	return first
 }
 
+// setTeamLiteral sets the variable teamLabel of a policy until the test ends, as the
+// cluster administrator does; the policy's other variables stay as they are.
+func setTeamLiteral(t *testing.T, policy, expression string) {
+	t.Helper()
+	obj := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: policy}}
+	if err := changeShared(k8sClient, atEnd(t), obj, !card.real, func(live *unstructured.Unstructured) map[string]any {
+		vars, _, _ := unstructured.NestedSlice(live.Object, "spec", "variables") // a copy
+		for _, v := range vars {
+			if m, ok := v.(map[string]any); ok && m["name"] == "teamLabel" {
+				m["expression"] = expression
+				return map[string]any{"spec": map[string]any{"variables": vars}}
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("change the team label key: %v", err)
+	}
+}
+
 // literalFor is the CEL literal of a key, as the policies write it.
 func literalFor(key string) string { return `"` + key + `"` }
-
-// candidateKeyPrefix starts the candidate team label key TestTeamLabelKeyChange
-// writes (the suffix is the run's).
-const candidateKeyPrefix = "e2e.example.com/squad-"
 
 // restoreLeftoverTeamLabel puts the default key back in the four places when
 // one still holds a candidate key: a run killed or timed out never ran its
 // cleanup, and the cluster would otherwise keep a key no namespace carries,
 // refusing every new reservation. It runs before the scenario reads the
-// key to restore, which must not be the leftover.
+// key to restore, which must not be the leftover. On a real card it writes nothing:
+// what is left there is refused, as at the start of the run.
 func restoreLeftoverTeamLabel(t *testing.T) {
 	t.Helper()
 	st := readTeamLabel(t)
+	if card.real {
+		if left := teamLabelLeft(st.param, st.literals); len(left) > 0 {
+			t.Fatalf("the four places of the team label key do not agree on one of the cluster's: %v; nothing was changed", left)
+		}
+		return
+	}
 	left := strings.HasPrefix(st.param, candidateKeyPrefix)
 	for _, expr := range st.literals {
 		left = left || strings.Contains(expr, candidateKeyPrefix)
@@ -139,12 +162,7 @@ func sectionOf(t *testing.T, body, id string) string {
 // valid name, as the test's values are.
 func teamObject(t *testing.T, team string) {
 	t.Helper()
-	gt := &v1alpha1.GPUTeam{}
-	gt.Name, gt.Spec.Team, gt.Spec.Enabled = team, team, true
-	if err := k8sClient.Create(opCtx(t), gt); err != nil {
-		t.Fatalf("create GPUTeam %s: %v", team, err)
-	}
-	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), gt) })
+	own(t, &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team, Enabled: true}})
 }
 
 // gpuTeamNamespaces polls until the GPUTeam lists exactly these namespaces.
@@ -168,6 +186,7 @@ func gpuTeamNamespaces(t *testing.T, name string, want ...string) {
 // cleanup restores the four values, so a failing scenario leaves the cluster
 // as it was.
 func TestTeamLabelKeyChange(t *testing.T) {
+	requireChange(t, "teamLabel")
 	requireAssignmentAPI(t)
 	password := userPassword(t)
 	host := portalHost(t)
@@ -175,7 +194,6 @@ func TestTeamLabelKeyChange(t *testing.T) {
 	tr := ingressTransport(t, host, oauth)
 
 	restoreLeftoverTeamLabel(t)
-	original := readTeamLabel(t)
 	suffix := strings.TrimPrefix(newTestNamespace(t, "kc"), "kc-")
 	team := "e2e-kc-" + suffix
 	one, two := newTestNamespace(t, "kc-one"), newTestNamespace(t, "kc-two")
@@ -239,23 +257,17 @@ func TestTeamLabelKeyChange(t *testing.T) {
 		t.Error("the preview does not end with the exact change")
 	}
 
-	// The restore is registered before the first mutation: whatever fails
-	// below, the four values come back and the reservation recovers.
+	// Registered before the first mutation, so it runs after what puts each of the
+	// four values back: whatever fails below, the reservation recovers.
 	t.Cleanup(func() {
-		if err := writeTeamLabel(t, original); err != nil {
-			t.Errorf("restore the team label key: %v", err)
-		}
 		waitForAssignment(t, ga, 3*time.Minute, "TeamAccess=True again after the restore", func(g *v1alpha1.GPUReservation) bool {
 			return teamAccess(g, metav1.ConditionTrue, v1alpha1.ReasonTeamMember)
 		})
 		gpuTeamNamespaces(t, team, one, two)
 	})
-	changed := teamLabelState{param: candidate, literals: map[string]string{}}
+	setParam(t, "teamLabel", candidate)
 	for _, name := range teamLabelPolicies {
-		changed.literals[name] = literalFor(candidate)
-	}
-	if err := writeTeamLabel(t, changed); err != nil {
-		t.Fatalf("change the team label key: %v", err)
+		setTeamLiteral(t, name, literalFor(candidate))
 	}
 
 	gpuTeamNamespaces(t, team)

@@ -28,8 +28,51 @@ import (
 // example GPU_DEVICE_0=gpu-0-partition-0.
 var deviceLine = regexp.MustCompile(`(?m)^GPU_DEVICE_[A-Za-z0-9_]*=.*$`)
 
-// deviceLines returns the sorted GPU_DEVICE_* lines of a log.
+// printDevices is the shell command with which a test pod writes the devices it
+// sees to its log: the environment of the simulated driver, or what the real
+// driver's own tool lists. The tool is not in consumerImage: the real driver
+// puts it into a container that has a device. Where it does not, the log says
+// "command not found", no device is read and the scenario fails with that log.
+func printDevices() string {
+	if card.real {
+		return "nvidia-smi -L"
+	}
+	return "env | grep -E '^(GPU_DEVICE|DRA_)'"
+}
+
+// deviceMark is how the reservation's device shows in the log of its pod: its
+// name on the simulated driver, its UUID as the driver publishes it on a real
+// card.
+func deviceMark(t *testing.T, ga *v1alpha1.GPUReservation) string {
+	t.Helper()
+	if !card.real {
+		return ga.Status.Device
+	}
+	var list resourcev1.ResourceSliceList
+	if err := k8sClient.List(opContext(t), &list); err != nil {
+		t.Fatalf("list resource slices: %v", err)
+	}
+	for _, s := range list.Items {
+		if s.Spec.Driver != card.first.driver || s.Spec.Pool.Name != ga.Status.ResourcePool {
+			continue
+		}
+		for _, d := range s.Spec.Devices {
+			if uuid := deviceText(d, s.Spec.Driver, "uuid"); d.Name == ga.Status.Device && uuid != "" {
+				return uuid
+			}
+		}
+	}
+	t.Fatalf("the driver %s publishes no uuid for device %s of %s: what a pod sees cannot be compared with it",
+		card.first.driver, ga.Status.Device, ga.Status.ResourcePool)
+	return ""
+}
+
+// deviceLines returns the devices a log shows, sorted: its GPU_DEVICE_* lines,
+// or the UUIDs on a real card.
 func deviceLines(log string) []string {
+	if card.real {
+		return gpuUUIDs(log)
+	}
 	lines := deviceLine.FindAllString(log, -1)
 	for i := range lines {
 		lines[i] = strings.TrimRight(lines[i], "\r")
@@ -38,10 +81,15 @@ func deviceLines(log string) []string {
 	return lines
 }
 
-// showsDevice reports whether the log has a GPU_DEVICE_* line for device.
-func showsDevice(log, device string) bool {
+// showsDevice reports whether the log has a GPU_DEVICE_* line for the device
+// with the mark (deviceMark). On a real card the pod must see that device and
+// no other.
+func showsDevice(log, mark string) bool {
+	if card.real {
+		return slices.Equal(deviceLines(log), []string{mark})
+	}
 	for _, l := range deviceLines(log) {
-		if strings.HasSuffix(l, "="+device) {
+		if strings.HasSuffix(l, "="+mark) {
 			return true
 		}
 	}
@@ -117,12 +165,12 @@ func deletePodAndWait(t *testing.T, pod *corev1.Pod) {
 func TestConsumerRestartKeepsDevice(t *testing.T) {
 	t.Parallel()
 	ns, ga := reservedAssignment(t, "restart")
-	claimName, device := ga.Status.ClaimName, ga.Status.Device
+	claimName, mark := ga.Status.ClaimName, deviceMark(t, ga)
 	allocBefore := allocatedDevice(getClaim(t, ns, claimName))
 
 	pod := consumerPod(ns, "crasher", claimName)
 	pod.Spec.RestartPolicy = corev1.RestartPolicyAlways
-	pod.Spec.Containers[0].Command = []string{"sh", "-c", "env | grep -E '^(GPU_DEVICE|DRA_)' ; exit 1"}
+	pod.Spec.Containers[0].Command = []string{"sh", "-c", printDevices() + " ; exit 1"}
 	if err := k8sClient.Create(opContext(t), pod); err != nil {
 		t.Fatalf("create consumer pod: %v", err)
 	}
@@ -173,27 +221,29 @@ func TestConsumerRestartKeepsDevice(t *testing.T) {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("restartCount >= 2 with the first run's log: not reached within 3m; restarts=%d firstRun=%v; pod %s%s",
-				restarts, firstRun, podSeen(&p), namespaceEvents(t))
+			log, err := podLog(opContext(t), cs, ns, pod.Name, restarts > 0)
+			t.Fatalf("restartCount >= 2 with the first run's log: not reached within 3m; restarts=%d firstRun=%v; pod %s; log %q (%v)%s",
+				restarts, firstRun, podSeen(&p), log, err, namespaceEvents(t))
 		}
 		time.Sleep(5 * time.Second)
 	}
 	t.Logf("container restarted %d times, %d assignment samples, first run saw %v", restarts, samples, firstRun)
 
 	var latest []string
+	var latestLog string
 	poll(t, time.Minute, "latest run's log shows the device", func(ctx context.Context) (bool, string) {
 		log, err := podLog(ctx, cs, ns, pod.Name, false)
 		if err != nil {
 			return false, err.Error()
 		}
-		latest = deviceLines(log)
+		latest, latestLog = deviceLines(log), log
 		return len(latest) > 0, log
 	})
 	if !slices.Equal(latest, firstRun) {
 		t.Errorf("latest run saw %v, first run saw %v, want the same device", latest, firstRun)
 	}
-	if !showsDevice(strings.Join(latest, "\n"), device) {
-		t.Errorf("latest run saw %v, want a GPU_DEVICE_* line for the assignment's device %s", latest, device)
+	if !showsDevice(latestLog, mark) {
+		t.Errorf("latest run saw %v, want the assignment's device %s (%s)", latest, ga.Status.Device, mark)
 	}
 
 	claim := getClaim(t, ns, claimName)
@@ -213,7 +263,7 @@ func TestConsumerRestartKeepsDevice(t *testing.T) {
 func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
 	t.Parallel()
 	ns, ga := reservedAssignment(t, "deploy")
-	claimName, device := ga.Status.ClaimName, ga.Status.Device
+	claimName, device, mark := ga.Status.ClaimName, ga.Status.Device, deviceMark(t, ga)
 	allocBefore := allocatedDevice(getClaim(t, ns, claimName))
 
 	labels := map[string]string{"app": "gpu-consumer"}
@@ -256,7 +306,7 @@ func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
 					continue
 				}
 				log, err := podLog(ctx, cs, ns, p.Name, false)
-				if err != nil || !showsDevice(log, device) {
+				if err != nil || !showsDevice(log, mark) {
 					seen = append(seen, fmt.Sprintf("log of %s: %q err=%v", p.Name, log, err))
 					continue
 				}
