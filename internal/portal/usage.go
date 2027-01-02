@@ -410,8 +410,12 @@ type idleSettingsView struct {
 	// says which values are not valid.
 	Known   bool
 	Problem string
-	// Threshold is the line and ThresholdPatch its command.
+	// Threshold and Release are the lines, ThresholdPatch and ReleasePatch
+	// their commands. ReleaseOn, which the page asks for, is never true: nothing
+	// is released for inactivity, whatever is stored.
 	Threshold, ThresholdPatch string
+	Release, ReleasePatch     string
+	ReleaseOn                 bool
 	// Source is the activity source line, SourceClass its label colour.
 	Source, SourceClass string
 }
@@ -438,6 +442,8 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 	}
 	v.Threshold = "Idle after " + formatDuration(threshold) + " without GPU activity"
 	v.ThresholdPatch = idlePatch(`"threshold":"` + formatDuration(threshold) + `"`)
+	v.Release = "Automatic release of unused GPUs: Off, whatever the settings say"
+	v.ReleasePatch = idlePatch(`"release":"` + usage.ReleaseOff + `"`)
 	return v
 }
 

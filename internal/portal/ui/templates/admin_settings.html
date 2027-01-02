@@ -87,11 +87,14 @@ expiryNoticeHours: "24"</pre>
   <h3>{{.Threshold}}</h3>
   <p class="muted">A reservation with no GPU activity for this long is flagged idle and shown to its team and to administrators. Allowed: 1m to 720h.</p>
   <pre class="snippet" tabindex="0">{{.ThresholdPatch}}</pre>
-  <p class="muted">An unused GPU is flagged, never released: the reservation keeps its normal end date. The settings idle.release and idle.releaseDelay have no effect.</p>
+  <h3>{{.Release}}</h3>
+  {{if .ReleaseOn}}<p class="muted">An idle Timed reservation is warned a lead before its release (the shorter of 24h and half the delay; the delay is at least the idle threshold). Using its GPU withdraws the release. Lifetime reservations are never released for inactivity; a Lifetime request awaiting approval is Timed until approved.</p>
+  {{else}}<p class="muted">Idle timed reservations are flagged. Automatic idle release is off. Pending idle releases are cancelled immediately.</p>{{end}}
+  <pre class="snippet" tabindex="0">{{.ReleasePatch}}</pre>
   {{else}}<p class="muted">The policy parameters cannot be read now, so the idle settings are not shown.</p>{{end}}
   <h3>Activity source: {{withLocalTimes .Source}}</h3>
   <p><span class="label{{with .SourceClass}} {{.}}{{end}}">{{if eq .SourceClass "label-green"}}Available{{else if eq .SourceClass "label-red"}}Unavailable{{else}}Not measured{{end}}</span></p>
-  <p class="muted">The controller installation sets --activity-source. The portal infers it from published usage for reservations holding GPUs. Unknown usage triggers no idle flag.</p>
+  <p class="muted">The controller installation sets --activity-source. The portal infers it from published usage for reservations holding GPUs. Unknown usage triggers neither idle flags nor idle releases.</p>
 </section>
 {{end}}
 {{with .Creations}}

@@ -193,7 +193,7 @@ type OpenGPUaaSSpec struct {
 	Idle OpenGPUaaSIdle `json:"idle,omitempty"`
 
 	// Activity sets where the controller reads GPU usage, which the idle
-	// flag of reservations rests on.
+	// flag and the release of idle reservations rest on.
 	// +optional
 	Activity OpenGPUaaSActivity `json:"activity,omitempty"`
 
@@ -274,22 +274,29 @@ type OpenGPUaaSIdle struct {
 	// Threshold is how long a reservation's GPU must go without activity
 	// for the reservation to be flagged idle (condition Idle), from 1m to
 	// 720h. Empty: 4h. The operator writes it into the policy parameters
-	// (key idleThreshold), which the controller reads live. The flag never
-	// releases the reservation.
+	// (key idleThreshold), which the controller reads live. The flag itself
+	// releases nothing.
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:MaxLength=32
 	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('1m') && duration(self) <= duration('720h')",message="idle.threshold must be from 1m to 720h"
 	Threshold *metav1.Duration `json:"threshold,omitempty"`
-	// Release has no effect: no reservation is released for
-	// inactivity, and the operator writes Off into the policy parameters (key
-	// idleRelease) whatever it says.
+	// Release switches the release of idle Timed reservations: On (the
+	// default when empty) or Off. On, a Timed reservation whose GPU had no
+	// activity for releaseDelay is released (Expired, then deleted, its pods
+	// stopped), after a warning a lead before (a day, or half the delay when
+	// shorter). An active Lifetime reservation is never released for
+	// inactivity. The operator writes it into the policy parameters (key
+	// idleRelease), which the controller reads live; Off withdraws every
+	// scheduled release at once. Without an activity source nothing is
+	// measured, so nothing is released.
 	// +optional
 	// +kubebuilder:validation:Enum=On;Off
 	Release IdleRelease `json:"release,omitempty"`
-	// ReleaseDelay has no effect, like release. From 2m to 720h.
+	// ReleaseDelay is how long without GPU activity releases an idle Timed
+	// reservation, from 2m to 720h; the threshold when that is longer.
 	// Empty: 48h. Written into the policy parameters (key
-	// idleReleaseDelay).
+	// idleReleaseDelay), read live.
 	// +optional
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:MaxLength=32
@@ -301,7 +308,7 @@ type OpenGPUaaSIdle struct {
 // --activity-source, --activity-url and --activity-namespace).
 type OpenGPUaaSActivity struct {
 	// Source is none (the default: nothing is measured, so nothing is
-	// flagged idle) or prometheus: the NVIDIA DCGM exporter's
+	// flagged idle or released) or prometheus: the NVIDIA DCGM exporter's
 	// series, read through the Thanos querier with the controller's
 	// ServiceAccount token and the service CA (read once at start: restart
 	// the controller after it rotates). The token must be allowed to read
