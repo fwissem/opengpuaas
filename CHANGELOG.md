@@ -120,7 +120,7 @@ Installation and versions:
 - The operator's OLM packaging is experimental: never installed through OLM on a cluster. Managed pools need the operator.
 - The controller, the portal and the login run as one copy each: a restart is a short outage. Running pods keep their GPU.
 - There is no public API and no command line tool. Use the portal, `oc` or Git.
-- The default monitoring is still the platform's. User workload monitoring stays an install option.
+- The default monitoring is still the platform's. User workload monitoring stays an install option. It becomes the default in 0.4.
 
 Not proven on real GPUs:
 
