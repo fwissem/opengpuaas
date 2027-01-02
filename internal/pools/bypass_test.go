@@ -98,6 +98,10 @@ func TestPoolBypass(t *testing.T) {
 			if got := PoolBypass(in); got != tc.want {
 				t.Errorf("PoolBypass = %q\nwant         %q", got, tc.want)
 			}
+			in.Claims = KeepClaims(nil, in.Claims, append([]string{"a100"}, in.Protected...))
+			if got := PoolBypass(in); got != tc.want {
+				t.Errorf("PoolBypass of what is kept = %q\nwant         %q", got, tc.want)
+			}
 		})
 	}
 }

@@ -178,6 +178,9 @@ type Reconciler struct {
 	// namesSeen are the pool names this process knows to be in each policy
 	// that holds a list of them.
 	namesSeen map[string][]string
+	// namesBack are those that were missing in a policy and are back, until
+	// countNamesBack has said so at the end of the pass.
+	namesBack map[string][]string
 	// poolNamesLost is set while the list of the used pool names is lost, so
 	// that it is logged once.
 	poolNamesLost bool
@@ -186,6 +189,15 @@ type Reconciler struct {
 	// clientGood is since when each look found the OAuth client written and
 	// right for the scope of that role; zero: not at the last one.
 	clientGood time.Time
+	// claimGuards is since when the policies that refuse the claims of others
+	// are as they are, as last seen in force.
+	claimGuards guardSight
+	// claimsLooked is when reportOutsideClaims last looked, for claimsPools and
+	// with claimsState, and claimsSaid is what it said.
+	claimsLooked time.Time
+	claimsPools  []string
+	claimsState  claimsState
+	claimsSaid   metav1.Condition
 }
 
 func (r *Reconciler) identity() Identity { return OperatorIdentity(r.OperatorNamespace, r.OperatorUID) }
@@ -231,6 +243,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 // Reconcile implements reconcile.Reconciler.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Result, err error) {
+	defer r.countNamesBack(ctx)
 	if req == poolClassesRequest {
 		return r.ReconcilePoolClasses(ctx)
 	}
@@ -253,7 +266,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 		msg := "the operator does not reconcile until the ValidatingAdmissionPolicy and binding " + WriteProtectionPolicy + " guard this resource: " + err.Error()
 		setCondition(&cr, ConditionWriteProtection, false, "NotInPlace", msg)
 		notReady(&cr, "WriteProtectionNotInPlace", msg)
-		return ctrl.Result{RequeueAfter: waitAssignment}, r.updateStatus(ctx, &cr)
+		again := r.reportOutsideClaims(ctx, &cr)
+		return sooner(ctrl.Result{RequeueAfter: waitAssignment}, again), r.updateStatus(ctx, &cr)
 	}
 	// Trust is decided on the OpenGPUaaS as the API server holds it after
 	// the record was read, not on the cache: a record settled with no
@@ -266,7 +280,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	setCondition(&cr, ConditionWriteProtection, true, "InPlace", "only cluster administrators and the operator may write this resource")
 	// Nor while the spec may have been written when it was not protected.
 	if res, untrusted := r.checkTrust(&cr, record); untrusted {
-		return res, r.updateStatus(ctx, &cr)
+		again := r.reportOutsideClaims(ctx, &cr)
+		return sooner(res, again), r.updateStatus(ctx, &cr)
 	}
 	if !cr.DeletionTimestamp.IsZero() {
 		res, err := r.uninstall(ctx, &cr)
@@ -284,6 +299,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (_ ctrl.Re
 	// The MIG mode and what the pools' drivers publish, from the GPUPools,
 	// refreshed on every reconcile (the resync included).
 	r.setMIGStatus(ctx, &cr)
+	// Behind the install, so that it sees the pools and the policies as this
+	// pass leaves them. That they are written does not yet mean that every API
+	// server follows them, so it may ask for an earlier pass.
+	res = sooner(res, r.reportOutsideClaims(ctx, &cr))
 	cr.Status.ObservedGeneration = cr.Generation
 	return res, errors.Join(err, r.updateStatus(ctx, &cr))
 }
@@ -1119,7 +1138,8 @@ func pinNamespace(obj *unstructured.Unstructured, observed metav1.Object) (bool,
 // carry ApplicationNamespaceLabel=true, which only a cluster administrator
 // can set, and hold no RoleBinding the operator did not render but
 // OpenShift's defaults and the adoption grant. Until it carries this
-// OpenGPUaaS's install marker, it must hold no Pod or workload controller. Otherwise the operator would
+// OpenGPUaaS's install marker, it must hold no Pod or workload controller, nor
+// a ServiceAccount with one of the application's names. Otherwise the operator would
 // take over a namespace whose administrators could mint tokens of the
 // controller's ServiceAccount. A namespace it creates carries the marker
 // from the start; apply writes it on an accepted one before anything else.
@@ -1195,7 +1215,7 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 		return false, ctrl.Result{}, err
 	}
 	if len(use) > 0 {
-		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that the operator did not create, or, before it carries this resource's install marker (annotation %s), Pods or workload controllers: %s (status.unexpectedServiceAccountUse names them all). "+
+		msg := fmt.Sprintf("the namespace %s holds ServiceAccounts with the application's names that lack the operator's label, or, before it carries this resource's install marker (annotation %s), any such ServiceAccount, Pod or workload controller: %s (status.unexpectedServiceAccountUse names them all). "+
 			"A Pod, or a Pod a controller creates, that names one of the application's ServiceAccounts would receive tokens with the controller's or the portal's rights: "+
 			"a cluster administrator deletes them, and any Secret of type kubernetes.io/service-account-token for those names, or names a namespace that does not exist yet", ns, InstallMarkerAnnotation, pools.NameList(use))
 		setCondition(cr, cond, false, "UnexpectedServiceAccounts", msg)
@@ -1206,11 +1226,11 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 }
 
 // unexpectedServiceAccountUse returns, for an existing namespace, the
-// ServiceAccounts with the rendered names that exist without the operator's
-// label (ServiceAccount/<name>) and, until the namespace carries the install
-// marker of this OpenGPUaaS (installed), every Pod and workload controller
-// in it (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod
-// that names a ServiceAccount the operator creates later is refused until it
+// ServiceAccounts with the rendered names (ServiceAccount/<name>) that lack
+// the operator's label. Until the namespace carries the install marker of
+// this OpenGPUaaS (installed), it returns every ServiceAccount with a name the
+// operator applies with any settings, and every Pod and workload controller
+// (<Kind>/<name>, WorkloadKinds), whatever its labels and name: a Pod that names a ServiceAccount the operator creates later is refused until it
 // exists and then receives its tokens, and so do the Pods a controller keeps
 // creating from its template. A Deployment that looks like the operator's
 // is no exception: server-side apply takes over only the fields the
@@ -1220,14 +1240,21 @@ func (r *Reconciler) acceptNamespace(ctx context.Context, cr *v1alpha1.OpenGPUaa
 // these names.
 func (r *Reconciler) unexpectedServiceAccountUse(ctx context.Context, ns string, installed bool, want Rendered) ([]string, error) {
 	var out []string
-	for _, name := range want.Names("ServiceAccount") {
+	names := want.Names("ServiceAccount")
+	if !installed {
+		// Applied later, with other settings: OpenShift AI, monitoring.
+		names = append(names, MetricsScraperSA, OpenShiftAIName)
+		slices.Sort(names)
+		names = slices.Compact(names)
+	}
+	for _, name := range names {
 		var sa corev1.ServiceAccount
 		err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &sa)
 		switch {
 		case apierrors.IsNotFound(err):
 		case err != nil:
 			return nil, err
-		case !IsManaged(sa.Labels):
+		case !installed || !IsManaged(sa.Labels):
 			out = append(out, "ServiceAccount/"+name)
 		}
 	}

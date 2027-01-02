@@ -26,6 +26,9 @@ var (
 func (k *fakeKube) getCluster(key client.ObjectKey, obj client.Object) error {
 	switch o := obj.(type) {
 	case *v1alpha1.GPUPool:
+		if k.poolGetErr != nil {
+			return k.poolGetErr
+		}
 		for i := range k.gpuPools {
 			if k.gpuPools[i].Name == key.Name {
 				*o = *k.gpuPools[i].DeepCopy()

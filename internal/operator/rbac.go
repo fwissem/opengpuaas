@@ -178,7 +178,7 @@ func OwnRules() ([]rbacv1.PolicyRule, error) {
 		// pinned to the default name.
 		rule("", strs("namespaces"), strs("patch")),
 		// get: in an existing namespace, a ServiceAccount with one of these
-		// names that the operator did not create stops the install.
+		// names stops the install (unexpectedServiceAccountUse).
 		rule("", strs("serviceaccounts"), strs("get", "patch"), names("ServiceAccount", MetricsScraperSA)...),
 		// The user workload monitoring mode (decision 84): the scraper's
 		// token Secret is created when missing, never applied or read (the

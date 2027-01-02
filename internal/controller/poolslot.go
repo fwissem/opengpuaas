@@ -323,9 +323,12 @@ func (s *poolSlots) write(ctx context.Context, class *v1alpha1.GPUPoolClass, cha
 	return nil
 }
 
+// ownedBy tells whether the claim is the one the controller made for the
+// reservation. A tenant's that only names it as its owner is not: the copy never
+// shows it, so the slot would wait for it for ever.
 func ownedBy(claim *resourcev1.ResourceClaim, uid types.UID) bool {
 	owner := metav1.GetControllerOf(claim)
-	return owner != nil && owner.UID == uid
+	return owner != nil && owner.UID == uid && markedFor(claim, uid)
 }
 
 // tendSlots looks at every managed pool at start and then every slotTend: a

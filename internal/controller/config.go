@@ -26,17 +26,18 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 const (
 	// Finalizer holds a deleted assignment until its claim is released.
-	Finalizer = "opengpuaas.io/release"
+	Finalizer = reservation.Finalizer
 
 	// LabelPartOf marks every object the controller creates.
-	LabelPartOf = "app.kubernetes.io/part-of"
+	LabelPartOf = reservation.LabelPartOf
 	// PartOfValue is the value of LabelPartOf.
-	PartOfValue = "opengpuaas"
+	PartOfValue = reservation.PartOfValue
 	// LabelAssignment names the assignment an object belongs to.
 	LabelAssignment = "opengpuaas.io/assignment"
 	// LabelRole tells what an object is for.
@@ -601,13 +602,15 @@ func readChangedPredicate() predicate.Predicate {
 // trimClaim drops from a cached claim what the controller does not read
 // (F8). A claim of a listed pool, which only the controller can write
 // (gpu-claim-write-protection), keeps its spec, status and labels, and its
-// own annotations. Any other claim carrying the label (a namespace user may
-// set it, and an owner reference to a reservation they can read) is cut down
-// to its identity, its controller reference and the controller's labels: it
-// names no pool, so no mapper requeues anything for it, and it costs a few
-// hundred bytes whatever its creator put in it. The controller only creates
-// and deletes claims and patches the status of its own, so nothing dropped
-// is written back.
+// own annotations. Any other claim carrying the label is cut down to its
+// identity, its controller reference and the controller's labels: it names no
+// pool, so no mapper requeues anything for it, and it costs a few hundred bytes
+// whatever its creator put in it. It is the controller's own, of a pool that
+// has left the settings, and is then read from the API server before anything
+// is decided on it (reconcileActive, release); or somebody's, labelled before
+// the install or by whoever may update claim-label-protection. The controller
+// only creates and deletes claims and patches the status of its own, so nothing
+// dropped is written back.
 func trimClaim(poolNames []string) toolscache.TransformFunc {
 	return func(obj any) (any, error) {
 		c, ok := obj.(*resourcev1.ResourceClaim)

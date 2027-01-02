@@ -177,6 +177,8 @@ type aiKube struct {
 	noCA     bool   // the service CA has not written the caBundle
 	named    int    // the reservations whose status names a profile
 	noCount  error  // the answer to a list of the reservations
+	countTo  int    // how many of them are given before noCount
+	blank    int    // reservations with no profile, before all others
 	behind   int    // the questions the API server answers before it knows the closed fence
 	unasked  error  // the answer to a question, when it is another failure
 	late     int    // the profiles that turn up once the webhook is deleted
@@ -324,16 +326,29 @@ func (k *aiKube) Delete(_ context.Context, obj client.Object, _ ...client.Delete
 	return nil
 }
 
-func (k *aiKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+func (k *aiKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	if l, ok := list.(*v1alpha1.GPUReservationList); ok {
-		l.Items = make([]v1alpha1.GPUReservation, k.named+1)
-		for i := range k.named {
-			l.Items[i].Status.OpenShiftAIProfile = "gpur-x"
+		from, to, next, err := onePage(k.blank+k.named+1, opts)
+		if err != nil {
+			return err
 		}
-		if last := &l.Items[k.named]; k.unmarked {
+		if k.noCount != nil && from >= k.countTo {
+			if errors.Is(k.noCount, errHangs) {
+				<-ctx.Done()
+				return noAnswer(ctx.Err())
+			}
+			return k.noCount
+		}
+		l.Items = make([]v1alpha1.GPUReservation, k.blank+k.named+1)
+		for i := range k.named {
+			l.Items[k.blank+i].Status.OpenShiftAIProfile = "gpur-x"
+		}
+		if last := &l.Items[k.blank+k.named]; k.unmarked {
 			last.Namespace, last.UID, last.Status.ClaimName = "team-a", "late", "gpur-late"
 		}
-		return k.noCount
+		l.Items = l.Items[from:to]
+		l.SetContinue(next)
+		return nil
 	}
 	if k.listErr != nil {
 		return k.listErr

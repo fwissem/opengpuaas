@@ -97,6 +97,7 @@ func TestJourneysCI(t *testing.T) {
 					s.handler.ServeHTTP(w, r)
 					if r.Method == http.MethodPost {
 						syncJourneyReservations(s, fx["fullPool"] == "true")
+						syncJourneyPools(s.kube, time.Now())
 					}
 				})
 			})

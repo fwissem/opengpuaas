@@ -326,6 +326,40 @@ func TestPoolSlotClaimThereBefore(t *testing.T) {
 	p.take(t, ga) // without one it goes on
 }
 
+// TestPoolSlotClaimOfATenant: a claim under the reservation's name that the
+// controller did not make is not the answer to its request. It keeps no slot:
+// else one team could stop the pool for all.
+func TestPoolSlotClaimOfATenant(t *testing.T) {
+	w := newSlotWorld()
+	ga, other, p := w.request(0), w.request(1), w.start("a")
+	tenants := func() {
+		t.Helper()
+		if err := w.makeClaim(ga); err != nil {
+			t.Fatal(err)
+		}
+		var claim resourcev1.ResourceClaim
+		if err := w.Get(t.Context(), client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &claim); err != nil {
+			t.Fatal(err)
+		}
+		claim.Labels = nil
+		w.put(&claim)
+	}
+	tenants()
+	turn := p.take(t, ga) // the API server then says that the name is taken
+	p.slots.claimAnswered(t.Context(), turn.class, ga, apierrors.NewAlreadyExists(schema.GroupResource{}, "x"))
+	if w.slot() != "" {
+		t.Errorf("the slot is held by %s", w.slot())
+	}
+	w.dropClaim(ga)
+
+	p.slots.claimAnswered(t.Context(), p.take(t, ga).class, ga, context.DeadlineExceeded)
+	tenants()
+	_, _, err := p.enter(t.Context(), other)
+	wantWait(t, "just after a request without an answer", err)
+	w.advance(slotSettle, func() {})
+	p.take(t, other)
+}
+
 // TestPoolSlotClocksApart: the controller before was ahead by exactly the time
 // a slot is kept, so the next slot carries the same second. It is another one.
 func TestPoolSlotClocksApart(t *testing.T) {

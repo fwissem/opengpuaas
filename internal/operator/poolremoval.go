@@ -295,7 +295,7 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 			if namesErr != nil {
 				return namesErr // sawNames keeps the names of before, and tells of those that come back
 			}
-			r.sawNames(ctx, u.GetName(), sortedNames(old, names[list]), nil, true)
+			r.sawNames(u.GetName(), sortedNames(old, names[list]), nil, true)
 			// What was created is applied at once, so that apply owns it.
 			return errNamesAgain
 		}
@@ -316,21 +316,20 @@ func (r *Reconciler) applyNamed(ctx context.Context, rendered *unstructured.Unst
 			return err
 		}
 		if namesErr == nil {
-			r.sawNames(ctx, u.GetName(), sortedNames(old, names[list]), old, false)
+			r.sawNames(u.GetName(), sortedNames(old, names[list]), old, false)
 		}
 		return on
 	})
 }
 
-// sawNames remembers the names a policy now holds, and says so when some of
-// them had been taken out: one this process saw there before, or, at the first
-// look after a start, any that was missing, as after an older operator, which
-// renders these policies without them. What was let in meanwhile stays, so the
-// claims outside a reservation are counted for the administrator.
-func (r *Reconciler) sawNames(ctx context.Context, policy string, now, before []string, made bool) {
+// sawNames remembers the names a policy now holds, and notes those that had been
+// taken out for countNamesBack: one this process saw there before, or, at the
+// first look after a start, any that was missing, as after an older operator,
+// which renders these policies without them.
+func (r *Reconciler) sawNames(policy string, now, before []string, made bool) {
 	seen, looked := r.namesSeen[policy]
 	if r.namesSeen == nil {
-		r.namesSeen = map[string][]string{}
+		r.namesSeen, r.namesBack = map[string][]string{}, map[string][]string{}
 	}
 	r.namesSeen[policy] = now
 	back := slices.DeleteFunc(slices.Clone(now), func(name string) bool {
@@ -339,17 +338,39 @@ func (r *Reconciler) sawNames(ctx context.Context, policy string, now, before []
 	if len(back) == 0 || !looked && made {
 		return // nothing was taken out, or the policy is new
 	}
-	log := ctrl.LoggerFrom(ctx).WithValues("policy", policy)
-	var reservations v1alpha1.GPUReservationList
-	var claims resourcev1.ResourceClaimList
-	countErr := errors.Join(r.listServed(ctx, &reservations, "GPUReservation"), r.Kube.List(ctx, &claims))
-	for _, name := range back {
-		if countErr != nil {
-			log.Error(countErr, "a pool name was missing in the policy and is back; the claims outside a reservation could not be counted", "pool", name)
-			continue
+	r.namesBack[policy] = sortedNames(r.namesBack[policy], back)
+}
+
+// countNamesBack says which names were missing in a policy and are back. What was
+// let in meanwhile stays, so the claims outside a reservation are counted for the
+// administrator: once for all policies, and at the end of the pass, as users
+// choose how long that takes and no repair may wait for it.
+func (r *Reconciler) countNamesBack(ctx context.Context) {
+	if len(r.namesBack) == 0 {
+		return
+	}
+	back := maps.Clone(r.namesBack)
+	names := sortedNames(slices.Collect(maps.Values(back))...)
+	limited, cancel := context.WithTimeout(ctx, countLimit)
+	defer cancel()
+	reservations, err := r.reservationsOf(limited, names)
+	var claims []resourcev1.ResourceClaim
+	if err == nil {
+		claims, err = r.claimsNaming(limited, names)
+	}
+	if err == nil {
+		clear(r.namesBack) // else the next pass counts again: nothing else names such a claim
+	}
+	for _, policy := range slices.Sorted(maps.Keys(back)) {
+		log := ctrl.LoggerFrom(ctx).WithValues("policy", policy)
+		for _, name := range back[policy] {
+			if err != nil {
+				log.Error(err, "a pool name was missing in the policy and is back; the claims outside a reservation could not be counted", "pool", name)
+				continue
+			}
+			count, _ := pools.CountRemoval(name, reservations, claims) // it refuses an empty name only
+			log.Info("a pool name was missing in the policy and is back", "pool", name, "claimsOutsideReservations", count.OutsideClaims)
 		}
-		count, _ := pools.CountRemoval(name, reservations.Items, claims.Items) // it refuses an empty name only
-		log.Info("a pool name was missing in the policy and is back", "pool", name, "claimsOutsideReservations", count.OutsideClaims)
 	}
 }
 
@@ -386,7 +407,7 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 			}
 			want := sortedNames(old, names[list], namesOfOthers(policies, live.GetName(), names))
 			if understood && slices.Equal(want, old) {
-				r.sawNames(ctx, live.GetName(), want, old, false)
+				r.sawNames(live.GetName(), want, old, false)
 				continue
 			}
 			if err := setNames(live, list, want); errors.Is(err, errNoNameList) {
@@ -407,7 +428,7 @@ func (r *Reconciler) writePoolNames(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("write the pool names into %s: %w", live.GetName(), err))
 				continue
 			}
-			r.sawNames(ctx, live.GetName(), want, old, false)
+			r.sawNames(live.GetName(), want, old, false)
 		}
 		return errors.Join(errs...)
 	})

@@ -88,8 +88,9 @@ type removalReads struct {
 	removing      map[string]*v1alpha1.GPUPoolClass
 	released      map[types.UID]bool
 	deviceClasses []resourcev1.DeviceClass
-	reservations  []v1alpha1.GPUReservation
-	claims        []resourcev1.ResourceClaim
+	// reservations and claims are what the count needs of those of removing.
+	reservations []v1alpha1.GPUReservation
+	claims       []resourcev1.ResourceClaim
 }
 
 // lookAtRemovals reads the rules first and what is counted last: so it was
@@ -102,7 +103,7 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 	var errs []error
 	read := func(what string, err error) {
 		if err != nil {
-			look.unread = cmp.Or(look.unread, what)
+			look.unread = cmp.Or(look.unread, cannotRead(what, err))
 			errs = append(errs, fmt.Errorf("read %s: %w", what, err))
 		}
 	}
@@ -141,11 +142,13 @@ func (r *Reconciler) lookAtRemovals(ctx context.Context) (*removalReads, error) 
 	}
 	if len(look.removing) > 0 {
 		read("what refuses new requests", r.readDenial(ctx, &look.rules))
-		var reservations v1alpha1.GPUReservationList
-		read("the reservations", r.listServed(ctx, &reservations, "GPUReservation"))
-		var claims resourcev1.ResourceClaimList
-		read("the ResourceClaims", r.Kube.List(ctx, &claims))
-		look.reservations, look.claims = reservations.Items, claims.Items
+		names := slices.Collect(maps.Keys(look.removing))
+		look.reservations, err = r.reservationsOf(ctx, names)
+		read("the reservations", err)
+		if err == nil { // else the look decides nothing any more
+			look.claims, err = r.claimsNaming(ctx, names)
+			read("the ResourceClaims", err)
+		}
 	}
 	look.ended = r.now()
 	return look, errors.Join(errs...)
@@ -449,15 +452,20 @@ func sameRule(want, live *unstructured.Unstructured, list string) bool {
 // cluster does not serve has none; the answer to the list alone does not prove
 // it, so the API server is asked for its kinds, and then for the list again.
 func (r *Reconciler) listServed(ctx context.Context, list client.ObjectList, kind string) error {
+	return r.readServed(kind, func() error { return r.Kube.List(ctx, list) })
+}
+
+// readServed is listServed for any read of the objects of the kind.
+func (r *Reconciler) readServed(kind string, read func() error) error {
 	noKind := func(err error) bool { return meta.IsNoMatchError(err) || apierrors.IsNotFound(err) }
-	err := r.Kube.List(ctx, list)
+	err := read()
 	if !noKind(err) {
 		return err
 	}
 	if served, askErr := r.serves(v1alpha1.GroupVersion.String(), kind); askErr != nil || served {
 		return errors.Join(err, askErr)
 	}
-	if err := r.Kube.List(ctx, list); !noKind(err) {
+	if err := read(); !noKind(err) {
 		return err
 	}
 	return nil

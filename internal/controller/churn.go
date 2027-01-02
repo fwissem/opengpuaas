@@ -73,11 +73,12 @@ func notAdmitted(ga *v1alpha1.GPUReservation) bool {
 }
 
 // holdsClaim tells whether the reservation's claim exists, is controlled by
-// it and asks for a listed pool: then it was admitted and its first status
+// it and is the controller's own: then it was admitted and its first status
 // write was lost (finalizer and claim, no phase); judging it again could
 // leave a refused reservation holding a device. Only the controller may
-// write a claim of a listed pool (gpu-claim-write-protection), so a user's
-// own claim of that name does not count.
+// write a claim of a listed pool (gpu-claim-write-protection) or give a claim
+// its label (claim-label-protection), so a user's own claim of that name does
+// not count. The label alone tells once the pool has left the settings.
 func (r *GPUReservationReconciler) holdsClaim(ctx context.Context, ga *v1alpha1.GPUReservation) (bool, error) {
 	var claim resourcev1.ResourceClaim
 	err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ClaimName(ga.Name)}, &claim)
@@ -87,20 +88,8 @@ func (r *GPUReservationReconciler) holdsClaim(ctx context.Context, ga *v1alpha1.
 	if err != nil {
 		return false, fmt.Errorf("get the claim of %s/%s: %w", ga.Namespace, ga.Name, err)
 	}
-	if !metav1.IsControlledBy(&claim, ga) {
-		return false, nil
-	}
-	for _, req := range claim.Spec.Devices.Requests {
-		if req.Exactly != nil && slices.Contains(r.cfg.Pools, req.Exactly.DeviceClassName) {
-			return true, nil
-		}
-		for _, sub := range req.FirstAvailable {
-			if slices.Contains(r.cfg.Pools, sub.DeviceClassName) {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	return metav1.IsControlledBy(&claim, ga) &&
+		(claim.Labels[LabelPartOf] == PartOfValue || r.cfg.offersPool(claimClass(&claim))), nil
 }
 
 // churnWindow is the window of the limit: an hour, shorter in tests.

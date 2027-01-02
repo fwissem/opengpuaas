@@ -54,6 +54,9 @@ type poolAPI struct {
 	before func(request string) error
 	// noCards: the ResourceSlices cannot be read.
 	noCards bool
+	// rest is what follows each page, by its token: all pages of a list are of
+	// the moment of the first one.
+	rest map[string][]any
 }
 
 func (a *poolAPI) request(verb, key string) error {
@@ -139,18 +142,39 @@ func (a *poolAPI) Get(_ context.Context, key client.ObjectKey, obj client.Object
 	return runtime.DefaultUnstructuredConverter.FromUnstructured(live.DeepCopy().Object, obj)
 }
 
-func (a *poolAPI) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+func (a *poolAPI) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	var o client.ListOptions
+	o.ApplyOptions(opts)
 	kind := kindOf(list)
-	if err := a.request("list", kind); err != nil {
+	if (kind == "ResourceClaim" || kind == "GPUReservation") && (o.Limit <= 0 || o.Limit > claimPage) {
+		return fmt.Errorf("a list of every %s with the limit %d", kind, o.Limit) // users choose how many and how large
+	}
+	request := kind
+	if o.Continue != "" {
+		request += " more" // a page after the first
+	}
+	if err := a.request("list", request); err != nil {
 		return err
 	}
-	var items []any
-	for _, k := range slices.Sorted(maps.Keys(a.objs)) {
-		if strings.HasPrefix(k, kind+"/") {
-			items = append(items, a.objs[k].DeepCopy().Object)
+	items := a.rest[o.Continue]
+	if o.Continue == "" {
+		for _, k := range slices.Sorted(maps.Keys(a.objs)) {
+			if strings.HasPrefix(k, kind+"/") {
+				items = append(items, a.objs[k].DeepCopy().Object)
+			}
 		}
 	}
-	return runtime.DefaultUnstructuredConverter.FromUnstructured(map[string]any{"items": items}, list)
+	page := map[string]any{}
+	if n := int(o.Limit); n > 0 && len(items) > n {
+		if a.rest == nil {
+			a.rest = map[string][]any{}
+		}
+		token := fmt.Sprint("after ", len(a.rest))
+		a.rest[token], items = items[n:], items[:n]
+		page["metadata"] = map[string]any{"continue": token}
+	}
+	page["items"] = items
+	return runtime.DefaultUnstructuredConverter.FromUnstructured(page, list)
 }
 
 // apply keeps the annotations that the applied object does not say. That the

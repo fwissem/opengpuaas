@@ -1,8 +1,8 @@
 // Team user journeys (docs/test-workflows.md section 2.1): U1-U2 (inventory),
-// U4-U5 (reserve a slice), U6 (a whole card), U9 (add days), U12-U14
+// U4-U5 (reserve a slice, and one that has a price), U6 (a whole card), U9 (add days), U12-U14
 // (release). The user is the persona "team": it edits one namespace that has
 // a team and the level default.
-import { datesOf, openReserveForm, pickRow, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
+import { datesOf, openHistory, openReserveForm, pickRow, plainText, reservedAlert, row, setName, toast, zones } from '../lib/portal.mjs';
 
 const READY = /^Ready$/;
 
@@ -68,6 +68,38 @@ export const journeys = [
       }, { timeout: 180_000, every: 3000 });
       await zones(w);
       await w.scan('My reservations with a reservation');
+    },
+  },
+
+  {
+    // The cost before confirming and the box Use with OpenShift AI (decision 127).
+    id: 'U-reserve-cost',
+    persona: 'team',
+    needs: ['namespace', 'poolSlice', 'reservation'],
+    async run(w) {
+      const { page, fx } = w;
+      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
+      await pickRow(w, fx.poolSlice, /20\s*GB slice - \d+ of \d+ free/, 'Size');
+      await setName(w, fx.reservation);
+      const box = page.getByLabel('Use with OpenShift AI');
+      w.must(!(await box.isChecked()), 'the box Use with OpenShift AI is checked before the user chose it');
+      await box.check();
+      const reserve = page.getByRole('button', { name: 'Reserve', exact: true });
+      await w.click(reserve, 'Reserve on a pool with a price');
+      const asked = page.getByRole('heading', { level: 1, name: 'Reserve this GPU?' });
+      await asked.waitFor();
+      w.check(/About \d+\.\d\d EUR for /.test(await page.locator('main').innerText()), 'the page does not say what the reservation costs');
+      await w.scan('The cost of a reservation');
+      await w.click(page.getByRole('link', { name: 'Cancel' }), 'Cancel the reservation');
+      w.must((await page.getByLabel('Name (optional)').inputValue()) === fx.reservation && (await box.isChecked()), 'Cancel lost what the user chose');
+      await w.click(reserve, 'Reserve again');
+      await asked.waitFor();
+      await w.click(reserve, 'confirm the cost');
+      await reservedAlert(w, fx.reservation);
+      await w.click(page.getByRole('link', { name: 'See it on My reservations' }), 'See it on My reservations');
+      const mine = row(w, fx.namespace, fx.reservation);
+      await openHistory(w, mine);
+      await w.see(mine.locator('dl.facts').first(), /The hardware profile is being prepared/, 'where the reservation stands with OpenShift AI');
     },
   },
 
