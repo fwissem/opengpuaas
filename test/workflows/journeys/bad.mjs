@@ -3,7 +3,7 @@
 // Reload). Each names the status codes it expects; any other 4xx or 5xx
 // fails the journey. The test that starts the journey reads the cluster
 // afterwards: a refused request must have created or changed nothing.
-import { datesOf, openReserveForm, pickRow, row, setName, toast, toastBox } from '../lib/portal.mjs';
+import { datesOf, openReserveForm, pickRow, row, setName, sliceRow, toast, toastBox } from '../lib/portal.mjs';
 
 const REFUSED = [400, 403, 422];
 const postForm = (w) => w.page.locator('form[method="post"][action="/assign"]');
@@ -32,6 +32,24 @@ export async function tamper(w, changes) {
 export const assign = (w, label, expect) =>
   w.act(label, () => postForm(w).getByRole('button', { name: 'Reserve', exact: true }).click(), { expect });
 
+// sendAssign sends a request for a GPU from My reservations, whose forms carry
+// the token: for when Reserve a GPU shows no form to tamper with.
+export async function sendAssign(w, label, fields, expect) {
+  const token = await row(w, w.fx.namespace, w.fx.reservation).locator('form.add-days input[name="csrf_token"]').inputValue();
+  await w.act(label, () => w.page.evaluate((all) => {
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = '/assign';
+    for (const [name, value] of Object.entries(all)) {
+      const field = document.createElement('input');
+      Object.assign(field, { type: 'hidden', name, value });
+      form.append(field);
+    }
+    document.body.append(form);
+    form.submit();
+  }, { csrf_token: token, namespace: w.fx.namespace, ...fields }), { expect });
+}
+
 export const journeys = [
   {
     id: 'B-other-team-namespace',
@@ -40,7 +58,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
+      await pickRow(w, fx.poolSlice, sliceRow(w), 'Size');
       await tamper(w, { namespace: fx.otherNamespace });
       await assign(w, 'Assign GPU for a namespace of another team', [403]);
       w.check(w.lastStatus === 403, `the request for another team's namespace answered ${w.lastStatus}, not 403`);
@@ -93,7 +111,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
+      await pickRow(w, fx.poolSlice, sliceRow(w), 'Size');
       await setName(w, fx.reservation);
       // The second submit of the same name may be answered 409 ("You already
       // have a reservation named"); a 5xx never.
