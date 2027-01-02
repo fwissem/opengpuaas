@@ -9,7 +9,7 @@
 {{with .Switch}}
 <section class="card" id="switch">
   <div class="card-title"><h2>Make {{.Namespace}}/{{.Name}} Lifetime?</h2></div>
-  <div class="alert alert-warning" role="status">Lifetime reservations never expire. Inactivity never releases them. They count toward the pool’s Lifetime limit for this team and its quota. The decision is final. Undoing it requires deleting the reservation. The reservation history records your name.</div>
+  <div class="alert alert-warning" role="status">Lifetime reservations never expire. They count toward the pool’s Lifetime limit for this team and its quota. The decision is final. Undoing it requires deleting the reservation. The reservation history records your name.</div>
   {{template "lifetimefacts" .}}
   <form method="post" action="/admin/assignments/{{.Namespace}}/{{.Name}}/lifetime" class="inline-form">
     <input type="hidden" name="{{$field}}" value="{{$csrf}}">

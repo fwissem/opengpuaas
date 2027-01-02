@@ -460,28 +460,20 @@ export const journeys = [
   },
 
   {
-    // U20: the fixture made the reservation idle (simulated source at 0 %, threshold 1 minute, release after 6 minutes)
-    // and waited for the controller to schedule the release; its warning is on the page.
+    // U20: the fixture made the reservation idle (simulated source at 0 %, threshold 1 minute) and waited for the flag;
+    // the warning on the page asks to release a GPU that is not needed and names no release.
     id: 'U-idle-warning',
     persona: 'team',
-    needs: ['namespace', 'reservation', 'releaseAt'],
+    needs: ['namespace', 'reservation'],
     async run(w) {
       const { fx } = w;
       await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
-      const banner = mine.locator('.alert-warning', { hasText: 'unless a pod uses the GPU' });
-      // F9 wording M5: the time left in a chip "In <d>" after the sentence.
-      await w.see(
-        banner,
-        /No GPU use since [\s\S]+ Your reservation will be released at [\s\S]+ unless a pod uses the GPU\.\s*In \S/,
-        'the idle warning',
-        30_000,
-      );
-      // The date the user reads is the one the controller scheduled (the last time of the banner; the first is when the idleness began).
-      const stamps = await banner.first().locator('time[datetime]').evaluateAll((els) => els.map((e) => e.getAttribute('datetime')));
-      w.check(stamps.at(-1) === fx.releaseAt, `the warning names ${stamps.at(-1)}, the controller scheduled ${fx.releaseAt}`);
-      w.check(Date.parse(fx.releaseAt) > Date.now(), `the release date ${fx.releaseAt} had passed when the page was read: the journey was too slow for the warning lead`);
-      await w.see(mine.locator('.status .label'), READY, 'the reservation is still there, not released yet');
+      const banner = mine.locator('.alert-warning', { hasText: 'No GPU use seen since' });
+      await w.see(banner, /No GPU use seen since [\s\S]+ Release the reservation if you no longer need it\./, 'the idle warning', 30_000);
+      const text = await banner.first().innerText();
+      w.check(!/will be released/i.test(text), `the warning promises a release: ${text}`);
+      await w.see(mine.locator('.status .label'), READY, 'the reservation is still there');
     },
   },
 

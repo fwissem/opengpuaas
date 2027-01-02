@@ -90,9 +90,8 @@ type workflowFixtures struct {
 	NoTeamNamespace  string `json:"noTeamNamespace,omitempty"`  // the user may edit it; no team label
 	NoLevelNamespace string `json:"noLevelNamespace,omitempty"` // the user may edit it; a team label, no level
 
-	ReleaseAt string `json:"releaseAt,omitempty"` // the date the controller scheduled the idle release for, RFC 3339 UTC to the minute
-	Problem   string `json:"problem,omitempty"`   // the text of a problem a card has on Observe
-	Card      string `json:"card,omitempty"`      // the address of that card's page
+	Problem string `json:"problem,omitempty"` // the text of a problem a card has on Observe
+	Card    string `json:"card,omitempty"`    // the address of that card's page
 
 	durationAnchor time.Time        // captured before the journey; unexported
 	id             workflowIdentity // who runs the journey; unexported, so never in the fixtures file
@@ -352,7 +351,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "U-no-reload-while-typing", setup: workflowReserved},
 		{id: "U-show-sizes", setup: workflowUser},
 		{id: "U-offline-pool", serial: true, setup: workflowOfflinePool}, // takes the second pool's cards offline
-		{id: "U-idle-warning", serial: true, setup: workflowIdleWarning}, // sets the cluster's idle settings: 1 min threshold, release On
+		{id: "U-idle-warning", serial: true, setup: workflowIdleWarning}, // sets the cluster's idle threshold: 1 min
 		{id: "U-usage-range", setup: workflowUsageRange},
 
 		// Administrator.

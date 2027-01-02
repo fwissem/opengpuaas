@@ -272,14 +272,14 @@ func (s State) String() string {
 	return "unknown"
 }
 
-// State tells whether the reservation is idle at now: no activity for at
-// least threshold. Unknown while the readings are missing, and before the
-// first one.
-func (f Figures) State(threshold time.Duration, now time.Time) State {
+// State tells whether the last reading found the reservation idle: no activity
+// for at least threshold up to that reading, never for time that passed since.
+// Unknown while the readings are missing, and before the first one.
+func (f Figures) State(threshold time.Duration) State {
 	switch {
 	case !f.UnknownSince.IsZero() || f.SampledAt.IsZero():
 		return StateUnknown
-	case !f.IdleSince.IsZero() && now.Sub(f.IdleSince) >= threshold:
+	case !f.IdleSince.IsZero() && f.SampledAt.Sub(f.IdleSince) >= threshold:
 		return StateIdle
 	}
 	return StateActive

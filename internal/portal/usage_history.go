@@ -534,16 +534,11 @@ func (h *historyReads) marks(a *AssignmentView, window time.Duration) ([]chartMa
 			marks = append(marks, chartMark{charts.Mark{At: at, Label: "Flagged idle " + stamp(at)}, "Flagged idle"})
 		}
 	}
-	switch {
-	case u != nil && u.ReleaseAt != nil:
-		marks = append(marks, chartMark{charts.Mark{At: *u.ReleaseAt, Label: "Release " + stamp(*u.ReleaseAt), Release: true}, "Release for inactivity"})
-	default:
-		if a.ExpiresAt != nil {
-			marks = append(marks, chartMark{charts.Mark{At: *a.ExpiresAt, Label: "Ends " + stamp(*a.ExpiresAt), Release: true}, "Ends"})
-		}
-		if a.Expired && a.DeleteAfter != nil {
-			marks = append(marks, chartMark{charts.Mark{At: *a.DeleteAfter, Label: "Deleted " + stamp(*a.DeleteAfter), Release: true}, "Deleted"})
-		}
+	if a.ExpiresAt != nil {
+		marks = append(marks, chartMark{charts.Mark{At: *a.ExpiresAt, Label: "Ends " + stamp(*a.ExpiresAt), Release: true}, "Ends"})
+	}
+	if a.Expired && a.DeleteAfter != nil {
+		marks = append(marks, chartMark{charts.Mark{At: *a.DeleteAfter, Label: "Deleted " + stamp(*a.DeleteAfter), Release: true}, "Deleted"})
 	}
 	to := h.now
 	for _, m := range marks {

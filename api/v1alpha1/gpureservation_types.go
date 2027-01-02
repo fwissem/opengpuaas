@@ -221,8 +221,7 @@ const (
 	// expires. False: AwaitingApproval, ApprovalRefused, OverLifetimeLimit
 	// (approved, no room yet) or NotRenewable (approved while a team, pool or
 	// level rule is broken); it runs as Timed meanwhile. RequestClosed: the
-	// reservation was released for inactivity or its Expired grace ended
-	// before the request became active.
+	// reservation's Expired grace ended before the request became active.
 	ConditionLifetime = "Lifetime"
 	// ConditionDurationAllowed tells whether the reservation's end date is
 	// within the maximum of the namespace's level, counted as its duration. True
@@ -238,16 +237,11 @@ const (
 	// for the idle threshold (the setting idleThreshold). True (NoActivity);
 	// False (Active); Unknown (SourceUnavailable) while its usage cannot be
 	// measured. Absent when the controller has no activity source. The flag
-	// itself releases nothing (see IdleReleaseScheduled).
+	// never releases the reservation.
 	ConditionIdle = "Idle"
-	// ConditionIdleReleaseScheduled tells whether an idle reservation will be
-	// released for inactivity (the settings idleRelease and
-	// idleReleaseDelay): True (ReleaseScheduled) from the warning, a lead
-	// before status.usage.releaseAt; False (IdleReleaseCancelled) once a
-	// scheduled release is withdrawn, the message saying why (GPU activity,
-	// usage unknown, the release switched off, an active Lifetime, a timed
-	// expiry first). Absent until a release is first scheduled. An active
-	// Lifetime reservation is never released for inactivity.
+	// ConditionIdleReleaseScheduled has no effect: no reservation is
+	// released for inactivity. The controller sets a True it finds False
+	// (IdleReleaseCancelled).
 	ConditionIdleReleaseScheduled = "IdleReleaseScheduled"
 	// ConditionDevicePublished is False (DeviceNotPublished) on a Reserved
 	// reservation whose device the driver no longer publishes (a re-cut of
@@ -358,16 +352,10 @@ const (
 	ReasonSourceUnavailable = "SourceUnavailable"
 )
 
-// Reasons of condition IdleReleaseScheduled, and of condition Expired for a
-// reservation released for inactivity.
-const (
-	ReasonReleaseScheduled     = "ReleaseScheduled"
-	ReasonIdleReleaseCancelled = "IdleReleaseCancelled"
-	// ReasonIdleReleased: Expired True because the reservation was released
-	// for inactivity at status.usage.releaseAt; its deletion date is that
-	// date, with no grace added, and a renewal does not undo it.
-	ReasonIdleReleased = "IdleReleased"
-)
+// ReasonIdleReleaseCancelled is the reason of condition
+// IdleReleaseScheduled, and of condition Expired when a stored end was not the
+// expiry's.
+const ReasonIdleReleaseCancelled = "IdleReleaseCancelled"
 
 // Condition reasons of a GPUReservation.
 const (
@@ -593,9 +581,8 @@ const (
 	// while a team, pool or level rule is broken; the message names the rule.
 	ReasonNotRenewable = "NotRenewable"
 	// ReasonRequestClosed (Lifetime False) means the request, not active,
-	// was closed because its reservation was released for inactivity or its
-	// Expired grace ended (decision 28); the message says which. Nothing
-	// decides or activates it any more.
+	// was closed because its reservation's Expired grace ended (decision 28).
+	// Nothing decides or activates it any more.
 	ReasonRequestClosed = "RequestClosed"
 	// ReasonWithinMaximum (DurationAllowed True) means the end date is
 	// within the maximum of the namespace's level.
@@ -971,10 +958,8 @@ type GPUReservationUsage struct {
 	// the source is unavailable or reports nothing for its device.
 	// +optional
 	UnknownSince *metav1.Time `json:"unknownSince,omitempty"`
-	// ReleaseAt is when this idle Timed reservation will be released for
-	// inactivity unless its GPU is used: published a warning lead before it
-	// (condition IdleReleaseScheduled), it only moves later while it stands,
-	// and it is removed when the release is withdrawn.
+	// ReleaseAt has no effect: no reservation is released for
+	// inactivity. The controller removes it.
 	// +optional
 	ReleaseAt *metav1.Time `json:"releaseAt,omitempty"`
 }

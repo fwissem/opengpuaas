@@ -223,7 +223,7 @@ What to do:
 
 ## Past reservations
 
-Each namespace on [My reservations](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and slice, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
+Each namespace on [My reservations](/namespaces) whose reservations you may see ends with **Past reservations**, collapsed: the reservations of that namespace that ended this month or last month while it belonged to its team now, newest first, at most 20 (as in Billing, a namespace's reservations from another team are not shown). Each row gives the name, the pool and slice, when it started and ended, and how it ended: **Released** (by you, a teammate or an administrator), **Expired**, **Idle** (released for inactivity; only in old records), **Reclaimed** (by an administrator, "Reclaim now") or **Deleted** (removed without the platform's release). Only a reservation that held a GPU is listed. Older reservations are in the exports of [Billing](/billing), as far back as your administrator keeps the billing records (13 months unless changed).
 
 ## What your team is billed
 
@@ -236,15 +236,15 @@ A card that becomes unhealthy during your reservation is normally not billed unt
 - **Card unhealthy**: the driver reports the card of your reservation faulty, or no longer publishes it. The reservation keeps its GPU and end date; it cannot be extended or renewed while the card is unhealthy. An unhealthy card is normally not billed until it is healthy again (the 0.3 default); the message on your reservation then says so. Reserve again for a healthy card and release the old reservation.
 - **Maintenance <date>**: an administrator put the card of your reservation in maintenance from that date. The reservation keeps running, but its end date cannot go past the date. Release it before then or reserve again on another card. **In maintenance** means the date has passed and the reservation still runs.
 
-## Idle release
+## Idle reservations
 
-A Timed reservation whose GPU shows no activity for a while (4 hours unless your administrator changed it) is marked **Idle**, for you and for the administrators.
+A reservation whose GPU shows no activity for a while (4 hours unless your administrator changed it) is marked **Idle**, for you and for the administrators.
 
-1. If it stays idle, the page shows the date it will be released, some time before that date (a day, or less when the delay is short). This is the warning.
-2. Use the GPU again, or release the reservation yourself. Using the GPU withdraws the release.
-3. Otherwise, on that date, the reservation is released: its pods are stopped and the GPU goes back to the pool.
+1. The page says since when no GPU use was seen, and an event says it once.
+2. If you no longer need the GPU, release the reservation, so that others can use it.
+3. If you still need it, do nothing. The mark goes away when the GPU is used.
 
-A Lifetime reservation is never released for being idle. While the activity cannot be measured, nothing is flagged or released.
+An idle reservation is never released for it: it keeps its normal end date. While the activity cannot be measured, nothing is flagged.
 
 ## Read your usage charts
 
@@ -253,12 +253,12 @@ Each reservation that holds a GPU has a **Usage** block on [My reservations](/na
 1. **GPU memory used**, in GB, against the reserved size, drawn as a line "Reserved 20 GB".
 2. **GPU use**, in percent. The line "Below 1 % counts as no activity" marks what the platform calls idle: time under it counts toward the idle flag.
 3. **GPU power draw**, in watts, only for whole cards and only where the cluster's monitoring gives it.
-4. The marks on the time axis: **Flagged idle** when the reservation was flagged idle; **Release** when a release for inactivity is scheduled; otherwise **Ends** at the end date, and **Deleted** at the deletion date of an expired reservation.
+4. The marks on the time axis: **Flagged idle** when the reservation was flagged idle; **Ends** at the end date, and **Deleted** at the deletion date of an expired reservation.
 5. Beside the charts: the peak memory, the peak and average GPU use, and the last activity.
 6. **Last 24 hours** and **Last 14 days** switch every chart of the page. The 24 hours are in 5-minute steps by default, the 14 days by the hour. Each reservation's row also has a small line of its GPU use over the last 24 hours.
 7. **Show as table** opens the same figures as a table, for a screen reader or to copy them.
 
-A new reservation reads "No measurements yet. The first is expected at" and a time; once that time has passed without a reading, "Nothing measured yet. Nothing is released meanwhile." A reservation that no pod uses yet reads "No pod uses this reservation yet, so there is nothing to measure." "Usage is not measured on this cluster." means the cluster has no activity source: nothing is flagged idle there. A gap in a line is a time without a reading. The charts show your own namespaces' reservations only.
+A new reservation reads "No measurements yet. The first is expected at" and a time; once that time has passed without a reading, "Nothing measured yet." A reservation that no pod uses yet reads "No pod uses this reservation yet, so there is nothing to measure." "Usage is not measured on this cluster." means the cluster has no activity source: nothing is flagged idle there. A gap in a line is a time without a reading. The charts show your own namespaces' reservations only.
 
 ## What the messages mean
 

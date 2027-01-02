@@ -20,7 +20,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/teams"
-	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // assignmentOf returns the block of assignment ns/name on My reservations.
@@ -1235,28 +1234,6 @@ func TestQuotaRemainingZeroHasAUnit(t *testing.T) {
 	}
 }
 
-// Round 8 of decision 42: an idle Timed row says when its release is
-// expected while the controller has not published the date yet (it does so
-// a lead before): idle since plus the release delay of the Settings.
-func TestIdleRowSaysTheExpectedRelease(t *testing.T) {
-	t.Parallel()
-	s := newTestServer(t)
-	now := s.clk.Now()
-	idle := reservedAssignment("team-b", "dozing", now.Add(-2*time.Hour), now.Add(70*time.Hour))
-	s.kube.put(withUsage(idle, v1alpha1.GPUReservationUsage{IdleSince: at(s, -time.Hour)}, metav1.ConditionTrue))
-	block := assignmentOf(t, namespacesBody(t, s), "team-b", "dozing")
-	want := timesMarked("Release expected at " + now.Add(47*time.Hour).UTC().Format(timeFormat) + " unless the GPU is used.")
-	if !strings.Contains(block, want) {
-		t.Errorf("the idle row lacks %q:\n%s", want, block)
-	}
-	s.kube.mu.Lock()
-	s.kube.params.Data[usage.ParamIdleRelease] = "Off"
-	s.kube.mu.Unlock()
-	if block := assignmentOf(t, namespacesBody(t, s), "team-b", "dozing"); strings.Contains(block, "Release expected") {
-		t.Errorf("the idle row expects a release while the release is off:\n%s", block)
-	}
-}
-
 // Decision 44, code review 13: a namespace that lost its team while holding
 // reservations lists them in its quiet row, each with its status and
 // Release only: no extend, no Lifetime, no quota.
@@ -1556,7 +1533,7 @@ func TestTimelineKeepsFactsOnAnyStep(t *testing.T) {
 }
 
 // Final campaign, S-A F2: an ended (expired) reservation that was idle
-// neither promises a release for inactivity nor offers Request Lifetime;
+// neither warns of the unused GPU nor offers Request Lifetime;
 // Release stays, it frees the slice from the team's quota early.
 func TestEndedIdleRowOffersNoIdleReleaseNorLifetime(t *testing.T) {
 	t.Parallel()
@@ -1568,7 +1545,7 @@ func TestEndedIdleRowOffersNoIdleReleaseNorLifetime(t *testing.T) {
 	ended.Status.DeleteAfter = &deleteAfter
 	s.kube.put(withUsage(ended, v1alpha1.GPUReservationUsage{IdleSince: at(s, -3*time.Hour)}, metav1.ConditionTrue))
 	block := assignmentOf(t, namespacesBody(t, s), "team-b", "ended")
-	for _, no := range []string{"Release expected", "/lifetime"} {
+	for _, no := range []string{"No GPU use seen", "/lifetime"} {
 		if strings.Contains(block, no) {
 			t.Errorf("an ended reservation's row shows %q:\n%s", no, block)
 		}

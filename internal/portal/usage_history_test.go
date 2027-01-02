@@ -45,14 +45,14 @@ func putHistory(s testServer, ns, name string, fine, coarse *v1alpha1.UsageSerie
 
 // busyFixture is team-b/busy, a 20 GB slice the simulated source measured
 // at 35 % and 9 GiB for 18 hours, then idle (0 %) for 6: flagged idle 4
-// hours later (the default threshold), its release scheduled in 3 hours.
+// hours later (the default threshold), its end in 3 hours.
 // The hourly series says 20 % and 4 GiB, to tell the two windows apart.
 func busyFixture(s testServer) {
 	now := s.clk.Now()
-	ga := reservedAssignment("team-b", "busy", now.Add(-25*time.Hour), now.Add(47*time.Hour))
+	ga := reservedAssignment("team-b", "busy", now.Add(-25*time.Hour), now.Add(3*time.Hour))
 	s.kube.put(withUsage(ga, v1alpha1.GPUReservationUsage{
 		PeakGPUPercent: ptr.To[int32](35), AverageGPUPercent: ptr.To[int32](26), PeakMemory: sliceOf("9Gi"),
-		LastActivity: at(s, -6*time.Hour), IdleSince: at(s, -6*time.Hour), ReleaseAt: at(s, 3*time.Hour),
+		LastActivity: at(s, -6*time.Hour), IdleSince: at(s, -6*time.Hour),
 	}, metav1.ConditionTrue))
 	fine := usageSeries(now.Add(-5*time.Minute), 5*time.Minute, repeat(288, 9216), append(repeat(216, 35), repeat(72, 0)...))
 	coarse := usageSeries(now.Add(-time.Hour), time.Hour, repeat(336, 4096), repeat(336, 20))
@@ -62,8 +62,8 @@ func busyFixture(s testServer) {
 // TestNamespacesUsageCharts (decision 38): a reservation's detail shows its
 // memory against the reserved size and its GPU use over the last 24 hours,
 // the simulated source's values (peak 35 %, 9 GB), the 1 % line, the
-// "flagged idle" mark at idle-since plus the threshold, the scheduled
-// release, the figures beside them, the same numbers as a table, and a
+// "flagged idle" mark at idle-since plus the threshold, its end,
+// the figures beside them, the same numbers as a table, and a
 // sparkline in its row; all server-rendered (no script).
 func TestNamespacesUsageCharts(t *testing.T) {
 	t.Parallel()
@@ -79,7 +79,7 @@ func TestNamespacesUsageCharts(t *testing.T) {
 		`<figcaption>GPU use, %, last 24 hours (UTC)</figcaption>`,
 		">GPU memory used by team-b/busy, against its reserved 20 GB</title>",
 		">GPU use of team-b/busy</title>",
-		// The window runs to the release; the figures in words.
+		// The window runs to the end; the figures in words.
 		"GPU use, %, 31 Dec, 00:00 UTC to 1 Jan, 04:00 UTC: peak 35 at 31 Dec, 00:00 UTC, average 26.3 over 288 readings.",
 		"GPU memory used, GB, 31 Dec, 00:00 UTC to 1 Jan, 04:00 UTC: peak 9 at",
 		`<li><span class="key key-limit"></span>Reserved 20 GB</li>`,
@@ -87,7 +87,7 @@ func TestNamespacesUsageCharts(t *testing.T) {
 		// Idle since 18:00 plus the 4 h threshold.
 		`<line class="mark" x1="353.4" y1="20" x2="353.4" y2="156"/>`,
 		`<li><span class="key key-mark"></span>Flagged idle 22:00 UTC</li>`,
-		`<line class="mark-release"`, `<li><span class="key key-release"></span>Release 03:00 UTC</li>`,
+		`<line class="mark-release"`, `<li><span class="key key-release"></span>Ends 03:00 UTC</li>`,
 		`<rect class="ahead"`,
 		// The figures beside the charts, since reserved.
 		"<dt>Peak memory</dt><dd>9 GB <span class=\"muted\">of 20 GB</span></dd>",

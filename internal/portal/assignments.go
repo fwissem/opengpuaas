@@ -27,7 +27,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/teams"
-	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // Routes of My reservations, Assign and their writes.
@@ -1424,10 +1423,6 @@ type namespaceReads struct {
 	namespaces      map[string]*corev1.Namespace
 	reservations    map[string][]v1alpha1.GPUReservation
 	reservationsErr map[string]error
-	// idle are the idle settings of the policy parameters, idleKnown
-	// whether they could be read (round 8: the expected release).
-	idle      usage.Settings
-	idleKnown bool
 }
 
 // listedNamespace is a namespace of the user with whether the user may list
@@ -1589,7 +1584,6 @@ func (s *Server) namespaceView(n listedNamespace, levels levelSettings, cat *poo
 	for i := range list {
 		a := s.assignmentView(&list[i], n.Writable, timed, now, cat)
 		a.setDurationFrom(lv.from)
-		expectedRelease(&a, reads.idle, reads.idleKnown)
 		v.Assignments = append(v.Assignments, a)
 	}
 	slices.SortFunc(v.Assignments, func(a, b AssignmentView) int { return strings.Compare(a.Name, b.Name) })
@@ -1623,9 +1617,9 @@ type namespacesPage struct {
 	Namespaces   []NamespaceView
 	// AnyWritable tells whether the user may request a GPU somewhere.
 	AnyWritable bool
-	// Releases are the reservations with a release for inactivity
-	// scheduled, warned again at the top of the page.
-	Releases []AssignmentView
+	// Unused are the reservations flagged idle, warned again at the top of
+	// the page.
+	Unused []AssignmentView
 	// NoTeamFound names, in the empty state, the namespaces found without
 	// a team ("explore-x, explore-y"); "" when none.
 	NoTeamFound string
@@ -1757,10 +1751,6 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 		listed[i] = listedNamespace{n, s.canListAssignments(r, id, n.Name)}
 	}
 	reads := s.readNamespaces(r.Context(), listed)
-	if params != nil {
-		reads.idle, _ = idleSettingsOf(params)
-		reads.idleKnown = true
-	}
 	// A namespace without a team is one quiet row after the others, with
 	// the reservations it still holds (its label was removed) and their
 	// Release only (decision 44).
@@ -1785,7 +1775,7 @@ func (s *Server) handleNamespacesPage(w http.ResponseWriter, r *http.Request) {
 			page.Placing = page.Placing || a.Placing
 			page.Waiting = page.Waiting || (a.InFlight && !a.Placing)
 			if a.Usage != nil && a.Usage.Banner != "" {
-				page.Releases = append(page.Releases, a)
+				page.Unused = append(page.Unused, a)
 			}
 		}
 	}

@@ -151,8 +151,9 @@ func (s *Server) liveVersion(ctx context.Context, id auth.Identity, inv *Invento
 
 // reservationKey is what the pages show of a reservation as a state: its
 // spec (the generation), phase, device, deletion, waiting place, pods
-// (events, not a periodic write), usage state (unknown, idle since, release
-// scheduled), Lifetime approval and condition. Not its resourceVersion nor
+// (events, not a periodic write), usage state (unknown, idle since, the
+// Idle condition, which turns while idle since stands still),
+// Lifetime approval and condition. Not its resourceVersion nor
 // the usage figures (peak, average, seconds, sampledAt): the controller
 // writes those every activity interval for every measured reservation, and
 // a version that followed them would reload every page of figures each
@@ -176,9 +177,9 @@ func reservationKey(ga *v1alpha1.GPUReservation) string {
 		default:
 			b.WriteString(" active")
 		}
-		if u.ReleaseAt != nil {
-			b.WriteString(" release " + u.ReleaseAt.UTC().Format(time.RFC3339))
-		}
+	}
+	if c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle); c != nil {
+		b.WriteString(" flagged " + string(c.Status))
 	}
 	if a := ga.Spec.Approval; a != nil {
 		b.WriteString(" " + string(a.Decision))

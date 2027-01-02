@@ -1021,7 +1021,7 @@ func TestAdminDetailPanel(t *testing.T) {
 		}
 	}
 	containsAll(t, "a Lifetime request's panel", adminPanel(t, body, "team-b/pending"), "Lifetime approval pending")
-	containsAll(t, "a scheduled release's panel", adminPanel(t, body, "team-b/scheduled"), "Idle for 25 h, in 23 h")
+	containsAll(t, "a scheduled release's panel", adminPanel(t, body, "team-b/scheduled"), "Idle for 25 h")
 
 	panel = adminPanel(t, body, "other/opted-out")
 	containsAll(t, "the panel of a reservation without team access", panel,
@@ -1071,7 +1071,6 @@ func TestAdminProblem(t *testing.T) {
 		}
 	}
 	idle := &UsageView{State: usageIdle, Label: "Idle for 6 h"}
-	release := &UsageView{State: usageIdle, Label: "Idle for 25 h", ReleaseIn: "23 h"}
 	tests := []struct {
 		name  string
 		conds []metav1.Condition
@@ -1081,21 +1080,20 @@ func TestAdminProblem(t *testing.T) {
 		{name: "none", want: ""},
 		{name: "active", usage: &UsageView{State: usageActive}, want: ""},
 		{name: "idle", usage: idle, want: "Idle"},
-		{name: "release over idle", usage: release, want: "Release scheduled"},
-		{name: "quota over release", conds: []metav1.Condition{overCap}, usage: release, want: "Over quota"},
-		{name: "mismatch over quota", conds: []metav1.Condition{mismatch, overCap}, usage: release, want: "Mode mismatch"},
+		{name: "quota over idle", conds: []metav1.Condition{overCap}, usage: idle, want: "Over quota"},
+		{name: "mismatch over quota", conds: []metav1.Condition{mismatch, overCap}, usage: idle, want: "Mode mismatch"},
 		{name: "pool mode mismatch", conds: []metav1.Condition{poolMode}, want: "Mode mismatch"},
 		{name: "no level over mismatch", conds: []metav1.Condition{mismatch, noLevel, overCap}, usage: idle, want: "No level"},
 		{name: "no level refused", conds: []metav1.Condition{refused}, want: "No level"},
-		{name: "no team label over all", conds: []metav1.Condition{noTeam, mismatch, noLevel, overCap}, usage: release, want: "No team label"},
+		{name: "no team label over all", conds: []metav1.Condition{noTeam, mismatch, noLevel, overCap}, usage: idle, want: "No team label"},
 		{name: "team switched off", conds: []metav1.Condition{teamOff, overCap}, want: "No team access"},
 		// Card health comes right after the level (Part B).
-		{name: "card unhealthy over mismatch", conds: []metav1.Condition{sick, mismatch, overCap}, usage: release, want: "Card unhealthy"},
+		{name: "card unhealthy over mismatch", conds: []metav1.Condition{sick, mismatch, overCap}, usage: idle, want: "Card unhealthy"},
 		{name: "no level over card unhealthy", conds: []metav1.Condition{sick, noLevel}, want: "No level"},
 		{name: "a recovered card is no problem", conds: []metav1.Condition{healed}, want: ""},
 		// Maintenance comes after card health, in progress before scheduled.
 		{name: "card unhealthy over maintenance", conds: []metav1.Condition{away, sick}, want: "Card unhealthy"},
-		{name: "in maintenance over mismatch", conds: []metav1.Condition{away, mismatch, overCap}, usage: release, want: "In maintenance"},
+		{name: "in maintenance over mismatch", conds: []metav1.Condition{away, mismatch, overCap}, usage: idle, want: "In maintenance"},
 		{name: "maintenance scheduled over mismatch", conds: []metav1.Condition{soon, mismatch}, want: "Maintenance scheduled"},
 		{name: "no level over maintenance", conds: []metav1.Condition{away, noLevel}, want: "No level"},
 		{name: "a cleared maintenance is no problem", conds: []metav1.Condition{back}, want: ""},
@@ -1128,15 +1126,12 @@ func TestAdminStatusCell(t *testing.T) {
 		Reason: v1alpha1.ReasonOverQuota, Message: "over"})
 	s.kube.put(withUsage(short, v1alpha1.GPUReservationUsage{IdleSince: at(s, -25*time.Hour), ReleaseAt: at(s, 23*time.Hour)}, metav1.ConditionTrue))
 	body := s.do("GET", "/admin", "root").Body.String()
-	if !strings.Contains(adminPanel(t, body, "team-b/scheduled"), "No GPU activity. Using the GPU cancels the release scheduled under Usage state.") {
-		t.Error("scheduled release lacks cancellation guidance")
-	}
 	tests := []struct {
 		anchor, text string
 		warning      bool
 	}{
 		{anchor: "team-b/short", text: "Ready Over quota", warning: true},
-		{anchor: "team-b/scheduled", text: "Ready Release scheduled", warning: true},
+		{anchor: "team-b/scheduled", text: "Ready Idle", warning: true},
 		{anchor: "team-b/idle", text: "Ready Idle", warning: true},
 		{anchor: "team-b/active", text: "Ready"},
 	}
