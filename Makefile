@@ -274,6 +274,70 @@ E2E_DYNAMIC_SMOKE ?= ^(TestAssignmentReservesClaim|TestPackingFillsUsedCardFirst
 e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on static MIG (E2E_TAGS=e2e).
 	go test -tags $(E2E_TAGS) -count=1 -v ./test/e2e/... -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL)
 
+# The scenarios of the suite that run on one real A100, by the state the card
+# must be in, each group with its number. What the card is comes from the
+# environment (test/e2e/realcard_test.go): E2E_SLICE_SIZE, E2E_CARD_LAYOUT,
+# E2E_GPU_POOL, E2E_GPU_DRIVER, E2E_GPU_MODEL, E2E_DRIVER_VERSION and
+# E2E_CUDA_VERSION. A name without a test, or a wrong number, fails make
+# test-unit (test/e2e/realcard_list_test.go), which also says what is left out
+# and why. TestReservationNoticesReachTheReceiver needs E2E_NOTIFICATIONS.
+# small: seven slices of 9728Mi.
+E2E_REAL_CARD_SMALL_COUNT := 61
+E2E_REAL_CARD_SMALL := \
+	TestAssignmentReservesClaim TestBillingRecordLifecycle TestBillingMetricsAgree TestBillingTeamMove \
+	TestEndedReservationRenewal TestEndedReservationReclaim TestReleaseStopDelay TestExpiryStopDelay TestExpiryDeletion \
+	TestForcedStopCapsGracePeriod TestReservationNode TestNoLevelNoGPU TestLifetimeWaitsForApproval \
+	TestLifetimeBeyondTeamLimit TestLifetimeNeverExpires TestControllerMetricsShowAssignments \
+	TestReservationNoticesReachTheReceiver TestGPUReservationPolicy TestPortalAdminTeamsAndPools TestPortalAdminPages \
+	TestPortalApprovesLifetime TestPortalAssignThroughRoute TestPortalAssignThroughRouteAsAdmin TestBillingReportAndExport \
+	TestPortalExtendStopsAtMaximum TestPortalRequestLifetime TestPortalPastReservations TestPortalShowsTeamQuota \
+	TestPortalAdminReclaimNow TestQueuedThenReserved TestTeamQuotaSharedAcrossNamespaces TestTeamQuotaConcurrent \
+	TestTeamDefaultsOverrideAndCap TestQuotaLoweredKeepsRunning TestTeamLabelKeyChange TestTeammatesNotShown \
+	TestTeamLabelRemovedKeepsRunning TestNamespaceMovedToAnotherTeam TestTeamDisabled TestTimedExtensionStopsAtMaximum \
+	TestLevelMaximumLoweredKeepsEndDate TestStaticNoPacking TestPortalAdminPagesLoadQuickly TestPortalUserThroughRoute \
+	TestPoolsPageShowsTheDemandRow \
+	TestConsumerRestartKeepsDevice TestDeploymentReplacesPodOnSameClaim TestReadableNamesShownRawReachable \
+	TestPoolVersionsFromDriver TestGPUPoolsMirrorDriver \
+	TestDefaultPools TestDefaultLevelSeesDefaultPools TestPoolDisabled TestMaintenanceScheduledWarnsAndBounds \
+	TestMaintenanceStartsAndClears TestMaintenanceNodeShortcut TestUnmanagedNodeLeavesPoolB \
+	TestStaticMIGCardOffersNoWholeCard TestPortalPoolsShowsLayout \
+	TestMIGModeMismatch TestOpenShiftAIOption
+# mixed: two slices of 9728Mi (the asked size), one of 19968Mi, one of 40192Mi.
+E2E_REAL_CARD_MIXED_COUNT := 9
+E2E_REAL_CARD_MIXED := \
+	TestNoCapacityThenRelease TestPortalPoolFullMessage TestPortalWaitingList TestDemandFiguresOnMetrics \
+	TestEndedReservationRelease TestEndedReservationExpiry TestUnknownSizeRejectedAtApply TestUnknownSizeRejected \
+	TestStaticSizesAreCutSlices
+# recut: as small; E2E_RECUT_COMMAND and E2E_RECUT_LAYOUT cut the card again.
+E2E_REAL_CARD_RECUT_COUNT := 1
+E2E_REAL_CARD_RECUT := TestStaticLayoutChangeFlagsReservation
+# whole: slicing off; the size and the layout are the whole memory.
+E2E_REAL_CARD_WHOLE_COUNT := 3
+E2E_REAL_CARD_WHOLE := TestPoolModeRefusesWrongShape TestWholeCardQuotaCountsCards TestProtectedClassRefused
+
+# Green only when go test is green and every scenario of the group ran and
+# passed: go test alone is green when one was skipped or none was found.
+.PHONY: e2e-real-card
+e2e-real-card: ## Run GROUP=small|mixed|recut|whole of the scenarios for one real A100 on the cluster in KUBECONFIG.
+	@case "$(GROUP)" in \
+		small) names="$(E2E_REAL_CARD_SMALL)"; want=$(E2E_REAL_CARD_SMALL_COUNT) ;; \
+		mixed) names="$(E2E_REAL_CARD_MIXED)"; want=$(E2E_REAL_CARD_MIXED_COUNT) ;; \
+		recut) names="$(E2E_REAL_CARD_RECUT)"; want=$(E2E_REAL_CARD_RECUT_COUNT) ;; \
+		whole) names="$(E2E_REAL_CARD_WHOLE)"; want=$(E2E_REAL_CARD_WHOLE_COUNT) ;; \
+		*) echo "usage: make e2e-real-card GROUP=small|mixed|recut|whole"; exit 2 ;; esac; \
+	out="$$(mktemp)" || exit 1; trap 'rm -f "$$out"' EXIT; \
+	{ E2E_REAL_CARD=1 go test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL) \
+		-run "^($$(echo $$names | tr ' ' '|'))\$$" 2>&1; echo "e2e-real-card: go test ended with $$?"; } | tee "$$out"; \
+	passed=0; bad=""; \
+	for n in $$names; do \
+		if grep -q "^--- PASS: $$n (" "$$out"; then passed=$$((passed + 1)); else bad="$$bad $$n"; fi; \
+	done; \
+	echo "e2e-real-card $(GROUP): $$passed of $$want scenarios passed"; \
+	[ -z "$$bad" ] || { echo "FAIL: did not pass, was skipped or did not run:$$bad"; exit 1; }; \
+	[ "$$passed" -eq "$$want" ] || { echo "FAIL: the list has not $$want names"; exit 1; }; \
+	! grep -E '^ *--- (FAIL|SKIP): ' "$$out" || { echo "FAIL: a part failed or was skipped"; exit 1; }; \
+	grep -q '^e2e-real-card: go test ended with 0' "$$out" || { echo "FAIL: go test was not green"; exit 1; }
+
 # The managed pools need an application installed by the operator, so they are
 # not in the suite above. Green only when every expected test ran and passed.
 # A release needs it on two clusters: E2E_RESULT_FILE=<new file> keeps the pass for release-check.
