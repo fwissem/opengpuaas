@@ -42,6 +42,7 @@ var realCardGroups = []struct{ name, size, layout string }{
 	{"mixed", "9728Mi", mixedCut},
 	{settingsGroup, "9728Mi", smallCut},
 	{"use", "19968Mi", mixedCut},
+	{"history", "19968Mi", mixedCut},
 	{idleGroup, "19968Mi", mixedCut},
 	{outageGroup, "19968Mi", mixedCut},
 	{"observe", "19968Mi", mixedCut},
