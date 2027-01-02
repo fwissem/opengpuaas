@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -357,6 +358,15 @@ func exporterNamespace(t *testing.T) string {
 // the scenarios of zcard_test.go read, whose build sets it.
 var requireCardTool func(t *testing.T)
 
+// cardToolFirst is requireCardTool in a run that ends with TestCardLeftEmpty, which reads
+// that tool: what can be the first scenario of use or history calls it before all else.
+func cardToolFirst(t *testing.T) {
+	t.Helper()
+	if card.real && strings.Contains(flag.Lookup("test.run").Value.String(), "TestCardLeftEmpty") {
+		requireCardTool(t)
+	}
+}
+
 // cardOf is the node of the one real card of the run, both those of its start, and what
 // the driver publishes of it.
 func cardOf(t *testing.T) (node string, devices []publishedDevice) {
@@ -597,9 +607,7 @@ func idleIs(g *v1alpha1.GPUReservation, status metav1.ConditionStatus, reason st
 // (40Gi, 80Gi) on static MIG, where pool A is cut in 20Gi slices only. On a
 // real card: realUsageFigures.
 func TestUsageFigures(t *testing.T) {
-	if card.real {
-		requireCardTool(t) // TestCardLeftEmpty reads it at the end of the group use, which starts here
-	}
+	cardToolFirst(t)
 	set := requireActivitySource(t)
 	requireAssignmentAPI(t)
 	if card.real {
@@ -663,7 +671,7 @@ func TestUsageFigures(t *testing.T) {
 // figure known beforehand.
 func realUsageFigures(t *testing.T, set usageSettings) {
 	// The product's first read covers the time just before the reservation, and the
-	// exporter can still show the load of the group before this one.
+	// exporter can still show the load of the scenario before this one.
 	time.Sleep(sampleAge + set.lookback)
 	_, ga := reservedAssignment(t, "usage")
 	figuresAgree(t, set, useOf(t, ga), func() {})

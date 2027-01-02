@@ -1041,7 +1041,8 @@ func bindPortalAdmin(t *testing.T) {
 // installer does, with scripts/grant-admin.sh --user, waits until the API server
 // grants the admin marker, and returns the binding. The cleanup runs --remove only
 // when the test added user: a subject that was in the binding before the test
-// stays. On a real card such a subject is refused, and --remove runs only on the
+// stays. On a real card such a subject is refused, as is another binding than that of
+// the start of the run, if there was one, and --remove runs only on the
 // binding that the test added it to.
 func grantPortalAdmin(t *testing.T, user string) *rbacv1.ClusterRoleBinding {
 	t.Helper()
@@ -1049,6 +1050,12 @@ func grantPortalAdmin(t *testing.T, user string) *rbacv1.ClusterRoleBinding {
 		return crb != nil && slices.ContainsFunc(crb.Subjects, func(s rbacv1.Subject) bool { return s.Kind == rbacv1.UserKind && s.Name == user })
 	}
 	crb := readAdminBinding(t)
+	if was := (&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: adminBinding}}); card.real && startOfRun().identify(was) == nil {
+		crb = &rbacv1.ClusterRoleBinding{}
+		if err := stillThere(k8sClient, was, crb); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var uid types.UID
 	if crb != nil {
 		uid = crb.UID

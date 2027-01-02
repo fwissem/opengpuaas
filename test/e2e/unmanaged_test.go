@@ -83,7 +83,7 @@ func TestUnmanagedNodeLeavesPoolB(t *testing.T) {
 	// Registered first, so that it runs last: the label never outlives the test. On
 	// a real card a label that is there already is refused, and only the one
 	// written here is taken off.
-	marked := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}
+	marked := identified(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}})
 	if live, _, err := metaOf(opContext(t), k8sClient, marked); card.real && (err != nil || live == nil || live.Labels[v1alpha1.LabelManaged] != "") {
 		t.Fatalf("node %s: %v, or it has the label %s already: nothing was changed", node, err, v1alpha1.LabelManaged)
 	}

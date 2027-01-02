@@ -81,7 +81,7 @@ func reserveOn(t *testing.T, prefix, size string, d time.Duration) *v1alpha1.GPU
 // switched is a part that is stopped and started: where, and what it then is.
 type switched struct {
 	what  string
-	obj   client.Object                          // with its uid of the start of the run
+	obj   client.Object                          // with its uid of the start of the run (chosen)
 	off   map[string]any                         // the merge patch that stops it
 	state func(ctx context.Context) (int, error) // its pods, and an error unless they are as they should run
 }
@@ -90,10 +90,7 @@ type switched struct {
 // the run. Each read before the change asks that again (changeShared).
 func (s switched) chosen(t *testing.T, live client.Object) switched {
 	t.Helper()
-	if s.obj.GetUID() == "" {
-		t.Fatalf("%s has no uid of the start of the run", s.what)
-	}
-	if err := again(func(ctx context.Context) error { return same(k8sClient, s.obj).stays(ctx, live) }); err != nil {
+	if err := stillThere(k8sClient, identified(t, s.obj), live); err != nil {
 		t.Fatal(err)
 	}
 	return s
@@ -172,7 +169,7 @@ func exporterOn(t *testing.T, name string) switched {
 	t.Helper()
 	pod := operatorPod(t, "nvidia-dcgm-exporter", "nvidia-dcgm-exporter", name)
 	return switched{
-		what: "the exporter", obj: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: cardBefore.nodes[name]}},
+		what: "the exporter", obj: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}},
 		off: map[string]any{"metadata": map[string]any{"labels": map[string]any{exporterSwitch: "false"}}},
 		state: func(ctx context.Context) (int, error) {
 			_, n, err := pod(ctx)
@@ -185,7 +182,7 @@ func exporterOn(t *testing.T, name string) switched {
 func theController(t *testing.T) switched {
 	t.Helper()
 	return switched{
-		what: "the controller", obj: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: controllerDeployment, UID: cardBefore.controller}},
+		what: "the controller", obj: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: controllerDeployment}},
 		off: map[string]any{"spec": map[string]any{"replicas": 0}},
 		state: func(ctx context.Context) (int, error) {
 			dep, pods, err := controllerPods(ctx, k8sClient, policyNamespace, controllerDeployment)
@@ -701,9 +698,9 @@ func TestCardWhole(t *testing.T) {
 	})
 }
 
-// TestCardLeftEmpty is the last scenario of use, idle and outage: no pod of the run,
+// TestCardLeftEmpty is the last scenario of use, history, idle and outage: no pod of the run,
 // no claim and no program is on the card, and the exporter has read each of its slices
-// twice since then without use. In use and idle nothing showed that the card's own tool
+// twice since then without use. In use, history and idle nothing showed that the card's own tool
 // sees the program of a load, as F12_1 does in outage: there the exporter is the proof.
 func TestCardLeftEmpty(t *testing.T) {
 	requireRealCard(t)

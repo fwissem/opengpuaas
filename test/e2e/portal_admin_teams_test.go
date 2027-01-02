@@ -69,7 +69,7 @@ func restorePool(t *testing.T, pool string) {
 		return errors.Join(onlyWriters(live, before, portalManager, filepath.Base(os.Args[0])),
 			trailOnlyOf(live.GetAnnotations()[annotationTrail], before.GetAnnotations()[annotationTrail], suiteAdmin))
 	}
-	if err := keepShared(k8sClient, atEnd(t), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, parts, ours); err != nil {
+	if err := keepShared(k8sClient, atEnd(t), identified(t, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}), parts, ours); err != nil {
 		t.Fatal(err)
 	}
 }

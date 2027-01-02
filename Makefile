@@ -345,7 +345,7 @@ E2E_REAL_CARD_SETTINGS := \
 # journeys: the browser journeys, on the cut of small. Left out: a second pool
 # (U-offline-pool, B-no-access) and a card error (A-observe) cannot be had on one
 # real card; U-reserve-whole-card is in whole; U-idle-warning and U-usage-range
-# are in use, as the product measures a slice only when it is alone of its size.
+# are in history, as the product measures a slice only when it is alone of its size.
 E2E_REAL_CARD_JOURNEYS_COUNT := 62
 E2E_REAL_CARD_JOURNEYS := \
 	TestWorkflows/U-inventory TestWorkflows/U-reserve-slice TestWorkflows/U-add-days TestWorkflows/U-release \
@@ -376,16 +376,16 @@ E2E_REAL_CARD_MIXED := \
 	TestStaticSizesAreCutSlices
 # use: the same cut as mixed, no new one; the asked size is 19968Mi, which is
 # alone of its size.
-# TestCardLeftEmpty is the last scenario here, in idle and in outage: nothing is
-# left on the card.
-E2E_REAL_CARD_USE_COUNT := 2
-E2E_REAL_CARD_USE := TestUsageFigures TestCardLeftEmpty
+# TestCardLeftEmpty is the last scenario here, in history, in idle and in outage:
+# nothing is left on the card.
+E2E_REAL_CARD_USE_COUNT := 3
+E2E_REAL_CARD_USE := TestUsageFigures TestUsageHistoryWritten TestCardLeftEmpty
 # history: as use, with the same size and the same environment. A group of its own
 # for its time.
 E2E_REAL_CARD_HISTORY_COUNT := 5
 E2E_REAL_CARD_HISTORY := \
-	TestUsageHistoryWritten TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
-	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
+	TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
+	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range TestCardLeftEmpty
 # idle: as use, with the same size and the same environment, but the release starts
 # Off, and the scenario sets it On. Not in settings: the product measures a slice
 # only when it is alone of its size, and scenarios there need two of one size.
@@ -414,7 +414,7 @@ E2E_REAL_CARD_LAYOUT_PARTS := TestCardLayout/F1_1 TestCardLayout/F1_2 TestCardLa
 E2E_REAL_CARD_RECUT_COUNT := 1
 E2E_REAL_CARD_RECUT := TestStaticLayoutChangeFlagsReservation
 # whole: slicing off; the size and the layout are the whole memory.
-# TestUsageHistoryWritten is in history as well: power and temperature are kept for
+# TestUsageHistoryWritten is in use as well: power and temperature are kept for
 # a whole card only.
 E2E_REAL_CARD_WHOLE_COUNT := 5
 E2E_REAL_CARD_WHOLE := \

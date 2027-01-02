@@ -383,6 +383,7 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		controller   appsv1.Deployment
 		noExporter   corev1.NodeList
 		every        corev1.NodeList
+		policies     admissionregistrationv1.ValidatingAdmissionPolicyList
 	)
 	if err := r.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
 		return s, fmt.Errorf("read which cluster it is: %w", err)
@@ -398,7 +399,7 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	if err := r.List(ctx, &namespaces, client.MatchingLabels{"opengpuaas/test": "true"}); err != nil {
 		return s, fmt.Errorf("list the namespaces of earlier runs: %w", err)
 	}
-	for _, list := range []client.ObjectList{&published, &claims, &reservations, &pools, &bindings, &teams, &every} {
+	for _, list := range []client.ObjectList{&published, &claims, &reservations, &pools, &bindings, &teams, &every, &policies} {
 		if err := r.List(ctx, list); err != nil {
 			return s, fmt.Errorf("list %T: %w", list, err)
 		}
@@ -418,11 +419,23 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		return s, fmt.Errorf("look for the objects of the GPU stack switch scenario: %w", err)
 	}
 	s.cluster, s.reader, s.params, s.published, s.claims = string(system.UID), string(reader.UID), params.Data, published.Items, claims.Items
-	if s.leftovers, err = settingsLeft(ctx, r, params.Data["teamLabel"]); err != nil {
+	if s.leftovers, err = settingsLeft(ctx, r, params.Data["teamLabel"], policies.Items); err != nil {
 		return s, err
 	}
+	s.keep(&params)
+	s.keep(&controller)
+	for i := range pools.Items {
+		s.keep(&pools.Items[i])
+	}
+	for i := range bindings.Items {
+		s.keep(&bindings.Items[i])
+	}
+	for i := range policies.Items {
+		s.keep(&policies.Items[i])
+	}
 	s.nodes = map[string]types.UID{}
-	for _, n := range every.Items {
+	for i, n := range every.Items {
+		s.keep(&every.Items[i])
 		if n.DeletionTimestamp == nil {
 			s.nodes[n.Name] = n.UID
 		}
@@ -494,13 +507,9 @@ const fixtureLabel = "opengpuaas.io/test-fixture"
 // the policy parameters (teamLabel) or a policy, the webhook's Secret, what
 // TestOpenShiftAIOption made or opened, and whatever has the mark of a run. It reads
 // no content of a Secret.
-func settingsLeft(ctx context.Context, r client.Reader, teamLabel string) ([]string, error) {
-	var policies admissionregistrationv1.ValidatingAdmissionPolicyList
-	if err := r.List(ctx, &policies); err != nil {
-		return nil, fmt.Errorf("list the policies: %w", err)
-	}
+func settingsLeft(ctx context.Context, r client.Reader, teamLabel string, policies []admissionregistrationv1.ValidatingAdmissionPolicy) ([]string, error) {
 	literals := map[string]string{}
-	for _, p := range policies.Items {
+	for _, p := range policies {
 		if i := teamLabelVariable(p.Spec.Variables); i >= 0 {
 			literals[p.Name] = p.Spec.Variables[i].Expression
 		}
@@ -665,12 +674,29 @@ func own(t *testing.T, objs ...client.Object) {
 	}
 }
 
+// startOfRun is the cluster at the start of a run on a real card, else nil.
+func startOfRun() *cardState {
+	if !card.real {
+		return nil
+	}
+	return &cardBefore
+}
+
+// identified is obj as it was at the start of a run on a real card (cardState.identify).
+func identified[T client.Object](t *testing.T, obj T) T {
+	t.Helper()
+	if err := startOfRun().identify(obj); err != nil {
+		t.Fatal(err)
+	}
+	return obj
+}
+
 // change merge-patches an object that the run did not make, and puts the old
 // values back when the test ends (changeShared): on a real card only while the
 // object still says what the test wrote.
 func change(t *testing.T, obj client.Object, patch map[string]any) {
 	t.Helper()
-	if err := changeShared(k8sClient, atEnd(t), obj, !card.real, func(*unstructured.Unstructured) map[string]any { return patch }); err != nil {
+	if err := changeShared(k8sClient, atEnd(t), identified(t, obj), !card.real, func(*unstructured.Unstructured) map[string]any { return patch }); err != nil {
 		t.Fatal(err)
 	}
 }

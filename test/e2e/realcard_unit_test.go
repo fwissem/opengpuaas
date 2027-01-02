@@ -7,15 +7,19 @@ package e2e
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -459,6 +463,37 @@ func TestAsBeforeWantsTheSameNodeAndController(t *testing.T) {
 	} {
 		if err := tt.after.asBefore(before); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want an error with %q", tt.name, err, tt.want)
+		}
+	}
+}
+
+// TestIdentify: what the suite changes and did not make is the object of the start of the
+// run, by kind and name; one that was not there then, or was being deleted, is refused.
+func TestIdentify(t *testing.T) {
+	node := func(name, uid string) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)}}
+	}
+	going := node("going", "3")
+	going.DeletionTimestamp = ptr.To(metav1.Now())
+	start := &cardState{}
+	start.keep(node("one", "1"))
+	start.keep(going)
+	for _, tt := range []struct {
+		name  string
+		start *cardState
+		obj   client.Object
+		want  types.UID
+		err   error
+	}{
+		{"the one of the start", start, node("one", ""), "1", nil},
+		{"read since, another one", start, node("one", "2"), "1", nil},
+		{"not there at the start", start, node("two", ""), "", errNotOurs},
+		{"being deleted at the start", start, node("going", ""), "", errNotOurs},
+		{"another kind of that name", start, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "one"}}, "", errNotOurs},
+		{"the simulated driver", nil, node("one", ""), "", nil},
+	} {
+		if err := tt.start.identify(tt.obj); !errors.Is(err, tt.err) || tt.obj.GetUID() != tt.want {
+			t.Errorf("%s: %v, uid %q, want %v, %q", tt.name, err, tt.obj.GetUID(), tt.err, tt.want)
 		}
 	}
 }

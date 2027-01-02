@@ -566,6 +566,38 @@ func TestKeepShared(t *testing.T) {
 	}
 }
 
+// TestKeepSharedWantsTheOneOfTheStart: another one of its name, or one that is being
+// deleted, is refused before the product changes it for the suite.
+func TestKeepSharedWantsTheOneOfTheStart(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		uid    types.UID
+		ending bool
+		err    error
+	}{
+		{name: "the one of the start", uid: "uid-1"},
+		{name: "replaced since", uid: "uid-0", err: errNotOurs},
+		{name: "being deleted", uid: "uid-1", ending: true, err: errNotOurs},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := clusterWith("settings", nil, map[string]any{"a": "old"})
+			if tt.ending {
+				c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"metadata": map[string]any{"deletionTimestamp": "2027-01-02T12:00:00Z"}}))
+			}
+			settings := configMap("settings", nil)
+			settings.UID = tt.uid
+			if err := stillThere(c, settings, &corev1.ConfigMap{}); !errors.Is(err, tt.err) {
+				t.Errorf("still there: %v, want %v", err, tt.err)
+			}
+			var end ends
+			err := keepShared(c, end.add, settings, nil, nil)
+			if !errors.Is(err, tt.err) || (len(end) == 1) != (tt.err == nil) || len(c.writes) != 0 {
+				t.Errorf("%v with %d ends and the writes %v, want %v", err, len(end), c.writes, tt.err)
+			}
+		})
+	}
+}
+
 func TestOnlyWriters(t *testing.T) {
 	at := func(second int64) *metav1.Time { return &metav1.Time{Time: time.Unix(second, 0)} }
 	entry := func(manager, sub string, when *metav1.Time) metav1.ManagedFieldsEntry {
