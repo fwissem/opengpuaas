@@ -858,7 +858,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 				r.scheduleRefusedDeletion(&ga, time.Now())
 			}
 			var res ctrl.Result
-			if hasFinalizer && !r.cfg.offersPool(ga.Spec.Pool) {
+			if hasFinalizer {
 				// Admitted once: its first status was lost, and its claim is gone.
 				res.RequeueAfter, err = r.dropLeftPod(ctx, &ga)
 			}
@@ -1290,7 +1290,7 @@ func (r *GPUReservationReconciler) reconcileActive(ctx context.Context, ga *v1al
 	}
 
 	claim, created, retry, err := r.ensureClaim(ctx, ga, expired, team, poolOn, mode, poolErr, rules)
-	if claim == nil && err == nil && !r.cfg.offersPool(ga.Spec.Pool) {
+	if claim == nil && err == nil {
 		// Here, whatever ensureClaim said: nothing else would look for the pod.
 		var after time.Duration
 		after, err = r.dropLeftPod(ctx, ga)
@@ -1838,7 +1838,7 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 			if err := r.apiReader.Get(ctx, key, claim); err != nil {
 				return nil, false, 0, fmt.Errorf("claim %s exists but cannot be read: %w", key.Name, err)
 			}
-			if metav1.IsControlledBy(claim, ga) {
+			if metav1.IsControlledBy(claim, ga) && hasOurMark(ga, claim) {
 				turn.claimCreated(ga) // made by a try that got no answer
 			}
 		default:
@@ -1855,6 +1855,12 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 		r.conflict(ga, fmt.Sprintf("claim %s exists and is not controlled by this reservation", claim.Name))
 		return nil, false, 0, nil
 	}
+	if !hasOurMark(ga, claim) {
+		// The copy would never show it: nothing would count it, or stop its
+		// pods at the end.
+		r.conflict(ga, fmt.Sprintf("claim %s exists and was not made by OpenGPUaaS", claim.Name))
+		return nil, false, 0, nil
+	}
 	return claim, created, 0, nil
 }
 
@@ -1862,7 +1868,11 @@ func (r *GPUReservationReconciler) ensureClaim(ctx context.Context, ga *v1alpha1
 // A tenant can write neither, but can name the reservation as the owner of a
 // claim of their own.
 func hasOurMark(ga *v1alpha1.GPUReservation, claim *resourcev1.ResourceClaim) bool {
-	return claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0
+	return markedFor(claim, ga.UID)
+}
+
+func markedFor(claim *resourcev1.ResourceClaim, reservation types.UID) bool {
+	return claim.Labels[LabelPartOf] == PartOfValue || reservationIndex(claim.Status.ReservedFor, reservation) >= 0
 }
 
 // quotaUnsureText is what a request is told that is over its quota only
@@ -2378,12 +2388,21 @@ func (r *GPUReservationReconciler) dropUnlisted(ctx context.Context, ga *v1alpha
 	return 0, nil
 }
 
-// dropLeftPod deletes the allocation pod of a request whose pool is not offered
-// and whose claim is gone or going, whoever deleted it: nothing else would look
-// for the pod. It stays, and after is when to look again, beside a claim of ours
-// that only the copy does not show, and beside one that a user's pod still uses.
-// Our label tells that it is ours: the owner reference a tenant can write too.
+// dropLeftPod deletes the allocation pod of a request whose claim is gone or
+// going, whoever deleted it: nothing else would look for the pod. It stays, and
+// after is when to look again, beside a claim of ours that only the copy does
+// not show, and beside one that a user's pod still uses. hasOurMark tells that it
+// is ours: the owner reference a tenant can write too. In an offered pool, where
+// many requests wait without a claim, only a pod that the copy shows is asked for.
 func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1.GPUReservation) (after time.Duration, err error) {
+	if r.cfg.offersPool(ga.Spec.Pool) {
+		var seen corev1.Pod
+		if err := r.client.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: AllocationPodName(ga.Name)}, &seen); apierrors.IsNotFound(err) {
+			return 0, nil
+		} else if err != nil {
+			return 0, fmt.Errorf("get allocation pod: %w", err)
+		}
+	}
 	pod, err := r.allocationPodNow(ctx, ga)
 	if err != nil {
 		return 0, fmt.Errorf("get allocation pod: %w", err)
@@ -2396,12 +2415,12 @@ func (r *GPUReservationReconciler) dropLeftPod(ctx context.Context, ga *v1alpha1
 	if client.IgnoreNotFound(err) != nil {
 		return 0, fmt.Errorf("get claim %s: %w", ClaimName(ga.Name), err)
 	}
-	if err == nil && claim.Labels[LabelPartOf] == PartOfValue && metav1.IsControlledBy(claim, ga) &&
+	if err == nil && hasOurMark(ga, claim) && metav1.IsControlledBy(claim, ga) &&
 		(claim.DeletionTimestamp.IsZero() || len(podConsumers(claim.Status.ReservedFor, pod.UID)) > 0) {
 		return shortRequeue, nil
 	}
 	// Looked at again: one that changed meanwhile is not deleted.
-	return shortRequeue, r.deletePodAsRead(ctx, pod, "its claim is gone or going, and its pool is not offered")
+	return shortRequeue, r.deletePodAsRead(ctx, pod, "its claim is gone or going")
 }
 
 // recreateClaim deletes a claim that is not allocated (deleteUnallocated), and
@@ -3291,7 +3310,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		err = r.apiReader.Get(ctx, key, &claim)
 	}
 	switch {
-	case err == nil && metav1.IsControlledBy(&claim, ga):
+	case err == nil && metav1.IsControlledBy(&claim, ga) && hasOurMark(ga, &claim):
 		return r.releaseClaim(ctx, ga, &claim, allocUID)
 	case err == nil && reservationIndex(claim.Status.ReservedFor, ga.UID) >= 0:
 		// Decision 54 (audit C-1): the claim lost its owner reference (a
@@ -3308,7 +3327,7 @@ func (r *GPUReservationReconciler) release(ctx context.Context, ga *v1alpha1.GPU
 		}
 		return ctrl.Result{RequeueAfter: inUseRequeue}, false, nil
 	case err == nil:
-		log.Info("claim is not controlled by the assignment, leaving it", "claim", claimName)
+		log.Info("claim is not ours, leaving it", "claim", claimName) // a tenant's goes with its owner
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, false, fmt.Errorf("get claim %s: %w", claimName, err)
 	}
