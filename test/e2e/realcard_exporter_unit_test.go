@@ -82,10 +82,10 @@ func TestParseExporter(t *testing.T) {
 
 		{"a warning", strings.Replace(exporterAnswer(busy, held), `"data"`, `"warnings":["no answer from one store"],"data"`, 1), to, 0, "partial"},
 		{"an information", strings.Replace(exporterAnswer(busy, held), `"data"`, `"infos":["a note"],"data"`, 1), to, 0, "partial"},
-		{"an error", strings.Replace(exporterAnswer(busy, held), "success", "error", 1), to, 0, "status"},
-		{"no status", strings.Replace(exporterAnswer(busy, held), "success", "", 1), to, 0, "status"},
+		{"an error", strings.Replace(exporterAnswer(busy, held), "success", "error", 1), to, 0, `status "error"`},
+		{"no status", strings.Replace(exporterAnswer(busy, held), "success", "", 1), to, 0, `status ""`},
 		{"figures in place of samples", strings.Replace(exporterAnswer(busy, held), "matrix", "vector", 1), to, 0, "want the samples"},
-		{"cut short", exporterAnswer(busy, held)[:80], to, 0, "answer"},
+		{"cut short", exporterAnswer(busy, held)[:80], to, 0, "the answer: "},
 		{"nothing", exporterAnswer(), to, 0, "no series"},
 		{"another namespace", exporterAnswer(busy, held, series(use, labels("team", "GPU-1", "3", "2g.20gb"), "0.9", good...)), to, 0, "not what was asked"},
 		{"another card", exporterAnswer(busy, held, series(use, labels("gpu-operator", "GPU-2", "3", "2g.20gb"), "0.9", good...)), to, 0, "not what was asked"},
@@ -98,8 +98,8 @@ func TestParseExporter(t *testing.T) {
 		{"a use without end", exporterAnswer(series(use, one, "+Inf", good...), held), to, 0, "+Inf"},
 		{"a use below 0", exporterAnswer(series(use, one, "-0.01", good...), held), to, 0, "-0.01"},
 		{"a use in percent", exporterAnswer(series(use, one, "3", good...), held), to, 0, "want from 0 to 1"},
-		{"more memory than the slice has", exporterAnswer(busy, series(memory, one, "40000000000", good...)), to, 0, "want from 0"},
-		{"no value", exporterAnswer(series(use, one, "x", good...), held), to, 0, "the sample"},
+		{"more memory than the slice has", exporterAnswer(busy, series(memory, one, "40000000000", good...)), to, 0, seriesMemory + " of"},
+		{"no value", exporterAnswer(series(use, one, "x", good...), held), to, 0, `parsing "x"`},
 		{"a quiet slice with a value that is none", exporterAnswer(busy, held, series(use, two, "NaN", good...), series(memory, two, "1", good...)), to, 0, "NaN"},
 		{"two values of one moment", exporterAnswer(busy, held, series(use, one+`,"pod":"new"`, "0.5", 30*time.Second)), to, 0, "0.03 and 0.5"},
 		{"no time with both series", exporterAnswer(series(use, one, "0.03", 90*time.Second), series(memory, one, "1", 30*time.Second)), to, 0, "no time with both"},
@@ -125,12 +125,13 @@ func TestParseExporter(t *testing.T) {
 		t.Errorf("got %+v, %v; want %+v", r, err, want)
 	}
 	// Over a long time the newest sample must still be young: an exporter that
-	// stopped leaves old ones.
+	// stopped leaves old ones. Use and memory share the moment of the newest use, so
+	// that only its age can be refused.
 	long := now.Add(-time.Hour)
 	for _, age := range []time.Duration{150 * time.Second, 151 * time.Second} {
-		_, err := to.parseExporter([]byte(exporterAnswer(series(use, one, "0.03", age), series(memory, one, "1", 30*time.Second))), long, now)
-		if (err == nil) != (age <= 150*time.Second) {
-			t.Errorf("the newest sample of use is %s old: %v", age, err)
+		_, err := to.parseExporter([]byte(exporterAnswer(series(use, one, "0.03", age), series(memory, one, "1", age, 30*time.Second))), long, now)
+		if young := age <= 150*time.Second; (err == nil) != young || !young && !strings.Contains(err.Error(), "the last "+use+" of") {
+			t.Errorf("the newest sample of use is %s old: %v, want accepted %v or its age refused", age, err, young)
 		}
 	}
 }
@@ -171,31 +172,31 @@ func TestBusyAndQuiet(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		read map[exporterDevice]exporterRead
-		ok   bool
+		want string // in the error: how many slices are in use; "" for none
 	}{
-		{"one of two", read(3, 0), true},
-		{"one of seven", read(0, 0.9, 3, 0, 0, 0, 0), true},
-		{"none", read(0, 0), false},
-		{"both", read(3, 3), false},
-		{"one alone", read(3), false},
-		{"both seen at one moment only", two(map[int]float64{0: 3, 60: 3}, map[int]float64{60: 0, 120: 0}), true},
-		{"the load over before the other one is seen", two(map[int]float64{5: 3, 35: 0, 55: 0}, map[int]float64{35: 0, 55: 0}), false},
-		{"the load at the start, the other one seen from the middle", two(map[int]float64{0: 3, 50: 0}, map[int]float64{30: 0, 50: 0}), false},
-		{"the load and the quiet one at the same moment", two(map[int]float64{5: 3, 35: 0, 55: 0}, map[int]float64{5: 0, 35: 0, 55: 0}), true},
-		{"the load between two samples of the other one", two(map[int]float64{0: 0, 30: 3, 60: 0}, map[int]float64{0: 0, 60: 0}), false},
-		{"the other one without memory at the moment of the load", late, false},
-		{"one instance under two names", same, false},
-		{"nothing", nil, false},
+		{"one of two", read(3, 0), ""},
+		{"one of seven", read(0, 0.9, 3, 0, 0, 0, 0), ""},
+		{"none", read(0, 0), "0 of 2"},
+		{"both", read(3, 3), "2 of 2"},
+		{"one alone", read(3), "1 of 1"},
+		{"both seen at one moment only", two(map[int]float64{0: 3, 60: 3}, map[int]float64{60: 0, 120: 0}), ""},
+		{"the load over before the other one is seen", two(map[int]float64{5: 3, 35: 0, 55: 0}, map[int]float64{35: 0, 55: 0}), "1 of 2"},
+		{"the load at the start, the other one seen from the middle", two(map[int]float64{0: 3, 50: 0}, map[int]float64{30: 0, 50: 0}), "1 of 2"},
+		{"the load and the quiet one at the same moment", two(map[int]float64{5: 3, 35: 0, 55: 0}, map[int]float64{5: 0, 35: 0, 55: 0}), ""},
+		{"the load between two samples of the other one", two(map[int]float64{0: 0, 30: 3, 60: 0}, map[int]float64{0: 0, 60: 0}), "1 of 2"},
+		{"the other one without memory at the moment of the load", late, "1 of 2"},
+		{"one instance under two names", same, "1 of 2"},
+		{"nothing", nil, "0 of 0"},
 	} {
-		if err := busyAndQuiet(tt.read); (err == nil) != tt.ok {
-			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
+		if err := busyAndQuiet(tt.read); (err == nil) != (tt.want == "") || err != nil && !strings.HasPrefix(err.Error(), tt.want+" slices in use") {
+			t.Errorf("%s: %v, want an error with %q, or none", tt.name, err, tt.want)
 		}
 	}
-	if _, err := oneDevice(read(3, 0)); err == nil {
-		t.Error("two devices pass for one")
+	if _, err := oneDevice(read(3, 0)); err == nil || !strings.HasPrefix(err.Error(), "2 devices") {
+		t.Errorf("two devices pass for one: %v", err)
 	}
-	if _, err := oneDevice(nil); err == nil {
-		t.Error("no device passes for one")
+	if _, err := oneDevice(nil); err == nil || !strings.HasPrefix(err.Error(), "0 devices") {
+		t.Errorf("no device passes for one: %v", err)
 	}
 }
 
