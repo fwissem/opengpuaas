@@ -31,8 +31,7 @@ const (
 	seriesUse    = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
 	seriesMemory = "DCGM_FI_DEV_FB_USED_BYTES"
 
-	// sampleOld is how old the newest sample of a device may be, and the age
-	// from which the product calls its silence a hole (the idle release).
+	// sampleOld is how old the newest sample of a device may be.
 	sampleOld = 150 * time.Second
 )
 

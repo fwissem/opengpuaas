@@ -7,15 +7,13 @@ package e2e
 // writes a figure: a pod holds the slice, a real load starts and stops in it,
 // and the product reads the NVIDIA exporter through Prometheus. The three
 // settings below are required there and have no default: the image must be one
-// the site has, and idle times this short release GPUs: the session sets them on
-// the cluster on purpose, and the suite only checks them (cardSettings.ready).
+// the site has, and the session sets the idle times on the cluster: the suite only
+// checks them (cardSettings.ready).
 
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -24,7 +22,6 @@ import (
 	"github.com/prometheus/common/model"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -36,7 +33,7 @@ const (
 	// earlier real-card checks used. A disconnected site names its mirror.
 	loadImageEnv        = "E2E_LOAD_IMAGE"
 	idleThresholdEnv    = "E2E_IDLE_THRESHOLD"     // idle after this long without use, as 2m
-	idleReleaseDelayEnv = "E2E_IDLE_RELEASE_DELAY" // released after this long without use, as 5m
+	idleReleaseDelayEnv = "E2E_IDLE_RELEASE_DELAY" // stored beside it, as 5m: a release after this long, which must not come
 
 	loadProgram = "/cuda-samples/vectorAdd"
 	// loadLoops run side by side: one alone stays at the product's limit of
@@ -46,15 +43,6 @@ const (
 	// after go test -timeout. No scenario holds its pod that long.
 	loadPodDeadline = time.Hour
 
-	// productWrites is how old the product lets the figures of a status get
-	// when nothing else changes (usageWritePeriod, internal/controller).
-	productWrites = 5 * time.Minute
-
-	// On a real card the product may release only after it asked Prometheus for
-	// the raw samples: proofAfter a release date at the earliest, and proofPause
-	// later again when it got no answer.
-	proofAfter = 150 * time.Second
-	proofPause = 5 * time.Minute
 	// sampleAge is how long before its end a load can have its last sample of
 	// use: an exporter that refreshes each minute, read each half minute.
 	sampleAge = 90 * time.Second
@@ -63,19 +51,11 @@ const (
 // usageSettings are the load and the times of these scenarios.
 type usageSettings struct {
 	loadImage        string        // "" with the simulated source
-	threshold, delay time.Duration // the idle threshold and the delay of the idle release
+	threshold, delay time.Duration // the idle threshold, and the stored delay of a release
 	wait             time.Duration // until a change of use is in the status
-	judged           time.Duration // as wait, for what the product must prove first: Idle True, a release date
-	slack            time.Duration // after a date, until what happens at it has happened
+	slack            time.Duration // after delay, until a release would have been seen
 	lookback         time.Duration // longer than the time one read of the product covers
 	early            time.Duration // how long before the end of a load the idle time may begin
-	proof            time.Duration // after a release date, until the product can have proved it; 0 with the simulated source
-}
-
-// writtenLately reports whether a last activity in the status, read at now,
-// is as young as a product makes it that still sees the use.
-func (s usageSettings) writtenLately(last, now time.Time) bool {
-	return now.Sub(last) <= productWrites+s.wait
 }
 
 // idleAfterLoad is an error when the idle time began before the load (both
@@ -83,42 +63,6 @@ func (s usageSettings) writtenLately(last, now time.Time) bool {
 func (s usageSettings) idleAfterLoad(since, started, stopped time.Time) error {
 	if since.Before(started.Add(-2*time.Second)) || since.Before(stopped.Add(-s.early)) {
 		return fmt.Errorf("idle since %s: the load ran from %s to %s, want at most %s before its end", since, started, stopped, s.early)
-	}
-	return nil
-}
-
-// fullNotice is an error unless a release date leaves the whole lead after the
-// time the warning was published.
-func (s usageSettings) fullNotice(published, releaseAt time.Time) error {
-	lead := usage.Settings{Threshold: s.threshold, Release: true, ReleaseDelay: s.delay}.Lead()
-	if published.IsZero() || releaseAt.Sub(published) < lead {
-		return fmt.Errorf("the warning of %s names the date %s, want at least %s between them", published, releaseAt, lead)
-	}
-	return nil
-}
-
-// sameReservations is an error unless the cluster has exactly the reservations
-// with these uids: one that is missing is no better than one more.
-func sameReservations(have []v1alpha1.GPUReservation, want ...types.UID) error {
-	missing := slices.Clone(want)
-	for _, g := range have {
-		i := slices.Index(missing, g.UID)
-		if i < 0 {
-			return fmt.Errorf("the reservation %s/%s is on the cluster too", g.Namespace, g.Name)
-		}
-		missing = slices.Delete(missing, i, i+1)
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("the reservations with the uids %v are not on the cluster", missing)
-	}
-	return nil
-}
-
-// releasedInTime is an error when the release came before its date or, on a real
-// card, before the product can have proved that the GPU stayed unused.
-func (s usageSettings) releasedInTime(releaseAt, released time.Time) error {
-	if released.Before(releaseAt.Add(s.proof)) {
-		return fmt.Errorf("released at %s, want at least %s after its date %s", released, s.proof, releaseAt)
 	}
 	return nil
 }
@@ -158,51 +102,12 @@ func sourceReads(metrics string, unmatched int) error {
 	return nil
 }
 
-// counterRead is a counter and the start of the process that counts.
-type counterRead struct{ value, process float64 }
-
-// readCounter reads the one series of a counter with exactly these labels. A
-// series twice, of another type, or with a value no counter has is an error.
-func readCounter(metrics, name string, labels map[string]string) (counterRead, error) {
-	families, err := metricFamilies(metrics)
-	if err != nil {
-		return counterRead{}, err
-	}
-	f := families[name]
-	if f != nil && f.GetType() != dto.MetricType_COUNTER {
-		return counterRead{}, fmt.Errorf("%s is a %s, want a counter", name, f.GetType())
-	}
-	var values []float64
-	for _, m := range f.GetMetric() {
-		has := map[string]string{}
-		for _, l := range m.GetLabel() {
-			has[l.GetName()] = l.GetValue()
-		}
-		if maps.Equal(has, labels) {
-			values = append(values, m.GetCounter().GetValue())
-		}
-	}
-	if len(values) != 1 || !(values[0] >= 0 && values[0] <= math.MaxInt32) { // so also NaN
-		return counterRead{}, fmt.Errorf("%s%v has the values %v, want one number from 0", name, labels, values)
-	}
-	return counterRead{value: values[0], process: oneGauge(families["process_start_time_seconds"])}, nil
-}
-
-// since is how much the counter rose: an error when another process counts now,
-// or none says when it started.
-func (c counterRead) since(before counterRead) (float64, error) {
-	if !(before.process > 0) || math.IsInf(before.process, 0) || c.process != before.process || c.value < before.value {
-		return 0, fmt.Errorf("the counter was %+v and is %+v, want the same controller and no less", before, c)
-	}
-	return c.value - before.value, nil
-}
-
 // readUsageSettings reads the settings. interval is the controller's time
 // between two reads of a real source.
 func readUsageSettings(getenv func(string) string, onCard bool, interval time.Duration) (usageSettings, error) {
 	// As deploy/components/sim-activity has it: a read every 10s, and the
 	// shortest delay the product takes.
-	set := usageSettings{threshold: time.Minute, delay: usage.MinReleaseDelay, wait: 2 * time.Minute, judged: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}
+	set := usageSettings{threshold: time.Minute, delay: usage.MinReleaseDelay, wait: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}
 	envs := []string{loadImageEnv, idleThresholdEnv, idleReleaseDelayEnv}
 	if !onCard {
 		for _, env := range envs {
@@ -234,15 +139,14 @@ func readUsageSettings(getenv func(string) string, onCard bool, interval time.Du
 	}
 	// Two reads, and the exporter's and Prometheus' own half minutes.
 	set.wait, set.lookback = 2*interval+90*time.Second, interval+time.Minute
-	set.judged, set.slack, set.early = set.wait+proofPause, proofAfter+proofPause+interval, sampleAge
-	set.proof = proofAfter
+	set.slack, set.early = interval, sampleAge
 	if set.threshold < time.Minute || set.threshold > set.delay {
 		return usageSettings{}, fmt.Errorf("%s=%s: want from 1m to %s=%s", idleThresholdEnv, set.threshold, idleReleaseDelayEnv, set.delay)
 	}
-	// The warning comes half the delay before the release (usage.Settings.Lead). A load
-	// that starts at the warning must be read before the date.
-	if least := 2 * (interval + 90*time.Second); set.delay < least {
-		return usageSettings{}, fmt.Errorf("%s=%s: with a read every %s a load that starts at the warning could be seen too late, want at least %s", idleReleaseDelayEnv, set.delay, interval, least)
+	// A product that releases would warn for half the delay, after one read, and do
+	// it at the next one. Only after that is it a proof that nothing was released.
+	if least := 4 * interval; set.delay < least {
+		return usageSettings{}, fmt.Errorf("%s=%s: with a read every %s a release could still come after it, want at least %s", idleReleaseDelayEnv, set.delay, interval, least)
 	}
 	return set, nil
 }

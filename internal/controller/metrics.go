@@ -31,7 +31,6 @@ const (
 	metricExpiryPodsStopped  = "opengpuaas_expiry_pods_stopped_total"
 	metricExpiryPodsForced   = "opengpuaas_expiry_pods_force_stopped_total"
 	metricExpiryDeleted      = "opengpuaas_expiry_assignments_deleted_total"
-	metricIdleReleased       = "opengpuaas_reservations_idle_released_total"
 	metricReclaims           = "opengpuaas_reclaims_total"
 	metricStalePruned        = "opengpuaas_claim_stale_consumers_pruned_total"
 	metricClaimsOrphaned     = "opengpuaas_claims_orphaned_total"
@@ -167,10 +166,6 @@ var (
 	expiryDeleted = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: metricExpiryDeleted,
 		Help: "Assignments the controller deleted at their deletion date (expiry plus --expiry-grace).",
-	}, []string{"pool"})
-	idleReleased = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: metricIdleReleased,
-		Help: "Reservations the controller released for inactivity (no GPU activity for idleReleaseDelay, after the warning) and deleted. Not counted in " + metricExpiryDeleted + ".",
 	}, []string{"pool"})
 	// PromQL: increase(opengpuaas_refused_reservations_deleted_total[1h]) by
 	// reason; the stock per namespace is sum by (namespace)
@@ -356,7 +351,7 @@ var rejectionReasons = []string{
 
 func init() {
 	metrics.Registry.MustRegister(poolDevices, cardRemainingRatio, placements, requestsRejected, queueLength, fullCardOnlyCards,
-		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, idleReleased, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
+		expiryPodsStopped, expiryPodsForceStopped, expiryDeleted, reclaims, staleConsumersPruned, claimsOrphaned, refusedDeleted, poolInfo,
 		cardsUnhealthy, cardHealthTransitions, cardsInMaintenance,
 		activitySourceUp, activitySourceInfo, activityPolls, activityPollDuration, activityDevicesUnmatched, nodesWithoutDevices,
 		poolNodesWithDevicePluginGPUs,
@@ -472,14 +467,12 @@ func recordQueueLength(pool string, n int) {
 	queueLength.WithLabelValues(pool).Set(float64(n))
 }
 
-// initExpiryMetrics starts the expiry and idle release counters of every
-// pool at zero.
+// initExpiryMetrics starts the expiry counters of every pool at zero.
 func initExpiryMetrics(pools []string) {
 	for _, p := range pools {
 		expiryPodsStopped.WithLabelValues(p)
 		expiryPodsForceStopped.WithLabelValues(p)
 		expiryDeleted.WithLabelValues(p)
-		idleReleased.WithLabelValues(p)
 		reclaims.WithLabelValues(p)
 		staleConsumersPruned.WithLabelValues(p)
 		claimsOrphaned.WithLabelValues(p)
@@ -508,14 +501,14 @@ func (r *GPUReservationReconciler) count(f func()) {
 func MetricNames() []string {
 	return []string{
 		metricPoolDevices, metricCardRemainingRatio, metricPlacements, metricRequestsRejected, metricQueueLength,
-		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryPodsForced, metricExpiryDeleted, metricIdleReleased, metricReclaims,
+		metricFullCardOnlyCards, metricExpiryPodsStopped, metricExpiryPodsForced, metricExpiryDeleted, metricReclaims,
 		metricStalePruned, metricClaimsOrphaned, metricRefusedDeleted, metricPoolInfo,
 		metricAssignments, metricAssignmentsExpiring, metricAssignmentsExpired,
 		metricTeamQuotaLimit, metricTeamQuotaUsed, metricTeamPoolOpen, metricNamespaceQuotaUsed, metricNamespaceCap,
 		metricNamespacesByLevel,
 		metricAssignmentsByKind, metricLifetimeAwaitingApproval, metricTeamLifetimeLimit, metricTeamLifetimeUsed,
 		metricTimeToReserved + "_bucket", metricTimeToReserved + "_sum", metricTimeToReserved + "_count",
-		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized, metricReservationsIdleReleaseScheduled,
+		metricReservationsIdle, metricReservationsUnknown, metricReservationsOversized,
 		metricPoolMIGMode, metricPoolMIGModeMismatch, metricReservationsNotPublished,
 		metricCardsUnhealthy, metricCardHealthTransitions, metricReservationsCardUnhealthy,
 		metricCardsInMaintenance, metricReservationsOnMaintenanceCards,

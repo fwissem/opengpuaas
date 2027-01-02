@@ -270,8 +270,7 @@ type OpenGPUaaSSpec struct {
 	Reviewed string `json:"reviewed,omitempty"`
 }
 
-// OpenGPUaaSIdle sets the idle flag of reservations and their release for
-// inactivity.
+// OpenGPUaaSIdle sets the idle flag of reservations.
 type OpenGPUaaSIdle struct {
 	// Threshold is how long a reservation's GPU must go without activity
 	// for the reservation to be flagged idle (condition Idle), from 1m to
@@ -515,7 +514,7 @@ type OpenGPUaaSReservations struct {
 	DurationFrom string `json:"durationFrom,omitempty"`
 }
 
-// IdleRelease switches the release of idle reservations.
+// IdleRelease is a value of spec.idle.release, which has no effect.
 type IdleRelease string
 
 // The values of OpenGPUaaS spec.idle.release.

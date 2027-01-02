@@ -400,7 +400,7 @@ func (r *GPUReservationReconciler) bill(ctx context.Context, ga *v1alpha1.GPURes
 // billOrRetry is bill for a reconcile that must go on whatever the record:
 // an error is logged and counted (metricBillingUpdateErrors) and retried at
 // billingRetry, instead of failing the reconcile, whose backoff would delay
-// the expiry, the idle release and the release deadline.
+// the expiry and the release deadline.
 func (r *GPUReservationReconciler) billOrRetry(ctx context.Context, ga *v1alpha1.GPUReservation, ns *corev1.Namespace) time.Duration {
 	wait, err := r.bill(ctx, ga, ns)
 	if err != nil {
@@ -769,8 +769,8 @@ func heldAGPU(ga *v1alpha1.GPUReservation) bool {
 }
 
 // endReason is how the reservation ended: reclaimed (the controller applied
-// Reclaim now: condition Reclaimed, never the annotation alone), released
-// for inactivity, expired, or deleted (by a user or an administrator: the
+// Reclaim now: condition Reclaimed, never the annotation alone), expired, or
+// deleted (by a user or an administrator: the
 // object cannot tell, N9).
 func endReason(ga *v1alpha1.GPUReservation) v1alpha1.UsageEndReason {
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionExpired)
@@ -779,8 +779,6 @@ func endReason(ga *v1alpha1.GPUReservation) v1alpha1.UsageEndReason {
 		return v1alpha1.UsageEndReclaimed
 	case c == nil || c.Status != metav1.ConditionTrue:
 		return v1alpha1.UsageEndDeleted
-	case c.Reason == v1alpha1.ReasonIdleReleased:
-		return v1alpha1.UsageEndIdleReleased
 	case c.Reason == v1alpha1.ReasonDurationElapsed:
 		return v1alpha1.UsageEndExpired
 	}

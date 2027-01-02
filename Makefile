@@ -283,12 +283,13 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # make test-unit (test/e2e/realcard_list_test.go), which also says what is left
 # out and why.
 #
-# Only settings and idlesettings change policy parameters, and only with
+# Only settings and idle change policy parameters, and only with
 # E2E_CHANGE_SETTINGS=<that group>, which no other group runs with. Whoever starts a
 # run saves the parameters and sets these before, and puts them back and compares
 # them after it, also after a run that was killed: minimumDuration 1s for every
-# group; for small, use and whole the idle release On with the times of
-# E2E_IDLE_THRESHOLD and E2E_IDLE_RELEASE_DELAY, for the others the product's own.
+# group; for small, use, idle and whole the times of E2E_IDLE_THRESHOLD and
+# E2E_IDLE_RELEASE_DELAY with the release On, in idle Off, for the others the
+# install's own. The release does nothing, and that is what they show.
 # The run refuses to start otherwise, before it writes anything, and says the command.
 #
 # Every group needs E2E_EXPORTER_READER with E2E_EXPORTER_READER_UID: a
@@ -371,23 +372,17 @@ E2E_REAL_CARD_MIXED := \
 	TestEndedReservationRelease TestEndedReservationExpiry TestUnknownSizeRejectedAtApply TestUnknownSizeRejected \
 	TestStaticSizesAreCutSlices
 # use: the same cut as mixed, no new one; the asked size is 19968Mi, which is
-# alone of its size. Left out: SourceDown needs the GPU exporter stopped, which
-# the suite cannot do and undo safely.
-E2E_REAL_CARD_USE_COUNT := 7
+# alone of its size.
+E2E_REAL_CARD_USE_COUNT := 6
 E2E_REAL_CARD_USE := \
-	TestUsageFigures TestIdleRelease \
+	TestUsageFigures \
 	TestUsageHistoryWritten TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
 	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
-E2E_REAL_CARD_USE_LEFT_OUT := TestIdleRelease/scenarios/SourceDown
-# Each part of TestIdleRelease must be seen to pass: one that is gone is silent.
-E2E_REAL_CARD_USE_PARTS := \
-	TestIdleRelease/scenarios/Released TestIdleRelease/scenarios/CancelledOnActivity \
-	TestIdleRelease/scenarios/Lifetime TestIdleRelease/scenarios/Busy
-# idlesettings: as use, with the same size and the same environment, but it starts
-# from the product's own idle settings. Not in settings: the product measures a
-# slice only when it is alone of its size, and scenarios there need two of one size.
-E2E_REAL_CARD_IDLESETTINGS_COUNT := 2
-E2E_REAL_CARD_IDLESETTINGS := TestIdleFlag TestIdleReleaseOff
+# idle: as use, with the same size and the same environment, but the release starts
+# Off, and the scenario sets it On. Not in settings: the product measures a slice
+# only when it is alone of its size, and scenarios there need two of one size.
+E2E_REAL_CARD_IDLE_COUNT := 1
+E2E_REAL_CARD_IDLE := TestIdleFlag
 # recut: as small; E2E_RECUT_COMMAND and E2E_RECUT_LAYOUT cut the card again.
 E2E_REAL_CARD_RECUT_COUNT := 1
 E2E_REAL_CARD_RECUT := TestStaticLayoutChangeFlagsReservation
@@ -400,23 +395,22 @@ E2E_REAL_CARD_WHOLE := \
 	TestUsageHistoryWritten TestWorkflows/U-reserve-whole-card
 
 # GROUP when it is one of these words, else nothing: it goes into a shell command.
-E2E_REAL_CARD_GROUP = $(if $(filter 1,$(words $(GROUP))),$(filter small settings journeys mixed use idlesettings recut whole,$(GROUP)))
+E2E_REAL_CARD_GROUP = $(if $(filter 1,$(words $(GROUP))),$(filter small settings journeys mixed use idle recut whole,$(GROUP)))
 
 # skip and must are how many parts a group leaves out and has: a list that is
 # lost must not look like one that is empty. hack/e2e-real-card.sh has the rules.
 .PHONY: e2e-real-card
-e2e-real-card: ## Run GROUP=small|settings|journeys|mixed|use|idlesettings|recut|whole of the scenarios for one real A100 on the cluster in KUBECONFIG.
+e2e-real-card: ## Run GROUP=small|settings|journeys|mixed|use|idle|recut|whole of the scenarios for one real A100 on the cluster in KUBECONFIG.
 	@left=""; parts=""; skip=0; must=0; case "$(E2E_REAL_CARD_GROUP)" in \
 		small) names="$(E2E_REAL_CARD_SMALL)"; want=$(E2E_REAL_CARD_SMALL_COUNT) ;; \
 		settings) names="$(E2E_REAL_CARD_SETTINGS)"; want=$(E2E_REAL_CARD_SETTINGS_COUNT) ;; \
 		journeys) names="$(E2E_REAL_CARD_JOURNEYS)"; want=$(E2E_REAL_CARD_JOURNEYS_COUNT); left="$(E2E_REAL_CARD_JOURNEYS_LEFT_OUT)"; skip=6 ;; \
 		mixed) names="$(E2E_REAL_CARD_MIXED)"; want=$(E2E_REAL_CARD_MIXED_COUNT) ;; \
-		use) names="$(E2E_REAL_CARD_USE)"; want=$(E2E_REAL_CARD_USE_COUNT); left="$(E2E_REAL_CARD_USE_LEFT_OUT)"; skip=1; \
-			parts="$(E2E_REAL_CARD_USE_PARTS)"; must=4 ;; \
-		idlesettings) names="$(E2E_REAL_CARD_IDLESETTINGS)"; want=$(E2E_REAL_CARD_IDLESETTINGS_COUNT) ;; \
+		use) names="$(E2E_REAL_CARD_USE)"; want=$(E2E_REAL_CARD_USE_COUNT) ;; \
+		idle) names="$(E2E_REAL_CARD_IDLE)"; want=$(E2E_REAL_CARD_IDLE_COUNT) ;; \
 		recut) names="$(E2E_REAL_CARD_RECUT)"; want=$(E2E_REAL_CARD_RECUT_COUNT) ;; \
 		whole) names="$(E2E_REAL_CARD_WHOLE)"; want=$(E2E_REAL_CARD_WHOLE_COUNT) ;; \
-		*) echo "usage: make e2e-real-card GROUP=small|settings|journeys|mixed|use|idlesettings|recut|whole"; exit 2 ;; esac; \
+		*) echo "usage: make e2e-real-card GROUP=small|settings|journeys|mixed|use|idle|recut|whole"; exit 2 ;; esac; \
 	E2E_TIMEOUT="$(E2E_TIMEOUT)" E2E_PARALLEL="$(E2E_PARALLEL)" bash hack/e2e-real-card.sh \
 		go "$(E2E_REAL_CARD_GROUP)" "$$want" "$$names" "$$skip" "$$left" "$$must" "$$parts"
 

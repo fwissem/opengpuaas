@@ -56,10 +56,11 @@ func TestIdleNoticeOncePerStretch(t *testing.T) {
 	g := &v1alpha1.GPUReservation{}
 	g.Status.Phase = v1alpha1.PhaseReserved
 	g.Status.Device = "gpu-0"
+	var used *metav1.Time
 	step := func(state metav1.ConditionStatus, since *metav1.Time, settings Settings, want ...string) {
 		t.Helper()
 		next := g.DeepCopy()
-		next.Status.Usage = &v1alpha1.GPUReservationUsage{IdleSince: since}
+		next.Status.Usage = &v1alpha1.GPUReservationUsage{IdleSince: since, LastActivity: used}
 		next.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: state}}
 		recordReservationTransitions(g, next, settings)
 		if !slices.Equal(next.Status.Notified, want) {
@@ -76,7 +77,10 @@ func TestIdleNoticeOncePerStretch(t *testing.T) {
 	step(metav1.ConditionTrue, &first, on, one)
 	step(metav1.ConditionUnknown, nil, on, one)
 	step(metav1.ConditionTrue, &local, on, one)
+	step(metav1.ConditionUnknown, nil, on, one)
+	step(metav1.ConditionTrue, &second, on, one) // the outage started the clock again
 	step(metav1.ConditionFalse, nil, on, one)
+	used = &second
 	step(metav1.ConditionTrue, &second, on, one, "idle@2026-12-20T11:00:00Z")
 }
 

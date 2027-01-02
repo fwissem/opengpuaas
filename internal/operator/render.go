@@ -438,7 +438,7 @@ func paramsData(s Settings) map[string]any {
 		"organisationLabel":          s.OrganisationLabel,
 		"newPoolsDefault":            strconv.FormatBool(s.NewPoolsDefault),
 		"idleThreshold":              formatDuration(s.IdleThreshold),
-		usage.ParamIdleRelease:       usage.FormatRelease(s.IdleRelease),
+		usage.ParamIdleRelease:       usage.ReleaseOff,
 		usage.ParamIdleReleaseDelay:  formatDuration(s.IdleReleaseDelay),
 		"controllerServiceAccount":   serviceAccount(s.Namespace, ControllerSA),
 		"portalServiceAccount":       serviceAccount(s.Namespace, PortalSA),

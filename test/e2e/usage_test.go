@@ -226,18 +226,6 @@ func settleLoad(t *testing.T, pod *corev1.Pod) {
 	loadSettled.Store(pod.UID, true)
 }
 
-// holder is the running pod on the reservation: the pod of the load on a real
-// card, else a consumer pod made here.
-func (u *deviceUse) holder(t *testing.T) *corev1.Pod {
-	t.Helper()
-	if u.pod != nil {
-		return u.pod
-	}
-	pod := consumerPod(u.ga.Namespace, "user", u.ga.Status.ClaimName)
-	startPod(t, pod)
-	return pod
-}
-
 // What a test asks of loadScript in the pod. loadFine fails once a loop failed,
 // however long ago, and prints what it said.
 const (
@@ -660,7 +648,7 @@ func TestIdleFlag(t *testing.T) {
 	u := inUse(t, ga)
 	u.idle(t)
 
-	idle := waitForAssignment(t, ga, set.threshold+set.judged, "Idle True (NoActivity) with idleSince", func(g *v1alpha1.GPUReservation) bool {
+	idle := waitForAssignment(t, ga, set.threshold+set.wait, "Idle True (NoActivity) with idleSince", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
 	t.Logf("idle since %s in %s", idle.Status.Usage.IdleSince, ns)
@@ -700,7 +688,7 @@ func TestUsageUnknown(t *testing.T) {
 
 // realUsageUnknown is TestUsageUnknown on a real card: two slices of one size,
 // one busy and one idle. The product cannot tell them apart, so both are
-// unknown, and the idle release, switched on, releases neither. To be honest
+// unknown, and with the release On neither is released. To be honest
 // proof the exporter must show one slice of the profile in use and another one
 // without at the same time, so a guess would be wrong (which reservation the quiet
 // one is of, the exporter cannot say either), and the controller's own

@@ -101,7 +101,7 @@ func TestCardSettingsRealCard(t *testing.T) {
 				driverVersion: "595.91.7", cudaVersion: "13.2.0",
 				cards: 1, slice: tt.slice, slices: tt.slices, sizes: tt.sizes, layout: tt.sorted, cardMemory: quantityText(tt.cardSize),
 			}
-			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID", cluster: thisCluster, idle: usage.DefaultSettings(),
+			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID", cluster: thisCluster, idle: ownIdle(),
 				reader: "session/reader", readerUID: readerUID}
 			if got != want {
 				t.Errorf("settings:\n got %+v\nwant %+v", got, want)
@@ -144,7 +144,7 @@ func TestCardSettingsRefused(t *testing.T) {
 		{name: "an idle time that is none", env: realEnv(map[string]string{idleThresholdEnv: "two", idleReleaseDelayEnv: "5m", exporterReaderEnv: "a/b", exporterReaderUIDEnv: readerUID}), want: []string{idleThresholdEnv}},
 		{name: "a right to change settings that is none", env: realEnv(map[string]string{changeSettingsEnv: "1"}), want: []string{changeSettingsEnv, `"1"`}},
 		{name: "a right to change settings, switch off", env: fake(map[string]string{changeSettingsEnv: settingsGroup}), want: []string{changeSettingsEnv, realCardEnv}},
-		{name: "changed idle settings without times", env: realEnv(map[string]string{changeSettingsEnv: idleSettingsGroup}), want: []string{idleThresholdEnv, idleReleaseDelayEnv}},
+		{name: "changed idle settings without times", env: realEnv(map[string]string{changeSettingsEnv: idleGroup}), want: []string{idleThresholdEnv, idleReleaseDelayEnv}},
 		{name: "real card with a simulated pool", env: realEnv(map[string]string{gpuPoolEnv: "gpu-a.example.com"}), want: []string{gpuPoolEnv, "simulated"}},
 		{name: "real card with the simulated driver", env: realEnv(map[string]string{gpuDriverEnv: "gpu-a.example.com"}), want: []string{gpuDriverEnv, "simulated"}},
 		{name: "real card with a simulated model", env: realEnv(map[string]string{gpuModelEnv: "SIM-A-80GB"}), want: []string{gpuModelEnv, "simulated"}},
@@ -201,33 +201,34 @@ func TestCardSettingsRecut(t *testing.T) {
 }
 
 // TestMayChange: on a real card a policy parameter is changed only in the group
-// for it, which starts from the product's own idle settings.
+// for it: in idle the release alone, which starts there Off.
 func TestMayChange(t *testing.T) {
 	session := map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m", exporterReaderEnv: "a/b", exporterReaderUIDEnv: readerUID}
 	idle := maps.Clone(session)
-	idle[changeSettingsEnv] = idleSettingsGroup
+	idle[changeSettingsEnv] = idleGroup
 	for _, tt := range []struct {
-		name               string
-		env                func(string) string
-		migMode, threshold bool
-		start              time.Duration
+		name             string
+		env              func(string) string
+		migMode, release bool
+		start            idleParams
 	}{
-		{"the simulated driver", func(string) string { return "" }, true, true, 0},
-		{"small, use, whole", realEnv(session), false, false, 2 * time.Minute},
-		{"journeys, mixed, recut", realEnv(nil), false, false, usage.DefaultThreshold},
-		{settingsGroup, realEnv(map[string]string{changeSettingsEnv: settingsGroup}), true, false, usage.DefaultThreshold},
-		{idleSettingsGroup, realEnv(idle), false, true, usage.DefaultThreshold},
+		{"the simulated driver", func(string) string { return "" }, true, true, idleParams{}},
+		{"small, use, whole", realEnv(session), false, false, idleParams{2 * time.Minute, 5 * time.Minute, true}},
+		{"journeys, mixed, recut", realEnv(nil), false, false, ownIdle()},
+		{settingsGroup, realEnv(map[string]string{changeSettingsEnv: settingsGroup}), true, false, ownIdle()},
+		{idleGroup, realEnv(idle), false, true, idleParams{2 * time.Minute, 5 * time.Minute, false}},
 	} {
 		c, err := readCardSettings(tt.env)
 		if err != nil {
 			t.Errorf("%s: %v", tt.name, err)
 			continue
 		}
-		if c.mayChange("migMode") != tt.migMode || c.mayChange(usage.ParamIdleThreshold) != tt.threshold || c.mayChange("minimumDuration") == c.real {
-			t.Errorf("%s: may change migMode %v, the idle threshold %v, the minimum duration %v", tt.name, c.mayChange("migMode"), c.mayChange(usage.ParamIdleThreshold), c.mayChange("minimumDuration"))
+		if c.mayChange("migMode") != tt.migMode || c.mayChange(usage.ParamIdleRelease) != tt.release || c.mayChange(usage.ParamIdleThreshold) == c.real || c.mayChange("minimumDuration") == c.real {
+			t.Errorf("%s: may change migMode %v, the idle release %v, the idle threshold %v, the minimum duration %v", tt.name,
+				c.mayChange("migMode"), c.mayChange(usage.ParamIdleRelease), c.mayChange(usage.ParamIdleThreshold), c.mayChange("minimumDuration"))
 		}
-		if c.idle.Threshold != tt.start {
-			t.Errorf("%s: starts with the idle threshold %s, want %s", tt.name, c.idle.Threshold, tt.start)
+		if c.idle != tt.start {
+			t.Errorf("%s: starts with the idle settings %+v, want %+v", tt.name, c.idle, tt.start)
 		}
 	}
 }
@@ -311,7 +312,7 @@ func TestCheckPublished(t *testing.T) {
 func TestReady(t *testing.T) {
 	c := realCard(t, "9728Mi", "40192Mi,9728Mi")
 	short := c
-	short.idle = usage.Settings{Threshold: 2 * time.Minute, Release: true, ReleaseDelay: 5 * time.Minute}
+	short.idle = idleParams{threshold: 2 * time.Minute, delay: 5 * time.Minute, release: true}
 	const model = "NVIDIA A100-SXM4-80GB"
 	claim := func(driver string) resourcev1.ResourceClaim {
 		return resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
@@ -319,7 +320,7 @@ func TestReady(t *testing.T) {
 	}
 	param := func(key, value string) func(*cardState) { return func(s *cardState) { s.params[key] = value } }
 	set := func(s *cardState) {
-		s.params["idleThreshold"], s.params["idleReleaseDelay"] = "2m", "5m0s"
+		s.params["idleThreshold"], s.params["idleReleaseDelay"], s.params["idleRelease"] = "2m", "5m0s", "On"
 	}
 	for _, tt := range []struct {
 		name   string
@@ -342,7 +343,7 @@ func TestReady(t *testing.T) {
 		{"what a run left", c, func(s *cardState) { s.leftovers = []string{"the namespace old"} }, "the namespace old"},
 		{"short times where the run has none", c, param("idleReleaseDelay", "5m0s"), `"idleReleaseDelay":"48h0m0s"`},
 		{"the product's times where the run has short ones", short, func(*cardState) {}, `"idleReleaseDelay":"5m0s"`},
-		{"Off", c, param("idleRelease", "Off"), `"idleRelease":"On"`},
+		{"On where the run has it Off", c, param("idleRelease", "On"), `"idleRelease":"Off"`},
 		{"a setting that cannot be read", c, param("idleRelease", "maybe"), "maybe"},
 		{"the minimum duration of an install", c, param("minimumDuration", "10m"), `"minimumDuration":"1s"`},
 		{"another cut", c, func(s *cardState) { s.published[1].Spec.Devices = nil }, cardLayoutEnv},
@@ -353,7 +354,7 @@ func TestReady(t *testing.T) {
 			s := cardState{
 				cluster:   thisCluster,
 				reader:    readerUID,
-				params:    map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "On", "idleReleaseDelay": "48h", "minimumDuration": "1s"},
+				params:    map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "Off", "idleReleaseDelay": "48h", "minimumDuration": "1s"},
 				pools:     map[string]string{c.first.name: "uid"},
 				published: inTwo(publishedBy(c.first.driver, cardDevice(model, "GPU-1", "3g.40gb", "40192Mi")), publishedBy(c.first.driver, cardDevice(model, "GPU-1", "1g.10gb", "9728Mi"))),
 			}

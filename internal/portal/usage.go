@@ -13,7 +13,6 @@ import (
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/pools"
-	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
@@ -28,9 +27,6 @@ const (
 	usageUnknown = "Unknown"
 )
 
-// neverReleased is the note of an idle active Lifetime reservation.
-const neverReleased = "Lifetime reservations are never released for inactivity."
-
 // UsageView is the GPU use of a reservation as the controller published it
 // (status.usage and the condition Idle).
 type UsageView struct {
@@ -44,22 +40,19 @@ type UsageView struct {
 	LastActivity      *time.Time `json:"lastActivity,omitempty"`
 	IdleSince         *time.Time `json:"idleSince,omitempty"`
 	UnknownSince      *time.Time `json:"unknownSince,omitempty"`
-	// ReleaseAt is when the reservation is released for inactivity unless
-	// its GPU is used; set only while that release is scheduled.
-	ReleaseAt *time.Time `json:"releaseAt,omitempty"`
 
 	// For My reservations (F9 wording: numbers in chips): Figures the chips
 	// of the reserved size and the peak, Hint the line after them (a smaller
 	// slice that would fit, or no GPU use yet), Use the chips of the GPU use;
 	// Activity the last activity, the idle or unknown label (LabelClass its
-	// colour), the release warning and the Lifetime note.
+	// colour), Banner the warning of an unused GPU.
 	Figures, Use      []string `json:"-"`
 	Hint, Activity    string   `json:"-"`
 	Label, LabelClass string   `json:"-"`
-	Banner, ReleaseIn string   `json:"-"`
+	Banner            string   `json:"-"`
 	Note              string   `json:"-"`
 	// For the Admin table's Usage cell and detail panel: the state's words
-	// ("Active", "Idle since", "Release at", "Unknown since", "Not
+	// ("Active", "Idle since", "Unknown since", "Not
 	// measured"), its time when it has one, its colour and a note.
 	PeakOfReserved, UseShort, Ago    string     `json:"-"`
 	StateWord, StateClass, StateNote string     `json:"-"`
@@ -92,7 +85,7 @@ func usageOf(a *v1alpha1.GPUReservation, v *AssignmentView, now time.Time) *Usag
 	u := &UsageView{
 		PeakGPUPercent: st.PeakGPUPercent, AverageGPUPercent: st.AverageGPUPercent,
 		LastActivity: utcTime(st.LastActivity), IdleSince: utcTime(st.IdleSince),
-		UnknownSince: utcTime(st.UnknownSince), ReleaseAt: utcTime(st.ReleaseAt),
+		UnknownSince: utcTime(st.UnknownSince),
 	}
 	if st.PeakMemory != nil {
 		u.PeakMemory = st.PeakMemory.String()
@@ -106,7 +99,7 @@ func usageOf(a *v1alpha1.GPUReservation, v *AssignmentView, now time.Time) *Usag
 		}[idle.Status]
 	}
 	u.figures(a, st)
-	u.state(reservation.LifetimeActive(a), v.Expired || v.Deleting, now)
+	u.state(a.Status.Phase == v1alpha1.PhaseReserved && !v.Deleting, now)
 	// Unknown with nothing ever measured is not an unknown usage (decision
 	// 42): no chip; the charts' empty sentence says what is known. The Admin
 	// cell says whether a pod runs.
@@ -204,12 +197,10 @@ func (u *UsageView) figures(a *v1alpha1.GPUReservation, st *v1alpha1.GPUReservat
 	}
 }
 
-// state writes the label, the warning and the State column. An active
-// Lifetime is never released (decision 25); every other reservation,
-// a Lifetime request awaiting approval included (decision 28), shows the
-// release the controller scheduled. ended tells an expired reservation or
-// one being released, whose own banner says what happens.
-func (u *UsageView) state(lifetime, ended bool, now time.Time) {
+// state writes the label, the warning of an unused GPU and the State column.
+// running is false for an expired reservation or one being released, whose own
+// banner says what happens.
+func (u *UsageView) state(running bool, now time.Time) {
 	switch {
 	case u.LastActivity != nil:
 		u.Ago = spanText(now.Sub(*u.LastActivity)) + " ago"
@@ -237,24 +228,16 @@ func (u *UsageView) state(lifetime, ended bool, now time.Time) {
 		}
 		u.Label, u.LabelClass = "Idle"+idleFor, "label-yellow"
 		u.StateWord, u.StateAt, u.StateClass, u.StateNote = sinceWord("Idle", u.IdleSince), u.IdleSince, "label-yellow", u.Label
-		if lifetime {
-			u.Note, u.StateNote = neverReleased, u.Label+". Never released"
+		if running {
+			seen := "No GPU use seen."
+			if u.IdleSince != nil {
+				seen = "No GPU use seen since " + u.IdleSince.Format(timeFormat) + "."
+			}
+			u.Banner = seen + " Release the reservation if you no longer need it."
 		}
 	default:
 		u.StateWord = "Not measured"
 	}
-	if u.ReleaseAt == nil || lifetime || ended {
-		return
-	}
-	u.ReleaseIn = spanText(u.ReleaseAt.Sub(now))
-	since := "No GPU use."
-	if u.IdleSince != nil {
-		since = "No GPU use since " + u.IdleSince.Format(timeFormat) + "."
-	}
-	// The time left is the chip "In <d>" after it (F9 wording M5).
-	u.Banner = since + " Your reservation will be released at " + u.ReleaseAt.Format(timeFormat) + " unless a pod uses the GPU."
-	u.StateNote = u.Label + ", in " + u.ReleaseIn
-	u.StateWord, u.StateAt, u.StateClass = "Release at", u.ReleaseAt, "label-red"
 }
 
 // sinceWord is "<state> since", followed on the page by the time, or the
@@ -334,8 +317,8 @@ func usageSortKey(ga *v1alpha1.GPUReservation, column string) (key float64, ok b
 	return 0, false
 }
 
-// stateSortKey orders Active, Idle (longest first), Release at (soonest
-// first), Unknown: the rank, then a time within it.
+// stateSortKey orders Active, Idle (longest first), Unknown: the rank, then
+// a time within it.
 func stateSortKey(ga *v1alpha1.GPUReservation) (float64, bool) {
 	c := meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle)
 	if c == nil {
@@ -343,15 +326,11 @@ func stateSortKey(ga *v1alpha1.GPUReservation) (float64, bool) {
 	}
 	const rank = 1e11 // above any Unix time in seconds
 	u := ga.Status.Usage
-	// As the row shows it: no release for an ended reservation.
-	running := ga.DeletionTimestamp.IsZero() && ga.Status.Phase != v1alpha1.PhaseExpired
 	switch {
 	case c.Status == metav1.ConditionFalse:
 		return 0, true
 	case c.Status != metav1.ConditionTrue:
-		return 3 * rank, true
-	case u != nil && !u.ReleaseAt.IsZero() && running && !reservation.LifetimeActive(ga):
-		return 2*rank + float64(u.ReleaseAt.Unix()), true
+		return 2 * rank, true
 	case u != nil && !u.IdleSince.IsZero():
 		return rank + float64(u.IdleSince.Unix()), true
 	}
@@ -431,11 +410,12 @@ type idleSettingsView struct {
 	// says which values are not valid.
 	Known   bool
 	Problem string
-	// Threshold, Release and Delay are the lines; ThresholdPatch and
-	// ReleasePatch their commands.
-	Threshold, Release           string
-	ReleaseOn                    bool
-	ThresholdPatch, ReleasePatch string
+	// Threshold and Release are the lines, ThresholdPatch and ReleasePatch
+	// their commands. ReleaseOn, which the page asks for, is never true: nothing
+	// is released for inactivity, whatever is stored.
+	Threshold, ThresholdPatch string
+	Release, ReleasePatch     string
+	ReleaseOn                 bool
 	// Source is the activity source line, SourceClass its label colour.
 	Source, SourceClass string
 }
@@ -445,43 +425,7 @@ func idlePatch(fields string) string {
 	return `oc patch opengpuaas cluster --type merge -p '{"spec":{"idle":{` + fields + `}}}'`
 }
 
-// idleSettingsOf parses the idle settings of the policy parameters as the
-// controller does: the defaults, each valid value, and the errors of the
-// invalid ones (the controller keeps its last valid value, which the portal
-// cannot see).
-func idleSettingsOf(params map[string]string) (usage.Settings, []string) {
-	s := usage.DefaultSettings()
-	var errs []string
-	if d, err := usage.ParseThreshold(params[usage.ParamIdleThreshold]); err != nil {
-		errs = append(errs, err.Error())
-	} else {
-		s.Threshold = d
-	}
-	if on, err := usage.ParseRelease(params[usage.ParamIdleRelease]); err != nil {
-		errs = append(errs, err.Error())
-	} else {
-		s.Release = on
-	}
-	if d, err := usage.ParseReleaseDelay(params[usage.ParamIdleReleaseDelay]); err != nil {
-		errs = append(errs, err.Error())
-	} else {
-		s.ReleaseDelay = d
-	}
-	return s, errs
-}
-
-// expectedRelease says on an idle Timed row when its release is expected
-// while the controller has not published the date (it does so a lead
-// before, usage.Figures.Decide): idle since plus the delay (round 8).
-func expectedRelease(a *AssignmentView, idle usage.Settings, known bool) {
-	u := a.Usage
-	if !known || !idle.Release || a.Lifetime || a.Expired || a.Deleting || u == nil || u.State != usageIdle || u.ReleaseAt != nil || u.IdleSince == nil || u.Note != "" {
-		return
-	}
-	u.Note = "Release expected at " + u.IdleSince.Add(idle.Delay()).Format(timeFormat) + " unless the GPU is used."
-}
-
-// idleSettings reads the idle settings from the policy parameters as the
+// idleSettings reads the idle threshold from the policy parameters as the
 // controller does; an invalid value is reported (the controller keeps its
 // last valid one, which the portal cannot see) and its line shows the
 // default.
@@ -491,21 +435,15 @@ func idleSettings(params map[string]string, reservations []v1alpha1.GPUReservati
 	if !v.Known {
 		return v
 	}
-	s, errs := idleSettingsOf(params)
-	if len(errs) > 0 {
-		v.Problem = strings.Join(errs, "; ") + ": the controller keeps its last valid value; the lines below show the default for it."
+	threshold, err := usage.ParseThreshold(params[usage.ParamIdleThreshold])
+	if err != nil {
+		threshold = usage.DefaultThreshold
+		v.Problem = err.Error() + ": the controller keeps its last valid value; the line below shows the default for it."
 	}
-	v.Threshold = "Idle after " + formatDuration(s.Threshold) + " without GPU activity"
-	v.ThresholdPatch = idlePatch(`"threshold":"` + formatDuration(s.Threshold) + `"`)
-	v.ReleaseOn = s.Release
-	v.Release = "Automatic release of idle Timed reservations: Off"
-	if s.Release {
-		v.Release = "Automatic release of idle Timed reservations: On, after " + formatDuration(s.Delay()) +
-			", warning " + formatDuration(s.Lead()) + " before"
-	}
-	// The values in force, as the threshold's command (round 6): a reader
-	// edits them, the portal proposes no toggle.
-	v.ReleasePatch = idlePatch(`"release":"` + usage.FormatRelease(s.Release) + `","releaseDelay":"` + formatDuration(s.ReleaseDelay) + `"`)
+	v.Threshold = "Idle after " + formatDuration(threshold) + " without GPU activity"
+	v.ThresholdPatch = idlePatch(`"threshold":"` + formatDuration(threshold) + `"`)
+	v.Release = "Automatic release of unused GPUs: Off, whatever the settings say"
+	v.ReleasePatch = idlePatch(`"release":"` + usage.ReleaseOff + `"`)
 	return v
 }
 
@@ -520,7 +458,7 @@ func activitySource(list []v1alpha1.GPUReservation) (text, class string) {
 	case holding == 0:
 		return "Not known yet: no reservation holds a GPU, so the controller has published no usage", ""
 	case measured == 0:
-		return "None: nothing is measured, so nothing is flagged or released", ""
+		return "None: nothing is measured, so nothing is flagged", ""
 	case unknown == measured:
 		// Every reading stopped: a failing source or one without a series
 		// for any device look the same from here (round 5).

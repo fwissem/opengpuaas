@@ -135,7 +135,7 @@ func main() {
 	pools.WarnWithoutPools(logger, cfg.Pools)
 	if cfg.Activity.Source == controller.ActivitySimulated {
 		logger.Warn("--activity-source=simulated: GPU usage is read from a ConfigMap that anyone who may edit the application namespace can write, " +
-			"so they can mark every reservation idle and have it released for inactivity; for development clusters only")
+			"so they can mark every reservation idle; for development clusters only")
 	}
 
 	metricsOpts, err := metricsOptions(metricsAddr, metricsSecure, metricsCertDir,

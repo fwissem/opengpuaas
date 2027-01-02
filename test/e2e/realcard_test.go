@@ -52,13 +52,13 @@ const (
 	exporterReaderUIDEnv = "E2E_EXPORTER_READER_UID"
 
 	// The one right to change policy parameters on a real card: the name of the
-	// group that runs, settingsGroup or idleSettingsGroup. hack/e2e-real-card.sh
+	// group that runs, settingsGroup or idleGroup. hack/e2e-real-card.sh
 	// refuses it with any other group, and these two without it. The session saves
 	// the parameters before, and restores and compares them after, also after a
 	// run that was killed; each scenario puts its own change back too.
 	changeSettingsEnv = "E2E_CHANGE_SETTINGS"
 	settingsGroup     = "settings"
-	idleSettingsGroup = "idlesettings"
+	idleGroup         = "idle"
 
 	// Only TestStaticLayoutChangeFlagsReservation needs these two. The suite
 	// cannot cut a real card: the command does, as bash <command> away, then
@@ -84,12 +84,42 @@ type testPool struct {
 type cardSettings struct {
 	real                            bool
 	first, second, third            testPool
-	productAttribute, cardAttribute string         // --product-attribute and --card-attribute of the install
-	recutCommand, recutSizes        string         // what re-cuts a real card, and the sizes it then has
-	cluster                         string         // real: the uid of the cluster the run is for
-	idle                            usage.Settings // real: the idle settings the cluster must have
-	reader, readerUID               string         // real: who reads the metrics
-	changes                         string         // real: the group that may change parameters, a key of changeable; "" for none
+	productAttribute, cardAttribute string     // --product-attribute and --card-attribute of the install
+	recutCommand, recutSizes        string     // what re-cuts a real card, and the sizes it then has
+	cluster                         string     // real: the uid of the cluster the run is for
+	idle                            idleParams // real: the idle settings the cluster must have
+	reader, readerUID               string     // real: who reads the metrics
+	changes                         string     // real: the group that may change parameters, a key of changeable; "" for none
+}
+
+// idleParams are the idle settings as the policy parameters have them. Only the
+// threshold has an effect. The release and its delay are stored and do nothing, and
+// that is what the scenarios of use and idle show with them set.
+type idleParams struct {
+	threshold, delay time.Duration
+	release          bool
+}
+
+// ownIdle are the idle settings of an install that sets none.
+func ownIdle() idleParams {
+	return idleParams{threshold: usage.DefaultThreshold, delay: usage.DefaultReleaseDelay}
+}
+
+// readIdleParams reads the three values of the policy parameters; an empty one is
+// the install's own.
+func readIdleParams(threshold, delay, release string) (idleParams, error) {
+	p := ownIdle()
+	var errs [3]error
+	p.threshold, errs[0] = usage.ParseThreshold(threshold)
+	if delay != "" {
+		if p.delay, errs[1] = time.ParseDuration(delay); errs[1] == nil && p.delay < usage.MinReleaseDelay {
+			errs[1] = fmt.Errorf("%s is %s, want at least %s", usage.ParamIdleReleaseDelay, delay, usage.MinReleaseDelay)
+		}
+	}
+	if p.release = usage.ReleaseAsked(release); !p.release && release != "" && release != usage.ReleaseOff {
+		errs[2] = fmt.Errorf("%s is %q, want On or Off", usage.ParamIdleRelease, release)
+	}
+	return p, errors.Join(errs[:]...)
 }
 
 // changeable are the policy parameters that each of the two groups may change on
@@ -99,7 +129,7 @@ var changeable = map[string][]string{
 		"stopGracePeriod", "timedDefault.default", "timedMaximum.default", "teamLabel", "migMode", "migTechnologyPreviewAcknowledged",
 		hwprofile.ParamProfiles, "expiryNoticeHours", "notificationEvents",
 	},
-	idleSettingsGroup: {usage.ParamIdleThreshold, usage.ParamIdleRelease, usage.ParamIdleReleaseDelay},
+	idleGroup: {usage.ParamIdleRelease},
 }
 
 // mayChange reports whether the suite may change a policy parameter: each one
@@ -164,7 +194,7 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 			errs = append(errs, fmt.Errorf("%s=%q is no uid of a Namespace", clusterUIDEnv, set.cluster))
 		}
 		if set.changes = changes; changes != "" && changeable[changes] == nil {
-			errs = append(errs, fmt.Errorf("%s=%q: want %s or %s", changeSettingsEnv, changes, settingsGroup, idleSettingsGroup))
+			errs = append(errs, fmt.Errorf("%s=%q: want %s or %s", changeSettingsEnv, changes, settingsGroup, idleGroup))
 		}
 		errs = append(errs, set.ofSession(getenv)...)
 		if err := errors.Join(errs...); err != nil {
@@ -190,11 +220,11 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 }
 
 // ofSession reads what the session made and set: the reader of the metrics for every
-// run, and for one with use and idle both idle times. Without them the cluster must
-// have the product's own idle settings, and also in a group that changes
-// parameters: there the scenarios set the idle times.
+// run, and for one with use and idle both idle times, with the release On: it must
+// do nothing. The group idle starts with it Off and sets it On on the way. Without
+// the times the cluster must have the install's own idle settings.
 func (c *cardSettings) ofSession(getenv func(string) string) (errs []error) {
-	c.idle = usage.DefaultSettings()
+	c.idle = ownIdle()
 	c.reader, c.readerUID = getenv(exporterReaderEnv), getenv(exporterReaderUIDEnv)
 	if !accountText.MatchString(c.reader) || !uidText.MatchString(c.readerUID) {
 		errs = append(errs, fmt.Errorf("%s=%q and %s=%q: want namespace/name of a ServiceAccount and its uid", exporterReaderEnv, c.reader, exporterReaderUIDEnv, c.readerUID))
@@ -206,23 +236,17 @@ func (c *cardSettings) ofSession(getenv func(string) string) (errs []error) {
 			missing = append(missing, fmt.Errorf("%s is not set: a run with use and idle needs both of %v, another one none", env, times))
 		}
 	}
-	if len(missing) == len(times) && c.changes != idleSettingsGroup {
+	if len(missing) == len(times) && c.changes != idleGroup {
 		return errs
 	}
 	if len(missing) > 0 {
 		return append(errs, missing...)
 	}
-	c.idle.Release = true
 	var err error
-	if c.idle.Threshold, err = usage.ParseThreshold(getenv(idleThresholdEnv)); err != nil {
-		errs = append(errs, fmt.Errorf("%s: %w", idleThresholdEnv, err))
+	if c.idle, err = readIdleParams(getenv(idleThresholdEnv), getenv(idleReleaseDelayEnv), ""); err != nil {
+		errs = append(errs, fmt.Errorf("%v: %w", times, err))
 	}
-	if c.idle.ReleaseDelay, err = usage.ParseReleaseDelay(getenv(idleReleaseDelayEnv)); err != nil {
-		errs = append(errs, fmt.Errorf("%s: %w", idleReleaseDelayEnv, err))
-	}
-	if c.changes != "" {
-		c.idle = usage.DefaultSettings()
-	}
+	c.idle.release = c.changes != idleGroup
 	return errs
 }
 
@@ -401,23 +425,18 @@ func (c cardSettings) ready(s *cardState) error {
 // second, and the idle times of the run. The session owns them, and puts them
 // back after the run, also after one that was killed.
 func (c cardSettings) sessionSettings(params map[string]string) error {
-	var got usage.Settings
-	var errs [3]error
-	got.Threshold, errs[0] = usage.ParseThreshold(params[usage.ParamIdleThreshold])
-	got.Release, errs[1] = usage.ParseRelease(params[usage.ParamIdleRelease])
-	got.ReleaseDelay, errs[2] = usage.ParseReleaseDelay(params[usage.ParamIdleReleaseDelay])
-	err := errors.Join(errs[:]...)
+	got, err := readIdleParams(params[usage.ParamIdleThreshold], params[usage.ParamIdleReleaseDelay], params[usage.ParamIdleRelease])
 	if err == nil && got == c.idle && params["minimumDuration"] == suiteMinimum {
 		return nil
 	}
-	release := "Off"
-	if c.idle.Release {
+	release := usage.ReleaseOff
+	if c.idle.release {
 		release = "On"
 	}
 	return errors.Join(err, fmt.Errorf("the idle settings are %+v and the minimum duration is %q, want %+v and %q: the session sets them before the run and puts them back after it: %s",
 		got, params["minimumDuration"], c.idle, suiteMinimum, paramsCommand(map[string]string{
-			"minimumDuration": suiteMinimum, usage.ParamIdleThreshold: c.idle.Threshold.String(),
-			usage.ParamIdleRelease: release, usage.ParamIdleReleaseDelay: c.idle.ReleaseDelay.String(),
+			"minimumDuration": suiteMinimum, usage.ParamIdleThreshold: c.idle.threshold.String(),
+			usage.ParamIdleRelease: release, usage.ParamIdleReleaseDelay: c.idle.delay.String(),
 		})))
 }
 

@@ -757,8 +757,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		if reservation.LifetimeActive(&ga) {
 			r.forgetActivation(&ga)
 		}
-		orig := ga.DeepCopy()
-		r.trimPending(ctx, &ga)
+		orig := r.begin(ctx, &ga)
 		// Before the release, which ends with the reservation gone. A failure
 		// is retried and never holds the release: the profile goes with the
 		// reservation at the latest.
@@ -879,10 +878,7 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		}
 	}
 
-	orig := ga.DeepCopy()
-	// Before any change of the status: a written pending close frees its
-	// room for an end of this reconcile; finish stores the trim.
-	r.trimPending(ctx, &ga)
+	orig := r.begin(ctx, &ga)
 	// The namespace of this reconcile decides the renewal and the TeamAccess
 	// condition (and records status.team at admission). A failed read leaves
 	// the expiry as it is (unless it is not set yet), holds a new placement
@@ -1008,8 +1004,8 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		return res, err
 	}
 	// The billing record follows the status just stored. A billing fault
-	// is retried, never in the way of the deletion below (expiry, idle
-	// release): a GPU is never held for its billing.
+	// is retried, never in the way of the deletion below (expiry): a GPU
+	// is never held for its billing.
 	if wait := r.billOrRetry(ctx, &ga, ns); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
 		res.RequeueAfter = wait
 	}
@@ -1024,6 +1020,17 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		res.RequeueAfter = d
 	}
 	return res, err
+}
+
+// begin returns ga as it was read and takes back, before a release or a
+// reconcile reads the status, what no longer counts in it: a stored release for
+// inactivity (withdrawIdleRelease), and the closes that are written, whose room
+// an end of this reconcile may need. finish stores both.
+func (r *GPUReservationReconciler) begin(ctx context.Context, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+	orig := ga.DeepCopy()
+	withdrawIdleRelease(ga)
+	r.trimPending(ctx, ga)
+	return orig
 }
 
 // keepProfile keeps the OpenShift AI hardware profile of the reservation
@@ -3014,7 +3021,7 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 		clearPodsStop(ga)
 		if meta.IsStatusConditionTrue(ga.Status.Conditions, v1alpha1.ConditionExpired) {
 			setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionFalse, v1alpha1.ReasonRenewed,
-				fmt.Sprintf("the reservation was renewed, it now expires at %s", ga.Status.ExpiresAt.UTC().Format(time.RFC3339)))
+				fmt.Sprintf("the reservation was renewed, it now expires at %s", expiryText(ga)))
 		}
 		return
 	}
@@ -3022,9 +3029,6 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	now := time.Now()
 	at := r.nextDeleteAfter(ga, now)
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
-	if isIdleReleased(ga) {
-		return // released for inactivity: its condition and date stand (releaseForInactivity)
-	}
 	text := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s", text(ga.Status.ExpiresAt.Time), text(at))
 	// A reservation that never held a device never had pods on a claim.

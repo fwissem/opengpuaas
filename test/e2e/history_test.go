@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -214,9 +213,8 @@ func waitForCardErrors(t *testing.T, key client.ObjectKey, what string, check fu
 // TestCardErrorHistory (feature F3, decision 98): a reserved card reports Xid
 // 79 and an ECC counter of 5, then 7. Its history keeps the code 79 and
 // exactly 2 new errors, also once the card shows its errors alone, with no
-// memory and no use in those slots. Its reservation, idle and about to be
-// released, then reads unknown: the release is withdrawn and nothing is
-// released at the date that was announced. The card may hold slots, and the
+// memory and no use in those slots. Its reservation, flagged idle,
+// then reads unknown, and nothing is released. The card may hold slots, and the
 // controller a counter, of an earlier run: only slots that began after a
 // change are judged, on the cluster's clock. About 4 minutes.
 func TestCardErrorHistory(t *testing.T) {
@@ -235,25 +233,20 @@ func TestCardErrorHistory(t *testing.T) {
 	// Idle, a model loaded: 1024 MiB and 0 %.
 	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 1024)+errorSeries(5))
 	reported := clusterNow(t).Add(clockSlack)
-	releaseAt := waitScheduled(t, ga, set).Status.Usage.ReleaseAt.Time
+	until := waitFlagged(t, ga, set)
 	// The first slot that began after the change must end before the next
-	// one, at most two steps later; the warning takes about as long. It is
+	// one, at most two steps later; the flag takes about as long. It is
 	// judged from the history at the end, so its write takes no time here.
 	time.Sleep(max(untilCluster(t, reported.Add(time.Minute)), 0))
-	if left := untilCluster(t, releaseAt); left < 15*time.Second {
-		t.Fatalf("only %s left before the release: too late to judge that it is withdrawn", left)
-	}
 
 	// The errors alone, two more.
 	setSimDevice(t, uuid, instance, errorSeries(7))
 	alone := clusterNow(t).Add(clockSlack)
-	waitForAssignment(t, ga, usageWait, "Idle Unknown, the release withdrawn", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) &&
-			condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) &&
-			g.Status.Usage != nil && g.Status.Usage.ReleaseAt == nil
+	waitForAssignment(t, ga, usageWait, "Idle Unknown", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable)
 	})
-	if got := staysUnreleased(t, ga, releaseAt.Add(releaseSlack)); !idleIs(got, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) {
-		t.Errorf("Idle %q after the announced date, want unknown", conditionMessage(got, v1alpha1.ConditionIdle))
+	if got := staysUnreleased(t, ga, until); !idleIs(got, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) {
+		t.Errorf("Idle %q, want unknown", conditionMessage(got, v1alpha1.ConditionIdle))
 	}
 
 	var wrong error
@@ -410,14 +403,18 @@ func TestUsageHistoryControllerRestart(t *testing.T) {
 	}
 }
 
-// restartController deletes the controller's pods and waits for a new one
-// to be ready.
+// restartController deletes the controller's pods, and only those, and waits
+// until their Deployment has all its pods ready again, none of the old ones
+// left. It stops, with nothing deleted, when another workload's pod has the
+// controller's label or the Deployment does not have its pods ready.
 func restartController(t *testing.T) {
 	t.Helper()
-	selector := client.MatchingLabels{"app.kubernetes.io/component": "controller"}
-	var pods corev1.PodList
-	if err := k8sClient.List(opContext(t), &pods, client.InNamespace(policyNamespace), selector); err != nil || len(pods.Items) == 0 {
-		t.Fatalf("list the controller pods: %d, %v", len(pods.Items), err)
+	dep, pods, err := controllerPods(opContext(t), k8sClient, policyNamespace, controllerDeployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controllerReady(dep, pods); err != nil {
+		t.Fatalf("before the restart: %v", err)
 	}
 	old := map[string]bool{}
 	for i := range pods.Items {
@@ -426,22 +423,12 @@ func restartController(t *testing.T) {
 			t.Fatalf("delete controller pod %s: %v", pods.Items[i].Name, err)
 		}
 	}
-	poll(t, 3*time.Minute, "a new controller pod ready", func(ctx context.Context) (bool, string) {
-		var now corev1.PodList
-		if err := k8sClient.List(ctx, &now, client.InNamespace(policyNamespace), selector); err != nil {
-			return false, err.Error()
+	poll(t, 3*time.Minute, "the controller's pods replaced and ready", func(ctx context.Context) (bool, string) {
+		now, pods, err := controllerPods(ctx, k8sClient, policyNamespace, controllerDeployment)
+		if err == nil {
+			err = controllerReplaced(now, dep.UID, pods, old)
 		}
-		for _, p := range now.Items {
-			if old[string(p.UID)] || !p.DeletionTimestamp.IsZero() {
-				continue
-			}
-			for _, c := range p.Status.Conditions {
-				if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
-					return true, ""
-				}
-			}
-		}
-		return false, fmt.Sprintf("%d pods", len(now.Items))
+		return err == nil, fmt.Sprint(err)
 	})
 }
 

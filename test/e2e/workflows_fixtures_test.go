@@ -438,14 +438,9 @@ func workflowEndingSoon(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // The short settings of the usage journeys, for the lab test install only:
-// the product defaults (an idle threshold of 24 h, a release after 48 h, the
-// warning a day ahead) are not touched. Each fixture sets them through
+// the product default (an idle threshold of 4 h) is not touched. Each fixture sets them through
 // setParam, which restores them when the subtest ends.
 const (
-	// idleWarningDelay is the release delay of U-idle-warning: the warning
-	// comes half of it, three minutes, before the release, which leaves the
-	// journey time to sign in and read it.
-	idleWarningDelay = 6 * time.Minute
 	// seededHours is how many hourly figures of the past usage-range fixture
 	// seeds: the controller writes an hourly figure only for a complete hour
 	// of its slots, which no run can wait for.
@@ -453,34 +448,21 @@ const (
 )
 
 // workflowIdleWarning is a Timed reservation of alice whose device the
-// simulated source reports at 0 %, with the idle threshold at 1 minute, the
-// release On after idleWarningDelay: it returns when the controller has
-// scheduled the release (the warning of My reservations), and tells the date.
+// simulated source reports at 0 %, with the idle threshold at 1 minute: it
+// returns when the controller has flagged it (the warning of My reservations).
 // On a real card a pod holds the slice without a load, the exporter reads it at
-// 0 %, and the times are the run's settings.
+// 0 %, and the threshold is the run's setting.
 func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	set := requireActivitySource(t)
-	if !card.real {
-		set.delay = idleWarningDelay
-	}
+	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
 	fx, ga := workflowReservedGA(t, id)
 	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ClaimName != "" && g.Status.Device != ""
 	})
 	u := useOf(t, placed)
-	// After the setup, which must not take the idle time. On a real card the
-	// session has set them for the whole run.
-	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
-	setParam(t, usage.ParamIdleReleaseDelay, set.delay.String())
-	setParam(t, usage.ParamIdleRelease, "On")
 	u.idle(t)
-	scheduled := waitForAssignment(t, ga, set.delay+set.judged, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
-		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
-			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil
-	})
-	// The banner names the date to the minute.
-	fx.ReleaseAt = scheduled.Status.Usage.ReleaseAt.UTC().Truncate(time.Minute).Format(time.RFC3339)
+	waitFlagged(t, ga, set)
 	return fx
 }
 

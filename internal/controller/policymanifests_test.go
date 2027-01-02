@@ -195,7 +195,7 @@ func TestPolicyManifestsAgreeWithDeployment(t *testing.T) {
 		"portalServiceAccount":       portalServiceAccount(t, base),
 		teams.ParamNewPoolsDefault:   "true",
 		usage.ParamIdleThreshold:     "4h", // usage.DefaultThreshold, as deploy/base writes it
-		usage.ParamIdleRelease:       "On",
+		usage.ParamIdleRelease:       usage.ReleaseOff,
 		usage.ParamIdleReleaseDelay:  "48h", // usage.DefaultReleaseDelay
 		billing.ParamRetentionMonths: "13",  // billing.DefaultRetentionMonths
 		// The churn limit (decision 32): reservation.DefaultCreationsPerHour.

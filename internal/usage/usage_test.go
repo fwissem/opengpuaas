@@ -49,10 +49,10 @@ func TestFoldActivity(t *testing.T) {
 	if !f.IdleSince.Equal(t0) {
 		t.Errorf("idleSince = %s, want the last activity %s", f.IdleSince, t0)
 	}
-	if got := f.State(time.Minute, t0.Add(time.Minute)); got != StateIdle {
+	if got := f.State(time.Minute); got != StateIdle {
 		t.Errorf("state after the threshold = %v, want idle", got)
 	}
-	if got := f.State(2*time.Minute, t0.Add(time.Minute)); got != StateActive {
+	if got := f.State(2 * time.Minute); got != StateActive {
 		t.Errorf("state before the threshold = %v, want active", got)
 	}
 }
@@ -81,7 +81,7 @@ func TestFoldMissingReadingIsUnknown(t *testing.T) {
 	if !f.UnknownSince.Equal(t0.Add(time.Minute)) {
 		t.Errorf("unknownSince = %s, want the poll time", f.UnknownSince)
 	}
-	if got := f.State(time.Nanosecond, t0.Add(time.Hour)); got != StateUnknown {
+	if got := f.State(time.Nanosecond); got != StateUnknown {
 		t.Errorf("state while unknown = %v, want unknown (never idle)", got)
 	}
 	f = f.Fold(nil, false, time.Minute, t0.Add(2*time.Minute), start)

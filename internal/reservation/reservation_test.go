@@ -225,15 +225,16 @@ func TestEnd(t *testing.T) {
 }
 
 // TestLifetimeRequestClosed (decision 77): a request stays open in the
-// Expired grace and closes once released for inactivity or past the
-// deletion date.
+// Expired grace and closes at the deletion date; a deletion date before the
+// end, whatever wrote it, closes nothing.
 func TestLifetimeRequestClosed(t *testing.T) {
 	now := time.Date(2026, time.December, 12, 12, 0, 0, 0, time.UTC)
-	expired := func(deleteAfter time.Time, reason string) *v1alpha1.GPUReservation {
+	expired := func(deleteAfter, end time.Time) *v1alpha1.GPUReservation {
 		return &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{
 			Phase:       v1alpha1.PhaseExpired,
 			DeleteAfter: &metav1.Time{Time: deleteAfter},
-			Conditions:  []metav1.Condition{{Type: v1alpha1.ConditionExpired, Status: metav1.ConditionTrue, Reason: reason}},
+			ExpiresAt:   &metav1.Time{Time: end},
+			Conditions:  []metav1.Condition{{Type: v1alpha1.ConditionExpired, Status: metav1.ConditionTrue, Reason: "IdleReleased"}},
 		}}
 	}
 	tests := []struct {
@@ -242,11 +243,10 @@ func TestLifetimeRequestClosed(t *testing.T) {
 		want string
 	}{
 		{"reserved", &v1alpha1.GPUReservation{Status: v1alpha1.GPUReservationStatus{Phase: v1alpha1.PhaseReserved}}, ""},
-		{"in the expired grace", expired(now.Add(time.Hour), v1alpha1.ReasonDurationElapsed), ""},
-		{"at the deletion date", expired(now, v1alpha1.ReasonDurationElapsed), ClosedExpired},
-		{"past the deletion date", expired(now.Add(-time.Hour), v1alpha1.ReasonDurationElapsed), ClosedExpired},
-		{"released for inactivity", expired(now.Add(time.Hour), v1alpha1.ReasonIdleReleased), ClosedIdleReleased},
-		{"released for inactivity, past the date", expired(now.Add(-time.Hour), v1alpha1.ReasonIdleReleased), ClosedIdleReleased},
+		{"in the expired grace", expired(now.Add(time.Hour), now.Add(-time.Hour)), ""},
+		{"at the deletion date", expired(now, now.Add(-time.Hour)), ClosedExpired},
+		{"past the deletion date", expired(now.Add(-time.Hour), now.Add(-2*time.Hour)), ClosedExpired},
+		{"a past deletion date before the end", expired(now.Add(-time.Hour), now.Add(time.Hour)), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -254,9 +254,6 @@ func TestLifetimeRequestClosed(t *testing.T) {
 				t.Errorf("LifetimeRequestClosed = %q, want %q", got, tt.want)
 			}
 		})
-	}
-	if !IdleReleased(tests[4].ga) || IdleReleased(tests[1].ga) {
-		t.Error("IdleReleased tells a release for inactivity from an expiry wrongly")
 	}
 }
 

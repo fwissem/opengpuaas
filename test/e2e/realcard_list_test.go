@@ -39,7 +39,7 @@ var realCardGroups = []struct{ name, size, layout string }{
 	{"mixed", "9728Mi", mixedCut},
 	{settingsGroup, "9728Mi", smallCut},
 	{"use", "19968Mi", mixedCut},
-	{idleSettingsGroup, "19968Mi", mixedCut},
+	{idleGroup, "19968Mi", mixedCut},
 	{"recut", "9728Mi", smallCut},
 	{"whole", "81920Mi", "81920Mi"},
 }
@@ -47,12 +47,6 @@ var realCardGroups = []struct{ name, size, layout string }{
 // inTwoGroups are the scenarios that show something else on another card.
 var inTwoGroups = map[string]string{
 	"TestUsageHistoryWritten": "use and memory of a slice; of a whole card its power and temperature too",
-}
-
-// leftOutParts are the parts of a listed scenario that a group may leave out
-// by name, with the reason; the reason of a journey is journeysLeftOut's.
-var leftOutParts = map[string]string{
-	"TestIdleRelease/scenarios/SourceDown": "needs the GPU exporter stopped, which the suite cannot do and undo safely",
 }
 
 // journeysNowhere are the journeys that no cut of one real card can show.
@@ -71,6 +65,9 @@ var notOnOneCard = map[string]string{
 	"TestWholeCardsWaitForANode":           "needs two cards",
 	"TestWholeCardsStrictOrder":            "needs two cards",
 	"TestMaintenanceWholeCards":            "needs two cards",
+
+	"TestIdleRelease":    "writes figures, or needs several slices alone of their size; TestIdleFlag shows the same of one",
+	"TestIdleReleaseOff": "writes figures; TestIdleFlag shows the same of a real load",
 
 	"TestPoolNotGranted":           "compares two pools",
 	"TestTeamPoolSwitches":         "compares two pools",
@@ -491,11 +488,8 @@ func TestRealCardLeftOut(t *testing.T) {
 			if slices.Contains(names, n) {
 				t.Errorf("group %s promises %s and leaves it out", g.name, n)
 			}
-			if journey && cannot[id] == "" || !journey && leftOutParts[n] == "" {
+			if !journey || cannot[id] == "" {
 				t.Errorf("group %s leaves out %s, and no reason is known for it on that card", g.name, n)
-			}
-			if top, _, _ := strings.Cut(n, "/"); !journey && !slices.Contains(names, top) {
-				t.Errorf("group %s leaves out %s and does not run %s", g.name, n, top)
 			}
 		}
 		if g.name == "journeys" {
@@ -510,27 +504,6 @@ func TestRealCardLeftOut(t *testing.T) {
 		if promised[id] == slices.Contains(journeysNowhere, id) {
 			t.Errorf("journey %s: promised by a group %v, want each journey in a group or known to fit no card", id, promised[id])
 		}
-	}
-	source, err := os.ReadFile("idlerelease_test.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for n := range leftOutParts {
-		// A part that was renamed would be started, and skip: red only on the card.
-		if part := n[strings.LastIndex(n, "/")+1:]; !strings.Contains(string(source), `t.Run("`+part+`"`) {
-			t.Errorf("%s is left out and is no part of a scenario", n)
-		}
-	}
-	// Every part of TestIdleRelease is promised by name or left out by name.
-	must, _ := makefileVar(makefile, "E2E_REAL_CARD_USE_PARTS")
-	skip, _ := makefileVar(makefile, "E2E_REAL_CARD_USE_LEFT_OUT")
-	named := slices.Sorted(slices.Values(append(strings.Fields(must), strings.Fields(skip)...)))
-	var parts []string
-	for _, m := range regexp.MustCompile(`t\.Run\("(\w+)", func\(t \*testing\.T\) \{ t\.Parallel\(\)`).FindAllStringSubmatch(string(source), -1) {
-		parts = append(parts, "TestIdleRelease/scenarios/"+m[1])
-	}
-	if slices.Sort(parts); len(parts) != 5 || !slices.Equal(parts, named) {
-		t.Errorf("TestIdleRelease has the parts %v, and the group use names %v", parts, named)
 	}
 }
 
@@ -662,12 +635,12 @@ func TestRealCardScriptChangeSettings(t *testing.T) {
 		green          bool
 	}{
 		{settingsGroup, settingsGroup, true},
-		{idleSettingsGroup, idleSettingsGroup, true},
+		{idleGroup, idleGroup, true},
 		{settingsGroup, "", false},
-		{idleSettingsGroup, "", false},
-		{settingsGroup, idleSettingsGroup, false},
+		{idleGroup, "", false},
+		{settingsGroup, idleGroup, false},
 		{"small", settingsGroup, false},
-		{"use", idleSettingsGroup, false},
+		{"use", idleGroup, false},
 		{"small", "1", false},
 	} {
 		t.Run(tt.group+" with "+tt.changes, func(t *testing.T) {

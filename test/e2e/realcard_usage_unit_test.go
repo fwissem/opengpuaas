@@ -15,7 +15,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -34,17 +33,17 @@ func TestUsageSettings(t *testing.T) {
 		want usageSettings
 		err  string
 	}{
-		{"simulated, as always", nil, false, usageSettings{threshold: time.Minute, delay: 2 * time.Minute, wait: 2 * time.Minute, judged: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}, ""},
+		{"simulated, as always", nil, false, usageSettings{threshold: time.Minute, delay: 2 * time.Minute, wait: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}, ""},
 		{"simulated with a real card's setting", with(idleThresholdEnv, "2m"), false, usageSettings{}, "is for a real card"},
 		{"real", env, true, usageSettings{loadImage: env[loadImageEnv], threshold: 2 * time.Minute, delay: 5 * time.Minute, wait: 210 * time.Second,
-			judged: 510 * time.Second, slack: 510 * time.Second, lookback: 2 * time.Minute, early: 90 * time.Second, proof: 150 * time.Second}, ""},
+			slack: time.Minute, lookback: 2 * time.Minute, early: 90 * time.Second}, ""},
 		{"real without an image", with(loadImageEnv, ""), true, usageSettings{}, loadImageEnv + " is not set"},
 		{"real without a threshold", with(idleThresholdEnv, ""), true, usageSettings{}, idleThresholdEnv + " is not set"},
 		{"real without a delay", with(idleReleaseDelayEnv, ""), true, usageSettings{}, idleReleaseDelayEnv + " is not set"},
 		{"not a time", with(idleThresholdEnv, "two"), true, usageSettings{}, idleThresholdEnv},
 		{"threshold above the delay", with(idleThresholdEnv, "6m"), true, usageSettings{}, "want from 1m"},
 		{"threshold too short", with(idleThresholdEnv, "30s"), true, usageSettings{}, "want from 1m"},
-		{"delay too short to see a load", with(idleReleaseDelayEnv, "4m"), true, usageSettings{}, "want at least 5m0s"},
+		{"delay that a release could outlast", with(idleReleaseDelayEnv, "3m"), true, usageSettings{}, "want at least 4m0s"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := readUsageSettings(func(k string) string { return tt.env[k] }, tt.card, time.Minute)
@@ -73,32 +72,6 @@ func usageRuns(t *testing.T) (simulated, onCard usageSettings) {
 	return simulated, onCard
 }
 
-// TestWrittenLately: a busy reservation's last activity is written each five
-// minutes only, and later when a higher peak began them anew.
-func TestWrittenLately(t *testing.T) {
-	source, err := os.ReadFile("../../internal/controller/usage.go")
-	if err != nil || !strings.Contains(string(source), "usageWritePeriod = 5 * time.Minute") {
-		t.Errorf("the product's usageWritePeriod is no longer 5 minutes (%v): change productWrites", err)
-	}
-	simulated, onCard := usageRuns(t)
-	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
-	for _, tt := range []struct {
-		name string
-		set  usageSettings
-		age  time.Duration
-		want bool
-	}{
-		{"simulated, one write at the start", simulated, 2*time.Minute + 42*time.Second, true},
-		{"real, a higher peak after two minutes", onCard, 4*time.Minute + 32*time.Second, true},
-		{"simulated, not read any more", simulated, 7*time.Minute + time.Second, false},
-		{"real, not read any more", onCard, 8*time.Minute + 31*time.Second, false},
-	} {
-		if got := tt.set.writtenLately(now.Add(-tt.age), now); got != tt.want {
-			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
-		}
-	}
-}
-
 func TestIdleAfterLoad(t *testing.T) {
 	simulated, onCard := usageRuns(t)
 	started := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
@@ -121,71 +94,6 @@ func TestIdleAfterLoad(t *testing.T) {
 	}
 	if err := simulated.idleAfterLoad(started, time.Time{}, time.Time{}); err != nil {
 		t.Errorf("simulated, without a load: %v", err)
-	}
-}
-
-func TestSameReservations(t *testing.T) {
-	list := func(uids ...types.UID) []v1alpha1.GPUReservation {
-		var out []v1alpha1.GPUReservation
-		for _, uid := range uids {
-			out = append(out, v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", UID: uid}})
-		}
-		return out
-	}
-	for _, tt := range []struct {
-		name string
-		have []v1alpha1.GPUReservation
-		want []types.UID
-		ok   bool
-	}{
-		{"none", nil, nil, true},
-		{"the one", list("1"), []types.UID{"1"}, true},
-		{"one more", list("1", "2"), []types.UID{"1"}, false},
-		{"the one is missing", nil, []types.UID{"1"}, false},
-		{"another one in its place", list("2"), []types.UID{"1"}, false},
-		{"one of two", list("1"), []types.UID{"1", "2"}, false},
-	} {
-		if err := sameReservations(tt.have, tt.want...); (err == nil) != tt.ok {
-			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
-		}
-	}
-}
-
-// TestReleaseTimes: on a real card a release at its date was not proved, and a
-// warning must leave the whole lead; the simulated source releases at the date.
-func TestReleaseTimes(t *testing.T) {
-	simulated, onCard := usageRuns(t)
-	date := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
-	for _, tt := range []struct {
-		name string
-		set  usageSettings
-		late time.Duration
-		ok   bool
-	}{
-		{"simulated, at the date", simulated, 0, true},
-		{"simulated, before the date", simulated, -time.Second, false},
-		{"real, at the date", onCard, 0, false},
-		{"real, before the first question", onCard, 149 * time.Second, false},
-		{"real, at the first question", onCard, 150 * time.Second, true},
-		{"real, after a pause", onCard, 8 * time.Minute, true},
-	} {
-		if err := tt.set.releasedInTime(date, date.Add(tt.late)); (err == nil) != tt.ok {
-			t.Errorf("released, %s: %v, want accepted %v", tt.name, err, tt.ok)
-		}
-	}
-	for _, tt := range []struct {
-		name      string
-		published time.Time
-		ok        bool
-	}{
-		{"half the delay", date.Add(-150 * time.Second), true},
-		{"more", date.Add(-170 * time.Second), true},
-		{"a second less", date.Add(-149 * time.Second), false},
-		{"never published", time.Time{}, false},
-	} {
-		if err := onCard.fullNotice(tt.published, date); (err == nil) != tt.ok {
-			t.Errorf("notice, %s: %v, want accepted %v", tt.name, err, tt.ok)
-		}
 	}
 }
 
@@ -215,55 +123,6 @@ func TestSourceReads(t *testing.T) {
 		if err := sourceReads(tt.metrics, 2); (err == nil) != tt.ok {
 			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
 		}
-	}
-}
-
-// TestReadCounter: a counter counts as proof only when it is one series of its
-// type with a number, and rose in one process.
-func TestReadCounter(t *testing.T) {
-	const name = "opengpuaas_idle_proofs_total"
-	text := func(kind, started string, series ...string) string {
-		return "# TYPE process_start_time_seconds gauge\nprocess_start_time_seconds " + started + "\n# TYPE " + name + " " + kind + "\n" + strings.Join(series, "\n") + "\n"
-	}
-	proved := func(value string) string { return name + `{pool="a",result="proved"} ` + value }
-	labels := map[string]string{"pool": "a", "result": "proved"}
-	before, err := readCounter(text("counter", "100", proved("2"), name+`{pool="a",result="hole"} 9`), name, labels)
-	if err != nil || before != (counterRead{value: 2, process: 100}) {
-		t.Fatalf("read %+v, %v", before, err)
-	}
-	for _, tt := range []struct {
-		name, metrics string
-		rose          float64
-		ok            bool
-	}{
-		{"one more", text("counter", "100", proved("3")), 1, true},
-		{"no more", text("counter", "100", proved("2")), 0, true},
-		{"less", text("counter", "100", proved("1")), 0, false},
-		{"another controller", text("counter", "200", proved("3")), 0, false},
-		{"no number", text("counter", "100", proved("NaN")), 0, false},
-		{"without end", text("counter", "100", proved("+Inf")), 0, false},
-		{"below 0", text("counter", "100", proved("-1")), 0, false},
-		{"a gauge", text("gauge", "100", proved("3")), 0, false},
-		{"another label beside", text("counter", "100", name+`{pool="a",result="proved",more="b"} 3`), 0, false},
-		{"another pool", text("counter", "100", name+`{pool="b",result="proved"} 3`), 0, false},
-		{"the series twice", text("counter", "100", proved("3"), proved("4")), 0, false},
-		{"nothing", "", 0, false},
-	} {
-		rose := 0.0
-		after, err := readCounter(tt.metrics, name, labels)
-		if err == nil {
-			rose, err = after.since(before)
-		}
-		if (err == nil) != tt.ok || rose != tt.rose {
-			t.Errorf("%s: rose by %v, %v; want %v, accepted %v", tt.name, rose, err, tt.rose, tt.ok)
-		}
-	}
-	if _, err := before.since(counterRead{value: 1}); err == nil {
-		t.Error("a controller that does not say when it started passes for the same one")
-	}
-	endless := counterRead{value: 2, process: math.Inf(1)}
-	if _, err := endless.since(endless); err == nil {
-		t.Error("two controllers that started at no real time pass for the same one")
 	}
 }
 

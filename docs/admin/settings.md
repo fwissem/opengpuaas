@@ -10,29 +10,29 @@ For a Timed request that has never held a GPU, the deadline while waiting is cre
 
 With the billing pause on, a card that becomes unhealthy during a reservation is not billed until it is healthy again. Of a reservation of several whole cards only the unhealthy ones are not billed. Turning the setting off affects reservations whose billing has not paused yet. Turning it on during a fault pauses the card from its fault, or from a later billing split. [Billing while a card is unhealthy](../admin-guide.md#billing-while-a-card-is-unhealthy) has the details and the exceptions.
 
-### Idle release of Timed reservations
+### Idle reservations
 
-- A reservation whose GPU shows no activity for the idle threshold (4 hours by default) is flagged **Idle**, for its team and for the administrators.
-- With idle release on (the default), an idle Timed reservation is released after the release delay (48 hours by default). Its users are warned before (the shorter of a day and half the delay). Using the GPU withdraws the release.
-- Lifetime reservations are never released for being idle. While the activity cannot be measured, nothing is flagged or released.
+- A reservation whose GPU shows no activity for the idle threshold (4 hours by default) is flagged **Idle**, for its team and for the administrators, with one Warning event `GPUIdle` per idle period.
+- An idle reservation is never released for it, and no setting turns that on. It keeps its normal end date. To free its GPU earlier, ask its team, or delete the reservation.
+- The settings `spec.idle.release` and `spec.idle.releaseDelay` (`idleRelease` and `idleReleaseDelay` in the policy parameters) have no effect.
+- While the activity cannot be measured, nothing is flagged.
 
 **Without DCGM.** The activity comes from the NVIDIA DCGM exporter. Where it is not running (for example a card in static MIG, where the exporter finds no whole GPU to claim), pools, reservations, quotas, teams, placement, expiry, billing of reserved time and the Administration pages work as usual. What depends on the activity source is everything that measures use:
 
 - the usage figures of a reservation (peak and average use, peak memory, last activity) and the size hint;
 - the Idle condition and the Idle chip;
-- idle release;
 - the usage histories of reservations and cards, and the idle part of the capacity chart of each pool (Observe, Over time) and its idle share.
 
-Without a source none of these is shown, and a release already scheduled is withdrawn with an event. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). In the charts of a pool, the memory held meanwhile is **no data**: it has its own band, "Held, no data", and there is no idle share when over half of what was held has none. An empty chart, "no data" or "–" never means that nothing was idle. **0 % is a measurement**: in the hours counted, no memory was found idle, which takes the idle threshold without activity. Hours recorded by an older version do not say what was measured, and the page says so. Without a source, and while it does not answer, an idle release never fires: nothing is released for inactivity while the usage is unknown, however long that lasts and however long the reservation has been idle before.
+Without a source none of these is shown. If the source runs but stops answering, the usage is shown as **Unknown** (Idle condition Unknown, reason SourceUnavailable). In the charts of a pool, the memory held meanwhile is **no data**: it has its own band, "Held, no data", and there is no idle share when over half of what was held has none. An empty chart, "no data" or "–" never means that nothing was idle. **0 % is a measurement**: in the hours counted, no memory was found idle, which takes the idle threshold without activity. Hours recorded by an older version do not say what was measured, and the page says so.
 
-**DCGM on MIG cards.** The platform reads the series of dcgm-exporter 4.9 (GPU Operator 26.7.3: `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED_BYTES`) and those of older exporters. NVIDIA's DRA driver does not say which GPU instance a MIG slice is, so the platform finds it by the slice's profile: a reservation on a slice whose profile is the only one of its kind on its card (on an all-balanced A100: the `3g.40gb` and the `2g.20gb`) is measured; one on a slice whose profile repeats on the card (the two `1g.10gb`) shows usage **Unknown** and is never released as idle. Prefer layouts with each profile once per card where idle release matters. The controller logs once, at info, every reservation whose usage turns unknown and why, and `opengpuaas_activity_devices_unmatched` counts their devices ([known-issues.md](../known-issues.md#the-exporters-49-series-and-mig-slices-without-a-gpu-instance-id)).
+**DCGM on MIG cards.** The platform reads the series of dcgm-exporter 4.9 (GPU Operator 26.7.3: `DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO`, `DCGM_FI_DEV_FB_USED_BYTES`) and those of older exporters. NVIDIA's DRA driver does not say which GPU instance a MIG slice is, so the platform finds it by the slice's profile: a reservation on a slice whose profile is the only one of its kind on its card (on an all-balanced A100: the `3g.40gb` and the `2g.20gb`) is measured; one on a slice whose profile repeats on the card (the two `1g.10gb`) shows usage **Unknown** and is never flagged idle. Prefer layouts with each profile once per card where the idle flag matters. The controller logs once, at info, every reservation whose usage turns unknown and why, and `opengpuaas_activity_devices_unmatched` counts their devices ([known-issues.md](../known-issues.md#the-exporters-49-series-and-mig-slices-without-a-gpu-instance-id)).
 
 <!-- part 150 -->
-### Turn idle release on or off and set its delay
+### Change the idle threshold
 
-1. Open **Settings** in the Administration menu, card **Idle reservations**. It shows the idle threshold, whether idle release is on, and its delay.
-2. The portal never changes these settings. Copy the command shown under the value to change and have a cluster administrator run it.
-3. The controller reads the new value at once. Turning idle release off withdraws every release already scheduled.
+1. Open **Settings** in the Administration menu, card **Idle reservations**. It shows the idle threshold.
+2. The portal never changes it. Copy the command shown under the value and have a cluster administrator run it.
+3. The controller reads the new value at once.
 
 ### Change the MIG mode
 
@@ -103,7 +103,7 @@ Delete the request when you are done: `oc delete gpunodelayout <node>`. The card
 
 - **Pools and teams** (quotas, levels of pools, access, price weights) live in the `GPUPool` and `GPUTeam` objects. Administrators change them from the **Pools** and **Teams** pages; each change is recorded in the trail.
 - **Namespace labels** (team, level, organisation) live on the namespaces. Cluster administrators set them, from the **Namespaces** page with their own rights or with `oc`.
-- **Cluster settings** (label keys, service levels and their durations, idle threshold and release, MIG mode) live in the `OpenGPUaaS` object named `cluster`. The **Settings** page shows them and previews a change of label keys; a cluster administrator applies the command it shows. The portal never writes its own configuration, except the MIG mode, which a cluster administrator may also switch from **Settings** with his own rights ([Change the MIG mode](../admin-guide.md#change-the-mig-mode)).
+- **Cluster settings** (label keys, service levels and their durations, idle threshold, MIG mode) live in the `OpenGPUaaS` object named `cluster`. The **Settings** page shows them and previews a change of label keys; a cluster administrator applies the command it shows. The portal never writes its own configuration, except the MIG mode, which a cluster administrator may also switch from **Settings** with his own rights ([Change the MIG mode](../admin-guide.md#change-the-mig-mode)).
 - **The stop grace period** (`stopGracePeriod`) lives only in the policy parameter ConfigMap; see "Deletion after expiry".
 
 <!-- part 607 -->
@@ -122,7 +122,7 @@ With an operator install, a cluster administrator who may patch the trusted inst
 - `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one warning an hour, counted from its first try, also when it could not be delivered. A restart of the controller, or a change of its leader, can allow one more within the hour. An end that comes within that hour, or that already had its notice, gets no new one; the portal always shows the right end.
 - `stop_time`: the pods still using the GPU of an ended reservation were stopped. Nothing is sent when no pod uses the GPU then, nor when the stop delay is as long as the grace period: the pods then stop when the reservation is deleted.
 - `request_served`: a request that waited received its GPU.
-- `idle_warning`: a reservation was found idle.
+- `idle_warning`: a reservation was found idle. Sent once, until the GPU is used again; not after the reservation's end.
 
 Only that cluster administrator can review and make changes. Review changes opens a confirmation page for turning notices on or off. Webhook delivery requires a signing key. The portal shows only whether the webhook is set and never displays its URL.
 

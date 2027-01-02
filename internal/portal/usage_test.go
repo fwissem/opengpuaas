@@ -142,9 +142,35 @@ func at(s testServer, d time.Duration) *metav1.Time {
 	return ptr.To(metav1.NewTime(s.clk.Now().Add(d)))
 }
 
+// TestManyUnusedReservationsInOneWarning: over three, the top of My
+// reservations has one warning that links to each, not one banner for each.
+func TestManyUnusedReservationsInOneWarning(t *testing.T) {
+	t.Parallel()
+	for _, count := range []int{3, 4, 30} {
+		s := newTestServer(t)
+		now := s.clk.Now()
+		for i := range count {
+			ga := reservedAssignment("team-b", fmt.Sprintf("unused-%02d", i), now.Add(-9*time.Hour), now.Add(time.Hour))
+			s.kube.put(withUsage(ga, v1alpha1.GPUReservationUsage{IdleSince: at(s, -6*time.Hour), SampledAt: at(s, 0)}, metav1.ConditionTrue))
+		}
+		body := s.do("GET", "/namespaces", "alice").Body.String()
+		one := fmt.Sprintf("%d reservations have a GPU with no use seen. Release those you no longer need:", count)
+		if strings.Contains(body, one) != (count > 3) {
+			t.Errorf("%d unused: one warning for all %t", count, strings.Contains(body, one))
+		}
+		want := 2 * count // at the top and in the row
+		if count > 3 {
+			want = count
+		}
+		if got := strings.Count(body, "No GPU use seen since"); got != want {
+			t.Errorf("%d unused: %d banners, want %d", count, got, want)
+		}
+	}
+}
+
 // usageFixture puts in team-b one reservation per state of the usage
-// figures, and returns the release dates of the two with a release scheduled.
-func usageFixture(s testServer) (scheduled, awaiting time.Time) {
+// figures; two have a stray release date.
+func usageFixture(s testServer) {
 	now := s.clk.Now()
 	timed := func(name string) *v1alpha1.GPUReservation {
 		return reservedAssignment("team-b", name, now.Add(-time.Hour), now.Add(71*time.Hour))
@@ -179,8 +205,6 @@ func usageFixture(s testServer) (scheduled, awaiting time.Time) {
 	unknown.UnknownSince = at(s, -95*time.Minute)
 	s.kube.put(withUsage(timed("unknown"), unknown, metav1.ConditionUnknown))
 
-	// Decision 28: a Lifetime request awaiting approval is Timed in every
-	// respect, idle release included.
 	pending := lifetimeRequest(s, "pending", nil, v1alpha1.ReasonAwaitingApproval)
 	pendingUsage := sched
 	pendingUsage.ReleaseAt = at(s, 22*time.Hour)
@@ -199,45 +223,42 @@ func usageFixture(s testServer) (scheduled, awaiting time.Time) {
 	s.kube.put(withUsage(whole, wholeUsage, metav1.ConditionFalse))
 
 	s.kube.put(timed("unmeasured"))
-	return sched.ReleaseAt.UTC(), pendingUsage.ReleaseAt.UTC()
 }
 
 // TestNamespacesUsage (design §4): each row shows the controller's figures,
-// the hint when there is one, the idle or unknown label and, when a release
-// is scheduled, the warning; no keep button anywhere.
+// the hint when there is one, the idle or unknown label and, while it is
+// idle, the warning. A stored release date shows nowhere.
 func TestNamespacesUsage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	scheduled, awaiting := usageFixture(s)
+	usageFixture(s)
 	now := s.clk.Now()
 	when := func(d time.Duration) string { return now.Add(d).UTC().Format(timeFormat) }
-	// F9 wording M5: the time left in a chip after the sentence.
-	banner := func(idleSince time.Duration, releaseAt time.Time, in string) string {
-		return "No GPU use since " + when(idleSince) + ". Your reservation will be released at " + releaseAt.Format(timeFormat) +
-			` unless a pod uses the GPU. <span class="label">In ` + in + `</span>`
+	banner := func(idleSince time.Duration) string {
+		return "No GPU use seen since " + when(idleSince) + ". Release the reservation if you no longer need it."
+	}
+	body := namespacesBody(t, s)
+	if strings.Contains(body, "will be released") || strings.Contains(body, "released for inactivity") || strings.Contains(body, "unless a pod uses") {
+		t.Error("the page promises a release for inactivity")
 	}
 	// F9 wording M72, M73: the sizes and the use in chips, the hint after them.
 	const use = `<span class="label">Peak use 35 %</span> <span class="label">Average use 6 %</span>`
-	body := namespacesBody(t, s)
-	never := "Lifetime reservations are never released for inactivity"
 	tests := []struct {
 		name       string
 		want, lack []string
 	}{
 		{name: "active", want: []string{`Reserved 80 GB</span> <span class="label">Peak 9.6 GB</span> A 20 GB slice would fit.`, use, "last activity 2 h ago"},
-			lack: []string{"Idle for", "Usage unknown", "will be released"}},
+			lack: []string{"Idle for", "Usage unknown", "No GPU use seen"}},
 		{name: "fresh", want: []string{`Reserved 20 GB</span> No GPU use yet.`}, lack: []string{"would fit", "Idle for", "last activity"}},
 		{name: "held", want: []string{`Reserved 20 GB</span> <span class="label">Peak 12 GB</span> No GPU use yet.`}, lack: []string{"would fit", "last activity"}},
-		{name: "idle", want: []string{`<span class="timeline-detail">Idle for 6 h</span>`, "last activity 6 h ago"},
-			lack: []string{"will be released", never}},
+		{name: "idle", want: []string{`<span class="timeline-detail">Idle for 6 h</span>`, "last activity 6 h ago", banner(-6 * time.Hour)}},
 		{name: "scheduled", want: []string{`<span class="timeline-detail">Idle for 25 h</span>`,
-			// An amber warning, not a red alert (decision 37): the slice goes back unless used.
-			`<div class="alert alert-warning" role="status">` + banner(-25*time.Hour, scheduled, "23 h") + `</div>`}, lack: []string{never}},
+			// An amber warning, not a red alert (decision 37).
+			`<div class="alert alert-warning" role="status">` + banner(-25*time.Hour) + `</div>`}},
 		{name: "unknown", want: []string{`<span class="timeline-detail">Usage unknown since ` + when(-95*time.Minute) + `</span>`, use},
-			lack: []string{"Idle for"}},
-		{name: "pending", want: []string{"Lifetime approval pending", `<span class="timeline-detail">Idle for 25 h</span>`, banner(-25*time.Hour, awaiting, "22 h")},
-			lack: []string{never}},
-		{name: "lifetime", want: []string{`<span class="timeline-detail">Idle for 8 h</span>`, never}, lack: []string{"will be released"}},
+			lack: []string{"Idle for", "No GPU use seen"}},
+		{name: "pending", want: []string{"Lifetime approval pending", `<span class="timeline-detail">Idle for 25 h</span>`, banner(-25 * time.Hour)}},
+		{name: "lifetime", want: []string{`<span class="timeline-detail">Idle for 8 h</span>`, banner(-8 * time.Hour)}},
 		{name: "whole", want: []string{`Reserved 2 whole cards</span> <span class="label">Peak 133 GB across the cards</span>`, use},
 			lack: []string{"would fit"}},
 		// Round 5: the reserved size is said on a placed row even before any figures.
@@ -266,15 +287,11 @@ func TestNamespacesUsage(t *testing.T) {
 		t.Parallel()
 		top := html.UnescapeString(body[:strings.Index(body, `<section class="card"`)])
 		// html/template encodes the slash; browsers decode the fragment.
-		for _, w := range []string{`<a href="#team-b%2fscheduled">team-b/scheduled</a>: ` + banner(-25*time.Hour, scheduled, "23 h"),
-			`<a href="#team-b%2fpending">team-b/pending</a>: ` + banner(-25*time.Hour, awaiting, "22 h")} {
-			if w = timesMarked(w); !strings.Contains(top, w) {
+		for _, w := range []string{"reservations have a GPU with no use seen", `<a href="#team-b%2fscheduled">team-b/scheduled</a>`,
+			`<a href="#team-b%2fpending">team-b/pending</a>`} {
+			if !strings.Contains(top, w) {
 				t.Errorf("the top of the page lacks %q:\n%s", w, top)
 			}
-		}
-		// The countdown once per warning (L5).
-		if n := strings.Count(top, ">In 23 h<"); n != 1 || strings.Contains(top, "will be released in") {
-			t.Errorf("the countdown is said %d times:\n%s", n, top)
 		}
 	})
 }
@@ -285,7 +302,7 @@ func TestNamespacesUsage(t *testing.T) {
 func TestAssignmentsAPIUsage(t *testing.T) {
 	t.Parallel()
 	s := newTestServer(t)
-	scheduled, _ := usageFixture(s)
+	usageFixture(s)
 	s.kube.put(withUsage(reservedAssignment("team-a", "hidden-one", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(5*time.Hour)),
 		v1alpha1.GPUReservationUsage{PeakMemory: sliceOf("1Gi")}, metav1.ConditionTrue))
 	rec := s.do("GET", "/api/v1/namespaces/team-b/assignments", "alice")
@@ -301,7 +318,7 @@ func TestAssignmentsAPIUsage(t *testing.T) {
 		byName[a.Name] = a
 	}
 	u := byName["scheduled"].Usage
-	if u == nil || u.State != "Idle" || u.ReleaseAt == nil || !u.ReleaseAt.Equal(scheduled) || u.PeakMemory != "9856Mi" ||
+	if u == nil || u.State != "Idle" || u.PeakMemory != "9856Mi" ||
 		u.SuggestedSize != "20Gi" || *u.PeakGPUPercent != 35 || *u.AverageGPUPercent != 6 || u.IdleSince == nil {
 		t.Errorf("scheduled usage %+v", u)
 	}
@@ -311,8 +328,9 @@ func TestAssignmentsAPIUsage(t *testing.T) {
 	if u := byName["unmeasured"].Usage; u != nil {
 		t.Errorf("a reservation without figures has usage %+v", u)
 	}
-	if strings.Contains(rec.Body.String(), "Idle for") || strings.Contains(rec.Body.String(), "would fit") {
-		t.Error("the API carries the page's sentences")
+	if strings.Contains(rec.Body.String(), "Idle for") || strings.Contains(rec.Body.String(), "would fit") ||
+		strings.Contains(rec.Body.String(), "releaseAt") {
+		t.Error("the API carries the page's sentences or a release date")
 	}
 	rec = s.do("GET", "/api/v1/namespaces/team-a/assignments", "alice")
 	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "usage") || strings.Contains(rec.Body.String(), "hidden-one") {
@@ -348,7 +366,7 @@ func adminRow(t *testing.T, body, anchor string) string {
 func TestAdminUsageColumns(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
-	scheduled, _ := usageFixture(s)
+	usageFixture(s)
 	rec := s.do("GET", "/admin", "root")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /admin: %d", rec.Code)
@@ -358,7 +376,7 @@ func TestAdminUsageColumns(t *testing.T) {
 	short := func(t time.Time) string { return t.UTC().Format("2 Jan 15:04 UTC") }
 	for name, want := range map[string]string{
 		"active": "Active 9.6 GB / 80 GB", "idle": "Idle since " + short(now.Add(-6*time.Hour)) + " 9.6 GB / 20 GB",
-		"scheduled": "Release at " + short(scheduled) + " 9.6 GB / 20 GB", "unknown": "Unknown since " + short(now.Add(-95*time.Minute)) + " 9.6 GB / 20 GB",
+		"scheduled": "Idle since " + short(now.Add(-25*time.Hour)) + " 9.6 GB / 20 GB", "unknown": "Unknown since " + short(now.Add(-95*time.Minute)) + " 9.6 GB / 20 GB",
 		"fresh": "Active", "unmeasured": "Not measured",
 	} {
 		c := regexp.MustCompile(`(?s)<td class="usage-cell">.*?</td>`).FindString(adminMainRow(t, body, "team-b/"+name))
@@ -374,10 +392,10 @@ func TestAdminUsageColumns(t *testing.T) {
 		{name: "fresh", want: []string{"never", "Active", "No hint before any activity"}},
 		{name: "held", want: []string{"12 GB / 20 GB", "0 % / 0 %", "never", "No hint before any activity"}},
 		{name: "idle", want: []string{"Idle for 6 h", "6 h ago", "A 20 GB slice"}},
-		{name: "scheduled", want: []string{"Release at " + short(scheduled), "Idle for 25 h, in 23 h"}},
+		{name: "scheduled", want: []string{"Idle since " + short(now.Add(-25*time.Hour)), "Idle for 25 h"}},
 		{name: "unknown", want: []string{"Unknown since " + short(now.Add(-95*time.Minute))}},
-		{name: "pending", want: []string{"Release at "}},
-		{name: "lifetime", want: []string{"Idle for 8 h", "Never released"}},
+		{name: "pending", want: []string{"Idle for 25 h"}},
+		{name: "lifetime", want: []string{"Idle for 8 h"}},
 		{name: "whole", want: []string{"133 GB / 2 whole cards", "Whole cards: not resized"}},
 		{name: "unmeasured", want: []string{"Not measured"}},
 	}
@@ -406,9 +424,9 @@ func TestAdminUsageSort(t *testing.T) {
 		want        []string
 	}{
 		{name: "default by name", query: "", want: []string{"active", "fresh", "held", "idle", "lifetime", "pending", "scheduled", "unknown", "unmeasured", "whole"}},
-		// Idle longest first: lifetime (8 h) before idle (6 h).
-		{name: "state", query: "?sort=state", want: []string{"active", "fresh", "held", "whole", "lifetime", "idle", "pending", "scheduled", "unknown", "unmeasured"}},
-		{name: "state reversed", query: "?sort=-state", want: []string{"unknown", "scheduled", "pending", "idle", "lifetime", "active", "fresh", "held", "whole", "unmeasured"}},
+		// Idle longest first: 25 h, lifetime (8 h), idle (6 h).
+		{name: "state", query: "?sort=state", want: []string{"active", "fresh", "held", "whole", "pending", "scheduled", "lifetime", "idle", "unknown", "unmeasured"}},
+		{name: "state reversed", query: "?sort=-state", want: []string{"unknown", "idle", "lifetime", "pending", "scheduled", "active", "fresh", "held", "whole", "unmeasured"}},
 		// held shows its peak (M1), so it sorts by it.
 		{name: "peak of reserved", query: "?sort=peak", want: []string{"active", "idle", "lifetime", "pending", "scheduled", "unknown", "held", "fresh", "unmeasured", "whole"}},
 		{name: "last activity", query: "?sort=activity", want: []string{"idle", "lifetime", "pending", "scheduled", "active", "unknown", "whole", "fresh", "held", "unmeasured"}},
@@ -491,7 +509,7 @@ func TestAdminUsageSortBeforeCap(t *testing.T) {
 }
 
 // TestNamespacesUsageEdges: an ended row (expired, or being released) gets
-// no release warning even with releaseAt; Unknown without a date; zero
+// no warning of an unused GPU; Unknown without a date; zero
 // times in the status show no date (L6).
 func TestNamespacesUsageEdges(t *testing.T) {
 	t.Parallel()
@@ -511,8 +529,10 @@ func TestNamespacesUsageEdges(t *testing.T) {
 	s.kube.put(withUsage(reservedAssignment("team-b", "zero", now.Add(-time.Hour), now.Add(time.Hour)),
 		v1alpha1.GPUReservationUsage{IdleSince: zero, ReleaseAt: zero, LastActivity: zero, UnknownSince: zero}, metav1.ConditionTrue))
 	body := namespacesBody(t, s)
-	if strings.Contains(body, "This reservation will be released at") {
-		t.Errorf("an ended or zero-dated row is warned:\n%s", body)
+	for _, name := range []string{"expired", "deleting"} {
+		if block := assignmentOf(t, body, "team-b", name); strings.Contains(block, "No GPU use seen") {
+			t.Errorf("an ended row is warned:\n%s", block)
+		}
 	}
 	if block := assignmentOf(t, body, "team-b", "nodate"); !strings.Contains(block, `<span class="timeline-detail">Usage unknown</span>`) {
 		t.Errorf("unknown without a date:\n%s", block)
@@ -540,17 +560,14 @@ func TestSettingsIdleLines(t *testing.T) {
 		lack   []string
 	}{
 		{name: "defaults, no reservation", want: []string{"Idle after 4h without GPU activity", patch(`{"threshold":"4h"}`),
-			// The command shows the values in force (round 6), as the threshold's does.
-			"Automatic release of idle Timed reservations: On, after 48h, warning 24h before", patch(`{"release":"On","releaseDelay":"48h"}`),
-			"Activity source: Not known yet: no reservation holds a GPU"}},
-		{name: "release off", params: map[string]string{usage.ParamIdleThreshold: "1m", usage.ParamIdleRelease: "Off", usage.ParamIdleReleaseDelay: "4m"},
-			want: []string{"Idle after 1m without GPU activity", "Automatic release of idle Timed reservations: Off", "Idle timed reservations are flagged. Automatic idle release is off. Pending idle releases are cancelled immediately.", patch(`{"release":"Off","releaseDelay":"4m"}`)},
-			lack: []string{"warning"}},
-		{name: "delay below the threshold", params: map[string]string{usage.ParamIdleThreshold: "6h", usage.ParamIdleReleaseDelay: "2h"},
-			want: []string{"On, after 6h, warning 3h before"}},
+			"Automatic release of unused GPUs: Off, whatever the settings say", "Automatic idle release is off.", patch(`{"release":"Off"}`),
+			"Activity source: Not known yet: no reservation holds a GPU"}, lack: []string{"is warned a lead before its release", `"releaseDelay"`}},
+		{name: "release On stored", params: map[string]string{usage.ParamIdleThreshold: "1m", usage.ParamIdleRelease: "On", usage.ParamIdleReleaseDelay: "4m"},
+			want: []string{"Idle after 1m without GPU activity", "Automatic release of unused GPUs: Off, whatever the settings say", "Automatic idle release is off.", patch(`{"release":"Off"}`)},
+			lack: []string{"is warned a lead before its release", `"release":"On"`}},
 		{name: "no source", setup: func(s testServer) {
 			s.kube.put(reservedAssignment("team-b", "plain", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
-		}, want: []string{"Activity source: None: nothing is measured, so nothing is flagged or released"}},
+		}, want: []string{"Activity source: None: nothing is measured, so nothing is flagged"}},
 		{name: "source available", setup: func(s testServer) { usageFixture(s) },
 			want: []string{"Activity source: Configured on the controller: available"}},
 		{name: "source unavailable", setup: func(s testServer) {
@@ -560,8 +577,8 @@ func TestSettingsIdleLines(t *testing.T) {
 				s.kube.put(withUsage(ga, v1alpha1.GPUReservationUsage{UnknownSince: at(s, since)}, metav1.ConditionUnknown))
 			}
 		}, want: []string{"Activity source: Configured on the controller; no device has had a reading since " + newFakeClock().Now().Add(-2*time.Hour).Format(timeFormat) + " (the oldest reservation without one)"}},
-		{name: "invalid value", params: map[string]string{usage.ParamIdleReleaseDelay: "1s"},
-			want: []string{"idleReleaseDelay is \"1s\"", "the controller keeps its last valid value"}},
+		{name: "invalid value", params: map[string]string{usage.ParamIdleThreshold: "1s"},
+			want: []string{"idleThreshold is \"1s\"", "the controller keeps its last valid value"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
