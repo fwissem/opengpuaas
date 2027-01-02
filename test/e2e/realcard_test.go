@@ -414,14 +414,22 @@ func sharedKey(obj client.Object) string {
 	return fmt.Sprintf("%T %s", obj, client.ObjectKeyFromObject(obj))
 }
 
-// keep notes which object it is, unless it is being deleted.
+// keep notes which object it is: no uid for one that is being deleted.
 func (s *cardState) keep(obj client.Object) {
 	if s.uids == nil {
 		s.uids = map[string]types.UID{}
 	}
-	if obj.GetDeletionTimestamp() == nil {
-		s.uids[sharedKey(obj)] = obj.GetUID()
+	uid := obj.GetUID()
+	if obj.GetDeletionTimestamp() != nil {
+		uid = ""
 	}
+	s.uids[sharedKey(obj)] = uid
+}
+
+// had reports whether obj was there at the start of the run, also when it was being deleted.
+func (s *cardState) had(obj client.Object) bool {
+	_, ok := s.uids[sharedKey(obj)]
+	return ok
 }
 
 // identify gives obj, which the suite did not make, the uid that it had at the start of
@@ -433,7 +441,7 @@ func (s *cardState) identify(obj client.Object) error {
 	}
 	uid := s.uids[sharedKey(obj)]
 	if uid == "" {
-		return fmt.Errorf("%s was not there when the run began: %w", sharedKey(obj), errNotOurs)
+		return fmt.Errorf("%s was not there when the run began, or was being deleted: %w", sharedKey(obj), errNotOurs)
 	}
 	obj.SetUID(uid)
 	return nil

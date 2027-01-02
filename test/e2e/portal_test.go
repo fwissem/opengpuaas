@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -68,7 +69,6 @@ const (
 	portalOAuthClient = "opengpuaas"
 	challengingClient = "openshift-challenging-client"
 	adminTestUser     = "gpu-admin"
-	adminRole         = "opengpuaas-admin"
 	passwordEnv       = "E2E_USER_PASSWORD"
 	identityEnv       = "E2E_IDENTITY_PROVIDER"
 	ingressAddrEnv    = "E2E_INGRESS_ADDR"
@@ -284,7 +284,7 @@ func deleteExistingAccessToken(t *testing.T, name, what string) {
 		t.Errorf("find %s: %v", what, err)
 		return
 	}
-	if err := k8sClient.Delete(ctx, tok); err != nil {
+	if err := k8sClient.Delete(ctx, tok, client.Preconditions{UID: ptr.To(tok.GetUID())}); err != nil {
 		t.Errorf("delete %s: %v", what, err)
 	}
 }
@@ -948,13 +948,12 @@ func chooseProvider(t *testing.T, page *url.URL, body string, oauth oauthServer)
 	return links[candidates[0]]
 }
 
-// The binding scripts/grant-admin.sh manages, and the environment variables
-// that tell the test where bash and oc are (default: from PATH). On Windows
-// set E2E_BASH to Git Bash, because PATH may find the WSL launcher first.
+// The environment variables that tell the test where bash and oc are (default:
+// from PATH). On Windows set E2E_BASH to Git Bash, because PATH may find the WSL
+// launcher first.
 const (
-	adminBinding = "opengpuaas-admins"
-	ocEnv        = "E2E_OC"
-	bashEnv      = "E2E_BASH"
+	ocEnv   = "E2E_OC"
+	bashEnv = "E2E_BASH"
 )
 
 // lookTool finds the executable named by the environment variable env, else
@@ -1037,45 +1036,43 @@ func bindPortalAdmin(t *testing.T) {
 	}
 }
 
+// adminBindingMade is the binding that a grant of this run made on a real card, where
+// there was none. When its last subject goes, so does it, and a later grant makes another.
+var adminBindingMade types.UID
+
 // grantPortalAdmin makes user a portal administrator for the time of the test the way an
 // installer does, with scripts/grant-admin.sh --user, waits until the API server
 // grants the admin marker, and returns the binding. The cleanup runs --remove only
 // when the test added user: a subject that was in the binding before the test
-// stays. On a real card such a subject is refused, as is another binding than that of
-// the start of the run, if there was one, and --remove runs only on the
-// binding that the test added it to.
+// stays. On a real card nothing is touched unless the binding is one that may be changed
+// (grantable), and --remove runs only on the one that was, by its uid. One whose maker
+// is not known stays, and the test is red with its name.
 func grantPortalAdmin(t *testing.T, user string) *rbacv1.ClusterRoleBinding {
 	t.Helper()
-	holds := func(crb *rbacv1.ClusterRoleBinding) bool {
-		return crb != nil && slices.ContainsFunc(crb.Subjects, func(s rbacv1.Subject) bool { return s.Kind == rbacv1.UserKind && s.Name == user })
-	}
 	crb := readAdminBinding(t)
-	if was := (&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: adminBinding}}); card.real && startOfRun().identify(was) == nil {
-		crb = &rbacv1.ClusterRoleBinding{}
-		if err := stillThere(k8sClient, was, crb); err != nil {
+	if card.real {
+		if err := cardBefore.grantable(crb, adminBindingMade, user); err != nil {
 			t.Fatal(err)
 		}
 	}
-	var uid types.UID
+	var uid types.UID // of the binding that is changed
 	if crb != nil {
 		uid = crb.UID
 	}
-	switch {
-	case card.real && crb != nil && (holds(crb) || len(crb.Subjects) == 0):
-		t.Fatalf("ClusterRoleBinding %s names %s already, or nobody: nothing was changed", adminBinding, user)
-	case holds(crb):
+	if namesUser(crb, user) {
 		t.Logf("%s was already a subject of %s: the cleanup keeps it", user, adminBinding)
-	default:
+	} else {
 		// Registered before the grant: the script can add the subject and
 		// still fail (label step, timeout), and the grant must not outlive
 		// the test. Removing an absent subject is a no-op.
 		t.Cleanup(func() {
 			if now := readAdminBinding(t); card.real {
-				if !holds(now) {
+				if !namesUser(now, user) {
 					return
 				}
-				if !grantOurs(now, uid, user) {
-					t.Errorf("ClusterRoleBinding %s is another one than the test added %s to: %v", adminBinding, user, errNotOurs)
+				if uid == "" || now.UID != uid {
+					t.Errorf("ClusterRoleBinding %s, uid %s, names %s and is not known to be the one that this test changed (%q): take %s out of it by hand: %v",
+						adminBinding, now.UID, user, uid, user, errNotOurs)
 					return
 				}
 			}
@@ -1084,15 +1081,24 @@ func grantPortalAdmin(t *testing.T, user string) *rbacv1.ClusterRoleBinding {
 			}
 		})
 	}
+	absent := crb == nil
 	out, err := grantAdminScript(t, "--user", user)
 	t.Logf("grant-admin.sh --user %s:\n%s", user, out)
+	crb = readAdminBinding(t)
+	if card.real && absent && madeByGrant(out, crb, user) {
+		uid = crb.UID
+		adminBindingMade = uid
+	}
 	if err != nil {
 		t.Fatalf("grant-admin.sh --user %s: %v", user, err)
 	}
-	if crb = readAdminBinding(t); !holds(crb) {
+	if !namesUser(crb, user) {
 		t.Fatalf("grant-admin.sh --user %s left %s without the user: %+v", user, adminBinding, crb)
 	}
-	if uid = cmp.Or(uid, crb.UID); uid != crb.UID {
+	if !card.real {
+		uid = cmp.Or(uid, crb.UID)
+	}
+	if uid != crb.UID {
 		t.Fatalf("ClusterRoleBinding %s was replaced while %s was added", adminBinding, user)
 	}
 	poll(t, time.Minute, user+" holds the admin marker", func(ctx context.Context) (bool, string) {

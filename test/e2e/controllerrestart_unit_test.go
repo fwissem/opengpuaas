@@ -215,3 +215,28 @@ func TestControllerRestartAsksForTheStart(t *testing.T) {
 		t.Errorf("restartController must delete through deleteControllerPods, with the start of the run:\n%s", body)
 	}
 }
+
+// TestSharedChangesAskForTheStart: so does each other change of something shared, which
+// needs a cluster too: it takes the object of the start of the run (identified), or one
+// that this run made.
+func TestSharedChangesAskForTheStart(t *testing.T) {
+	for _, tt := range []struct{ file, function, want string }{
+		{"main_test.go", "change(", "changeShared(k8sClient, atEnd(t), identified(t, obj),"},
+		{"portal_admin_teams_test.go", "restorePool(", "keepShared(k8sClient, atEnd(t), identified(t, &v1alpha1.GPUPool{"},
+		{"settings_test.go", "setTeamLiteral(", "changeShared(k8sClient, atEnd(t), identified(t, obj),"},
+		{"unmanaged_test.go", "TestUnmanagedNodeLeavesPoolB(", "marked := identified(t, &corev1.Node{"},
+		{"static_test.go", "recutRealCard(", "node := identified(t, &corev1.Node{"},
+		{"portal_test.go", "grantPortalAdmin(", "crb := readAdminBinding(t)\n\tif card.real {\n\t\tif err := cardBefore.grantable(crb, adminBindingMade, user); err != nil {\n\t\t\tt.Fatal(err)"},
+		{"quota_test.go", "setTeamSpec(", "changeMade(k8sClient, atEnd(t), gt, card.real,"},
+	} {
+		src, err := os.ReadFile(tt.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body, found := strings.Cut(strings.ReplaceAll(string(src), "\r\n", "\n"), "\nfunc "+tt.function)
+		body, _, _ = strings.Cut(body, "\n}\n")
+		if !found || !strings.Contains(body, tt.want) {
+			t.Errorf("%s in %s has no %q", tt.function, tt.file, tt.want)
+		}
+	}
+}

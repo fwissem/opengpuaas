@@ -321,7 +321,7 @@ func TestDeploymentReplacesPodOnSameClaim(t *testing.T) {
 	first := runningPod("deployment pod Running with the device", "")
 	t.Logf("first pod %s (%s) sees device %s", first.Name, first.UID, device)
 
-	if err := k8sClient.Delete(opContext(t), &first, client.GracePeriodSeconds(0)); err != nil && !apierrors.IsNotFound(err) {
+	if err := k8sClient.Delete(opContext(t), &first, client.GracePeriodSeconds(0), client.Preconditions{UID: &first.UID}); err != nil && !apierrors.IsNotFound(err) {
 		t.Fatalf("force-delete pod %s: %v", first.Name, err)
 	}
 	second := runningPod("replacement pod Running with the same device", first.UID)

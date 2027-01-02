@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -642,27 +643,147 @@ func TestTrailOnlyOf(t *testing.T) {
 	}
 }
 
-func TestGrantOurs(t *testing.T) {
+// TestGrantable: the script runs only on the administrators' binding of the start of the
+// run, or on one that the run made where there was none.
+func TestGrantable(t *testing.T) {
 	binding := func(uid types.UID, users ...string) *rbacv1.ClusterRoleBinding {
-		b := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{UID: uid}}
+		b := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: adminBinding, UID: uid, Labels: map[string]string{"app.kubernetes.io/part-of": "opengpuaas"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: adminRole},
+		}
 		for _, u := range users {
 			b.Subjects = append(b.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, Name: u})
 		}
 		return b
 	}
+	with := func(b *rbacv1.ClusterRoleBinding, change func(b *rbacv1.ClusterRoleBinding)) *rbacv1.ClusterRoleBinding {
+		change(b)
+		return b
+	}
+	ending := func(b *rbacv1.ClusterRoleBinding) { b.DeletionTimestamp = ptr.To(metav1.Now()) }
+	role := func(b *rbacv1.ClusterRoleBinding) { b.RoleRef.Name = "view" }
+	label := func(b *rbacv1.ClusterRoleBinding) { b.Labels["app.kubernetes.io/part-of"] = "other" }
+	none, one, going := &cardState{}, &cardState{}, &cardState{}
+	one.keep(binding("1", "owner"))
+	going.keep(with(binding("1", "owner"), ending))
 	for _, tt := range []struct {
-		name string
-		live *rbacv1.ClusterRoleBinding
-		uid  types.UID
-		want bool
+		name  string
+		start *cardState
+		live  *rbacv1.ClusterRoleBinding
+		made  types.UID
+		ok    bool
 	}{
-		{"the same binding", binding("1", "owner", "tester"), "1", true},
-		{"replaced, with the same user", binding("2", "tester"), "1", false},
-		{"made by a grant without an answer", binding("2", "tester"), "", true},
-		{"made by somebody else meanwhile", binding("2", "owner", "tester"), "", false},
+		{"the one of the start", one, binding("1", "owner"), "", true},
+		{"the one of the start, a second grant", one, binding("1", "owner", "tester-2"), "", true},
+		{"none, and none at the start", none, nil, "", true},
+		{"a second grant on the one that the first made", none, binding("2", "tester-2"), "2", true},
+		{"the one that was made went with its last subject", none, nil, "2", true},
+		{"another one came after that", none, binding("3", "tester-2"), "2", false},
+		{"one that came later", none, binding("2", "owner"), "", false},
+		{"one without a uid", none, binding("", "owner"), "", false},
+		{"replaced, with the same subjects", one, binding("2", "owner"), "", false},
+		{"the one of the start is gone", one, nil, "", false},
+		{"being deleted", one, with(binding("1", "owner"), ending), "", false},
+		{"being deleted at the start, and now gone", going, nil, "", false},
+		{"being deleted at the start, and now another one", going, binding("2", "owner"), "", false},
+		{"another role", one, with(binding("1", "owner"), role), "", false},
+		{"another label", one, with(binding("1", "owner"), label), "", false},
+		{"no label", none, with(binding("2", "tester-2"), func(b *rbacv1.ClusterRoleBinding) { b.Labels = nil }), "2", false},
+		{"it names the user already", one, binding("1", "owner", "tester"), "", false},
+		{"it names nobody", one, binding("1"), "", false},
 	} {
-		if got := grantOurs(tt.live, tt.uid, "tester"); got != tt.want {
-			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		if err := tt.start.grantable(tt.live, tt.made, "tester"); (err == nil) != tt.ok || err != nil && !errors.Is(err, errNotOurs) {
+			t.Errorf("%s: %v, want none: %v", tt.name, err, tt.ok)
 		}
+	}
+
+	script, err := os.ReadFile("../../scripts/grant-admin.sh")
+	if err != nil || !strings.Contains(string(script), `echo "added $kind $name to $binding"`) {
+		t.Errorf("grant-admin.sh does not say what it added any more: %v", err)
+	}
+	const added = "+ oc adm policy\nadded User tester to opengpuaas-admins\n"
+	for _, tt := range []struct {
+		name, out string
+		live      *rbacv1.ClusterRoleBinding
+		want      bool
+	}{
+		{"the script says so", added, binding("2", "tester"), true},
+		{"and then failed at the label", added + "could not label", with(binding("2", "tester"), label), true},
+		{"no answer to the script", "could not add User tester", binding("2", "tester"), false},
+		{"another user", "added User tester-2 to opengpuaas-admins\n", binding("2", "tester"), false},
+		{"made by somebody else meanwhile", added, binding("2", "owner", "tester"), false},
+		{"being deleted", added, with(binding("2", "tester"), ending), false},
+		{"none", added, nil, false},
+	} {
+		if got := madeByGrant(tt.out, tt.live, "tester"); got != tt.want {
+			t.Errorf("made by the grant, %s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// secondRead is a fakeCluster where something happens just before the second read.
+type secondRead struct {
+	*fakeCluster
+	reads int
+	then  func()
+}
+
+func (c *secondRead) Get(ctx context.Context, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if c.reads++; c.reads == 2 && c.then != nil {
+		c.then()
+	}
+	return c.fakeCluster.Get(ctx, k, obj, opts...)
+}
+
+// TestChangeMade: the object that was judged to be the run's own is the one that is
+// changed and put back, and none that took its name between the two reads.
+func TestChangeMade(t *testing.T) {
+	ours, theirs := map[string]any{runLabel: runMark}, map[string]any{runLabel: "another run"}
+	old, asked := map[string]any{"a": "old"}, map[string]any{"a": "new"}
+	for _, tt := range []struct {
+		name     string
+		labels   map[string]any // nil: there is none
+		fake     bool           // the simulated driver
+		replaced bool
+		ending   bool
+		there    bool
+		writes   int // with what puts it back
+		err      error
+	}{
+		{name: "the run's own", labels: ours, there: true, writes: 2},
+		{name: "replaced between the two reads", labels: ours, replaced: true, there: true, err: errNotOurs},
+		{name: "being deleted", labels: ours, ending: true, there: true, err: errNotOurs},
+		{name: "another run's", labels: theirs, there: true, err: errNotOurs},
+		{name: "another run's, simulated", labels: theirs, fake: true, there: true, writes: 2},
+		{name: "none"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &secondRead{fakeCluster: &fakeCluster{}}
+			if tt.labels != nil {
+				c.fakeCluster = clusterWith("settings", tt.labels, maps.Clone(old))
+			}
+			if tt.ending {
+				c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"metadata": map[string]any{"deletionTimestamp": "2027-01-02T12:00:00Z"}}))
+			}
+			if tt.replaced {
+				c.then = func() {
+					c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"metadata": map[string]any{"uid": "uid-new"}}))
+				}
+			}
+			var end ends
+			there, err := changeMade(c, end.add, configMap("settings", nil), !tt.fake, map[string]any{"data": asked})
+			if there != tt.there || !errors.Is(err, tt.err) {
+				t.Errorf("there %v, %v, want %v, %v", there, err, tt.there, tt.err)
+			}
+			if tt.writes > 0 && !reflect.DeepEqual(c.objs[settingsKey]["data"], asked) {
+				t.Errorf("the change was not made: %v", c.objs[settingsKey])
+			}
+			if err := end.run(); err != nil {
+				t.Errorf("put back: %v", err)
+			}
+			if len(c.writes) != tt.writes || tt.there && !reflect.DeepEqual(c.objs[settingsKey]["data"], old) {
+				t.Errorf("wrote %v, want %d writes and the old data: %v", c.writes, tt.writes, c.objs[settingsKey])
+			}
+		})
 	}
 }
