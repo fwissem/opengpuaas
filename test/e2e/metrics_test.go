@@ -351,7 +351,7 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	if card.real {
 		token = readerToken(t)
 	}
-	if token == "" {
+	if !card.real && token == "" {
 		ns := newTestNamespace(t, "e2e-thanos")
 		token = serviceAccountToken(t, ns, "monitoring-viewer")
 		bindClusterRole(t, ns, "monitoring-viewer", monitoringViewRole, authorizationv1.SubjectAccessReviewSpec{

@@ -9,7 +9,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/ast"
 	"go/build/constraint"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
 	"os/exec"
@@ -176,15 +179,15 @@ func checkRealCardList(names []string, count int, tests map[string]bool) []strin
 
 var testFunc = regexp.MustCompile(`(?m)^func (Test\w+)\(\w+ \*testing\.T\)`)
 
-// testsOf are the tests of this folder that a build with the tags has; any
-// takes every file.
-func testsOf(t *testing.T, anyBuild bool, tags ...string) map[string]bool {
+// sourcesOf are the test files of this folder, by name, that a build with the
+// tags has; any takes every file.
+func sourcesOf(t *testing.T, anyBuild bool, tags ...string) map[string]string {
 	t.Helper()
 	files, err := filepath.Glob("*_test.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("the test files of this folder: %v, %v", files, err)
 	}
-	tests := map[string]bool{}
+	sources := map[string]string{}
 	for _, f := range files {
 		raw, err := os.ReadFile(f) //nolint:gosec // G304: a file of this folder
 		if err != nil {
@@ -201,14 +204,189 @@ func testsOf(t *testing.T, anyBuild bool, tags ...string) map[string]bool {
 				break
 			}
 		}
-		if !in && !anyBuild {
-			continue
+		if in || anyBuild {
+			sources[f] = string(raw)
 		}
-		for _, m := range testFunc.FindAllStringSubmatch(string(raw), -1) {
+	}
+	return sources
+}
+
+// testsOf are the tests in sourcesOf.
+func testsOf(t *testing.T, anyBuild bool, tags ...string) map[string]bool {
+	t.Helper()
+	tests := map[string]bool{}
+	for _, source := range sourcesOf(t, anyBuild, tags...) {
+		for _, m := range testFunc.FindAllStringSubmatch(source, -1) {
 			tests[m[1]] = true
 		}
 	}
 	return tests
+}
+
+// onRealCard is what a condition is on a real card, as far as card.real settles it.
+func onRealCard(cond ast.Expr) (value, known bool) {
+	switch c := cond.(type) {
+	case *ast.ParenExpr:
+		return onRealCard(c.X)
+	case *ast.SelectorExpr:
+		x, ok := c.X.(*ast.Ident)
+		return true, ok && x.Name == "card" && c.Sel.Name == "real"
+	case *ast.UnaryExpr:
+		value, known = onRealCard(c.X)
+		return !value, known && c.Op == token.NOT
+	case *ast.BinaryExpr:
+		for _, side := range []ast.Expr{c.X, c.Y} {
+			value, known = onRealCard(side)
+			if known && (c.Op == token.LAND && !value || c.Op == token.LOR && value) {
+				return value, true
+			}
+		}
+	}
+	return false, false
+}
+
+// usedOnCard adds to used each name in n, without the branches that card.real
+// rules out on a real card.
+func usedOnCard(n ast.Node, used map[string]bool) {
+	ast.Inspect(n, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.Ident:
+			used[n.Name] = true
+		case *ast.BlockStmt:
+			for _, s := range n.List {
+				usedOnCard(s, used)
+				branch, ok := s.(*ast.IfStmt)
+				if !ok || len(branch.Body.List) == 0 {
+					continue
+				}
+				_, returns := branch.Body.List[len(branch.Body.List)-1].(*ast.ReturnStmt)
+				if value, known := onRealCard(branch.Cond); known && value && returns {
+					break // the rest is for the simulated driver
+				}
+			}
+			return false
+		case *ast.IfStmt:
+			value, known := onRealCard(n.Cond)
+			if !known {
+				return true
+			}
+			if n.Init != nil {
+				usedOnCard(n.Init, used)
+			}
+			usedOnCard(n.Cond, used)
+			if value {
+				usedOnCard(n.Body, used)
+			} else if n.Else != nil {
+				usedOnCard(n.Else, used)
+			}
+			return false
+		}
+		return true
+	})
+}
+
+// waysTo are the ways from each root to a function of targets on a real card, by
+// root: every name that a function uses counts as a call, so that it finds too
+// much rather than too little.
+func waysTo(t *testing.T, sources map[string]string, roots []string, targets ...string) map[string]string {
+	t.Helper()
+	uses := map[string]map[string]bool{}
+	add := func(name string, n ast.Node) {
+		if uses[name] == nil {
+			uses[name] = map[string]bool{}
+		}
+		usedOnCard(n, uses[name])
+	}
+	for name, source := range sources {
+		file, err := parser.ParseFile(token.NewFileSet(), name, source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Body != nil {
+					add(d.Name.Name, d.Body)
+				}
+			case *ast.GenDecl:
+				for _, s := range d.Specs {
+					if v, ok := s.(*ast.ValueSpec); ok {
+						for _, n := range v.Names {
+							add(n.Name, v)
+						}
+					}
+				}
+			}
+		}
+	}
+	ways := map[string]string{}
+	for _, root := range roots {
+		way, queue := map[string]string{root: root}, []string{root}
+		for len(queue) > 0 && ways[root] == "" {
+			from := queue[0]
+			queue = queue[1:]
+			if slices.Contains(targets, from) {
+				ways[root] = way[from]
+			}
+			for _, to := range slices.Sorted(maps.Keys(uses[from])) {
+				if uses[to] != nil && way[to] == "" {
+					way[to] = way[from] + " > " + to
+					queue = append(queue, to)
+				}
+			}
+		}
+	}
+	return ways
+}
+
+// TestRealCardMakesNoReader: no scenario of a group, and not the start of the run,
+// reaches what makes an account or gives it a right: on a real card both stop the
+// scenario (noGrantOnRealCard).
+func TestRealCardMakesNoReader(t *testing.T) {
+	grants := []string{"serviceAccountToken", "bindClusterRole"}
+	makefile, sources := readMakefile(t), sourcesOf(t, false, "e2e")
+	roots := []string{"TestMain"}
+	for _, g := range realCardGroups {
+		names, _, err := realCardList(makefile, g.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			top, _, _ := strings.Cut(n, "/")
+			roots = append(roots, top)
+		}
+	}
+	for root, way := range waysTo(t, sources, roots, grants...) {
+		t.Errorf("%s gives a right on a real card: %s", root, way)
+	}
+	// It sees the one that is for the simulated labs only.
+	const only = "TestMetricsEndpointsRequireAuthorization"
+	if waysTo(t, sources, []string{only}, grants...)[only] == "" {
+		t.Errorf("%s makes its own readers and is not found: the search is broken", only)
+	}
+}
+
+func TestWaysTo(t *testing.T) {
+	for body, found := range map[string]bool{
+		"helper()": true, "f := helper; f()": true, "x.Run(func() { helper() })": true, "table()": true,
+		"if card.real { return }; helper()":            false,
+		"if card.real { other() }; helper()":           true,
+		"if card.real { other() } else { helper() }":   false,
+		"if !card.real { helper() }":                   false,
+		"if !card.real { other() } else { helper() }":  true,
+		"if !card.real && other() { helper() }":        false,
+		"if !card.real || other() { helper() }":        true,
+		"if card.real || other() { return }; helper()": false,
+		"if card.real && other() { return }; helper()": true,
+		"if other() { return }; helper()":              true,
+		"if a := helper(); card.real { other(a) }":     true,
+		"if other() { if !card.real { helper() } }":    false,
+	} {
+		source := "package p\nfunc root() { " + body + " }\nfunc helper() { target() }\nfunc target() {}\nfunc other() {}\nvar table = []any{helper}\n"
+		if got := waysTo(t, map[string]string{"a.go": source}, []string{"root"}, "target")["root"]; (got != "") != found {
+			t.Errorf("%s: the way %q, want one: %v", body, got, found)
+		}
+	}
 }
 
 func readMakefile(t *testing.T) string {
