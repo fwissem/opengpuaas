@@ -48,8 +48,9 @@ var (
 	// runBegan is the API server's time when a run on a real card began; zero with
 	// the simulated driver.
 	runBegan time.Time
-	// cardUUID is the real card, as it was before the run.
-	cardUUID string
+	// cardBefore is the cluster of the real card as it was before the run, with the
+	// card, its node and the controller that the run is for.
+	cardBefore cardState
 )
 
 // exporterSwitch is the GPU Operator's own label that keeps the exporter on a node.
@@ -148,14 +149,12 @@ func run(m *testing.M) int {
 	// checks that the session has set what the run needs, and refuses what an
 	// interrupted run left. Nothing is written before. Scenarios change one only in
 	// the groups for it (changeSettingsEnv), and the end check wants it back.
-	var before cardState
 	restore := func() error { return nil }
 	if card.real {
-		if before, err = checkRealCard(k8sClient); err != nil {
+		if cardBefore, err = checkRealCard(k8sClient); err != nil {
 			fmt.Fprintf(os.Stderr, "e2e: the real card is not ready for the run: %v\n", err)
 			return 1
 		}
-		cardUUID = before.parent
 		if runBegan, err = serverDate(context.Background(), apiHTTP, apiServer+"/version"); err != nil {
 			fmt.Fprintf(os.Stderr, "e2e: read the API server's clock: %v\n", err)
 			return 1
@@ -180,7 +179,7 @@ func run(m *testing.M) int {
 		code = max(code, 1)
 	}
 	if card.real {
-		if err := checkRealCardAfter(before); err != nil {
+		if err := checkRealCardAfter(cardBefore); err != nil {
 			fmt.Fprintf(os.Stderr, "e2e: FAILED, the cluster is not as it was before the run: %v\n", err)
 			code = max(code, 1)
 		}
@@ -309,7 +308,7 @@ func secondRequestProbe(teamLabel, levelLabel string) (func(context.Context) err
 		return k8sClient.Create(ctx, ga, client.DryRunAll)
 	}
 	done := func() error {
-		return deleteIf(k8sClient, ns, func(live metav1.Object) bool { return live.GetUID() == ns.UID })
+		return deleteSame(k8sClient, ns)
 	}
 	return probe, done, nil
 }
@@ -383,6 +382,7 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		teams        v1alpha1.GPUTeamList
 		controller   appsv1.Deployment
 		noExporter   corev1.NodeList
+		every        corev1.NodeList
 	)
 	if err := r.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
 		return s, fmt.Errorf("read which cluster it is: %w", err)
@@ -398,7 +398,7 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	if err := r.List(ctx, &namespaces, client.MatchingLabels{"opengpuaas/test": "true"}); err != nil {
 		return s, fmt.Errorf("list the namespaces of earlier runs: %w", err)
 	}
-	for _, list := range []client.ObjectList{&published, &claims, &reservations, &pools, &bindings, &teams} {
+	for _, list := range []client.ObjectList{&published, &claims, &reservations, &pools, &bindings, &teams, &every} {
 		if err := r.List(ctx, list); err != nil {
 			return s, fmt.Errorf("list %T: %w", list, err)
 		}
@@ -420,6 +420,15 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	s.cluster, s.reader, s.params, s.published, s.claims = string(system.UID), string(reader.UID), params.Data, published.Items, claims.Items
 	if s.leftovers, err = settingsLeft(ctx, r, params.Data["teamLabel"]); err != nil {
 		return s, err
+	}
+	s.nodes = map[string]types.UID{}
+	for _, n := range every.Items {
+		if n.DeletionTimestamp == nil {
+			s.nodes[n.Name] = n.UID
+		}
+	}
+	if controller.DeletionTimestamp == nil {
+		s.controller = controller.UID
 	}
 	if n := controller.Spec.Replicas; n != nil && *n == 0 {
 		s.leftovers = append(s.leftovers, "the controller with 0 replicas")

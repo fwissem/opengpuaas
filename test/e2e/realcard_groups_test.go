@@ -10,6 +10,7 @@ package e2e
 // cannot be read is an error, never a zero or a missing figure.
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/xml"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -222,6 +224,10 @@ func pageAgrees(row map[string]string, read exporterRead, after time.Time, gb fl
 	}
 	return nil
 }
+
+// cardHeading begins the page of the card of the run: the portal counts the cards of a
+// pool from 1. What GPUNodeLayout says names it by the index of the hardware, from 0.
+const cardHeading = "<h1>Card 1, "
 
 // toolCard is what nvidia-smi says of the one card of the node.
 type toolCard struct {
@@ -429,7 +435,8 @@ type endLook struct {
 
 // ownEnd judges the looks at a reservation that must end by its own time. It holds its
 // pod and claim until its end. Then it is seen Expired, and at most so long after the
-// end its pod and claim are gone; the reservation itself may go too. Looks further
+// end its pod and claim are gone; the reservation itself may go too, and is otherwise
+// Expired until it is being deleted, then Releasing. Looks further
 // apart than apart prove nothing.
 type ownEnd struct {
 	reservation, pod, claim types.UID
@@ -461,18 +468,43 @@ func (w *ownEnd) look(l endLook) (bool, error) {
 	if err := inTime(l.at, w.end, w.long); err != nil {
 		return false, err
 	}
+	going := l.phase == v1alpha1.PhaseExpired || l.phase == v1alpha1.PhaseReleasing && l.reservation.ending
+	if w.expired && ours && !going {
+		return false, fmt.Errorf("it was Expired before: %+v", l)
+	}
 	w.expired = w.expired || ours && l.phase == v1alpha1.PhaseExpired
 	return w.expired && l.pod.uid != w.pod && l.claim.uid != w.claim, nil
 }
 
 // flaggedAgain is an error unless the reservation is called idle by a reading after back,
-// for an idle time that began after stopped.
-func flaggedAgain(g *v1alpha1.GPUReservation, back, stopped time.Time) error {
+// when the source ran again, for an idle time that lies between from, just before the
+// source was started, and that reading. The first reading after an outage covers the time
+// since the try before it, and by rule (usage.Figures.Fold) the idle time starts there: at
+// most one interval between two reads before from.
+func flaggedAgain(g *v1alpha1.GPUReservation, from, back time.Time, interval time.Duration) error {
 	err := idleAfter(g, back)
-	if u := g.Status.Usage; err == nil && (u.UnknownSince != nil || u.IdleSince == nil || !u.IdleSince.After(stopped)) {
-		err = fmt.Errorf("unknown since %v, idle since %v, want it idle since after %s", u.UnknownSince, u.IdleSince, stopped)
+	if u := g.Status.Usage; err == nil && (u.UnknownSince != nil || u.IdleSince == nil || u.IdleSince.Time.Before(from.Add(-interval)) || u.IdleSince.After(u.SampledAt.Time)) {
+		err = fmt.Errorf("unknown since %v, idle since %v by the reading of %v, want it idle since %s or at most %s before", u.UnknownSince, u.IdleSince, u.SampledAt, from, interval)
 	}
 	return err
+}
+
+// timedWrites notes the cluster's time just before each patch: in the end before the
+// one that was made, whatever failed first.
+type timedWrites struct {
+	ownClient
+	clock func(ctx context.Context) (time.Time, error)
+	last  time.Time // zero when the clock gave none: the patch is sent all the same
+}
+
+func (w *timedWrites) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	w.last = time.Time{}
+	for try := 0; try < 3 && w.last.IsZero(); try++ { // one lost answer does not end a long run
+		if at, err := w.clock(ctx); err == nil {
+			w.last = at
+		}
+	}
+	return w.ownClient.Patch(ctx, obj, patch, opts...)
 }
 
 func podReady(p *corev1.Pod) bool {
@@ -497,12 +529,15 @@ func podOf(pods []corev1.Pod, owner types.UID, node, container string) (*corev1.
 	return &pods[0], 1, nil
 }
 
-// setOf is the one DaemonSet of the app: on OpenShift the driver's has the version of the
-// node behind its name.
+// setOf is the one DaemonSet of the app, which is not being deleted: on OpenShift the
+// driver's has the version of the node behind its name.
 func setOf(sets []appsv1.DaemonSet, app string) (*appsv1.DaemonSet, error) {
 	sets = slices.DeleteFunc(slices.Clone(sets), func(s appsv1.DaemonSet) bool { return s.Name != app && !strings.HasPrefix(s.Name, app+"-") })
 	if len(sets) != 1 {
 		return nil, fmt.Errorf("%d DaemonSets %s, want one", len(sets), app)
+	}
+	if sets[0].DeletionTimestamp != nil {
+		return nil, fmt.Errorf("the DaemonSet %s is being deleted", sets[0].Name)
 	}
 	return &sets[0], nil
 }

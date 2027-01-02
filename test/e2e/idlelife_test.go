@@ -132,7 +132,7 @@ func (l *idleLife) stays(t *testing.T, step string, until time.Time) {
 		var fine *v1alpha1.UsageSeries
 		if card.real {
 			var h v1alpha1.GPUUsageHistory
-			if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(l.u.ga), &h); err != nil || h.Spec.Fine == nil {
+			if err := again(func(ctx context.Context) error { return k8sClient.Get(ctx, client.ObjectKeyFromObject(l.u.ga), &h) }); err != nil || h.Spec.Fine == nil {
 				t.Fatalf("%s: the history: %v, %+v", step, err, h.Spec)
 			}
 			fine = h.Spec.Fine
@@ -142,8 +142,8 @@ func (l *idleLife) stays(t *testing.T, step string, until time.Time) {
 			setSimDevice(t, l.u.uuid, l.u.instance, simSeries(l.u.uuid, l.u.instance, 0, 1024+l.mib))
 		}
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(l.u.ga), &cur); err != nil {
-			t.Fatalf("%s: read %s: %v", step, l.u.ga.Name, err)
+		if err := again(func(ctx context.Context) error { return same(k8sClient, l.u.ga).into(ctx, &cur) }); err != nil {
+			t.Fatalf("%s: %v", step, err)
 		}
 		stored, _ := paramValue(t, usage.ParamIdleRelease)
 		over, err := w.look(&cur, fine, stored)

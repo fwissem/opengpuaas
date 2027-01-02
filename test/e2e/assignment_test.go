@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -145,21 +146,30 @@ func createAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete assignment %s: %v", ga.Name, err)
-		}
-	})
+	created := ga.DeepCopy()
+	t.Cleanup(func() { deleteAssignment(t, created) })
 }
 
-// waitForAssignment polls the assignment until check accepts it.
+// waitForAssignment polls the reservation that ga was made or read as until check accepts
+// it. Another one of its name, or its deletion, ends the test at once.
 func waitForAssignment(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.Duration, what string, check func(*v1alpha1.GPUReservation) bool) *v1alpha1.GPUReservation {
+	t.Helper()
+	return waitAssignment(t, same(k8sClient, ga).stays, timeout, what, check)
+}
+
+// waitReleased is waitForAssignment for one that the test has released: it is being deleted.
+func waitReleased(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.Duration, what string, check func(*v1alpha1.GPUReservation) bool) *v1alpha1.GPUReservation {
+	t.Helper()
+	return waitAssignment(t, same(k8sClient, ga).into, timeout, what, check)
+}
+
+func waitAssignment(t *testing.T, read func(context.Context, client.Object) error, timeout time.Duration, what string, check func(*v1alpha1.GPUReservation) bool) *v1alpha1.GPUReservation {
 	t.Helper()
 	got := &v1alpha1.GPUReservation{}
 	poll(t, timeout, what, func(ctx context.Context) (bool, string) {
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), got); err != nil {
+		if err := read(ctx, got); errors.Is(err, errNotOurs) {
+			t.Fatalf("%s: %v", what, err)
+		} else if err != nil {
 			return false, err.Error()
 		}
 		var conds []string

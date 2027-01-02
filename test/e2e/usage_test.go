@@ -353,16 +353,24 @@ func exporterNamespace(t *testing.T) string {
 	return usage.DefaultPrometheusNamespace
 }
 
-// cardOf is the node of the one real card of the run, and what the driver publishes of it.
+// requireCardTool fails the test unless the card's own tool answers in the form that
+// the scenarios of zcard_test.go read, whose build sets it.
+var requireCardTool func(t *testing.T)
+
+// cardOf is the node of the one real card of the run, both those of its start, and what
+// the driver publishes of it.
 func cardOf(t *testing.T) (node string, devices []publishedDevice) {
 	t.Helper()
 	var published resourcev1.ResourceSliceList
 	if err := k8sClient.List(opContext(t), &published); err != nil {
 		t.Fatalf("list resource slices: %v", err)
 	}
-	node, devices, err := onCard(published.Items, card.first.driver, cardUUID)
+	node, devices, err := onCard(published.Items, card.first.driver, cardBefore.parent)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if node != cardBefore.node {
+		t.Fatalf("the card is on the node %s, it was on %s when the run began", node, cardBefore.node)
 	}
 	return node, devices
 }

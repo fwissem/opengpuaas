@@ -45,6 +45,16 @@ const (
 	pageLoad    = 12 * time.Minute // until the pages have a load
 )
 
+func init() {
+	requireCardTool = func(t *testing.T) {
+		t.Helper()
+		node, _ := cardOf(t)
+		if _, err := newCardTool(t, node).read(opContext(t)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // requireRealCard stops a run of this build without a real card.
 func requireRealCard(t *testing.T) {
 	t.Helper()
@@ -71,15 +81,29 @@ func reserveOn(t *testing.T, prefix, size string, d time.Duration) *v1alpha1.GPU
 // switched is a part that is stopped and started: where, and what it then is.
 type switched struct {
 	what  string
-	obj   client.Object                          // as it was read at the start, with its uid
+	obj   client.Object                          // with its uid of the start of the run
 	off   map[string]any                         // the merge patch that stops it
 	state func(ctx context.Context) (int, error) // its pods, and an error unless they are as they should run
 }
 
+// chosen is the part, and ends the test unless its object is still the one of the start of
+// the run. Each read before the change asks that again (changeShared).
+func (s switched) chosen(t *testing.T, live client.Object) switched {
+	t.Helper()
+	if s.obj.GetUID() == "" {
+		t.Fatalf("%s has no uid of the start of the run", s.what)
+	}
+	if err := again(func(ctx context.Context) error { return same(k8sClient, s.obj).stays(ctx, live) }); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
 // stop stops the part, waits until it has no pod and returns the time of that, and what
-// starts it again, which waits until it runs and returns the time of that. Whatever
-// happens, the end of the test starts it and is red unless it runs then.
-func (s switched) stop(t *testing.T) (stopped time.Time, start func() time.Time) {
+// starts it again, which waits until it runs and returns the time just before it was
+// started and that of when it ran. Whatever happens, the end of the test starts it and is
+// red unless it runs then.
+func (s switched) stop(t *testing.T) (stopped time.Time, start func() (from, back time.Time)) {
 	t.Helper()
 	if !card.real || card.changes != outageGroup {
 		t.Fatalf("%s=%q: only the group %s may stop %s", changeSettingsEnv, card.changes, outageGroup, s.what)
@@ -96,20 +120,28 @@ func (s switched) stop(t *testing.T) (stopped time.Time, start func() time.Time)
 	})
 	var back func() error
 	keep := func(f func() error) { back = f; atEnd(t)(f) }
-	if err := changeShared(k8sClient, keep, s.obj, false, func(*unstructured.Unstructured) map[string]any { return s.off }); err != nil {
+	writes := &timedWrites{ownClient: k8sClient, clock: func(ctx context.Context) (time.Time, error) {
+		return serverDate(ctx, apiHTTP, apiServer+"/version")
+	}}
+	if err := changeShared(writes, keep, s.obj, false, func(*unstructured.Unstructured) map[string]any { return s.off }); err != nil {
 		t.Fatal(err)
 	}
 	poll(t, 3*time.Minute, s.what+" stopped", func(ctx context.Context) (bool, string) {
 		n, err := s.state(ctx)
 		return n == 0, fmt.Sprintf("%d pods, %v", n, err)
 	})
-	return clusterNow(t), func() time.Time {
+	return clusterNow(t), func() (time.Time, time.Time) {
 		t.Helper()
+		writes.last = time.Time{}
 		if err := back(); err != nil {
 			t.Fatal(err)
 		}
+		if writes.last.IsZero() {
+			t.Fatalf("%s was not started here, or the cluster's time of it was not read", s.what)
+		}
+		from := writes.last
 		poll(t, 7*time.Minute, s.what+" runs again", runs)
-		return clusterNow(t)
+		return from, clusterNow(t)
 	}
 }
 
@@ -138,38 +170,31 @@ func operatorPod(t *testing.T, app, container, node string) func(ctx context.Con
 // exporterOn is the NVIDIA exporter of the node.
 func exporterOn(t *testing.T, name string) switched {
 	t.Helper()
-	node, pod := &corev1.Node{}, operatorPod(t, "nvidia-dcgm-exporter", "nvidia-dcgm-exporter", name)
-	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: name}, node); err != nil {
-		t.Fatal(err)
-	}
+	pod := operatorPod(t, "nvidia-dcgm-exporter", "nvidia-dcgm-exporter", name)
 	return switched{
-		what: "the exporter", obj: node,
+		what: "the exporter", obj: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: cardBefore.nodes[name]}},
 		off: map[string]any{"metadata": map[string]any{"labels": map[string]any{exporterSwitch: "false"}}},
 		state: func(ctx context.Context) (int, error) {
 			_, n, err := pod(ctx)
 			return n, err
 		},
-	}
+	}.chosen(t, &corev1.Node{})
 }
 
 // theController is the product's controller.
 func theController(t *testing.T) switched {
 	t.Helper()
-	first, _, err := controllerPods(opContext(t), k8sClient, policyNamespace, controllerDeployment)
-	if err != nil {
-		t.Fatal(err)
-	}
 	return switched{
-		what: "the controller", obj: first,
+		what: "the controller", obj: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: controllerDeployment, UID: cardBefore.controller}},
 		off: map[string]any{"spec": map[string]any{"replicas": 0}},
 		state: func(ctx context.Context) (int, error) {
 			dep, pods, err := controllerPods(ctx, k8sClient, policyNamespace, controllerDeployment)
-			if err != nil || dep.UID != first.UID {
+			if err != nil || dep.UID != cardBefore.controller {
 				return -1, cmp.Or(err, errNotOurs)
 			}
 			return len(pods.Items), controllerReady(dep, pods)
 		},
-	}
+	}.chosen(t, &appsv1.Deployment{})
 }
 
 // cardTool runs nvidia-smi in the driver's pod of the card's node, and in no other one
@@ -213,8 +238,8 @@ func (run cardTool) read(ctx context.Context) (toolCard, error) {
 		return toolCard{}, err
 	}
 	tool, err := readTool(answer)
-	if err != nil || tool.uuid != cardUUID {
-		return tool, fmt.Errorf("the card %q, want %s: %w: %.300q", tool.uuid, cardUUID, cmp.Or(err, errNoRow), answer)
+	if err != nil || tool.uuid != cardBefore.parent {
+		return tool, fmt.Errorf("the card %q, want %s: %w: %.300q", tool.uuid, cardBefore.parent, cmp.Or(err, errNoRow), answer)
 	}
 	return tool, nil
 }
@@ -282,10 +307,10 @@ func TestCardOutage(t *testing.T) {
 		a.same(t, "A", cur)
 		return cur
 	}
-	flagged := func(t *testing.T, back, stopped time.Time) {
+	flagged := func(t *testing.T, from, back time.Time) {
 		t.Helper()
 		poll(t, set.threshold+330*time.Second, "A flagged by a reading after "+back.String(), func(context.Context) (bool, string) {
-			err := flaggedAgain(look(t), back, stopped)
+			err := flaggedAgain(look(t), from, back, set.apart)
 			return err == nil, fmt.Sprint(err)
 		})
 	}
@@ -308,9 +333,9 @@ func TestCardOutage(t *testing.T) {
 	endOfB := watchEnd(t, b, runConsumer(t, b))
 
 	_, startController := controller.stop(t)
-	stopped, startExporter := exporter.stop(t)
+	_, startExporter := exporter.stop(t)
 	time.Sleep(time.Minute)
-	running := startController()
+	_, running := startController()
 	if !t.Run("F12_11", func(t *testing.T) { unknown(t, running) }) || !t.Run("F12_6b", func(t *testing.T) {
 		endOfB(t, func() { look(t) })
 		away(t, exporter)
@@ -330,7 +355,7 @@ func TestCardOutage(t *testing.T) {
 	}) {
 		return
 	}
-	back := startExporter()
+	from, back := startExporter()
 	if !t.Run("F3_4b", func(t *testing.T) {
 		poll(t, 10*time.Minute, "the pages with new figures", func(context.Context) (bool, string) {
 			look(t)
@@ -340,17 +365,17 @@ func TestCardOutage(t *testing.T) {
 			}
 			return err == nil, fmt.Sprint(err)
 		})
-	}) || !t.Run("F12_11b", func(t *testing.T) { flagged(t, back, stopped) }) ||
+	}) || !t.Run("F12_11b", func(t *testing.T) { flagged(t, from, back) }) ||
 		!t.Run("F12_1", func(t *testing.T) { threeAgree(t, set, free, tool) }) {
 		return
 	}
 
-	stopped, startExporter = exporter.stop(t)
+	stopped, startExporter := exporter.stop(t)
 	if !t.Run("F12_6", func(t *testing.T) { unknown(t, stopped) }) {
 		return
 	}
-	back = startExporter()
-	t.Run("F12_6c", func(t *testing.T) { flagged(t, back, stopped) })
+	from, back = startExporter()
+	t.Run("F12_6c", func(t *testing.T) { flagged(t, from, back) })
 	t.Run("F12_6d", func(t *testing.T) { toldOnce(t, first) })
 }
 
@@ -488,7 +513,7 @@ func TestCardObserve(t *testing.T) {
 			above0  string // a column with a figure above 0
 			wait    time.Duration
 		}{
-			o: {text: "<h1>Fleet overview"}, o + "/cards": {text: "<h1>Cards"}, o + "/cards/" + key.Name: {text: "<h1>Card 0, "},
+			o: {text: "<h1>Fleet overview"}, o + "/cards": {text: "<h1>Cards"}, o + "/cards/" + key.Name: {text: cardHeading},
 			o + "/time": {text: "<h1>Over time"}, o + "/problems": {text: "<h1>Problems"},
 			observeProblemsCSV:    {columns: []string{"level", "problem", "fix", "no_data_reason"}},
 			o + "/time/teams.csv": {columns: []string{"pool", "team", "gb_hours", "share_percent"}},

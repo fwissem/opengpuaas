@@ -54,7 +54,7 @@ type idleWatch struct {
 	until       time.Time     // a release would have come by then
 	apart       time.Duration // readings further apart than this are two
 	release     string        // the stored setting of the release, all the time
-	lifetime    string        // the reason of the condition Lifetime, all the time; "" for none asked
+	lifetime    string        // what is asked, the reason of the condition Lifetime, all the time; "" for none asked
 	first, last time.Time     // the readings after until
 }
 
@@ -75,8 +75,8 @@ func (w *idleWatch) look(g *v1alpha1.GPUReservation, fine *v1alpha1.UsageSeries,
 	if !sameSetting(release, w.release) {
 		return false, fmt.Errorf("the stored release is %q, want %q all the time", release, w.release)
 	}
-	if l := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime); w.lifetime != "" && (l == nil || l.Reason != w.lifetime) {
-		return false, fmt.Errorf("condition Lifetime %+v, want %s all the time", l, w.lifetime)
+	if err := lifetimeIs(g, w.lifetime); err != nil {
+		return false, err
 	}
 	if fine == nil {
 		if at := g.Status.Usage.SampledAt; at != nil {
@@ -93,6 +93,26 @@ func (w *idleWatch) look(g *v1alpha1.GPUReservation, fine *v1alpha1.UsageSeries,
 		return false, fmt.Errorf("its own end %s lies within the step until %s", end, w.until)
 	}
 	return w.last.Sub(w.first) > w.apart, nil
+}
+
+// lifetimeIs is an error unless the request, its approval and the condition Lifetime all
+// say the same as the reason: none asked, one that waits for its approval, or an approved one.
+func lifetimeIs(g *v1alpha1.GPUReservation, reason string) error {
+	asked, a := g.Spec.Kind == v1alpha1.KindLifetime, g.Spec.Approval
+	c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime)
+	right := false
+	switch reason {
+	case "":
+		right = !asked && a == nil && c == nil
+	case v1alpha1.ReasonAwaitingApproval:
+		right = asked && a == nil && c != nil && c.Status == metav1.ConditionFalse && c.Reason == reason
+	case v1alpha1.ReasonLifetimeActive:
+		right = asked && a != nil && a.Decision == v1alpha1.DecisionApproved && c != nil && c.Status == metav1.ConditionTrue && c.Reason == reason
+	}
+	if !right {
+		return fmt.Errorf("the kind is %q, the approval %+v and the condition Lifetime %+v, want what %q means all the time", g.Spec.Kind, a, c, reason)
+	}
+	return nil
 }
 
 func (w *idleWatch) saw(at time.Time) {

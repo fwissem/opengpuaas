@@ -3,26 +3,35 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"html/template"
+	"io/fs"
 	"math"
+	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
+	"github.com/fwissem/opengpuaas/internal/inventory"
+	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/portal/ui"
 )
 
 const cardHeader = "card,node,compute_percent,memory_used_gb,temperature_celsius,power_watts,read_at,no_data_reason\r\n"
 
 func cardRow(t *testing.T, cells string) map[string]string {
 	t.Helper()
-	row, err := csvRow(cardHeader+"Card 0,n1,"+cells+"\r\n", "node", "n1")
+	row, err := csvRow(cardHeader+"Card 1,n1,"+cells+"\r\n", "node", "n1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,6 +308,10 @@ func TestOwnEnd(t *testing.T) {
 		{"the claim stays", []step{before, at, {30, noPod}}, false, false},
 		{"gone, and never Expired", []step{before, {30, gone}}, false, false},
 		{"another reservation of the name", []step{before, at, {30, func(l *endLook) { gone(l); l.reservation.uid = "another" }}}, false, true},
+		{"Expired, then being released", []step{before, at, {30, func(l *endLook) { l.phase, l.reservation.ending = v1alpha1.PhaseReleasing, true }}, {60, gone}}, true, false},
+		{"Reserved again after Expired", []step{before, at, {30, nil}}, false, true},
+		{"Reserved again after Expired, without pod and claim", []step{before, at, {30, func(l *endLook) { l.pod, l.claim = seenObject{}, seenObject{} }}}, false, true},
+		{"Releasing after Expired, and not being deleted", []step{before, at, {30, func(l *endLook) { l.phase = v1alpha1.PhaseReleasing }}}, false, true},
 		{"Expired before its end", []step{{-20, expired}}, false, true},
 		{"being deleted before its end", []step{{-20, func(l *endLook) { l.reservation.ending = true }}}, false, true},
 		{"the pod stopped before its end", []step{{-20, func(l *endLook) { l.pod.ending = true }}}, false, true},
@@ -329,13 +342,19 @@ func TestOwnEnd(t *testing.T) {
 // after it, is the flag again.
 func TestFlaggedAgain(t *testing.T) {
 	stopped := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
-	back := stopped.Add(5 * time.Minute)
+	from := stopped.Add(5 * time.Minute)
+	back := from.Add(30 * time.Second)
 	for _, tt := range []struct {
 		name           string
 		sampled, since time.Duration // after the stop
 		unknown, right bool
 	}{
 		{"a new idle time", 8 * time.Minute, 5 * time.Minute, false, true},
+		{"from the try of the product just before the start", 8 * time.Minute, 4 * time.Minute, false, true},
+		{"longer before the start than one reading covers", 8 * time.Minute, 4*time.Minute - time.Second, false, false},
+		{"it began while the source was stopped", 8 * time.Minute, time.Minute, false, false},
+		{"it began after the reading", 8 * time.Minute, 8*time.Minute + time.Second, false, false},
+		{"the reading is of before the source ran", 5*time.Minute + 20*time.Second, 5 * time.Minute, false, false},
 		{"the old idle time goes on", 8 * time.Minute, -time.Hour, false, false},
 		{"no reading since it is back", 4 * time.Minute, time.Minute, false, false},
 		{"still unknown", 8 * time.Minute, 5 * time.Minute, true, false},
@@ -345,9 +364,72 @@ func TestFlaggedAgain(t *testing.T) {
 		if g.Status.Usage.IdleSince = &since; tt.unknown {
 			g.Status.Usage.UnknownSince = &since
 		}
-		if err := flaggedAgain(g, back, stopped); (err == nil) != tt.right {
+		if err := flaggedAgain(g, from, back, time.Minute); (err == nil) != tt.right {
 			t.Errorf("%s: %v", tt.name, err)
 		}
+	}
+}
+
+// TestTimedWrites: the time is that of the patch that was made at last, and a clock that
+// does not answer stops no patch.
+func TestTimedWrites(t *testing.T) {
+	at := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name     string
+		clock    error
+		lost     int // the first answers of the clock that are lost
+		conflict bool
+		want     time.Time
+	}{
+		{"at once", nil, 0, false, at.Add(time.Minute)},
+		{"after one that was refused", nil, 0, true, at.Add(2 * time.Minute)},
+		{"the clock answers at the second try", errLostAnswer, 1, false, at.Add(2 * time.Minute)},
+		{"no clock", errLostAnswer, 3, false, time.Time{}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, asked := clusterWith("settings", nil, map[string]any{"a": "old"}), 0
+				if tt.conflict {
+					c.before = func() {
+						c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"data": map[string]any{"b": "1"}}))
+					}
+				}
+				w := &timedWrites{ownClient: c, clock: func(context.Context) (time.Time, error) {
+					if asked++; asked <= tt.lost {
+						return time.Time{}, tt.clock
+					}
+					return at.Add(time.Duration(asked) * time.Minute), nil
+				}}
+				err := changeShared(w, func(func() error) {}, configMap("settings", nil), false, func(*unstructured.Unstructured) map[string]any {
+					return map[string]any{"data": map[string]any{"a": "new"}}
+				})
+				if err != nil || !w.last.Equal(tt.want) || len(c.writes) != 1 {
+					t.Errorf("%v, at %s, writes %v; want %s", err, w.last, c.writes, tt.want)
+				}
+			})
+		})
+	}
+}
+
+// TestCardHeading: the page of the only card of a pool begins so, with the product's own
+// number of that card in the product's own template.
+func TestCardHeading(t *testing.T) {
+	page, err := fs.ReadFile(ui.Templates(), "observe_card.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	heading, err := template.New("").Parse(regexp.MustCompile(`<h1>.*?</h1>`).FindString(string(page)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := inventory.Card{ID: "GPU-1"}
+	pool, _ := pools.NewCatalog([]string{"pool"}, nil, map[string]*inventory.Pool{"pool": {Cards: []inventory.Card{card}}}, pools.CatalogOptions{}).Pool("pool")
+	var out strings.Builder
+	if err := heading.Execute(&out, map[string]any{"Number": pool.CardNumber(&card), "Title": "A100"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), cardHeading) {
+		t.Errorf("the product's heading is %q, the suite looks for %q", out.String(), cardHeading)
 	}
 }
 
@@ -387,7 +469,9 @@ func TestPodOf(t *testing.T) {
 	if s, err := setOf([]appsv1.DaemonSet{set("driver-validator"), set("driver-daemonset-9.8")}, "driver-daemonset"); err != nil || s.Name != "driver-daemonset-9.8" {
 		t.Errorf("the set: %v, %v", s, err)
 	}
-	for _, sets := range [][]appsv1.DaemonSet{nil, {set("driver-daemonset-1"), set("driver-daemonset-2")}} {
+	ending := set("driver-daemonset-1")
+	ending.DeletionTimestamp = &now
+	for _, sets := range [][]appsv1.DaemonSet{nil, {set("driver-daemonset-1"), set("driver-daemonset-2")}, {ending}, {ending, set("driver-daemonset-2")}} {
 		if s, err := setOf(sets, "driver-daemonset"); err == nil {
 			t.Errorf("%d sets: %s", len(sets), s.Name)
 		}

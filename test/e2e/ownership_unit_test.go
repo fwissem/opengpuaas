@@ -39,6 +39,7 @@ type fakeCluster struct {
 	writes []string
 	lost   int    // this many answers to writes are lost, the writes made
 	before func() // runs once, before the next write
+	after  func() // runs once, after a write whose answer is lost
 }
 
 var errLostAnswer = errors.New("the connection was lost")
@@ -59,6 +60,10 @@ func (c *fakeCluster) answer(name string) error {
 	c.writes = append(c.writes, name)
 	if c.lost > 0 {
 		c.lost--
+		if f := c.after; f != nil {
+			c.after = nil
+			f()
+		}
 		return errLostAnswer
 	}
 	return nil
@@ -127,7 +132,10 @@ func (c *fakeCluster) Create(_ context.Context, obj client.Object, _ ...client.C
 		return err
 	}
 	c.put(key, o)
-	return c.answer("create " + key)
+	if err := c.answer("create " + key); err != nil {
+		return err
+	}
+	return c.load(key, obj)
 }
 
 func (c *fakeCluster) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
@@ -168,22 +176,6 @@ func (c *fakeCluster) Patch(_ context.Context, obj client.Object, patch client.P
 		return err
 	}
 	return c.load(key, obj)
-}
-
-func mergeJSON(o, p map[string]any) map[string]any {
-	out := maps.Clone(o)
-	if out == nil {
-		out = map[string]any{}
-	}
-	for k, v := range p {
-		old, _ := out[k].(map[string]any)
-		if m, ok := v.(map[string]any); ok {
-			out[k] = mergeJSON(old, m)
-		} else if out[k] = v; v == nil {
-			delete(out, k)
-		}
-	}
-	return out
 }
 
 // ends keeps what a test would run at its end, last first.
@@ -233,6 +225,9 @@ func TestCreateOwned(t *testing.T) {
 		}(), err: apierrors.NewAlreadyExists(schema.GroupResource{}, "one"), endErr: errNotOurs, left: []string{"ConfigMap/ns/one"}},
 		{name: "one was replaced", cluster: &fakeCluster{}, then: func(c *fakeCluster) {
 			c.put("ConfigMap/ns/one", configMapJSON("one", nil))
+		}, endErr: errNotOurs, left: []string{"ConfigMap/ns/one"}, writes: 3},
+		{name: "one was replaced by another with the run's label", cluster: &fakeCluster{}, then: func(c *fakeCluster) {
+			c.put("ConfigMap/ns/one", mergeJSON(configMapJSON("one", nil), map[string]any{"metadata": map[string]any{"labels": map[string]any{runLabel: runMark}}}))
 		}, endErr: errNotOurs, left: []string{"ConfigMap/ns/one"}, writes: 3},
 		{name: "one is replaced between the last look and the deletion", cluster: &fakeCluster{}, then: func(c *fakeCluster) {
 			c.before = func() { c.put("ConfigMap/ns/two", configMapJSON("two", nil)) }
@@ -294,14 +289,19 @@ func TestChangeShared(t *testing.T) {
 		c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"data": map[string]any{key: v}}))
 	}
 	replace := func(c *fakeCluster) { c.put(settingsKey, configMapJSON("settings", map[string]any{"a": "new"})) }
+	end := func(c *fakeCluster) {
+		c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"metadata": map[string]any{"deletionTimestamp": "2027-01-02T12:00:00Z"}}))
+	}
 	old := map[string]any{"a": "old", "other": "1"}
 	tests := []struct {
 		name   string
+		uid    types.UID      // of the object that the run knows
 		patch  map[string]any // of data
 		lost   int
 		before func(c *fakeCluster) // just before the write
 		then   func(c *fakeCluster) // after it
 		always bool
+		ending bool // from the start
 		err    error
 		endErr error
 		want   map[string]any // the data after the end
@@ -323,17 +323,26 @@ func TestChangeShared(t *testing.T) {
 		{name: "already put back", patch: map[string]any{"a": "new"}, then: func(c *fakeCluster) { set(c, "a", "old") }, want: old},
 		{name: "replaced before the write", patch: map[string]any{"a": "new"}, before: replace, err: errNotOurs, endErr: errNotOurs, want: map[string]any{"a": "new"}},
 		{name: "replaced later with the same value", patch: map[string]any{"a": "new"}, then: replace, endErr: errNotOurs, want: map[string]any{"a": "new"}},
+		{name: "the one of the start of the run", uid: "uid-1", patch: map[string]any{"a": "new"}, want: old},
+		{name: "replaced since the start of the run", uid: "uid-0", patch: map[string]any{"a": "new"}, err: errNotOurs, want: old},
+		{name: "being deleted", patch: map[string]any{"a": "new"}, ending: true, err: errNotOurs, want: old},
+		{name: "being deleted just before the write", patch: map[string]any{"a": "new"}, before: end, err: errNotOurs, want: old},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				c := clusterWith("settings", nil, maps.Clone(old))
 				c.lost = tt.lost
+				if tt.ending {
+					end(c)
+				}
 				if tt.before != nil {
 					c.before = func() { tt.before(c) }
 				}
 				var end ends
-				err := changeShared(c, end.add, configMap("settings", nil), tt.always, func(*unstructured.Unstructured) map[string]any {
+				settings := configMap("settings", nil)
+				settings.UID = tt.uid
+				err := changeShared(c, end.add, settings, tt.always, func(*unstructured.Unstructured) map[string]any {
 					return map[string]any{"data": tt.patch}
 				})
 				if !errors.Is(err, tt.err) {
@@ -367,21 +376,33 @@ func TestChangeSame(t *testing.T) {
 		return func(c *fakeCluster) { c.put(key, mergeJSON(c.objs[key], patch)) }
 	}
 	replace := func(c *fakeCluster) { c.put(key, deployment()) }
+	ending := edit(map[string]any{"metadata": map[string]any{"deletionTimestamp": "2027-01-02T12:00:00Z"}})
+	asAsked := map[string]any{"replicas": int64(3)}
 	pause := edit(map[string]any{"metadata": map[string]any{"generation": int64(2)}, "spec": map[string]any{"paused": true}})
 	for _, tt := range []struct {
 		name         string
 		then, before func(c *fakeCluster) // after the read, and just before the write
 		lost         int
+		after        func(c *fakeCluster) // after the write without an answer
+		writes       int
 		err          error
 	}{
-		{name: "as it was read"},
-		{name: "only its status changed", before: edit(map[string]any{"status": map[string]any{"replicas": int64(1)}})},
-		{name: "the answer is lost", lost: 1},
+		{name: "as it was read", writes: 1},
+		{name: "as it is asked for already", then: edit(map[string]any{"spec": asAsked})},
+		{name: "only its status changed", before: edit(map[string]any{"status": map[string]any{"replicas": int64(1)}}), writes: 1},
+		{name: "the answer is lost", lost: 1, writes: 1},
+		{name: "the answer is lost, and the change counts as a new spec", lost: 1, after: edit(map[string]any{"metadata": map[string]any{"generation": int64(2)}}), writes: 1},
+		{name: "the answer is lost, and somebody changes the rest of the spec", lost: 1, after: pause, writes: 1, err: errNotOurs},
+		{name: "the answer is lost, and it is being deleted", lost: 1, after: ending, writes: 1, err: errNotOurs},
+		{name: "the answer is lost, and it is replaced", lost: 1, after: replace, writes: 1, err: errNotOurs},
 		{name: "replaced", then: replace, err: errNotOurs},
 		{name: "replaced just before the write", before: replace, err: errNotOurs},
 		{name: "changed", then: pause, err: errNotOurs},
 		{name: "changed just before the write", before: pause, err: errNotOurs},
-		{name: "being deleted", then: edit(map[string]any{"metadata": map[string]any{"deletionTimestamp": "2027-01-02T12:00:00Z"}}), err: errNotOurs},
+		{name: "changed to what is asked for, with the rest of the spec", then: func(c *fakeCluster) { pause(c); edit(map[string]any{"spec": asAsked})(c) }, err: errNotOurs},
+		{name: "changed by somebody to just what is asked for", then: edit(map[string]any{"metadata": map[string]any{"generation": int64(2)}, "spec": asAsked}), err: errNotOurs},
+		{name: "being deleted", then: ending, err: errNotOurs},
+		{name: "being deleted, as it is asked for", then: func(c *fakeCluster) { edit(map[string]any{"spec": asAsked})(c); ending(c) }, err: errNotOurs},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -397,10 +418,15 @@ func TestChangeSame(t *testing.T) {
 				if tt.before != nil {
 					c.before = func() { tt.before(c) }
 				}
+				if tt.after != nil {
+					c.after = func() { tt.after(c) }
+				}
 				err := changeSame(c, &obj, map[string]any{"spec": map[string]any{"replicas": 3}})
-				replicas, _, _ := unstructured.NestedInt64(c.objs[key], "spec", "replicas")
-				if !errors.Is(err, tt.err) || (replicas == 3) != (tt.err == nil) || (len(c.writes) == 1) != (tt.err == nil) {
-					t.Errorf("%v, replicas %d, writes %v", err, replicas, c.writes)
+				if !errors.Is(err, tt.err) || len(c.writes) != tt.writes {
+					t.Errorf("%v, writes %v, want %v and %d", err, c.writes, tt.err, tt.writes)
+				}
+				if replicas, _, _ := unstructured.NestedInt64(c.objs[key], "spec", "replicas"); tt.err == nil && replicas != 3 {
+					t.Errorf("replicas %d", replicas)
 				}
 				if tt.err == nil && ptr.Deref(obj.Spec.Replicas, 0) != 3 {
 					t.Errorf("the answer is %+v", obj.Spec)
@@ -410,6 +436,58 @@ func TestChangeSame(t *testing.T) {
 	}
 	if c := clusterWith("settings", nil, nil); !errors.Is(changeSame(c, configMap("settings", nil), map[string]any{"data": nil}), errNotOurs) || len(c.writes) > 0 {
 		t.Errorf("an object that was never read: writes %v", c.writes)
+	}
+}
+
+// TestOneObjectToTheEnd: from its creation to its deletion only the object that the run
+// made is read, changed and deleted. One that took its name is none of that.
+func TestOneObjectToTheEnd(t *testing.T) {
+	const key = "ConfigMap/ns/one"
+	replace := func(c *fakeCluster) { c.put(key, configMapJSON("one", map[string]any{"of": "another"})) }
+	for _, tt := range []struct {
+		name          string
+		first, second func(c *fakeCluster) // after the creation, and after the early release
+		readErr       error
+		endErrs       [2]error // of the early release and of the cleanup
+		left          bool
+	}{
+		{name: "itself"},
+		{name: "replaced before the first read", first: replace, readErr: errNotOurs, endErrs: [2]error{errNotOurs, errNotOurs}, left: true},
+		{name: "replaced after the early release", second: replace, endErrs: [2]error{nil, errNotOurs}, left: true},
+		{name: "being deleted", first: func(c *fakeCluster) {
+			c.put(key, mergeJSON(c.objs[key], map[string]any{"metadata": map[string]any{"deletionTimestamp": "2027-01-02T12:00:00Z"}}))
+		}, readErr: errNotOurs},
+		{name: "gone", first: func(c *fakeCluster) { delete(c.objs, key) }, readErr: apierrors.NewNotFound(schema.GroupResource{Resource: "ConfigMap"}, "one")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, obj := &fakeCluster{}, configMap("one", nil)
+				if err := c.Create(t.Context(), obj); err != nil || obj.UID == "" {
+					t.Fatalf("%v, uid %q", err, obj.UID)
+				}
+				step := func(f func(c *fakeCluster)) {
+					if f != nil {
+						f(c)
+					}
+				}
+				step(tt.first)
+				err := same(c, obj).stays(t.Context(), &corev1.ConfigMap{})
+				if (err == nil) != (tt.readErr == nil) || err != nil && !errors.Is(err, tt.readErr) && !(apierrors.IsNotFound(err) && apierrors.IsNotFound(tt.readErr)) {
+					t.Errorf("read: %v, want %v", err, tt.readErr)
+				}
+				early := deleteSame(c, obj)
+				step(tt.second)
+				if end := deleteSame(c, obj); !errors.Is(early, tt.endErrs[0]) || !errors.Is(end, tt.endErrs[1]) {
+					t.Errorf("released with %v, cleaned up with %v, want %v", early, end, tt.endErrs)
+				}
+				if data := c.objs[key]["data"]; (c.objs[key] != nil) != tt.left || tt.left && !reflect.DeepEqual(data, map[string]any{"of": "another"}) {
+					t.Errorf("left %v, want the other one %v", c.objs[key], tt.left)
+				}
+			})
+		})
+	}
+	if c := clusterWith("settings", nil, nil); !errors.Is(deleteSame(c, configMap("settings", nil)), errNotOurs) || c.objs[settingsKey] == nil {
+		t.Error("an object without a uid stands for any")
 	}
 }
 

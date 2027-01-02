@@ -3,7 +3,9 @@ package e2e
 // No build tag, as realcard_test.go: make test-unit checks this without a
 // cluster (ownership_unit_test.go).
 //
-// What the suite makes or changes of a cluster that others use too. An object is
+// What the suite makes or changes of a cluster that others use too. Which object is
+// meant is settled once, by its uid from the creation or the first read (shared): each
+// later read, change and deletion wants that one. An object is
 // the run's own when it carries the run's mark, and is deleted only while it does,
 // by its uid. A change of a shared object is put back only while the object is
 // the same one and still says what the suite wrote. What puts it back is
@@ -108,10 +110,13 @@ func createOwned(ctx context.Context, c ownClient, atEnd func(func() error), obj
 		maps.Copy(labels, obj.GetLabels())
 		labels[runLabel] = runMark
 		obj.SetLabels(labels)
-		atEnd(func() error { return deleteIf(c, obj, made) }) //nolint:contextcheck // the end of a test has its own time
+		var uid types.UID // unknown while, or when, the creation has no answer
+		ours := func(live metav1.Object) bool { return made(live) && (uid == "" || live.GetUID() == uid) }
+		atEnd(func() error { return deleteIf(c, obj, ours) }) //nolint:contextcheck // the end of a test has its own time
 		if err := c.Create(ctx, obj); err != nil {
 			return fmt.Errorf("create %s: %w", obj.GetName(), err)
 		}
+		uid = obj.GetUID()
 	}
 	return nil
 }
@@ -138,30 +143,47 @@ func deleteIf(c ownClient, obj client.Object, ours func(metav1.Object) bool, opt
 	})
 }
 
-// shared is an object of the cluster that the run changes and does not own.
+// deleteSame deletes the object that obj was made or read as, and no other of its
+// name: without a uid that is none.
+func deleteSame(c ownClient, obj client.Object) error {
+	uid := obj.GetUID()
+	return deleteIf(c, obj, func(live metav1.Object) bool { return uid != "" && live.GetUID() == uid })
+}
+
+// shared is one object of the cluster, whatever has its name later.
 type shared struct {
 	c    ownClient
 	obj  client.Object
 	name string
-	uid  types.UID // of the first read
+	uid  types.UID // of obj, or of the first read when obj has none
 }
 
-// read is the object as it is now: an error when another one has its name.
-func (s *shared) read(ctx context.Context) (*unstructured.Unstructured, error) {
+func same(c ownClient, obj client.Object) *shared { return &shared{c: c, obj: obj, uid: obj.GetUID()} }
+
+// into reads the object as it is now: an error when another one has its name.
+func (s *shared) into(ctx context.Context, live client.Object) error {
 	gvk, err := s.c.GroupVersionKindFor(s.obj)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	s.name = named(gvk, s.obj)
-	live := &unstructured.Unstructured{}
-	live.SetGroupVersionKind(gvk)
+	live.GetObjectKind().SetGroupVersionKind(gvk)
 	if err := s.c.Get(ctx, client.ObjectKeyFromObject(s.obj), live); err != nil {
-		return nil, fmt.Errorf("read %s: %w", s.name, err)
+		return fmt.Errorf("read %s: %w", s.name, err)
 	}
 	if s.uid = cmp.Or(s.uid, live.GetUID()); s.uid != live.GetUID() {
-		return nil, fmt.Errorf("%s was replaced by another one: %w", s.name, errNotOurs)
+		return fmt.Errorf("%s was replaced by another one: %w", s.name, errNotOurs)
 	}
-	return live, nil
+	return nil
+}
+
+// stays is into for an object that is to stay: an error also when it is being deleted.
+func (s *shared) stays(ctx context.Context, live client.Object) error {
+	err := s.into(ctx, live)
+	if err == nil && live.GetDeletionTimestamp() != nil {
+		err = fmt.Errorf("%s is being deleted: %w", s.name, errNotOurs)
+	}
+	return err
 }
 
 // write sends the merge patch, which the API server refuses when anybody wrote
@@ -209,28 +231,53 @@ func valuesAt(live, patch map[string]any) map[string]any {
 	return out
 }
 
+// mergeJSON is what the merge patch p makes of o.
+func mergeJSON(o, p map[string]any) map[string]any {
+	out := maps.Clone(o)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for k, v := range p {
+		old, _ := out[k].(map[string]any)
+		if m, ok := v.(map[string]any); ok {
+			out[k] = mergeJSON(old, m)
+		} else if out[k] = v; v == nil {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
 // changeSame sends the merge patch to the object that was read as obj: the one with its
 // uid and generation, so the same spec, and not being deleted. The API server refuses it
-// when anybody wrote since the last look, and each try looks again. obj is then the answer.
+// when anybody wrote since the last look, and each try looks again. Another generation is
+// taken only when a write sent here had no answer and the whole spec is what it asked for.
+// obj is then the answer.
 func changeSame(c ownClient, obj client.Object, patch map[string]any, opts ...client.PatchOption) error {
 	wrote, err := plain(patch)
 	if err != nil {
 		return err
 	}
-	s := &shared{c: c, obj: obj, uid: obj.GetUID()}
+	s := same(c, obj)
 	if s.uid == "" {
 		return fmt.Errorf("%s was never read: %w", obj.GetName(), errNotOurs)
 	}
+	var asked any // the spec after a write that had no answer
 	return again(func(ctx context.Context) error {
-		live, err := s.read(ctx)
-		if err != nil {
+		live := &unstructured.Unstructured{}
+		if err := s.stays(ctx, live); err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(valuesAt(live.Object, wrote), wrote) { // else the answer to the write was lost
-			if live.GetGeneration() != obj.GetGeneration() || live.GetDeletionTimestamp() != nil {
-				return fmt.Errorf("%s is being deleted or was changed by somebody else: %w", s.name, errNotOurs)
+		if live.GetGeneration() != obj.GetGeneration() {
+			if asked == nil || !reflect.DeepEqual(live.Object["spec"], asked) {
+				return fmt.Errorf("%s was changed by somebody else: %w", s.name, errNotOurs)
 			}
+		} else if !reflect.DeepEqual(valuesAt(live.Object, wrote), wrote) {
+			want := mergeJSON(live.Object, wrote)["spec"]
 			if err := s.write(ctx, live, wrote, opts...); err != nil {
+				if !apierrors.IsConflict(err) {
+					asked = want
+				}
 				return err
 			}
 		}
@@ -243,13 +290,14 @@ func changeSame(c ownClient, obj client.Object, patch map[string]any, opts ...cl
 // gives atEnd what puts the old values back. That leaves alone an object that was
 // replaced since obj was read, when it has a uid, or since the first look, or that no
 // longer says what was written here, unless always is set: for
-// the simulated driver's cluster, and for an object that is the run's own.
+// the simulated driver's cluster, and for an object that is the run's own. One that is
+// being deleted is not changed.
 func changeShared(c ownClient, atEnd func(func() error), obj client.Object, always bool, change func(live *unstructured.Unstructured) map[string]any) error {
-	s := &shared{c: c, obj: obj, uid: obj.GetUID()}
+	s := same(c, obj)
 	var before, wrote map[string]any
-	if err := again(func(ctx context.Context) error {
-		live, err := s.read(ctx)
-		if err != nil {
+	if err := again(func(ctx context.Context) (err error) {
+		live := &unstructured.Unstructured{}
+		if err := s.stays(ctx, live); err != nil {
 			return err
 		}
 		patch := change(live)
@@ -266,8 +314,8 @@ func changeShared(c ownClient, atEnd func(func() error), obj client.Object, alwa
 	}
 	atEnd(func() error {
 		return again(func(ctx context.Context) error {
-			live, err := s.read(ctx)
-			if err != nil {
+			live := &unstructured.Unstructured{}
+			if err := s.into(ctx, live); err != nil {
 				return fmt.Errorf("put back %v: %w", before, err)
 			}
 			now := valuesAt(live.Object, wrote)
@@ -281,8 +329,8 @@ func changeShared(c ownClient, atEnd func(func() error), obj client.Object, alwa
 		})
 	})
 	return again(func(ctx context.Context) error {
-		live, err := s.read(ctx)
-		if err != nil {
+		live := &unstructured.Unstructured{}
+		if err := s.stays(ctx, live); err != nil {
 			return err
 		}
 		now := valuesAt(live.Object, wrote)
@@ -327,18 +375,14 @@ func undo(live, before map[string]any) map[string]any {
 // changes for the suite, what they were. ours judges the object before that, with
 // the one of the start.
 func keepShared(c ownClient, atEnd func(func() error), obj client.Object, parts func(live *unstructured.Unstructured) map[string]any, ours func(live, before *unstructured.Unstructured) error) error {
-	s := &shared{c: c, obj: obj}
-	var before *unstructured.Unstructured
-	if err := again(func(ctx context.Context) (err error) {
-		before, err = s.read(ctx)
-		return err
-	}); err != nil {
+	s, before := same(c, obj), &unstructured.Unstructured{}
+	if err := again(func(ctx context.Context) error { return s.into(ctx, before) }); err != nil {
 		return err
 	}
 	atEnd(func() error {
 		return again(func(ctx context.Context) error {
-			live, err := s.read(ctx)
-			if err != nil {
+			live := &unstructured.Unstructured{}
+			if err := s.into(ctx, live); err != nil {
 				return err
 			}
 			back := undo(parts(live), parts(before))

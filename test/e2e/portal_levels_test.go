@@ -182,7 +182,11 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	if err != nil || code != http.StatusSeeOther {
 		t.Fatalf("POST /assign on a full pool: %d (%v), want 303; body %.500s", code, err, textOfHTML(resp))
 	}
-	full := poolBAssignment(s.mine, "e2e-full", card.second.slice)
+	// The one that the portal made, with its uid: what is deleted and looked at from here.
+	full := waitForAssignment(t, poolBAssignment(s.mine, "e2e-full", card.second.slice), time.Minute, "made by the portal", func(*v1alpha1.GPUReservation) bool { return true })
+	if m := full.Spec.Memory; full.Spec.Pool != secondPool || m == nil || m.Cmp(*sliceOf(card.second.slice)) != 0 || full.Spec.Requester != testUser {
+		t.Fatalf("the portal made %+v, want %s of %s for %s", full.Spec, card.second.slice, secondPool, testUser)
+	}
 	// It waits on the list: deleted first at the end, so it never takes a
 	// device the next test needs.
 	t.Cleanup(func() { deleteAssignment(t, full) })

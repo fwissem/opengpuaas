@@ -566,5 +566,9 @@ func endedThenReused(t *testing.T, fx workflowFixtures) {
 		err := user.Create(ctx, again)
 		return err == nil, fmt.Sprint(err)
 	})
+	t.Cleanup(func() { // it is gone before the end of the first one looks at the name
+		deleteAssignment(t, again)
+		waitDeleted(t, again)
+	})
 	waitReserved(t, again)
 }
