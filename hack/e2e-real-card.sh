@@ -16,10 +16,10 @@ fail() { echo "FAIL: $1"; exit 1; }
 [ $# -eq 8 ] || fail "want 8 arguments, got $#: run make e2e-real-card GROUP=..."
 go="$1" group="$2" want="$3" timeout="${E2E_TIMEOUT:-}" parallel="${E2E_PARALLEL:-}"
 [ -n "$go" ] || fail "no go command"
-# The right to change policy parameters: these two groups need it, each its own, and
-# no other group runs with it.
+# The right to change the cluster's settings (outage: to stop its exporter and its
+# controller): these groups need it, each its own, and no other group runs with it.
 right=""
-case "$group" in settings | idle) right="$group" ;; esac
+case "$group" in settings | idle | outage) right="$group" ;; esac
 [ "${E2E_CHANGE_SETTINGS:-}" = "$right" ] || fail "E2E_CHANGE_SETTINGS is '${E2E_CHANGE_SETTINGS:-}', want '$right' for the group $group"
 [[ $timeout =~ ^[1-9][0-9]*[hms]([0-9]+[ms])*$ ]] || fail "E2E_TIMEOUT is '$timeout', want a time as 120m"
 [[ $parallel =~ ^[1-9][0-9]*$ ]] || fail "E2E_PARALLEL is '$parallel', want a number"
@@ -70,7 +70,7 @@ done
 [ "${#left[@]}" -eq 0 ] || echo "e2e-real-card $group: left out by name: ${left[*]}"
 out="$(mktemp)" || fail "no temporary file"
 trap 'rm -f -- "$out"' EXIT
-E2E_REAL_CARD=1 "$go" test -tags e2e -count=1 -v ./test/e2e/ -timeout "$timeout" -parallel "$parallel" "${args[@]}" 2>&1 | tee -- "$out"
+E2E_REAL_CARD=1 "$go" test -tags e2e,realcard -count=1 -v ./test/e2e/ -timeout "$timeout" -parallel "$parallel" "${args[@]}" 2>&1 | tee -- "$out"
 rc=("${PIPESTATUS[@]}")
 echo "e2e-real-card: go test ended with ${rc[0]}"
 

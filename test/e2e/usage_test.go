@@ -344,6 +344,37 @@ func (u *deviceUse) waitExporter(t *testing.T, timeout, over time.Duration, afte
 	})
 }
 
+// exporterNamespace is where the exporter runs, as the controller has it.
+func exporterNamespace(t *testing.T) string {
+	t.Helper()
+	if ns, set := controllerArg(t, "activity-namespace"); set {
+		return ns
+	}
+	return usage.DefaultPrometheusNamespace
+}
+
+// cardOf is the node of the one real card, and what the driver publishes of it.
+func cardOf(t *testing.T) (node string, devices []publishedDevice) {
+	t.Helper()
+	var published resourcev1.ResourceSliceList
+	if err := k8sClient.List(opContext(t), &published); err != nil {
+		t.Fatalf("list resource slices: %v", err)
+	}
+	devices, err := currentDevices(published.Items, card.first.driver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range published.Items {
+		if s.Spec.Driver == card.first.driver && s.Spec.NodeName != nil {
+			node = *s.Spec.NodeName
+		}
+	}
+	if node == "" || len(devices) == 0 {
+		t.Fatalf("the driver %s publishes %d devices on the node %q", card.first.driver, len(devices), node)
+	}
+	return node, devices
+}
+
 // exporterTargetOf is ga's device as the exporter's series name it.
 func exporterTargetOf(t *testing.T, ga *v1alpha1.GPUReservation) exporterTarget {
 	t.Helper()
@@ -351,22 +382,11 @@ func exporterTargetOf(t *testing.T, ga *v1alpha1.GPUReservation) exporterTarget 
 	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) != 1 {
 		t.Fatalf("claim %s does not hold one device: %+v", claim.Name, claim.Status.Allocation)
 	}
-	namespace, set := controllerArg(t, "activity-namespace")
-	if !set {
-		namespace = usage.DefaultPrometheusNamespace
-	}
 	res := claim.Status.Allocation.Devices.Results[0]
-	var published resourcev1.ResourceSliceList
-	if err := k8sClient.List(opContext(t), &published); err != nil {
-		t.Fatalf("list resource slices: %v", err)
-	}
-	devices, err := currentDevices(published.Items, res.Driver)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, devices := cardOf(t)
 	for _, d := range devices {
 		if d.pool == res.Pool && d.Name == res.Device {
-			to, err := deviceTarget(d.Device, res.Driver, namespace, card.first.slice)
+			to, err := deviceTarget(d.Device, res.Driver, exporterNamespace(t), ga.Spec.Memory.String())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -382,8 +402,12 @@ func exporterTargetOf(t *testing.T, ga *v1alpha1.GPUReservation) exporterTarget 
 // does a pod that is gone without a last look at it (settleLoad).
 func startLoadPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 	t.Helper()
+	image := os.Getenv(loadImageEnv) // not the idle times: a run without them has a load too
+	if image == "" {
+		t.Fatalf("%s is not set: a load needs it", loadImageEnv)
+	}
 	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
-	makeLoadPod(pod, requireActivitySource(t).loadImage)
+	makeLoadPod(pod, image)
 	startPod(t, pod)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -407,6 +431,9 @@ func startLoadPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 
 var errPodReplaced = errors.New("the pod is another one or being deleted")
 
+// startedPods are the pods that startPod made in this run, by uid.
+var startedPods sync.Map
+
 // startPod creates the pod and waits until it runs; pod is then the one of the
 // cluster. The time covers the first pull of the load's image.
 func startPod(t *testing.T, pod *corev1.Pod) {
@@ -414,6 +441,7 @@ func startPod(t *testing.T, pod *corev1.Pod) {
 	if err := k8sClient.Create(opContext(t), pod); err != nil {
 		t.Fatalf("create pod %s: %v", pod.Name, err)
 	}
+	startedPods.Store(pod.UID, pod.Namespace+"/"+pod.Name)
 	poll(t, 5*time.Minute, "pod "+pod.Name+" Running", func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 			return false, err.Error()
@@ -612,11 +640,19 @@ func TestUsageFigures(t *testing.T) {
 func realUsageFigures(t *testing.T, set usageSettings) {
 	began := clusterNow(t)
 	_, ga := reservedAssignment(t, "usage")
-	u := useOf(t, ga)
+	figuresAgree(t, set, useOf(t, ga), began, func() {})
+}
+
+// figuresAgree loads u's device and is red unless the product's figures are the
+// exporter's. began is before the reservation; underLoad is called while it runs.
+func figuresAgree(t *testing.T, set usageSettings, u *deviceUse, began time.Time, underLoad func()) {
+	t.Helper()
+	ga := u.ga
 	u.busy(t)
 	waitForAssignment(t, ga, set.wait, "Idle False (Active) during the load", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionFalse, v1alpha1.ReasonActive) && g.Status.Usage != nil && g.Status.Usage.LastActivity != nil
 	})
+	underLoad()
 	// Long enough for an average above 0 beside the quiet minutes before.
 	time.Sleep(set.wait)
 	stillRunning(t, u.pod)
@@ -628,7 +664,7 @@ func realUsageFigures(t *testing.T, set usageSettings) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &g); err != nil {
 			return false, err.Error()
 		}
-		if err := judgeFigures(g.Status.Usage, during, all, card.first.slice, card.first.sizeList()); err != nil {
+		if err := judgeFigures(g.Status.Usage, during, all, ga.Spec.Memory.String(), card.first.sizeList()); err != nil {
 			return false, err.Error()
 		}
 		return true, ""

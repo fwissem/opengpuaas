@@ -229,6 +229,17 @@ func exporterSample(v []json.RawMessage) (time.Time, float64, error) {
 	return time.UnixMilli(int64(math.Round(at * 1000))).UTC(), value, nil
 }
 
+// thanosResult is the part of a Prometheus query answer the test reads.
+type thanosResult struct {
+	Status string `json:"status"`
+	Data   struct {
+		Result []struct {
+			Metric map[string]string `json:"metric"`
+			Value  []any             `json:"value"`
+		} `json:"result"`
+	} `json:"data"`
+}
+
 // oneDevice are the figures when there is one device: two are never added up, and
 // neither may stand for the other.
 func oneDevice(read map[exporterDevice]exporterRead) (exporterRead, error) {

@@ -204,8 +204,8 @@ func TestCardSettingsRecut(t *testing.T) {
 // for it: in idle the release alone, which starts there Off.
 func TestMayChange(t *testing.T) {
 	session := map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m", exporterReaderEnv: "a/b", exporterReaderUIDEnv: readerUID}
-	idle := maps.Clone(session)
-	idle[changeSettingsEnv] = idleGroup
+	idle, outage := maps.Clone(session), maps.Clone(session)
+	idle[changeSettingsEnv], outage[changeSettingsEnv] = idleGroup, outageGroup
 	for _, tt := range []struct {
 		name             string
 		env              func(string) string
@@ -217,6 +217,7 @@ func TestMayChange(t *testing.T) {
 		{"journeys, mixed, recut", realEnv(nil), false, false, ownIdle()},
 		{settingsGroup, realEnv(map[string]string{changeSettingsEnv: settingsGroup}), true, false, ownIdle()},
 		{idleGroup, realEnv(idle), false, true, idleParams{2 * time.Minute, 5 * time.Minute, false}},
+		{outageGroup, realEnv(outage), false, false, idleParams{2 * time.Minute, 5 * time.Minute, true}},
 	} {
 		c, err := readCardSettings(tt.env)
 		if err != nil {

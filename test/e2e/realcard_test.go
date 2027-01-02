@@ -51,14 +51,17 @@ const (
 	exporterReaderEnv    = "E2E_EXPORTER_READER"
 	exporterReaderUIDEnv = "E2E_EXPORTER_READER_UID"
 
-	// The one right to change policy parameters on a real card: the name of the
-	// group that runs, settingsGroup or idleGroup. hack/e2e-real-card.sh
-	// refuses it with any other group, and these two without it. The session saves
-	// the parameters before, and restores and compares them after, also after a
-	// run that was killed; each scenario puts its own change back too.
+	// The one right to change the cluster's own settings on a real card: the name of
+	// the group that runs, settingsGroup or idleGroup for policy parameters, or
+	// outageGroup for the exporter of the node and the controller, which it stops and
+	// starts. hack/e2e-real-card.sh refuses it with any other group, and these three
+	// without it. The session saves what they change before, and restores and compares
+	// it after, also after a run that was killed; each scenario puts its own change
+	// back too.
 	changeSettingsEnv = "E2E_CHANGE_SETTINGS"
 	settingsGroup     = "settings"
 	idleGroup         = "idle"
+	outageGroup       = "outage"
 
 	// Only TestStaticLayoutChangeFlagsReservation needs these two. The suite
 	// cannot cut a real card: the command does, as bash <command> away, then
@@ -122,14 +125,16 @@ func readIdleParams(threshold, delay, release string) (idleParams, error) {
 	return p, errors.Join(errs[:]...)
 }
 
-// changeable are the policy parameters that each of the two groups may change on
-// a real card, and no other group may change any.
+// changeable are the policy parameters that each group with the right to change
+// something may change on a real card (outageGroup none), and no other group may
+// change any.
 var changeable = map[string][]string{
 	settingsGroup: {
 		"stopGracePeriod", "timedDefault.default", "timedMaximum.default", "teamLabel", "migMode", "migTechnologyPreviewAcknowledged",
 		hwprofile.ParamProfiles, "expiryNoticeHours", "notificationEvents",
 	},
-	idleGroup: {usage.ParamIdleRelease},
+	idleGroup:   {usage.ParamIdleRelease},
+	outageGroup: {},
 }
 
 // mayChange reports whether the suite may change a policy parameter: each one
@@ -194,7 +199,7 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 			errs = append(errs, fmt.Errorf("%s=%q is no uid of a Namespace", clusterUIDEnv, set.cluster))
 		}
 		if set.changes = changes; changes != "" && changeable[changes] == nil {
-			errs = append(errs, fmt.Errorf("%s=%q: want %s or %s", changeSettingsEnv, changes, settingsGroup, idleGroup))
+			errs = append(errs, fmt.Errorf("%s=%q: want %s, %s or %s", changeSettingsEnv, changes, settingsGroup, idleGroup, outageGroup))
 		}
 		errs = append(errs, set.ofSession(getenv)...)
 		if err := errors.Join(errs...); err != nil {
@@ -347,14 +352,11 @@ func (c cardSettings) checkPublished(pools string, published []resourcev1.Resour
 			return "", fmt.Errorf("the driver %s publishes devices of the cards %s and %s, want one card", p.driver, parent, of)
 		}
 		parent = of
-		memory, ok := d.Capacity["memory"]
-		if !ok {
-			memory, ok = d.Capacity[resourcev1.QualifiedName(p.driver+"/memory")]
-		}
+		memory, ok := deviceMemory(d.Device, p.driver)
 		if !ok {
 			return "", fmt.Errorf("device %s of %s publishes no memory", d.Name, p.driver)
 		}
-		memories = append(memories, memory.Value)
+		memories = append(memories, memory)
 	}
 	if len(memories) == 0 {
 		return "", fmt.Errorf("the driver %s=%s publishes no device", gpuDriverEnv, p.driver)
@@ -553,6 +555,16 @@ func deviceText(d resourcev1.Device, driver, name string) string {
 		}
 	}
 	return ""
+}
+
+// deviceMemory is the memory of a device, and whether it publishes one.
+func deviceMemory(d resourcev1.Device, driver string) (resource.Quantity, bool) {
+	for _, key := range []string{"memory", driver + "/memory"} {
+		if c, ok := d.Capacity[resourcev1.QualifiedName(key)]; ok {
+			return c.Value, true
+		}
+	}
+	return resource.Quantity{}, false
 }
 
 // cut fills in what follows from the asked size and the layout of each card.

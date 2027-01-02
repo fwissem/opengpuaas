@@ -30,6 +30,9 @@ const (
 	mixedCut = "9728Mi,9728Mi,19968Mi,40192Mi"
 )
 
+// realCardTags are the build tags that hack/e2e-real-card.sh runs the groups with.
+var realCardTags = []string{"e2e", "realcard"}
+
 // realCardGroups are the groups of make e2e-real-card, each with the size it
 // asks for and the cut of its card (the memory of a card that is not cut is the
 // site's: the value here only says that slice and card are one).
@@ -40,13 +43,18 @@ var realCardGroups = []struct{ name, size, layout string }{
 	{settingsGroup, "9728Mi", smallCut},
 	{"use", "19968Mi", mixedCut},
 	{idleGroup, "19968Mi", mixedCut},
+	{outageGroup, "19968Mi", mixedCut},
+	{"observe", "19968Mi", mixedCut},
+	{"layout", "40192Mi", mixedCut},
 	{"recut", "9728Mi", smallCut},
 	{"whole", "81920Mi", "81920Mi"},
+	{"wholecard", "81920Mi", "81920Mi"},
 }
 
 // inTwoGroups are the scenarios that show something else on another card.
 var inTwoGroups = map[string]string{
 	"TestUsageHistoryWritten": "use and memory of a slice; of a whole card its power and temperature too",
+	"TestCardLeftEmpty":       "what the scenarios before it in the group left on the card",
 }
 
 // journeysNowhere are the journeys that no cut of one real card can show.
@@ -340,7 +348,7 @@ func waysTo(t *testing.T, sources map[string]string, roots []string, targets ...
 // scenario (noGrantOnRealCard).
 func TestRealCardMakesNoReader(t *testing.T) {
 	grants := []string{"serviceAccountToken", "bindClusterRole"}
-	makefile, sources := readMakefile(t), sourcesOf(t, false, "e2e")
+	makefile, sources := readMakefile(t), sourcesOf(t, false, realCardTags...)
 	roots := []string{"TestMain"}
 	for _, g := range realCardGroups {
 		names, _, err := realCardList(makefile, g.name)
@@ -395,10 +403,10 @@ func readMakefile(t *testing.T) string {
 }
 
 // TestRealCardListNamesTests: every name of the list is a scenario of the
-// static build, each group has its number of them, and none of them is also
+// build for a real card, each group has its number of them, and none of them is also
 // left out.
 func TestRealCardListNamesTests(t *testing.T) {
-	makefile, static := readMakefile(t), testsOf(t, false, "e2e")
+	makefile, static := readMakefile(t), testsOf(t, false, realCardTags...)
 	if len(static) < 100 {
 		t.Fatalf("only %d tests found in the e2e build: the search is broken", len(static))
 	}
@@ -449,6 +457,47 @@ func TestRealCardListNamesTests(t *testing.T) {
 		if !everywhere[n] {
 			t.Errorf("%s is left out and is no test", n)
 		}
+	}
+}
+
+// TestRealCardParts: the parts that a group must be seen to pass are those that its
+// scenarios have in the code, each one, and every scenario of zcard_test.go with parts
+// names them all.
+func TestRealCardParts(t *testing.T) {
+	makefile, source := readMakefile(t), sourcesOf(t, true)["zcard_test.go"]
+	inCode := map[string]bool{}
+	top := ""
+	for line := range strings.Lines(source) {
+		if m := testFunc.FindStringSubmatch(line); m != nil {
+			top = m[1]
+		}
+		if m := regexp.MustCompile(`t\.Run\("([^"]*)"`).FindStringSubmatch(line); m != nil {
+			inCode[top+"/"+m[1]] = true
+		}
+	}
+	listed := map[string]bool{}
+	for _, g := range realCardGroups {
+		if _, ok := makefileVar(makefile, "E2E_REAL_CARD_"+strings.ToUpper(g.name)+"_PARTS"); !ok {
+			continue
+		}
+		names, count, err := realCardList(makefile, g.name+"_parts")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range checkRealCardList(names, count, inCode) {
+			t.Errorf("the parts of %s: %s", g.name, w)
+		}
+		for _, n := range names {
+			listed[n] = true
+		}
+	}
+	for _, n := range slices.Sorted(maps.Keys(inCode)) {
+		if !listed[n] {
+			t.Errorf("%s is in no group's parts", n)
+		}
+	}
+	if len(inCode) != 19 {
+		t.Errorf("%d parts in the code, want 19: %v", len(inCode), slices.Sorted(maps.Keys(inCode)))
 	}
 }
 
@@ -625,8 +674,8 @@ func TestRealCardScript(t *testing.T) {
 	}
 }
 
-// TestRealCardScriptChangeSettings: only the two groups for it run with the right
-// to change policy parameters, each with its own, and never without.
+// TestRealCardScriptChangeSettings: only the groups for it run with the right to
+// change the cluster's settings, each with its own, and never without.
 func TestRealCardScriptChangeSettings(t *testing.T) {
 	const passed = "--- PASS: TestA (1.00s)\n"
 	for _, tt := range []struct {
@@ -635,6 +684,10 @@ func TestRealCardScriptChangeSettings(t *testing.T) {
 	}{
 		{settingsGroup, settingsGroup, true},
 		{idleGroup, idleGroup, true},
+		{outageGroup, outageGroup, true},
+		{outageGroup, "", false},
+		{outageGroup, idleGroup, false},
+		{"observe", outageGroup, false},
 		{settingsGroup, "", false},
 		{idleGroup, "", false},
 		{settingsGroup, idleGroup, false},

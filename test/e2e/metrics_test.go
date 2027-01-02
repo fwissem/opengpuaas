@@ -299,17 +299,6 @@ func TestMetricsEndpointsRequireAuthorization(t *testing.T) {
 	}
 }
 
-// thanosResult is the part of a Prometheus query answer the test reads.
-type thanosResult struct {
-	Status string `json:"status"`
-	Data   struct {
-		Result []struct {
-			Metric map[string]string `json:"metric"`
-			Value  []any             `json:"value"`
-		} `json:"result"`
-	} `json:"data"`
-}
-
 // thanosHost is the host of the platform Thanos querier's route.
 func thanosHost() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -360,6 +349,9 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	}
 	hc := &http.Client{Timeout: 30 * time.Second, Transport: ingressTransport(t, host, discoverOAuth(t))}
 	u := "https://" + host + "/api/v1/query?query=" + url.QueryEscape(query)
+	if card.real {
+		u += "&partial_response=false" // what one stack did not say must not look like nothing
+	}
 	ask := func() (thanosResult, error) {
 		var r thanosResult
 		req, err := http.NewRequest(http.MethodGet, u, nil)

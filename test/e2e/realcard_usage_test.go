@@ -40,8 +40,9 @@ const (
 	// 1 %, 24 gave 3 % on a 20 GB slice of an A100 (14 December 2026).
 	loadLoops = 24
 	// loadPodDeadline ends the load when the test that started it cannot, as
-	// after go test -timeout. No scenario holds its pod that long.
-	loadPodDeadline = time.Hour
+	// after go test -timeout. No scenario holds its pod that long: TestIdleFlag does
+	// for about an hour.
+	loadPodDeadline = 2 * time.Hour
 
 	// sampleAge is how long before its end a load can have its last sample of
 	// use: an exporter that refreshes each minute, read each half minute.
