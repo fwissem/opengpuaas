@@ -50,7 +50,7 @@
 
 ### Mark pools default, open a pool to a team, set quotas
 
-1. Open **Pools** in the Administration menu. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**. A cluster administrator makes its pool: with **Create a pool** where the operator installed the application, else by hand (see "Pools and sizes" below). Where the operator installed the application, only a cluster administrator sees these card models, and the pools that are still being prepared.
+1. Open **Pools** in the Administration menu. Every pool of the installation is listed. A card model that no pool selects is listed under **Card models without a pool**. A cluster administrator makes its pool: with **Create a pool** where the operator installed the application, else by hand (see "Pools and sizes" below). Where the operator installed the application, this list shows these card models, and the pools that are still being prepared, only to a cluster administrator.
 2. For a pool, set its **Display name**, its **Service level** (**Default pool (every level)**, which every team may use; **Level X and above**; or **Grant only**, for the teams it is granted to), its **Quota per team** and its **Lifetime limit per team**, then press **Save**. While that limit is 0, the pool says "Lifetime requests can be made but none can become active: limit 0", or names the teams whose own override lets them activate one.
 3. To change one team only, open **Teams** and choose the team.
 4. Under **Pools for this team**, switch a pool on or off for the team, or give it a non-default pool, and set a **Quota override** or a **Lifetime limit override**; press **Save**. **Use the pool defaults** removes the overrides.
