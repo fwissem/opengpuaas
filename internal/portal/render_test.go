@@ -213,8 +213,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 	n := quotaFixture(t)
 	setLevel(n, "team-b", "")
 	pages["alice no access refusal /assign"] = n.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true).Body.String()
-	// The usage charts (decision 38): a slice gone idle with its release
-	// scheduled, whole cards at work with their power and a gap in the
+	// The usage charts (decision 38): a slice gone idle,
+	// whole cards at work with their power and a gap in the
 	// readings, and a reservation without a reading yet; 24 hours and 14
 	// days.
 	u := newTestServer(t)

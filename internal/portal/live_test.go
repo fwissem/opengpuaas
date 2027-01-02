@@ -178,7 +178,7 @@ func TestVersionFollowsWhatTheUserSees(t *testing.T) {
 // measured reservation: the figures (peak, average, GPU seconds, sampledAt)
 // move no version, or every page of figures would reload each interval.
 // What the pages show as a state does: the phase, the device, the usage
-// state (unknown, idle since, release scheduled), a deletion, the waiting
+// state (unknown, idle since), a deletion, the waiting
 // place, the Lifetime approval and its condition, and the spec (generation).
 func TestVersionIgnoresTheUsageFigures(t *testing.T) {
 	t.Parallel()

@@ -850,7 +850,7 @@ func poolSlice(ga *v1alpha1.GPUReservation, title string, wholeCard bool) string
 // adminProblem is the warning chip of the worst problem of ga, in this order
 // (decision 33): no team label (or another loss of team access), no level,
 // card unhealthy (Part B), in maintenance, maintenance scheduled (Part B),
-// mode mismatch, team over quota, release scheduled, idle, waiting for
+// mode mismatch, team over quota, idle, waiting for
 // capacity (Part B); why explains it
 // for the panel. "" when there is none.
 func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why string) {

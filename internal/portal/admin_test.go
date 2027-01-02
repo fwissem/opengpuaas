@@ -1034,8 +1034,8 @@ func TestAdminDetailPanel(t *testing.T) {
 }
 
 // TestAdminProblem (decision 33): the warning chip names the worst problem,
-// no team label > no level > mode mismatch > team over quota > release
-// scheduled > idle; none for a reservation without one.
+// no team label > no level > mode mismatch > team over quota > idle; none
+// for a reservation without one.
 func TestAdminProblem(t *testing.T) {
 	t.Parallel()
 	cond := func(typ, status, reason string) metav1.Condition {

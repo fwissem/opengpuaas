@@ -59,8 +59,8 @@ const (
 var endedPhases = []v1alpha1.GPUReservationPhase{v1alpha1.PhaseReleasing, v1alpha1.PhaseFailed}
 
 // decidable tells whether ga still runs at now, so that a decision on it
-// means something: not being deleted, released or failed, and not released
-// for inactivity or past its Expired grace, by the rule the controller
+// means something: not being deleted, released or failed, and not
+// past its Expired grace, by the rule the controller
 // closes a request with (reservation.LifetimeRequestClosed).
 func decidable(ga *v1alpha1.GPUReservation, now time.Time) bool {
 	return ga.DeletionTimestamp == nil && !slices.Contains(endedPhases, ga.Status.Phase) &&
