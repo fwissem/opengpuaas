@@ -878,8 +878,6 @@ func adminProblem(ga *v1alpha1.GPUReservation, v *AssignmentView) (word, why str
 	switch u := v.Usage; {
 	case u == nil, v.Deleting, ga.Status.Phase == v1alpha1.PhaseReleasing:
 		// A releasing reservation is idle no more (round 6).
-	case u.ReleaseIn != "":
-		return "Release scheduled", "No GPU activity. Using the GPU cancels the release scheduled under Usage state."
 	case u.State == usageIdle:
 		return "Idle", u.Label + "."
 	}

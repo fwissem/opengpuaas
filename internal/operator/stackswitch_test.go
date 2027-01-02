@@ -18,6 +18,7 @@ import (
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 // stackSwitch is switchGPUStack as the controller reads it.
@@ -100,6 +101,24 @@ func TestStackSwitchOfAnEarlierVersion(t *testing.T) {
 	g.passes("the switch taken off")
 	if c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionSpecValid); c.Status != metav1.ConditionTrue {
 		t.Errorf("the switch taken off: %+v", c)
+	}
+}
+
+// TestIdleReleaseHasNoEffect: an object that asks for the idle release stays
+// valid, is told that it has no effect, and the parameters say Off.
+func TestIdleReleaseHasNoEffect(t *testing.T) {
+	t.Parallel()
+	g := newPassRig(t)
+	for release, told := range map[v1alpha1.IdleRelease]bool{v1alpha1.IdleReleaseOn: true, v1alpha1.IdleReleaseOff: false} {
+		g.changeCR(func(cr *v1alpha1.OpenGPUaaS) { cr.Spec.Idle.Release, cr.Spec.Idle.ReleaseDelay = release, nil })
+		g.passes(string(release))
+		c := meta.FindStatusCondition(g.cr().Status.Conditions, ConditionSpecValid)
+		if c == nil || c.Status != metav1.ConditionTrue || strings.Contains(c.Message, "have no effect") != told {
+			t.Errorf("%s: SpecValid %+v; want it true, the note %t", release, c, told)
+		}
+		if got := g.parameters()[usage.ParamIdleRelease]; got != usage.ReleaseOff {
+			t.Errorf("%s: idleRelease %q, want Off", release, got)
+		}
 	}
 }
 

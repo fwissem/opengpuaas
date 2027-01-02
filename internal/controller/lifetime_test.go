@@ -342,12 +342,12 @@ func TestApplyLifetime(t *testing.T) {
 	})
 
 	// Decision 77: a request not active is closed, once, when its
-	// reservation is released for inactivity or its Expired grace ends; in
-	// the grace it stays open.
-	expiredAt := func(ga *v1alpha1.GPUReservation, deleteAfter time.Duration, reason string) {
+	// reservation's Expired grace ends; in the grace it stays open.
+	expiredAt := func(ga *v1alpha1.GPUReservation, deleteAfter time.Duration) {
+		ga.Status.ExpiresAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
 		ga.Status.Phase = v1alpha1.PhaseExpired
 		ga.Status.DeleteAfter = &metav1.Time{Time: time.Now().Add(deleteAfter)}
-		setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, reason, "ended")
+		setCondition(ga, v1alpha1.ConditionExpired, metav1.ConditionTrue, v1alpha1.ReasonDurationElapsed, "ended")
 	}
 	// What a reconcile does with the request: applyLifetime, then the close.
 	reconcileLifetime := func(t *testing.T, r *GPUReservationReconciler, ga *v1alpha1.GPUReservation) lifetimeOutcome {
@@ -357,20 +357,18 @@ func TestApplyLifetime(t *testing.T) {
 		return out
 	}
 	for _, tc := range []struct {
-		name, reason, want string
-		approved           bool
+		name, want string
+		approved   bool
 	}{
-		{"pending, released for inactivity", v1alpha1.ReasonIdleReleased, "Lifetime request closed: released for inactivity", false},
-		{"pending, past its Expired grace", v1alpha1.ReasonDurationElapsed, "Lifetime request closed: expired", false},
-		{"approved, released for inactivity", v1alpha1.ReasonIdleReleased, "Lifetime request closed: released for inactivity", true},
-		{"approved, past its Expired grace", v1alpha1.ReasonDurationElapsed, "Lifetime request closed: expired", true},
+		{"pending, past its Expired grace", "Lifetime request closed: expired", false},
+		{"approved, past its Expired grace", "Lifetime request closed: expired", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ga := request()
 			if tc.approved {
 				approve(ga)
 			}
-			expiredAt(ga, -time.Second, tc.reason)
+			expiredAt(ga, -time.Second)
 			r, rec := lifetimeReconciler("40Gi", *ga)
 			for range 3 { // every reconcile until its deletion
 				if out := reconcileLifetime(t, r, ga); out.activated {
@@ -393,7 +391,7 @@ func TestApplyLifetime(t *testing.T) {
 
 	t.Run("pending in its Expired grace stays open", func(t *testing.T) {
 		ga := request()
-		expiredAt(ga, time.Hour, v1alpha1.ReasonDurationElapsed)
+		expiredAt(ga, time.Hour)
 		r, rec := lifetimeReconciler("40Gi", *ga)
 		reconcileLifetime(t, r, ga)
 		if c := lifetimeOf(ga); c == nil || c.Reason != v1alpha1.ReasonAwaitingApproval {
@@ -404,11 +402,11 @@ func TestApplyLifetime(t *testing.T) {
 		}
 	})
 
-	t.Run("refused, released for inactivity, keeps its refusal", func(t *testing.T) {
+	t.Run("refused, past its Expired grace, keeps its refusal", func(t *testing.T) {
 		ga := request()
 		ga.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionRefused, By: "admin", Reason: "no"}
 		setCondition(ga, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonApprovalRefused, "Lifetime refused: no")
-		expiredAt(ga, -time.Second, v1alpha1.ReasonIdleReleased)
+		expiredAt(ga, -time.Second)
 		r, rec := lifetimeReconciler("40Gi", *ga)
 		reconcileLifetime(t, r, ga)
 		if c := lifetimeOf(ga); c == nil || c.Reason != v1alpha1.ReasonApprovalRefused {

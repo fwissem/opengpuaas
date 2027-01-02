@@ -181,9 +181,8 @@ func waitForCardErrors(t *testing.T, key client.ObjectKey, what string, check fu
 // TestCardErrorHistory (feature F3, decision 98): a reserved card reports Xid
 // 79 and an ECC counter of 5, then 7. Its history keeps the code 79 and
 // exactly 2 new errors, also once the card shows its errors alone, with no
-// memory and no use in those slots. Its reservation, idle and about to be
-// released, then reads unknown: the release is withdrawn and nothing is
-// released at the date that was announced. The card may hold slots, and the
+// memory and no use in those slots. Its reservation, flagged idle,
+// then reads unknown, and nothing is released. The card may hold slots, and the
 // controller a counter, of an earlier run: only slots that began after a
 // change are judged, on the cluster's clock. About 4 minutes.
 func TestCardErrorHistory(t *testing.T) {
@@ -201,25 +200,20 @@ func TestCardErrorHistory(t *testing.T) {
 	// Idle, a model loaded: 1024 MiB and 0 %.
 	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 1024)+errorSeries(5))
 	set := clusterNow(t).Add(clockSlack)
-	releaseAt := waitScheduled(t, ga).Status.Usage.ReleaseAt.Time
+	until := waitFlagged(t, ga)
 	// The first slot that began after the change must end before the next
-	// one, at most two steps later; the warning takes about as long. It is
+	// one, at most two steps later; the flag takes about as long. It is
 	// judged from the history at the end, so its write takes no time here.
 	time.Sleep(max(untilCluster(t, set.Add(time.Minute)), 0))
-	if left := untilCluster(t, releaseAt); left < 15*time.Second {
-		t.Fatalf("only %s left before the release: too late to judge that it is withdrawn", left)
-	}
 
 	// The errors alone, two more.
 	setSimDevice(t, uuid, instance, errorSeries(7))
 	alone := clusterNow(t).Add(clockSlack)
-	waitForAssignment(t, ga, usageWait, "Idle Unknown, the release withdrawn", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) &&
-			condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) &&
-			g.Status.Usage != nil && g.Status.Usage.ReleaseAt == nil
+	waitForAssignment(t, ga, usageWait, "Idle Unknown", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable)
 	})
-	if got := staysUnreleased(t, ga, releaseAt.Add(releaseSlack)); !idleIs(got, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) {
-		t.Errorf("Idle %q after the announced date, want unknown", conditionMessage(got, v1alpha1.ConditionIdle))
+	if got := staysUnreleased(t, ga, until); !idleIs(got, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) {
+		t.Errorf("Idle %q, want unknown", conditionMessage(got, v1alpha1.ConditionIdle))
 	}
 
 	var wrong error

@@ -10,7 +10,7 @@
 # Ended: the reservation is deleted (a release or a Reclaim now; the phase
 # becomes Releasing at the next reconcile, and the condition Reclaimed is
 # set only on a deleted reservation) or its phase is Expired (its expiry
-# passed, or it was released for inactivity). A renewal makes it Reserved
+# passed). A renewal makes it Reserved
 # again and new pods are admitted again. Pending and Failed are not ended: a
 # Pending reservation waits for its device, and a Failed one holds no claim
 # of its own (a refusal creates none; a name conflict leaves the claim of

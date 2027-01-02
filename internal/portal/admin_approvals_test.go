@@ -627,7 +627,7 @@ func TestAdminMakeLifetimeWritesKindAndApprovalTogether(t *testing.T) {
 	if confirm.Code != http.StatusOK {
 		t.Fatalf("GET %s: %d %s", link, confirm.Code, confirm.Body.String())
 	}
-	if !strings.Contains(confirm.Body.String(), "Lifetime reservations never expire. Inactivity never releases them. They count toward the pool’s Lifetime limit for this team and its quota. The decision is final. Undoing it requires deleting the reservation. The reservation history records your name.") {
+	if !strings.Contains(confirm.Body.String(), "Lifetime reservations never expire. They count toward the pool’s Lifetime limit for this team and its quota. The decision is final. Undoing it requires deleting the reservation. The reservation history records your name.") {
 		t.Error("missing Lifetime consequences on the confirmation page")
 	}
 	f := formTo(t, confirm.Body.String(), "/admin/assignments/team-b/plain/lifetime")
@@ -844,17 +844,17 @@ func TestOwnRequestWordsAreThePolicys(t *testing.T) {
 
 // endExpired makes ga Expired with the deletion date deleteAfter and the
 // Expired reason, as the controller writes it.
-func endExpired(ga *v1alpha1.GPUReservation, deleteAfter time.Time, reason string) {
+func endExpired(ga *v1alpha1.GPUReservation, deleteAfter time.Time) {
+	ga.Status.ExpiresAt = &metav1.Time{Time: deleteAfter.Add(-72 * time.Hour)}
 	ga.Status.Phase = v1alpha1.PhaseExpired
 	ga.Status.DeleteAfter = &metav1.Time{Time: deleteAfter}
 	ga.Status.Conditions = append(ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionExpired,
-		Status: metav1.ConditionTrue, Reason: reason})
+		Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonDurationElapsed})
 }
 
-// closeRequest ends ga past its Expired grace, or released for inactivity,
-// with its request closed (decision 77).
-func closeRequest(ga *v1alpha1.GPUReservation, now time.Time, reason string) {
-	endExpired(ga, now.Add(-time.Minute), reason)
+// closeRequest ends ga past its Expired grace, with its request closed (decision 77).
+func closeRequest(ga *v1alpha1.GPUReservation, now time.Time) {
+	endExpired(ga, now.Add(-time.Minute))
 	for i := range ga.Status.Conditions {
 		if ga.Status.Conditions[i].Type == v1alpha1.ConditionLifetime {
 			ga.Status.Conditions[i].Reason = v1alpha1.ReasonRequestClosed
@@ -873,11 +873,11 @@ func TestAdminDecisionsInTheExpiredGrace(t *testing.T) {
 	grace := s.clk.Now().Add(time.Hour)
 	for _, name := range []string{"approved", "refused"} {
 		ga := waitingLifetimeRequest(s, "team-b", name)
-		endExpired(ga, grace, v1alpha1.ReasonDurationElapsed)
+		endExpired(ga, grace)
 		s.kube.put(ga)
 	}
 	ta := idleAssignment(s, "team-b", "timed")
-	endExpired(ta, grace, v1alpha1.ReasonDurationElapsed)
+	endExpired(ta, grace)
 	s.kube.put(ta)
 
 	body := s.do("GET", "/admin/approvals", "root").Body.String()
@@ -908,16 +908,14 @@ func TestAdminDecisionsInTheExpiredGrace(t *testing.T) {
 }
 
 // TestAdminEndedReservationsAreNotDecided: a reservation past its Expired
-// grace or released for inactivity (its request closed, decision 77),
-// failed or released is not queued, not counted and not decided.
+// grace (its request closed, decision 77), failed or released is not queued, not counted and not decided.
 func TestAdminEndedReservationsAreNotDecided(t *testing.T) {
 	t.Parallel()
 	s := newAdminServer(t)
 	setLifetimeLimit(s, "40Gi")
 	now := s.clk.Now()
 	ended := map[string]func(*v1alpha1.GPUReservation){
-		"gone":    func(g *v1alpha1.GPUReservation) { closeRequest(g, now, v1alpha1.ReasonDurationElapsed) },
-		"idle":    func(g *v1alpha1.GPUReservation) { closeRequest(g, now, v1alpha1.ReasonIdleReleased) },
+		"gone":    func(g *v1alpha1.GPUReservation) { closeRequest(g, now) },
 		"broken":  func(g *v1alpha1.GPUReservation) { g.Status.Phase = v1alpha1.PhaseFailed },
 		"leaving": func(g *v1alpha1.GPUReservation) { g.Status.Phase = v1alpha1.PhaseReleasing },
 	}

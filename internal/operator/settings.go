@@ -129,9 +129,8 @@ type Settings struct {
 	// IdleThreshold is the params key idleThreshold, read live by the
 	// controller.
 	IdleThreshold time.Duration
-	// IdleRelease and IdleReleaseDelay are the params keys idleRelease and
-	// idleReleaseDelay, read live by the controller.
-	IdleRelease      bool
+	// IdleReleaseDelay is the params key idleReleaseDelay, which has no
+	// effect since 0.3, like idleRelease, always written Off.
 	IdleReleaseDelay time.Duration
 	// ActivitySource is the controller's --activity-source, none or
 	// prometheus; with prometheus, ActivityURL and ActivityNamespace (the
@@ -217,7 +216,6 @@ func FromSpec(spec v1alpha1.OpenGPUaaSSpec, images Images) Settings {
 		OrganisationLabel:        spec.OrganisationLabel,
 		NewPoolsDefault:          true,
 		IdleThreshold:            usage.DefaultThreshold,
-		IdleRelease:              spec.Idle.Release != v1alpha1.IdleReleaseOff,
 		IdleReleaseDelay:         usage.DefaultReleaseDelay,
 		ActivitySource:           v1alpha1.ActivitySource(or(string(spec.Activity.Source), string(v1alpha1.ActivitySourceNone))),
 		ActivityURL:              or(spec.Activity.URL, usage.DefaultPrometheusURL),

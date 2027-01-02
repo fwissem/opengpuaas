@@ -35,19 +35,16 @@ var eventSentences = map[string]string{
 	"PositionFallback":  "Placed at another position than the one asked for",
 
 	// Stopping pods and deleting.
-	"PodsStopSoon":            "Its pods will be stopped soon",
-	"PodStopped":              "A pod was stopped",
-	"PodStopFailed":           "A pod could not be stopped",
-	"ForcedStop":              "A pod was stopped by force",
-	"StaleConsumerPruned":     "Pods that no longer exist were removed from the claim's users",
-	"DeletedAfterExpiry":      "Deleted after it expired",
-	"DeletedAfterIdleRelease": "Deleted after it was released for inactivity",
-	"DeletedAfterRefusal":     "Deleted after it was refused",
+	"PodsStopSoon":        "Its pods will be stopped soon",
+	"PodStopped":          "A pod was stopped",
+	"PodStopFailed":       "A pod could not be stopped",
+	"ForcedStop":          "A pod was stopped by force",
+	"StaleConsumerPruned": "Pods that no longer exist were removed from the claim's users",
+	"DeletedAfterExpiry":  "Deleted after it expired",
+	"DeletedAfterRefusal": "Deleted after it was refused",
 
-	// Idle release.
-	"IdleReleaseScheduled": "Release for inactivity planned",
-	"IdleReleaseCancelled": "Release for inactivity cancelled",
-	"IdleReleased":         "Released for inactivity",
+	// Idle.
+	"GPUIdle": "The GPU is not used",
 
 	// Lifetime.
 	"LifetimeApproved":  "Lifetime approved",

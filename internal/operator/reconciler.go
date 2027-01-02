@@ -619,7 +619,11 @@ func (r *Reconciler) install(ctx context.Context, cr *v1alpha1.OpenGPUaaS) (ctrl
 		refused, refusal, namesErr = r.refuseManagedNames(ctx, cr)
 	}
 	if refused == "" {
-		setCondition(cr, ConditionSpecValid, true, "Valid", "the spec is valid")
+		msg := "the spec is valid"
+		if cr.Spec.Idle.Release == v1alpha1.IdleReleaseOn || cr.Spec.Idle.ReleaseDelay != nil {
+			msg += "; idle.release and idle.releaseDelay have no effect in 0.3: no reservation is released for inactivity"
+		}
+		setCondition(cr, ConditionSpecValid, true, "Valid", msg)
 		st.AppliedSpec = cr.Spec.DeepCopy()
 		return r.apply(ctx, cr, s)
 	}

@@ -20,8 +20,9 @@
   {{with $.NS.OlderNotices}}<p class="muted">{{.}} older {{if eq . 1}}notice is{{else}}notices are{{end}} not shown.</p>{{end}}
 </section>
 {{end}}
-{{range .NS.Releases}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}{{with .Usage.ReleaseIn}} <span class="label">In {{.}}</span>{{end}}</div>
-{{end}}
+{{if gt (len .NS.Unused) 3}}<div class="alert alert-warning" role="status">{{len .NS.Unused}} reservations have a GPU with no use seen. Release those you no longer need: {{range $i, $a := .NS.Unused}}{{if $i}}, {{end}}<a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>{{end}}.</div>
+{{else}}{{range .NS.Unused}}<div class="alert alert-warning" role="status"><a href="#{{.Anchor}}">{{.Namespace}}/{{.Name}}</a>: {{withLocalTimes .Usage.Banner}}</div>
+{{end}}{{end}}
 {{$csrf := .CSRF}}{{$field := .CSRFField}}
 {{range .NS.Namespaces}}{{$ns := .}}
 {{if .NoTeamYet}}{{/* A namespace without a team (decision 44): one quiet row, no quota, no action, no reservation. */}}
@@ -111,7 +112,7 @@
       {{end}}
     </div>
     {{end}}
-    {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}{{with .ReleaseIn}} <span class="label">In {{.}}</span>{{end}}</div>{{end}}{{end}}
+    {{with .Usage}}{{if .Banner}}<div class="alert alert-warning" role="status">{{withLocalTimes .Banner}}</div>{{end}}{{end}}
     {{if .StopNow}}<div class="alert alert-warning" role="status">Your pods are stopping. The GPU becomes free once they stop.</div>
     {{else if .StopText}}<div class="alert alert-warning" role="status">Pods still use the GPU. They are stopped on {{template "localtime" .PodsStopAt}} if still running. The GPU becomes free once they stop.</div>
     {{else if .Expired}}<div class="alert alert-warning" role="status">Your reservation has ended. {{if not .Device}}{{/* Holds no device (status.device empty): no allocated claim, so no pod uses it (C3-6). */}}{{if .DeleteText}}It is deleted on {{template "localtime" .DeleteAfter}}{{template "unlessdays" .}}.{{else}}It is deleted when its grace period ends{{template "unlessdays" .}}.{{end}}{{else if and .StopEarly .StopPassed}}Its pods were stopped on {{template "localtime" .PodsStopAt}}. It is deleted on {{template "localtime" .DeleteAfter}}{{template "unlessdays" .}}. It counts in your team's limit until then.{{else if .StopEarly}}Pods can keep running until {{template "localtime" .PodsStopAt}}. It is deleted on {{template "localtime" .DeleteAfter}}{{template "unlessdays" .}}. It counts in your team's limit until then.{{else}}{{if .DeleteText}}Pods can keep running until {{template "localtime" .DeleteAfter}}.{{else}}Pods can keep running until its grace period ends.{{end}}{{if .CanExtend}} Add days to extend access.{{else if .AdminCanExtend}} An administrator can add days.{{end}}{{end}}{{with .ConsumerPods}} Pods using it: {{range $i, $p := .}}{{if $i}}, {{end}}<code>{{$p.Name}}</code>{{end}}.{{end}}</div>{{end}}

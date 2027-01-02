@@ -232,10 +232,6 @@ func TestVersionIgnoresTheUsageFigures(t *testing.T) {
 		at := metav1.NewTime(s.clk.Now())
 		ga.Status.Usage.IdleSince = &at
 	})
-	moves("a release scheduled", func(ga *v1alpha1.GPUReservation) {
-		at := metav1.NewTime(s.clk.Now().Add(time.Hour))
-		ga.Status.Usage.ReleaseAt = &at
-	})
 	moves("the device", func(ga *v1alpha1.GPUReservation) { ga.Status.Device = "card-1-part-2" })
 	moves("the phase", func(ga *v1alpha1.GPUReservation) { ga.Status.Phase = v1alpha1.PhaseExpired })
 	moves("a deletion", func(ga *v1alpha1.GPUReservation) {

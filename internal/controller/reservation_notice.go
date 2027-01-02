@@ -138,7 +138,7 @@ func rememberReservationNotice(st *v1alpha1.GPUReservationStatus, key string) {
 	}
 	latestIdle := -1
 	for i, old := range st.Notified {
-		if _, ok := keep[old]; ok {
+		if _, ok := keep[old]; ok || strings.HasPrefix(old, warnedIdle) {
 			keep[old] = i
 		}
 		if strings.HasPrefix(old, "idle@") {

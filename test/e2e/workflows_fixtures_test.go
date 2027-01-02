@@ -488,14 +488,9 @@ func workflowEndingSoon(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // The short settings of the usage journeys, for the lab test install only:
-// the product defaults (an idle threshold of 24 h, a release after 48 h, the
-// warning a day ahead) are not touched. Each fixture sets them through
+// the product default (an idle threshold of 4 h) is not touched. Each fixture sets them through
 // setParam, which restores them when the subtest ends.
 const (
-	// idleWarningDelay is the release delay of U-idle-warning: the warning
-	// comes half of it, three minutes, before the release, which leaves the
-	// journey time to sign in and read it.
-	idleWarningDelay = 6 * time.Minute
 	// seededHours is how many hourly figures of the past usage-range fixture
 	// seeds: the controller writes an hourly figure only for a complete hour
 	// of its slots, which no run can wait for.
@@ -503,27 +498,20 @@ const (
 )
 
 // workflowIdleWarning is a Timed reservation of alice whose device the
-// simulated source reports at 0 %, with the idle threshold at 1 minute, the
-// release On after idleWarningDelay: it returns when the controller has
-// scheduled the release (the warning of My reservations), and tells the date.
+// simulated source reports at 0 %, with the idle threshold at 1 minute:
+// it returns when the controller has flagged it (the warning of My
+// reservations).
 func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	requireSimulatedActivity(t)
 	setParam(t, usage.ParamIdleThreshold, "1m")
-	setParam(t, usage.ParamIdleReleaseDelay, idleWarningDelay.String())
-	setParam(t, usage.ParamIdleRelease, "On")
 	fx, ga := workflowReservedGA(t, id)
 	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ClaimName != "" && g.Status.Device != ""
 	})
 	uuid, instance := simDevice(t, placed)
 	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
-	scheduled := waitForAssignment(t, ga, idleWarningDelay+2*time.Minute, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
-		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
-			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil
-	})
-	// The banner names the date to the minute.
-	fx.ReleaseAt = scheduled.Status.Usage.ReleaseAt.UTC().Truncate(time.Minute).Format(time.RFC3339)
+	waitFlagged(t, ga)
 	return fx
 }
 

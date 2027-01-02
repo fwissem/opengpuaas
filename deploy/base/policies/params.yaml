@@ -14,8 +14,7 @@
 # The cards reserved for whole-card use are not here either: they are the
 # spec.wholeCardOnlyCards of the pool's GPUPool.
 # The controller only reads this ConfigMap (the keys teamLabel,
-# organisationLabel, newPoolsDefault, idleThreshold, idleRelease,
-# idleReleaseDelay, levels and the levels' durations, migMode,
+# organisationLabel, newPoolsDefault, idleThreshold, levels and the levels' durations, migMode,
 # migTechnologyPreviewAcknowledged, stopGracePeriod, billingCurrency,
 # billingPauseWhileCardUnhealthy, reservationDurationFrom, switchGPUStack and
 # openShiftAIProfiles).
@@ -114,15 +113,9 @@ data:
   # limit (Failed, OverCreationLimit) and reads the value live; no policy
   # reads it.
   reservationCreationsPerHour: "30"
-  # The release of idle Timed reservations: On or Off. On, a Timed
-  # reservation whose GPU had no activity for idleReleaseDelay (2m to 720h;
-  # idleThreshold when that is longer) is released: Expired, deleted, its
-  # pods stopped. Its user is warned a day before (half the delay when that
-  # is shorter): condition IdleReleaseScheduled and a Warning event. An
-  # active Lifetime reservation is never released for inactivity. Off
-  # withdraws every scheduled release. Read live by the controller, with an
-  # activity source only; no policy reads them.
-  idleRelease: "On"
+  # No effect since 0.3: no reservation is released for inactivity, whatever
+  # these two say.
+  idleRelease: "Off"
   idleReleaseDelay: 48h
   # The controller's and the portal's ServiceAccounts. No policy reads them
   # (decision 79): gpureservation-static-policy carries them as literals,

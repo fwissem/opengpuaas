@@ -115,7 +115,7 @@ func TestEventViewBounded(t *testing.T) {
 		}
 	}
 	// What the cluster writes itself is kept whole.
-	e = assignmentEvent("team-a", "train", "IdleReleaseScheduled", "m", time.Unix(0, 0))
+	e = assignmentEvent("team-a", "train", "GPUIdle", "m", time.Unix(0, 0))
 	e.Type, e.Source.Component = "Warning", controller.ControllerName
 	if v, _ := eventViewOf(&e, kindGPUReservation); v.Unverified || v.Reason != e.Reason || v.Type != e.Type || v.Source != controller.ControllerName || v.Object != "team-a/train" {
 		t.Errorf("an ordinary event is changed: %+v", v)

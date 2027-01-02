@@ -158,7 +158,7 @@ func TestParseDocsURL(t *testing.T) {
 // userGuideHeadings are the sections decision 31a asks of the user manual.
 var userGuideHeadings = []string{
 	"How to get GPU access", "What you get", "See what is free and what your team holds", "Reserve a GPU",
-	"Use it in a pod", "Extend a reservation", "Request Lifetime", "Release a reservation", "Idle release",
+	"Use it in a pod", "Extend a reservation", "Request Lifetime", "Release a reservation", "Idle reservations",
 	"What the messages mean", "Who to ask for a higher level",
 }
 
@@ -167,11 +167,11 @@ var adminGuideHeadings = []string{
 	"How the platform works",
 	"Pools, cards and slices", "Static MIG and Dynamic MIG", "Teams and the team label",
 	"Service levels and the level label", "Team quota per pool", "Timed and Lifetime reservations",
-	"Idle release of Timed reservations", "What is billed, and to whom", "What the platform never does",
+	"Idle reservations", "What is billed, and to whom", "What the platform never does",
 	"How to work with it",
 	"Give a namespace GPU access", "Raise a namespace's level", "Mark pools default, open a pool to a team, set quotas",
 	"Approve, refuse or switch a Lifetime request", "Delete or renew any reservation",
-	"Turn idle release on or off and set its delay", "Read the usage and the billing report, and export it",
+	"Change the idle threshold", "Read the usage and the billing report, and export it",
 	"Read the trail", "What each alert means and what to do", "Where the settings live and who applies them",
 }
 

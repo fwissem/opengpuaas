@@ -1008,8 +1008,8 @@ func (r *GPUReservationReconciler) reconcile(ctx context.Context, req ctrl.Reque
 		return res, err
 	}
 	// The billing record follows the status just stored. A billing fault
-	// is retried, never in the way of the deletion below (expiry, idle
-	// release): a GPU is never held for its billing.
+	// is retried, never in the way of the deletion below (expiry): a GPU
+	// is never held for its billing.
 	if wait := r.billOrRetry(ctx, &ga, ns); wait > 0 && (res.RequeueAfter == 0 || wait < res.RequeueAfter) {
 		res.RequeueAfter = wait
 	}
@@ -3022,9 +3022,6 @@ func (r *GPUReservationReconciler) applyExpiry(ga *v1alpha1.GPUReservation, expi
 	now := time.Now()
 	at := r.nextDeleteAfter(ga, now)
 	ga.Status.DeleteAfter = &metav1.Time{Time: at}
-	if isIdleReleased(ga) {
-		return // released for inactivity: its condition and date stand (releaseForInactivity)
-	}
 	text := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	msg := fmt.Sprintf("the reservation expired at %s; unless renewed, it will be deleted at %s", text(ga.Status.ExpiresAt.Time), text(at))
 	// A reservation that never held a device never had pods on a claim.
