@@ -368,7 +368,7 @@ func renderObservePages(t *testing.T, pages map[string]string) {
 	putFigures(t, s, "pool-b", 0, 2*time.Minute, 40960, 88, 410, 70)
 	for i, e := range []corev1.Event{
 		assignmentEvent("team-a", "train", "Reserved", "reserved a 20Gi slice in pool-a", now.Add(-time.Hour)),
-		assignmentEvent("team-b", "notebook", "IdleReleaseScheduled", "no GPU activity since "+now.Add(-3*time.Hour).UTC().Format(timeFormat), now.Add(-20*time.Minute)),
+		assignmentEvent("team-b", "notebook", "GPUIdle", "no GPU use seen since "+now.Add(-3*time.Hour).UTC().Format(timeFormat), now.Add(-20*time.Minute)),
 	} {
 		e.Source.Component = controller.ControllerName
 		if i == 1 {

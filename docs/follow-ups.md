@@ -8,6 +8,11 @@ Known gaps and improvements recorded for after release 0.1.0, and, in the last s
 
 Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) and the release checks of the same day. The unit tests of `internal/auth`, `internal/portal`, `internal/inventory`, `internal/placement` and `internal/metricsauth` now run in parallel; tests that share a server or a package counter stay serial, each with a `// serial:` comment, and the envtest suites stay serial on their one API server.
 
+## Unused GPU, 2 Jan 2027
+
+- **The help text of the OpenGPUaaS resource still says that idle reservations are released** [Medium, open, owner decision: no] `oc explain` says of `spec.idle.release` that On is the default and releases idle reservations. That is false: nothing is released, whatever is stored, and the operator says so on `SpecValid`. Recommendation: correct the text with the next change of the Pools pages, before the release.
+- **A bare past deletion date on a reservation already being deleted is still followed** [Low, open, owner decision: no] A stored `status.deleteAfter` in the past, without the condition of an idle release, cannot be told from a date of the reservation's own release, so its pods are stopped then. Only the controller writes the status, and the reservation is ending anyway. Recommendation: accept as it is.
+
 ## The cost before the user confirms, 31 Dec 2026
 
 - **Request Lifetime on an existing reservation shows no cost** [Low, open, owner decision: no] Reserve says what a day of a Lifetime costs; the same request on My reservations goes out without a page of the cost (decision 127). Nothing is added before an administrator approves. Recommendation: show the cost of a day there too, after 0.3.

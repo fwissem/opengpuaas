@@ -5,7 +5,7 @@
 # It never goes into deploy/base, and the operator does not offer it: anyone
 # who may edit the application namespace can write the ConfigMap, so on a
 # production cluster they could fake GPU activity, or mark every reservation
-# idle and have it released for inactivity (deleted, its pods stopped).
+# idle (flagged and warned, never released).
 # Development clusters only.
 #
 # The controller then reads GPU usage from the ConfigMap opengpuaas-sim-activity

@@ -13,12 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/prometheus/common/expfmt"
-	"github.com/prometheus/common/model"
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,14 +23,10 @@ import (
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
-// Idle release (decision 25, step 8b): with the simulated activity source,
-// the idle threshold at 1m and the release delay at 2m, the shortest the
-// product accepts (so the warning lead is 1m), an idle Timed reservation is
-// warned and then released. The
-// settings are restored when each test ends; the suite's default (48h)
-// releases nothing in the other scenarios. The scenarios with the release
-// On share one switch and run in parallel; Off is a global switch, so
-// TestIdleReleaseOff runs on its own.
+// The idle flag (decision 128): with the simulated activity source, the idle
+// threshold at 1m, and the release of idle reservations On after 2m in the
+// stored settings, which have no effect, an unused reservation is flagged,
+// told once, and never released.
 
 const (
 	idleReleaseDelay = usage.MinReleaseDelay
@@ -43,8 +35,8 @@ const (
 	releaseSlack = 40 * time.Second
 )
 
-// setIdleRelease sets the idle settings of these tests: threshold 1m, the
-// release On or Off after 2m.
+// setIdleRelease sets the idle settings of these tests: threshold 1m, and the
+// release On or Off after 2m, which has no effect.
 func setIdleRelease(t *testing.T, release string) {
 	t.Helper()
 	requireSimulatedActivity(t)
@@ -165,26 +157,14 @@ func reservedIdleable(t *testing.T, prefix string) (*v1alpha1.GPUReservation, st
 	return ga, uuid, instance
 }
 
-// waitScheduled waits for the warning: IdleReleaseScheduled True with a
-// release date about the delay after idleSince (at least the lead after the
-// warning), and the Warning event.
-func waitScheduled(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+// waitFlagged waits for the idle flag and returns the time, well past the
+// stored release delay, until which the reservation must stay.
+func waitFlagged(t *testing.T, ga *v1alpha1.GPUReservation) time.Time {
 	t.Helper()
-	// The warning comes at idleSince + delay - lead, about a minute in; the
-	// wait allows for the idle threshold and a loaded controller.
-	got := waitForAssignment(t, ga, idleReleaseDelay+time.Minute, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
-		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
-			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil && g.Status.Usage.IdleSince != nil
+	got := waitForAssignment(t, ga, 3*time.Minute, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
-	u := got.Status.Usage
-	if want := u.IdleSince.Add(idleReleaseDelay); u.ReleaseAt.Before(&metav1.Time{Time: want}) || u.ReleaseAt.Time.After(want.Add(releaseSlack)) {
-		t.Errorf("releaseAt %s, want about idleSince %s + %s", u.ReleaseAt, u.IdleSince, idleReleaseDelay)
-	}
-	if msg := conditionMessage(got, v1alpha1.ConditionIdleReleaseScheduled); !strings.Contains(msg, "unless its GPU is used") {
-		t.Errorf("warning message %q", msg)
-	}
-	waitForReservationEvent(t, ga, corev1.EventTypeWarning, "IdleReleaseScheduled", time.Minute)
-	return got
+	return got.Status.Usage.IdleSince.Add(idleReleaseDelay + releaseSlack)
 }
 
 // waitForReservationEvent waits for an event of the reason on the
@@ -214,71 +194,92 @@ func waitForReservationEvent(t *testing.T, ga *v1alpha1.GPUReservation, eventTyp
 }
 
 // staysUnreleased checks, until the time given (a cluster time) on the
-// cluster's clock, that the reservation is still Reserved, not deleted and
-// has no release scheduled.
+// cluster's clock, that the reservation is still Reserved and not deleted,
+// with no date of a release or a deletion.
 func staysUnreleased(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time) *v1alpha1.GPUReservation {
 	t.Helper()
-	var cur v1alpha1.GPUReservation
 	for {
-		if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
-			t.Fatalf("read %s: %v", ga.Name, err)
-		}
-		if !cur.DeletionTimestamp.IsZero() || cur.Status.Phase != v1alpha1.PhaseReserved ||
-			condition(&cur, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) {
-			t.Fatalf("%s: phase %s, deletion %v, IdleReleaseScheduled %q; want it Reserved with no release",
-				ga.Name, cur.Status.Phase, cur.DeletionTimestamp, conditionMessage(&cur, v1alpha1.ConditionIdleReleaseScheduled))
-		}
+		cur := stillUnreleased(t, ga)
 		if clusterNow(t).After(until) {
-			return &cur
+			return cur
 		}
 		time.Sleep(5 * time.Second)
 	}
 }
 
-// idleReleasedCounter reads opengpuaas_reservations_idle_released_total from
-// the controller's /metrics as a ServiceAccount of ns bound to the reader
-// role once, and returns a reader of the pool's value.
-func idleReleasedCounter(t *testing.T, ns string) func(pool string) float64 {
+// stillUnreleased reads the reservation and checks that it is unreleased.
+func stillUnreleased(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
 	t.Helper()
-	token := serviceAccountToken(t, ns, "idle-metrics-reader")
-	bindMetricsReader(t, ns, "idle-metrics-reader")
-	ca := serviceCA(t)
-	ep := metricsEndpoints[0]
-	addr := portForward(t, ep.service, ep.port)
-	return func(pool string) float64 {
-		t.Helper()
-		var v float64
-		poll(t, 2*time.Minute, "the idle release counter of "+pool, func(context.Context) (bool, string) {
-			code, body := metricsGet(t, ca, ep.service, addr, token)
-			if code != http.StatusOK {
-				return false, fmt.Sprintf("status %d", code)
-			}
-			parser := expfmt.NewTextParser(model.UTF8Validation)
-			families, err := parser.TextToMetricFamilies(strings.NewReader(body))
-			if err != nil {
-				return false, "parse: " + err.Error()
-			}
-			m := findSeries(families["opengpuaas_reservations_idle_released_total"], map[string]string{"pool": pool})
-			if m == nil {
-				return false, "no series for pool " + pool
-			}
-			v = m.GetCounter().GetValue()
-			return true, ""
-		})
-		return v
+	var cur v1alpha1.GPUReservation
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+		t.Fatalf("read %s: %v", ga.Name, err)
+	}
+	if err := unreleased(&cur); err != nil {
+		t.Fatal(err)
+	}
+	return &cur
+}
+
+// staysIdle holds the reservation until the time given (staysUnreleased) and on
+// to a reading later than that which still says idle; it returns the
+// reservation with that reading, unreleased in the same read. Figures alone are
+// stored every 5 minutes, a new peak at once, so the source then reports gib of
+// memory, more than before, and still no activity.
+func staysIdle(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time, uuid, instance string, gib int) *v1alpha1.GPUReservation {
+	t.Helper()
+	staysUnreleased(t, ga, until)
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, gib*1024))
+	for give := time.Now().Add(7 * time.Minute); ; time.Sleep(5 * time.Second) {
+		cur := stillUnreleased(t, ga)
+		err := idleAfter(cur, until)
+		if err == nil {
+			return cur
+		}
+		if time.Now().After(give) {
+			t.Fatalf("%s: %v", ga.Name, err)
+		}
 	}
 }
 
+// runConsumer starts a pod on the reservation's claim and waits until it runs.
+func runConsumer(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
+	t.Helper()
+	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
+	if err := k8sClient.Create(opContext(t), pod); err != nil {
+		t.Fatalf("create consumer pod: %v", err)
+	}
+	poll(t, 3*time.Minute, "the consumer pod running", func(ctx context.Context) (bool, string) {
+		var cur corev1.Pod
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
+		return err == nil && cur.Status.Phase == corev1.PodRunning, fmt.Sprintf("%s %v", cur.Status.Phase, err)
+	})
+	return pod
+}
+
+// held is what the reservation, as read in cur, holds with its pod (holding),
+// by its present claim.
+func held(t *testing.T, cur *v1alpha1.GPUReservation, pod *corev1.Pod) string {
+	t.Helper()
+	var p corev1.Pod
+	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(pod), &p); err != nil {
+		t.Fatalf("read pod %s: %v", pod.Name, err)
+	}
+	names, err := holding(cur, getClaim(t, cur.Namespace, cur.Status.ClaimName), &p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
 // portalPages are the portal sessions of the namespace's user and of an
-// administrator, opened before the warning so that the checks fit in its
-// lead.
+// administrator.
 type portalPages struct {
 	host        string
 	user, admin *http.Client
 }
 
-// releasePages gives the test user edit on ns and logs both in.
-func releasePages(t *testing.T, ns string) portalPages {
+// idlePages gives the test user edit on ns and logs both in.
+func idlePages(t *testing.T, ns string) portalPages {
 	t.Helper()
 	password := userPassword(t)
 	host := portalHost(t)
@@ -293,165 +294,139 @@ func releasePages(t *testing.T, ns string) portalPages {
 	}
 }
 
-// showRelease checks the pages of step 8b-2 while the release is scheduled:
-// the warning on My reservations and the Usage cell of the Admin table (each
-// time a <time> with the UTC value, decision 33).
-func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, releaseAt time.Time) {
+// showIdle checks the pages while the GPU is unused: the warning on My
+// reservations and the Usage cell of the Admin table. Neither names a release.
+func (p portalPages) showIdle(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	stamp := func(at time.Time) string {
-		return `<time datetime="` + at.UTC().Format(time.RFC3339) + `" title="` + at.UTC().Format("2006-01-02 15:04 UTC") + `">`
-	}
 	for _, c := range []struct {
 		c          *http.Client
 		path, want string
 	}{
-		// The warning's sentence carries the time to the minute.
-		{p.user, "/namespaces", "Your reservation will be released at " + stamp(releaseAt.Truncate(time.Minute))},
-		{p.admin, "/admin?namespace=" + ga.Namespace, `<span class="label label-red">Release at ` + stamp(releaseAt)},
+		{p.user, "/namespaces", "No GPU use seen since "},
+		{p.admin, "/admin?namespace=" + ga.Namespace, ">Idle since "},
 	} {
-		// After releaseAt the row shows the expiry instead: a check then
-		// would fail for the wrong reason. Measured on the cluster's clock,
-		// less the second it rounds down.
-		left := untilCluster(t, releaseAt) - time.Second
-		if left <= 0 {
-			t.Fatalf("the release date %s passed before the portal check of %s", releaseAt, c.path)
-		}
-		poll(t, left, c.path+" shows the release of "+ga.Name, func(context.Context) (bool, string) {
+		poll(t, time.Minute, c.path+" shows "+ga.Name+" idle", func(context.Context) (bool, string) {
 			code, _, b, err := portalDo(c.c, http.MethodGet, p.host, c.path, nil)
 			if err != nil {
 				return false, err.Error()
 			}
-			return code == http.StatusOK && strings.Contains(string(b), c.want), fmt.Sprintf("status %d", code)
+			page := string(b)
+			if strings.Contains(page, "will be released") || strings.Contains(page, "Release at ") {
+				t.Fatalf("%s promises a release", c.path)
+			}
+			return code == http.StatusOK && strings.Contains(page, c.want), fmt.Sprintf("status %d", code)
 		})
 	}
 }
 
-// TestIdleRelease runs the scenarios with the release On in parallel, each
-// on its own device and namespace.
+// TestIdleRelease: nothing is released for inactivity. The scenarios run in
+// parallel, each on its own device and namespace.
 func TestIdleRelease(t *testing.T) {
 	setIdleRelease(t, "On")
 	t.Run("scenarios", func(t *testing.T) {
-		t.Run("Released", func(t *testing.T) { t.Parallel(); idleReleased(t) })
-		t.Run("CancelledOnActivity", func(t *testing.T) { t.Parallel(); idleReleaseCancelledOnActivity(t) })
-		t.Run("SourceDown", func(t *testing.T) { t.Parallel(); idleReleaseSourceDown(t) })
-		t.Run("Lifetime", func(t *testing.T) { t.Parallel(); idleReleaseLifetime(t) })
+		t.Run("NotReleased", func(t *testing.T) { t.Parallel(); idleNotReleased(t) })
+		t.Run("ClearedByActivity", func(t *testing.T) { t.Parallel(); idleClearedByActivity(t) })
+		t.Run("SourceDown", func(t *testing.T) { t.Parallel(); idleSourceDown(t) })
+		t.Run("Lifetime", func(t *testing.T) { t.Parallel(); idleLifetime(t) })
 	})
 }
 
-// idleReleased: an idle reservation with a pod on its claim gets the Warning
-// IdleReleaseScheduled with releaseAt about idleSince + the delay, which the portal
-// shows (the user's warning, the Admin State column); at that date it is
-// released (IdleReleased, DeletedAfterIdleRelease), the pod is stopped and the
-// counter rises by one. Then the user reserves again under the same name and
-// gets a GPU (the team quota bounds it).
-func idleReleased(t *testing.T) {
-	ga, uuid, instance := reservedIdleable(t, "idle-release")
-	counter := idleReleasedCounter(t, ga.Namespace)
-	before := counter(ga.Spec.Pool)
-	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
-	if err := k8sClient.Create(opContext(t), pod); err != nil {
-		t.Fatalf("create consumer pod: %v", err)
-	}
-	pages := releasePages(t, ga.Namespace)
-	// The slow setup is done: only now does the device read idle, so the
-	// whole lead is left for the portal checks.
+// idleNotReleased: an unused reservation with a pod on its claim is flagged,
+// gets one Warning event, which the pages agree with, and keeps its GPU and
+// its pod.
+func idleNotReleased(t *testing.T) {
+	ga, uuid, instance := reservedIdleable(t, "idle-stays")
+	pod := runConsumer(t, ga)
+	before := held(t, stillUnreleased(t, ga), pod)
+	pages := idlePages(t, ga.Namespace)
 	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
-	scheduled := waitScheduled(t, ga)
-	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
-	pages.showRelease(t, ga, releaseAt)
-
-	poll(t, untilCluster(t, releaseAt)+2*time.Minute, "the reservation and its claim gone", func(ctx context.Context) (bool, string) {
-		gerr := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{})
-		cerr := k8sClient.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, &resourcev1.ResourceClaim{})
-		return apierrors.IsNotFound(gerr) && apierrors.IsNotFound(cerr), fmt.Sprintf("reservation: %v, claim: %v", gerr, cerr)
-	})
-	// Both the release event and releaseAt are the controller's clock.
-	released := waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleased", time.Minute)
-	if at := eventAt(released); at.Before(releaseAt) {
-		t.Errorf("released at %s, before its release date %s", at, releaseAt)
+	until := waitFlagged(t, ga)
+	told := waitForReservationEvent(t, ga, corev1.EventTypeWarning, "GPUIdle", time.Minute)
+	if !strings.HasPrefix(told.Message, "no GPU use seen since ") {
+		t.Errorf("warning %q", told.Message)
 	}
-	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "DeletedAfterIdleRelease", time.Minute)
-	poll(t, time.Minute, "the consumer pod stopped", func(ctx context.Context) (bool, string) {
-		var cur corev1.Pod
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
-		return apierrors.IsNotFound(err) || !cur.DeletionTimestamp.IsZero(), fmt.Sprint(err)
-	})
-	if after := counter(ga.Spec.Pool); after-before != 1 {
-		t.Errorf("opengpuaas_reservations_idle_released_total{pool=%s} rose by %v, want 1", ga.Spec.Pool, after-before)
+	pages.showIdle(t, ga)
+	if now := held(t, staysIdle(t, ga, until, uuid, instance, 1), pod); now != before {
+		t.Errorf("%s\nwant %s", now, before)
 	}
-
-	// Reserve again (formerly TestReserveAgainAfterIdleRelease).
-	again := newAssignment(ga.Namespace, ga.Name)
-	createAssignment(t, again)
-	got := waitForAssignment(t, again, 3*time.Minute, "Reserved again", func(g *v1alpha1.GPUReservation) bool {
-		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Device != ""
-	})
-	if got.UID == ga.UID || meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled) != nil {
-		t.Errorf("reserved again: uid %s (was %s), conditions %v", got.UID, ga.UID, got.Status.Conditions)
+	var list corev1.EventList
+	if err := k8sClient.List(opContext(t), &list, client.InNamespace(ga.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	times := int32(0)
+	for _, e := range list.Items {
+		if e.InvolvedObject.UID == ga.UID && e.Reason == "GPUIdle" {
+			times += max(e.Count, 1)
+		}
+	}
+	if times != 1 {
+		t.Errorf("told %d times, want once", times)
 	}
 }
 
-// TestIdleReleaseOff: with idleRelease Off an idle reservation is flagged and
-// still there after the delay plus the slack of a few polls (one short
-// window). The positive control: with the release switched On, the same
-// reservation, whose delay has long passed, is warned at once, so the Off
-// setting is what held it back.
+// TestIdleReleaseOff: the same reservation, its claim and its running pod stay
+// with the stored release Off, switched On while it has been idle longer than
+// the delay, over an outage of the source longer than the delay, and over a
+// restart of the controller. Each step ends with a reading later than the time
+// at which a release would have been due. About 20 minutes; 40 when each
+// reading waits for the 5 minutes of a write of figures alone.
 func TestIdleReleaseOff(t *testing.T) {
 	setIdleRelease(t, "Off")
-	ga, _, _ := idleAssignment(t, "idle-off")
-	idle := waitForAssignment(t, ga, 3*time.Minute, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
-	})
-	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(idleReleaseDelay+releaseSlack))
-	if got.Status.Usage == nil || got.Status.Usage.ReleaseAt != nil || !idleIs(got, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) {
-		t.Errorf("after the delay with the release off: usage %+v, Idle %q", got.Status.Usage, conditionMessage(got, v1alpha1.ConditionIdle))
+	ga, uuid, instance := reservedIdleable(t, "idle-off")
+	pod := runConsumer(t, ga)
+	before := held(t, stillUnreleased(t, ga), pod)
+	same := func(step string, cur *v1alpha1.GPUReservation) {
+		t.Helper()
+		if now := held(t, cur, pod); now != before {
+			t.Fatalf("%s: %s\nwant %s", step, now, before)
+		}
 	}
+	idle := simSeries(uuid, instance, 0, 0)
+	setSimDevice(t, uuid, instance, idle)
+	same("release Off", staysIdle(t, ga, waitFlagged(t, ga), uuid, instance, 1))
 
 	setParam(t, usage.ParamIdleRelease, "On")
-	waitForAssignment(t, ga, 2*time.Minute, "IdleReleaseScheduled True once the release is On", func(g *v1alpha1.GPUReservation) bool {
-		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled)
-	})
-}
-
-// idleReleaseCancelledOnActivity: GPU activity after the warning withdraws
-// the release (IdleReleaseCancelled) and nothing is released at the date that
-// was announced.
-func idleReleaseCancelledOnActivity(t *testing.T) {
-	ga, uuid, instance := idleAssignment(t, "idle-cancel")
-	releaseAt := waitScheduled(t, ga).Status.Usage.ReleaseAt.Time
-
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.5, 1024))
-	waitForAssignment(t, ga, usageWait, "IdleReleaseScheduled False (IdleReleaseCancelled) and Idle False", func(g *v1alpha1.GPUReservation) bool {
-		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) &&
-			idleIs(g, metav1.ConditionFalse, v1alpha1.ReasonActive) && g.Status.Usage != nil && g.Status.Usage.ReleaseAt == nil
-	})
-	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleaseCancelled", time.Minute)
-	staysUnreleased(t, ga, releaseAt.Add(releaseSlack))
-}
-
-// idleReleaseSourceDown: the device's readings removed after the warning
-// make its usage unknown: the release is withdrawn and nothing is released
-// at the announced date.
-func idleReleaseSourceDown(t *testing.T) {
-	ga, uuid, instance := idleAssignment(t, "idle-down")
-	releaseAt := waitScheduled(t, ga).Status.Usage.ReleaseAt.Time
+	same("release On", staysIdle(t, ga, clusterNow(t).Add(idleReleaseDelay+releaseSlack), uuid, instance, 2))
 
 	setSimDevice(t, uuid, instance, "")
-	got := waitForAssignment(t, ga, usageWait, "Idle Unknown, the release withdrawn", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) &&
-			condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) &&
-			g.Status.Usage != nil && g.Status.Usage.ReleaseAt == nil
+	waitForAssignment(t, ga, usageWait, "Idle Unknown", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable)
 	})
-	if msg := conditionMessage(got, v1alpha1.ConditionIdleReleaseScheduled); !strings.Contains(msg, "unknown") {
-		t.Errorf("withdrawal message %q does not say the usage is unknown", msg)
-	}
-	staysUnreleased(t, ga, releaseAt.Add(releaseSlack))
+	same("the source down", staysUnreleased(t, ga, clusterNow(t).Add(idleReleaseDelay+releaseSlack)))
+	setSimDevice(t, uuid, instance, idle)
+	// The outage started the idle clock again: a release is due after it.
+	same("the source back", staysIdle(t, ga, waitFlagged(t, ga), uuid, instance, 3))
+
+	restartController(t)
+	same("the controller restarted", staysIdle(t, ga, clusterNow(t).Add(idleReleaseDelay+releaseSlack), uuid, instance, 4))
 }
 
-// idleReleaseLifetime: an active Lifetime reservation (approved as
-// lifetime_test.go does) with no GPU activity is flagged idle and never
-// scheduled or released.
-func idleReleaseLifetime(t *testing.T) {
+// idleClearedByActivity: GPU activity clears the flag.
+func idleClearedByActivity(t *testing.T) {
+	ga, uuid, instance := idleAssignment(t, "idle-used")
+	until := waitFlagged(t, ga)
+	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.5, 1024))
+	waitForAssignment(t, ga, usageWait, "Idle False (Active)", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionFalse, v1alpha1.ReasonActive)
+	})
+	staysUnreleased(t, ga, until)
+}
+
+// idleSourceDown: readings that stop after the flag make the usage unknown,
+// and nothing is released.
+func idleSourceDown(t *testing.T) {
+	ga, uuid, instance := idleAssignment(t, "idle-down")
+	until := waitFlagged(t, ga)
+	setSimDevice(t, uuid, instance, "")
+	waitForAssignment(t, ga, usageWait, "Idle Unknown", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable)
+	})
+	staysUnreleased(t, ga, until)
+}
+
+// idleLifetime: an active Lifetime reservation (approved as
+// lifetime_test.go does) with no GPU activity is flagged idle and stays.
+func idleLifetime(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "idle-lt")
 	ns := teamNamespaces(t, team, 1)[0]
@@ -463,11 +438,8 @@ func idleReleaseLifetime(t *testing.T) {
 	uuid, instance := simDevice(t, active)
 	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
 
-	idle := waitForAssignment(t, ga, 3*time.Minute, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
-		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
-	})
-	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(idleReleaseDelay+releaseSlack))
-	if got.Status.Usage.ReleaseAt != nil || !condition(got, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive) {
-		t.Errorf("an idle active Lifetime: releaseAt %v, Lifetime %q", got.Status.Usage.ReleaseAt, conditionMessage(got, v1alpha1.ConditionLifetime))
+	got := staysIdle(t, ga, waitFlagged(t, ga), uuid, instance, 1)
+	if !condition(got, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive) {
+		t.Errorf("an idle active Lifetime: %q", conditionMessage(got, v1alpha1.ConditionLifetime))
 	}
 }

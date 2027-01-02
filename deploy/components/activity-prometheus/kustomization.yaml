@@ -1,6 +1,6 @@
 # The Prometheus GPU activity source (decision 14): the controller reads the
 # NVIDIA DCGM exporter's series through the Thanos querier, for the usage
-# figures, the idle flag and the release of idle reservations. An overlay
+# figures and the idle flag, which never releases a reservation. An overlay
 # includes it after deploy/base:
 #   components:
 #     - ../../components/activity-prometheus    (the path from your overlay)
@@ -27,7 +27,7 @@
 # namespace: keep it in the GPU operator's.
 #
 # Without the Role, every read fails (403): every reservation's usage is
-# unknown, never idle, never released.
+# unknown, never idle.
 #
 # Installed by the operator (spec.activity.source: prometheus): the operator
 # does not create the Role. Apply activity-prometheus.yaml alone with

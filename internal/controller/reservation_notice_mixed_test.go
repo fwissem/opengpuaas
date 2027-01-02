@@ -48,38 +48,6 @@ func TestServedNoticeRequiresStoredWait(t *testing.T) {
 	}
 }
 
-func TestIdleNoticeOncePerStretch(t *testing.T) {
-	on := Settings{NotificationEvents: []string{"idle_warning"}}
-	first := metav1.NewTime(time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC))
-	local := metav1.NewTime(first.In(time.FixedZone("UTC+1", 3600)))
-	second := metav1.NewTime(first.Add(2 * time.Hour))
-	g := &v1alpha1.GPUReservation{}
-	g.Status.Phase = v1alpha1.PhaseReserved
-	g.Status.Device = "gpu-0"
-	step := func(state metav1.ConditionStatus, since *metav1.Time, settings Settings, want ...string) {
-		t.Helper()
-		next := g.DeepCopy()
-		next.Status.Usage = &v1alpha1.GPUReservationUsage{IdleSince: since}
-		next.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionIdle, Status: state}}
-		recordReservationTransitions(g, next, settings)
-		if !slices.Equal(next.Status.Notified, want) {
-			t.Fatalf("idle %s: got %v, want %v", state, next.Status.Notified, want)
-		}
-		g = next
-	}
-	const one = "idle@2026-12-20T09:00:00Z"
-	step(metav1.ConditionTrue, &first, Settings{})
-	step(metav1.ConditionFalse, nil, on)
-	step(metav1.ConditionTrue, nil, on)
-	step(metav1.ConditionFalse, nil, on)
-	step(metav1.ConditionTrue, &first, on, one)
-	step(metav1.ConditionTrue, &first, on, one)
-	step(metav1.ConditionUnknown, nil, on, one)
-	step(metav1.ConditionTrue, &local, on, one)
-	step(metav1.ConditionFalse, nil, on, one)
-	step(metav1.ConditionTrue, &second, on, one, "idle@2026-12-20T11:00:00Z")
-}
-
 func TestMixedReservationNoticeRetention(t *testing.T) {
 	const served = "served"
 	const idle = "idle@2026-12-19T10:00:00Z"

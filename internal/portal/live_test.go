@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -232,10 +233,24 @@ func TestVersionIgnoresTheUsageFigures(t *testing.T) {
 		at := metav1.NewTime(s.clk.Now())
 		ga.Status.Usage.IdleSince = &at
 	})
-	moves("a release scheduled", func(ga *v1alpha1.GPUReservation) {
-		at := metav1.NewTime(s.clk.Now().Add(time.Hour))
-		ga.Status.Usage.ReleaseAt = &at
-	})
+	flag := func(status metav1.ConditionStatus) func(ga *v1alpha1.GPUReservation) {
+		return func(ga *v1alpha1.GPUReservation) {
+			at := metav1.NewTime(s.clk.Now())
+			ga.Status.Usage.SampledAt = &at
+			meta.SetStatusCondition(&ga.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionIdle, Status: status, Reason: "Test"})
+		}
+	}
+	put(flag(metav1.ConditionFalse))
+	last = pollVersion(t, s, "alice").V
+	moves("the idle flag, idle since the same time", flag(metav1.ConditionTrue))
+	same("another sample of a flagged reservation", flag(metav1.ConditionTrue))
+	other := reservedAssignment("team-a", "theirs", now.Add(-time.Hour), now.Add(time.Hour))
+	other.Status.Usage = &v1alpha1.GPUReservationUsage{}
+	for _, status := range []metav1.ConditionStatus{metav1.ConditionFalse, metav1.ConditionTrue} {
+		flag(status)(other)
+		putInv(s, other)
+		same("the idle flag of a namespace alice does not see", func(*v1alpha1.GPUReservation) {})
+	}
 	moves("the device", func(ga *v1alpha1.GPUReservation) { ga.Status.Device = "card-1-part-2" })
 	moves("the phase", func(ga *v1alpha1.GPUReservation) { ga.Status.Phase = v1alpha1.PhaseExpired })
 	moves("a deletion", func(ga *v1alpha1.GPUReservation) {

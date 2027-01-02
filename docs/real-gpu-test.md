@@ -145,15 +145,15 @@ Note the current grace, then set the controller's `--expiry-grace` (overlay) or 
 Expected: at the expiry date the phase is `Expired` with the deletion date shown; at the deletion date the reservation is deleted, the pod is stopped, and the slice shows free on Free GPUs and in `nvidia-smi` the MIG device is no longer in use.
 Record: the events (`oc get events`), times of expiry and deletion, `step5-6-expired.png`. Restore the grace afterwards.
 
-### 5.7 Idle release with the real activity source
+### 5.7 The idle flag with the real activity source
 
 Skip this step if the node has no DCGM exporter; write "skipped, no DCGM".
 
-1. Add `deploy/components/activity-prometheus` to the overlay (it sets `--activity-source=prometheus` and the read right), run preflight check 19, roll out the controller (only the activity source needs the roll-out). Record the current `idleThreshold` and `idleReleaseDelay`, then set the threshold to a short value (for example `5m`) and the delay to `2m`, the minimum; the effective delay is the longer of the two, here 5 minutes, and the warning comes a lead before the release, half the delay when that is shorter (`OpenGPUaaS` `spec.idle.threshold` and `spec.idle.releaseDelay`, or the policy parameters of the same names; the portal's Settings page shows them read-only).
+1. Add `deploy/components/activity-prometheus` to the overlay (it sets `--activity-source=prometheus` and the read right), run preflight check 19, roll out the controller (only the activity source needs the roll-out). Record the current `idleThreshold`, then set it to a short value (for example `5m`; `OpenGPUaaS` `spec.idle.threshold`, or the policy parameter `idleThreshold`; the portal's Settings page shows it read-only).
 2. Reserve a slice, run a pod that uses the GPU (any CUDA load), then stop the load.
 3. Watch the reservation on My reservations and on the Reservations tab of the Admin view.
 
-Expected: with the load, usage figures (peak and average activity, peak memory) are shown and `opengpuaas_activity_devices_unmatched` is 0; after the threshold without activity the reservation is flagged `Idle`; the release is then scheduled with a warning event; at the release date the reservation expires with reason `IdleReleased`. A reservation whose device cannot be matched shows usage "unknown" and is never released. Restore the settings afterwards.
+Expected: with the load, usage figures (peak and average activity, peak memory) are shown and `opengpuaas_activity_devices_unmatched` is 0; after the threshold without activity the reservation is flagged `Idle`, with one Warning event `GPUIdle` and a banner on My reservations; it stays Reserved with its normal end date, and its pod can use the GPU again, which clears the flag. A reservation whose device cannot be matched shows usage "unknown" and is never flagged. Restore the setting afterwards.
 Record: `oc get gpur <name> -o jsonpath='{.status.usage}'`, the series `opengpuaas_activity_*` and `opengpuaas_reservations_idle` (the metrics endpoint needs TLS and a token, so read them in the console, Observe, Metrics), `step5-7-idle.png`.
 
 ### 5.8 The billing record of the released reservation
@@ -245,7 +245,7 @@ This is the one list. Each item was proven only on the simulated driver, or only
 - [ ] **The tenancy right.** The right the Thanos querier's tenancy port 9092 checks is the one in `deploy/components/activity-prometheus`. Check: preflight check 19, and polls succeed (`opengpuaas_activity_source_up` is 1).
 - [ ] **The scrape interval.** The exporter's interval, against the 30 s widening of the query window. Check: the exporter's configuration.
 - [ ] **CA reload.** The activity CA is read once at start; decide whether it must reload without a restart. Check: how the service CA rotates on this cluster.
-- [ ] **Idle release end to end** with real figures: flag, warning, release (step 5.7).
+- [ ] **The idle flag end to end** with real figures: flag, warning, still Reserved, flag cleared by use (step 5.7).
 
 ### 7.6 Billing
 

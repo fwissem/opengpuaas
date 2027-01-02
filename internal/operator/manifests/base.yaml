@@ -2017,10 +2017,8 @@ spec:
                     x-kubernetes-int-or-string: true
                   releaseAt:
                     description: |-
-                      ReleaseAt is when this idle Timed reservation will be released for
-                      inactivity unless its GPU is used: published a warning lead before it
-                      (condition IdleReleaseScheduled), it only moves later while it stands,
-                      and it is removed when the release is withdrawn.
+                      ReleaseAt has no effect: no reservation is released for
+                      inactivity. The controller removes it.
                     format: date-time
                     type: string
                   sampledAt:
@@ -4158,7 +4156,7 @@ data:
   billingPauseWhileCardUnhealthy: "true"
   billingRetentionMonths: "13"
   controllerServiceAccount: system:serviceaccount:opengpuaas:opengpuaas-controller
-  idleRelease: "On"
+  idleRelease: "Off"
   idleReleaseDelay: 48h
   idleThreshold: 4h
   levelLabel: opengpuaas.io/level

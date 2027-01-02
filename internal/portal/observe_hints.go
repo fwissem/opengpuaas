@@ -313,10 +313,8 @@ var problemHints = map[string]problemHint{
 
 	// Idle, Lifetime: Reservations and Approvals show them.
 	v1alpha1.ReasonNoActivity:           notProblem,
-	v1alpha1.ReasonReleaseScheduled:     notProblem,
 	v1alpha1.ReasonIdleReleaseCancelled: notProblem,
-	v1alpha1.ReasonIdleReleased:         notProblem,
-	"IdleReleaseScheduled":              notProblem,
+	"GPUIdle":                           notProblem,
 	v1alpha1.ReasonLifetimeActive:       notProblem,
 	v1alpha1.ReasonAwaitingApproval:     notProblem,
 	v1alpha1.ReasonApprovalRefused:      notProblem,
@@ -338,7 +336,6 @@ var problemHints = map[string]problemHint{
 	"PodStopped":                           notProblem,
 	"ForcedStop":                           notProblem,
 	"DeletedAfterExpiry":                   notProblem,
-	"DeletedAfterIdleRelease":              notProblem,
 	"DeletedAfterRefusal":                  notProblem,
 
 	// Conditions of a team; Teams and namespaces shows them.

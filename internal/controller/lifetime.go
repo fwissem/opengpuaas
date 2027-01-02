@@ -62,16 +62,15 @@ type activation struct {
 // the team and the access this reconcile read. It runs after applyDuration,
 // so an activation takes the expiry off; it changes the status in memory,
 // which the caller writes. A request whose kind went back to Timed loses the
-// condition. A request whose reservation was released for inactivity or
-// ended its Expired grace at now is left to closeLifetimeRequest.
+// condition. A request whose reservation ended its Expired grace at now is
+// left to closeLifetimeRequest.
 func (r *GPUReservationReconciler) applyLifetime(ctx context.Context, ga *v1alpha1.GPUReservation, blocked string,
 	rules poolRulesState, now time.Time) (lifetimeOutcome, error) {
 	if ga.Spec.Kind != v1alpha1.KindLifetime {
 		meta.RemoveStatusCondition(&ga.Status.Conditions, v1alpha1.ConditionLifetime)
 		return lifetimeOutcome{}, nil
 	}
-	// Released for inactivity or past its grace, it is being deleted: an
-	// approval does not revive it.
+	// Past its grace it is being deleted: an approval does not revive it.
 	closed := reservation.LifetimeRequestClosed(ga, now) != ""
 	if ga.Status.Phase == v1alpha1.PhaseFailed || reservation.LifetimeActive(ga) || closed {
 		return lifetimeOutcome{}, nil
@@ -169,8 +168,8 @@ func (r *GPUReservationReconciler) lifetimeWaits(ga *v1alpha1.GPUReservation, re
 }
 
 // closeLifetimeRequest closes a Lifetime request, not active and not
-// refused, whose reservation was released for inactivity or ended its
-// Expired grace at now (reservation.LifetimeRequestClosed, decisions 28 and
+// refused, whose reservation ended its Expired
+// grace at now (reservation.LifetimeRequestClosed, decisions 28 and
 // 77): the Lifetime condition False with reason RequestClosed and the why,
 // and one Normal event, the trail, when it closes. It runs after the expiry
 // of this reconcile is applied, so a renewal that moves the deletion date
