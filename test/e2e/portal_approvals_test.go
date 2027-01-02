@@ -102,7 +102,7 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
-	ns := lifetimeTeam(t, "e2e-pal", "40Gi")
+	ns := lifetimeTeam(t, "e2e-pal", card.first.times(2))
 	wanted := lifetimeRequestAs(t, ns, "wanted")
 	refused := lifetimeRequestAs(t, ns, "refused")
 

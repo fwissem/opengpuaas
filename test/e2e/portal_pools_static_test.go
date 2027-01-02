@@ -32,9 +32,9 @@ func TestPortalPoolsShowsLayout(t *testing.T) {
 	labelTeam(t, ns)
 	grantEdit(t, ns)
 	ga := newAssignment(ns, "layout")
-	ga.Spec.Pool, ga.Spec.Memory = secondPool, sliceOf("40Gi")
+	ga.Spec.Pool, ga.Spec.Memory = secondPool, sliceOf(card.second.slice)
 	createAs(t, alice, ga)
-	waitForAssignment(t, ga, 3*time.Minute, "the 40Gi slice of "+secondPool+" Reserved", func(g *v1alpha1.GPUReservation) bool {
+	waitForAssignment(t, ga, 3*time.Minute, "the "+card.second.slice+" slice of "+secondPool+" Reserved", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved
 	})
 
@@ -42,19 +42,23 @@ func TestPortalPoolsShowsLayout(t *testing.T) {
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
 	// The block names its holder's team (decision 37): labelTeam gives the
 	// namespace its own name as team, so the block is that reservation's.
-	holder := "<strong>40\xc2\xa0GB</strong>, " + ns + "</li>"
+	holder := "<strong>" + noBreak(gbLabel(card.second.slice)) + "</strong>, " + ns + "</li>"
 	var page string
 	poll(t, 2*time.Minute, "/admin/pools shows the slice "+holder, func(context.Context) (bool, string) {
 		code, _, body, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil)
 		page = html.UnescapeString(string(body))
 		return err == nil && code == http.StatusOK && strings.Contains(page, holder), fmt.Sprintf("GET /admin/pools: %d (%v)", code, err)
 	})
-	for _, want := range []string{
-		"Static MIG", "Whole cards (no MIG)", "free",
+	wants := []string{
+		"Static MIG", "free",
 		"In Static MIG the slice layout is fixed. An administrator changes it outside the portal " +
 			"(the administrator's MIG tooling, then a restart of the driver's plugin).",
 		"a MIG card is never taken whole",
-	} {
+	}
+	if !card.real { // pool C; the one real card is cut here
+		wants = append(wants, "Whole cards (no MIG)")
+	}
+	for _, want := range wants {
 		if !strings.Contains(page, want) {
 			t.Errorf("/admin/pools lacks %q", want)
 		}

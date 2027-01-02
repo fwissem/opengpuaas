@@ -102,10 +102,11 @@ func TestNoLevelNoGPU(t *testing.T) {
 func TestDefaultLevelSeesDefaultPools(t *testing.T) {
 	requireAssignmentAPI(t)
 	pools := paramPools(t, policyParameters(t))
-	if len(pools) < 2 {
-		t.Fatalf("needs two pools, the policies allow %v: list a second pool in the policy parameters (the simulated driver publishes two)", pools)
+	need := min(2, len(card.pools())) // the one pool of a real card serves as well
+	if len(pools) < need {
+		t.Fatalf("needs %d pools, the policies allow %v: list a second pool in the policy parameters (the simulated driver publishes two)", need, pools)
 	}
-	b := pools[1]
+	b := pools[need-1]
 	low := newTestNamespace(t, "lvl-default")
 	labelTeam(t, low)
 	gold := newTestNamespace(t, "lvl-gold")
@@ -115,7 +116,7 @@ func TestDefaultLevelSeesDefaultPools(t *testing.T) {
 	onB := func(ns, name string) *v1alpha1.GPUReservation {
 		ga := newAssignment(ns, name)
 		// Pool b offers 40Gi and 80Gi (hack/sim-driver pool B), not the default 20Gi.
-		ga.Spec.Pool, ga.Spec.Memory = b, sliceOf("40Gi")
+		ga.Spec.Pool, ga.Spec.Memory = b, sliceOf(card.second.slice)
 		return ga
 	}
 

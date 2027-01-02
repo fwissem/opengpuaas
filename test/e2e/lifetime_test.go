@@ -91,7 +91,7 @@ func TestLifetimeWaitsForApproval(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "lt-wait")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, lifetimePool("40Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.times(2)))
 	ga := lifetimeRequest(t, ns, "requested")
 	reserved(t, ga)
 	waitForAssignment(t, ga, time.Minute, "AwaitingApproval with an expiry", func(g *v1alpha1.GPUReservation) bool {
@@ -124,7 +124,7 @@ func TestLifetimeBeyondTeamLimit(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "lt-limit")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, lifetimePool("20Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.slice))
 	first := lifetimeRequest(t, ns, "first")
 	reserved(t, first)
 	approveAsClusterAdmin(t, first)
@@ -144,7 +144,7 @@ func TestLifetimeBeyondTeamLimit(t *testing.T) {
 			got.Status.ExpiresAt, before.Status.ExpiresAt)
 	}
 
-	setTeamPools(t, team, lifetimePool("40Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.times(2)))
 	waitActive(t, second)
 }
 
@@ -160,7 +160,7 @@ func TestLifetimeNeverExpires(t *testing.T) {
 	}
 	team := newTeam(t, "lt-forever")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, lifetimePool("20Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.slice))
 	ga := lifetimeRequest(t, ns, "forever")
 	reserved(t, ga)
 	approveAsClusterAdmin(t, ga)

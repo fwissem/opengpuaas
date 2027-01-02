@@ -18,16 +18,18 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-const (
-	controllerDeployment = "opengpuaas-controller"
+const controllerDeployment = "opengpuaas-controller"
+
+// The pools of the run (realcard_test.go); on a real card both are the first
+// pool too.
+var (
 	// secondPool and secondPoolModel are the simulated driver's second card
 	// model, which offers 40Gi slices.
-	secondPool      = "gpu-b.example.com"
-	secondPoolModel = "SIM-B-80GB"
-	// thirdPool and thirdPoolModel are the simulated driver's whole-card
-	// pool: two cards on the node, its class selects the full 80Gi devices.
-	thirdPool      = "gpu-c.example.com"
-	thirdPoolModel = "SIM-C-80GB"
+	secondPool      = card.second.name
+	secondPoolModel = card.second.model
+	// thirdPool is the simulated driver's whole-card pool: two cards on the
+	// node, its class selects the full 80Gi devices.
+	thirdPool = card.third.name
 )
 
 var (
@@ -92,7 +94,7 @@ func TestSecondPoolReserves(t *testing.T) {
 
 	ga := newAssignment(ns, "e2e-pool-b")
 	ga.Spec.Pool = secondPool
-	ga.Spec.Memory = sliceOf("40Gi")
+	ga.Spec.Memory = sliceOf(card.second.slice)
 	createAssignment(t, ga)
 	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with a model", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.Model != ""

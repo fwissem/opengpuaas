@@ -584,8 +584,9 @@ func TestOpenShiftAIOption(t *testing.T) {
 	})
 	cs := clientset(t)
 	poll(t, time.Minute, "the workbench's log shows its GPU", func(ctx context.Context) (bool, string) {
-		out, err := cs.CoreV1().Pods(red).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
-		return err == nil && strings.Contains(string(out), "GPU_DEVICE_"), fmt.Sprintf("%v %s", err, out)
+		out, err := podLog(ctx, cs, red, pod.Name, false)
+		n := len(deviceLines(out))
+		return err == nil && n > 0 && (n == 1 || !card.real), fmt.Sprintf("%v %s", err, out)
 	})
 
 	// A subtest: it skips where the platform monitoring is out of reach.

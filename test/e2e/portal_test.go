@@ -714,7 +714,8 @@ func TestPortalUserThroughRoute(t *testing.T) {
 		if shown != want {
 			t.Errorf("the inventory page shows %d pools, the API %d with their class", shown, want)
 		}
-		for _, pool := range []string{"gpu-a.example.com", secondPool, thirdPool} {
+		for _, want := range card.pools() {
+			pool := want.name
 			if strings.Contains(textOfHTML(string(body)), pool) {
 				t.Errorf("the inventory page shows the DeviceClass %s", pool)
 			}

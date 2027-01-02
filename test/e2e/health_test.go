@@ -93,7 +93,7 @@ func poolBSlices(ctx context.Context) ([]resourcev1.ResourceSlice, error) {
 	}
 	var out []resourcev1.ResourceSlice
 	for _, s := range list.Items {
-		if s.Spec.Driver == secondPool {
+		if s.Spec.Driver == secondPoolDriver {
 			out = append(out, s)
 		}
 	}

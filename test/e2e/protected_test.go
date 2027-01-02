@@ -37,8 +37,14 @@ const (
 	simDriverD         = "gpu-d.example.com"
 )
 
-// protectedSimClasses are the broad classes the development install protects.
-var protectedSimClasses = []string{protectedSimClass, protectedPoolClass}
+// protectedSimClasses are the broad classes the development install protects,
+// or those of the NVIDIA driver on a real card (deploy/overlays/nvidia-example).
+var protectedSimClasses = func() []string {
+	if card.real {
+		return []string{"gpu.nvidia.com", "mig.nvidia.com", "vfio.gpu.nvidia.com"}
+	}
+	return []string{protectedSimClass, protectedPoolClass}
+}()
 
 // simDModelClasses are the per-model classes of driver D and their models.
 var simDModelClasses = map[string]string{
@@ -136,7 +142,7 @@ func TestProtectedClassRefused(t *testing.T) {
 	// Pool C works as before next to the broad class over its driver.
 	requireWholeCardPool(t)
 	if got := reserved(t, cardsAssignment(ns, "pool-c", 1)); len(got.Status.Devices) != 1 {
-		t.Errorf("pool C next to %s: devices %v, want one whole card", protectedPoolClass, got.Status.Devices)
+		t.Errorf("%s next to %v: devices %v, want one whole card", wholeCardPool, protectedSimClasses, got.Status.Devices)
 	}
 }
 

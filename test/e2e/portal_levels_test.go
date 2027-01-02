@@ -109,7 +109,7 @@ func TestPortalNoLevelMessage(t *testing.T) {
 	// The page has no form of its own: the CSRF token is the sign-out page's, the one place of the Sign out form.
 	signOut := s.page(t, "/sign-out", "the sign-out confirmation", func(b string) bool { return strings.Contains(b, `action="/sign-out"`) })
 	form := url.Values{csrfField: {pageForm(t, signOut, "/sign-out").fields.Get(csrfField)}, "namespace": {s.mine},
-		"pool": {firstPool()}, "size": {"20Gi"}, "days": {"1"}, "name": {"e2e-nolevel"}}
+		"pool": {firstPool()}, "size": {card.first.slice}, "days": {"1"}, "name": {"e2e-nolevel"}}
 	code, _, resp, err := portalPost(s.c, s.host, "/assign", form)
 	if err != nil || code != http.StatusForbidden || !strings.Contains(textOfHTML(resp), want) {
 		t.Errorf("POST /assign without a level: %d (%v), body %.500s", code, err, textOfHTML(resp))
@@ -156,24 +156,25 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 // refused (409, O14) but created (Part B decision 1): it joins the waiting
 // list, and its NoCapacity message begins with exactly "Pool X is full,
 // contact the administrator.".
-var fullRow40 = regexp.MustCompile(`40 GB slice - full - (nobody|[1-9][0-9]*) waiting\b`)
+var fullRow40 = regexp.MustCompile(regexp.QuoteMeta(gbLabel(card.second.slice)) + ` slice - full - (nobody|[1-9][0-9]*) waiting\b`)
 
 func TestPortalPoolFullMessage(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-poolfull")
+	requireTwoSlices(t)
 	waitPoolBFree(t)
 	for _, name := range []string{"e2e-fill-a", "e2e-fill-b"} {
-		ga := poolBAssignment(s.mine, name, "40Gi")
+		ga := poolBAssignment(s.mine, name, card.second.slice)
 		createAssignment(t, ga)
 		waitReserved(t, ga)
 	}
 	path := "/assign?namespace=" + url.QueryEscape(s.mine) + "&pool=" + url.QueryEscape(secondPool)
-	body := s.page(t, path, "the inventory shows no free 40Gi device of "+secondPool, func(b string) bool {
+	body := s.page(t, path, "the inventory shows no free "+card.second.slice+" device of "+secondPool, func(b string) bool {
 		// The row's words in GB (decision 37); its value stays pool/40Gi.
 		// A full size names who waits instead of "0 of 2 free" (F9 R9).
 		return fullRow40.MatchString(textOfHTML(b))
 	})
 	form := pageForm(t, body, "/assign")
-	form.fields.Set("pick", secondPool+"/40Gi")
+	form.fields.Set("pick", secondPool+"/"+card.second.slice)
 	form.fields.Set("days", "1")
 	form.fields.Set("name", "e2e-full")
 	want := "Pool " + secondPool + " is full, contact the administrator."
@@ -181,7 +182,7 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	if err != nil || code != http.StatusSeeOther {
 		t.Fatalf("POST /assign on a full pool: %d (%v), want 303; body %.500s", code, err, textOfHTML(resp))
 	}
-	full := poolBAssignment(s.mine, "e2e-full", "40Gi")
+	full := poolBAssignment(s.mine, "e2e-full", card.second.slice)
 	// It waits on the list: deleted first at the end, so it never takes a
 	// device the next test needs.
 	t.Cleanup(func() { deleteAssignment(t, full) })

@@ -207,12 +207,12 @@ func TestTeamQuotaSharedAcrossNamespaces(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "tq-shared")
 	nss := teamNamespaces(t, team, 2)
-	setTeamPools(t, team, quotaPool(firstPool(), "40Gi"))
+	setTeamPools(t, team, quotaPool(firstPool(), card.first.times(2)))
 	reserved(t, newAssignment(nss[0], "first"))
 	reserved(t, newAssignment(nss[1], "second"))
 	third := newAssignment(nss[0], "third")
 	createAssignment(t, third)
-	waitOverQuota(t, third, "team "+team+" is over its GPU quota in pool "+firstPool(), nss[0]+" 20Gi", nss[1]+" 20Gi")
+	waitOverQuota(t, third, "team "+team+" is over its GPU quota in pool "+firstPool(), nss[0]+" "+card.first.slice, nss[1]+" "+card.first.slice)
 }
 
 // TestTeamQuotaConcurrent: with a limit of 20Gi, two reservations created at
@@ -223,7 +223,7 @@ func TestTeamQuotaConcurrent(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "tq-race")
 	nss := teamNamespaces(t, team, 2)
-	setTeamPools(t, team, quotaPool(firstPool(), "20Gi"))
+	setTeamPools(t, team, quotaPool(firstPool(), card.first.slice))
 	gas := []*v1alpha1.GPUReservation{newAssignment(nss[0], "racer"), newAssignment(nss[1], "racer")}
 	var wg sync.WaitGroup
 	for _, ga := range gas {
@@ -271,17 +271,17 @@ func TestTeamDefaultsOverrideAndCap(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "tq-defaults")
 	nss := teamNamespaces(t, team, 2)
-	setPoolSpec(t, firstPool(), map[string]any{"teamQuota": "20Gi"})
+	setPoolSpec(t, firstPool(), map[string]any{"teamQuota": card.first.slice})
 	reserved(t, newAssignment(nss[0], "first"))
 	second := newAssignment(nss[0], "second")
 	createAssignment(t, second)
-	waitOverQuota(t, second, "it holds 20Gi of 20Gi")
+	waitOverQuota(t, second, "it holds "+card.first.slice+" of "+card.first.slice)
 
-	setTeamPools(t, team, quotaPool(firstPool(), "40Gi", nss[0], "20Gi"))
+	setTeamPools(t, team, quotaPool(firstPool(), card.first.times(2), nss[0], card.first.slice))
 	capped := newAssignment(nss[0], "capped")
 	createAssignment(t, capped)
 	waitRefused(t, capped, v1alpha1.ReasonOverNamespaceCap,
-		"namespace "+nss[0]+" is capped at 20Gi in pool "+firstPool()+" by team "+team)
+		"namespace "+nss[0]+" is capped at "+card.first.slice+" in pool "+firstPool()+" by team "+team)
 	reserved(t, newAssignment(nss[1], "other"))
 }
 
@@ -299,7 +299,7 @@ func TestDefaultPools(t *testing.T) {
 	labelTeam(t, nsY)
 	setPoolSpec(t, secondPool, map[string]any{"default": false})
 
-	held := poolBAssignment(nsY, "waits", "40Gi")
+	held := poolBAssignment(nsY, "waits", card.second.slice)
 	createAssignment(t, held)
 	waitPoolNotOpen(t, held)
 	setPoolSpec(t, secondPool, map[string]any{"default": true})
@@ -320,8 +320,8 @@ func TestDefaultPools(t *testing.T) {
 	teamX := newTeam(t, "defpools-x")
 	nsX := teamNamespaces(t, teamX, 1)[0]
 	setTeamPools(t, teamX, v1alpha1.TeamPool{Pool: secondPool, Access: v1alpha1.PoolAccessOn})
-	reserved(t, poolBAssignment(nsX, "granted", "40Gi"))
-	waiting := poolBAssignment(nsY, "not-granted", "40Gi")
+	reserved(t, poolBAssignment(nsX, "granted", card.second.slice))
+	waiting := poolBAssignment(nsY, "not-granted", card.second.slice)
 	createAssignment(t, waiting)
 	waitPoolNotOpen(t, waiting)
 }
@@ -339,7 +339,7 @@ func TestTeamPoolSwitches(t *testing.T) {
 		return func(ctx context.Context) error {
 			ga := newAssignment(s.ns, "second")
 			if pool == secondPool {
-				ga = poolBAssignment(s.ns, "second", "40Gi")
+				ga = poolBAssignment(s.ns, "second", card.second.slice)
 			}
 			ga.Spec.Requester = testUser
 			return s.alice.Create(ctx, ga, client.DryRunAll)
@@ -386,11 +386,11 @@ func TestQuotaLoweredKeepsRunning(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "tq-lowered")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, quotaPool(firstPool(), "40Gi"))
+	setTeamPools(t, team, quotaPool(firstPool(), card.first.times(2)))
 	first := reserved(t, newAssignment(ns, "first"))
 	second := reserved(t, newAssignment(ns, "second"))
 
-	setTeamPools(t, team, quotaPool(firstPool(), "20Gi"))
+	setTeamPools(t, team, quotaPool(firstPool(), card.first.slice))
 	for _, ga := range []*v1alpha1.GPUReservation{first, second} {
 		got := waitForAssignment(t, ga, 90*time.Second, ga.Name+" WithinQuota=False/OverQuota, still Reserved",
 			func(g *v1alpha1.GPUReservation) bool {
@@ -405,9 +405,9 @@ func TestQuotaLoweredKeepsRunning(t *testing.T) {
 	renewHeld(t, first, v1alpha1.ConditionWithinQuota)
 	refused := newAssignment(ns, "refused")
 	createAssignment(t, refused)
-	waitOverQuota(t, refused, "it holds 40Gi of 20Gi")
+	waitOverQuota(t, refused, "it holds "+card.first.times(2)+" of "+card.first.slice)
 
-	setTeamPools(t, team, quotaPool(firstPool(), "40Gi"))
+	setTeamPools(t, team, quotaPool(firstPool(), card.first.times(2)))
 	for _, ga := range []*v1alpha1.GPUReservation{first, second} {
 		waitForAssignment(t, ga, 90*time.Second, ga.Name+" WithinQuota=True once restored",
 			func(g *v1alpha1.GPUReservation) bool {

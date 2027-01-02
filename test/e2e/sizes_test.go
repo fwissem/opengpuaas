@@ -26,11 +26,10 @@ import (
 // The simulated driver's second pool (hack/sim-driver/deploy/base): one card
 // with two 40Gi partitions and the full 80Gi device, which share the card's
 // counters. Its DeviceClass selects the driver of the same name.
-const (
-	secondPoolDriver = secondPool
-	// reasonNoCapacity is the controller's reason.
-	reasonNoCapacity = v1alpha1.ReasonNoCapacity
-)
+var secondPoolDriver = card.second.driver
+
+// reasonNoCapacity is the controller's reason.
+const reasonNoCapacity = v1alpha1.ReasonNoCapacity
 
 // poolBAssignment asks for memory on the second pool.
 func poolBAssignment(ns, name, memory string) *v1alpha1.GPUReservation {
@@ -38,6 +37,16 @@ func poolBAssignment(ns, name, memory string) *v1alpha1.GPUReservation {
 	ga.Spec.Pool = secondPool
 	ga.Spec.Memory = sliceOf(memory)
 	return ga
+}
+
+// requireTwoSlices fails unless the second pool has two slices of the size the
+// scenarios ask for there: a scenario that fills it with two needs exactly
+// that, which a real card has when it is cut so (E2E_CARD_LAYOUT).
+func requireTwoSlices(t *testing.T) {
+	t.Helper()
+	if card.second.slices != 2 {
+		t.Fatalf("%s has %d slices of %s, this scenario needs two: cut the card so and set %s", secondPool, card.second.slices, card.second.slice, cardLayoutEnv)
+	}
 }
 
 func reservedReason(g *v1alpha1.GPUReservation) (string, string) {
@@ -265,35 +274,38 @@ func TestUnknownSizeRejectedAtApply(t *testing.T) {
 	t.Parallel()
 	requireAssignmentAPI(t)
 	published := waitPublishedSizes(t)
-	if got, want := published[secondPool], "40Gi,80Gi"; got != want {
-		t.Fatalf("published sizes of %s = %q, want %q (the simulated driver's second pool)", secondPool, got, want)
+	if got, want := published[secondPool], card.second.sizes; got != want {
+		t.Fatalf("published sizes of %s = %q, want %q (realcard_test.go)", secondPool, got, want)
 	}
 	ns := newTestNamespace(t, "size-apply")
 	joinTeam(t, ns)
 
-	tests := []struct {
-		memory      string
-		wantNearest string // "" when no larger size exists
-	}{
-		{"30Gi", "40Gi"},
-		{"120Gi", ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.memory, func(t *testing.T) {
-			ga := poolBAssignment(ns, "e2e-apply-"+strings.ToLower(tt.memory), tt.memory)
+	// One size between two of the pool's, and one above them all.
+	for _, memory := range []string{"30Gi", "120Gi"} {
+		if nearest := card.second.nearestLarger(memory); (nearest == "") != (memory == "120Gi") {
+			t.Fatalf("the nearest size above %s of %s is %q: the sizes %s do not suit this scenario", memory, secondPool, nearest, card.second.sizes)
+		}
+		t.Run(memory, func(t *testing.T) {
+			ga := poolBAssignment(ns, "e2e-apply-"+strings.ToLower(memory), memory)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			err := k8sClient.Create(ctx, ga)
 			if err == nil {
 				t.Cleanup(func() { deleteAssignment(t, ga) })
 			}
-			want := fmt.Sprintf("pool %s does not offer %s; sizes: 40Gi, 80Gi", secondPool, tt.memory)
-			if tt.wantNearest != "" {
-				want += " (nearest larger: " + tt.wantNearest + ")"
-			}
-			wantSizeDenial(t, err, poolPolicy, want)
+			wantSizeDenial(t, err, poolPolicy, notOffered(memory))
 		})
 	}
+}
+
+// notOffered is the policy's refusal of a size on the second pool: its sizes
+// and the nearest larger one when there is one.
+func notOffered(memory string) string {
+	want := fmt.Sprintf("pool %s does not offer %s; sizes: %s", secondPool, memory, strings.ReplaceAll(card.second.sizes, ",", ", "))
+	if nearest := card.second.nearestLarger(memory); nearest != "" {
+		want += " (nearest larger: " + nearest + ")"
+	}
+	return want
 }
 
 // TestPoolDisabled switches the second pool off as an administrator does
@@ -308,13 +320,13 @@ func TestPoolDisabled(t *testing.T) {
 	ns := newTestNamespace(t, "pool-off")
 	joinTeam(t, ns)
 
-	held := poolBAssignment(ns, "e2e-pool-off-held", "40Gi")
+	held := poolBAssignment(ns, "e2e-pool-off-held", card.second.slice)
 	createAssignment(t, held)
 	reserved := waitReserved(t, held)
 
 	setPoolSpec(t, secondPool, map[string]any{"enabled": false})
 	off := fmt.Sprintf("pool %s is switched off by an administrator", secondPool)
-	probe := poolBAssignment(ns, "e2e-pool-off-new", "40Gi")
+	probe := poolBAssignment(ns, "e2e-pool-off-new", card.second.slice)
 	poll(t, time.Minute, "a new request on "+secondPool+" refused", func(ctx context.Context) (bool, string) {
 		err := k8sClient.Create(ctx, probe.DeepCopy(), client.DryRunAll)
 		return err != nil && strings.HasSuffix(err.Error(), off), fmt.Sprint(err)
@@ -367,15 +379,16 @@ func TestUnknownSizeRejected(t *testing.T) {
 	if err == nil {
 		t.Cleanup(func() { deleteAssignment(t, ga) })
 	}
-	wantSizeDenial(t, err, poolPolicy, fmt.Sprintf("pool %s does not offer 10Gi; sizes: 40Gi, 80Gi (nearest larger: 40Gi)", secondPool))
+	wantSizeDenial(t, err, poolPolicy, notOffered("10Gi"))
 	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &v1alpha1.GPUReservation{}); !apierrors.IsNotFound(err) {
 		t.Errorf("get the refused assignment: got %v, want not found", err)
 	}
 
 	// A dry run: admitted without taking a device.
-	same := poolBAssignment(ns, "e2e-size-40960mi", "40960Mi")
+	respelled := card.second.respelled()
+	same := poolBAssignment(ns, "e2e-size-"+strings.ToLower(respelled), respelled)
 	if err := k8sClient.Create(ctx, same, client.DryRunAll); err != nil {
-		t.Errorf("40960Mi (40Gi) on %s: %v, want admitted", secondPool, err)
+		t.Errorf("%s (%s) on %s: %v, want admitted", respelled, card.second.slice, secondPool, err)
 	}
 }
 
@@ -386,18 +399,19 @@ func TestUnknownSizeRejected(t *testing.T) {
 // would all get a claim.
 func TestNoCapacityThenRelease(t *testing.T) {
 	requireAssignmentAPI(t)
+	requireTwoSlices(t)
 	waitPoolBFree(t)
 	ns := newTestNamespace(t, "size-nocap")
 	joinTeam(t, ns)
 
-	first := poolBAssignment(ns, "e2e-40-a", "40Gi")
+	first := poolBAssignment(ns, "e2e-40-a", card.second.slice)
 	createAssignment(t, first)
 	waitReserved(t, first)
-	second := poolBAssignment(ns, "e2e-40-b", "40Gi")
+	second := poolBAssignment(ns, "e2e-40-b", card.second.slice)
 	createAssignment(t, second)
 	waitReserved(t, second)
 
-	third := poolBAssignment(ns, "e2e-40-c", "40Gi")
+	third := poolBAssignment(ns, "e2e-40-c", card.second.slice)
 	createAssignment(t, third)
 	msg := waitNoCapacity(t, third)
 	if !strings.Contains(msg, "2 of 2 in use") {

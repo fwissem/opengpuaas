@@ -41,6 +41,9 @@ var (
 	apiServer string
 )
 
+// card is the card of this run (realcard_test.go); run stops on cardErr.
+var card, cardErr = readCardSettings(os.Getenv)
+
 // Parallel scenarios: a top-level test that calls t.Parallel() (first
 // statement) runs after every serial one, beside the others, up to -parallel
 // (make e2e: E2E_PARALLEL, 4). Only a scenario with its own namespace and
@@ -53,20 +56,22 @@ var (
 // are refused there.
 func TestMain(m *testing.M) {
 	flag.Parse()
-	// Four scenarios of at most two slices fit the first pool's eight; a
-	// plain go test would otherwise run GOMAXPROCS of them at once.
+	// Four scenarios of at most two slices fit the first pool's eight (fewer
+	// on a real card); a plain go test would otherwise run GOMAXPROCS of them
+	// at once.
 	if f := flag.Lookup("test.parallel"); f != nil {
-		if n, err := strconv.Atoi(f.Value.String()); err == nil && n > maxParallel {
-			_ = f.Value.Set(strconv.Itoa(maxParallel))
+		if n, err := strconv.Atoi(f.Value.String()); err == nil && n > card.parallel() {
+			_ = f.Value.Set(strconv.Itoa(card.parallel()))
 		}
 	}
 	os.Exit(run(m))
 }
 
-// maxParallel bounds -parallel (see TestMain).
-const maxParallel = 4
-
 func run(m *testing.M) int {
+	if cardErr != nil {
+		fmt.Fprintf(os.Stderr, "e2e: the settings of the card: %v\n", cardErr)
+		return 1
+	}
 	// The whole suite needs these; failing here beats scenarios that skip and
 	// leave the run green. Only TestOLMInstall (without E2E_OLM) and
 	// TestReservationNoticesReachTheReceiver (without E2E_NOTIFICATIONS), which
@@ -131,6 +136,12 @@ func run(m *testing.M) int {
 	if err := checkPoolsAtDefaults(); err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
+	}
+	if card.real {
+		if err := checkRealCard(); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: the real card is not the one of the settings: %v\n", err)
+			return 1
+		}
 	}
 	restore, err := setSuiteMinimumDuration("1s")
 	if err != nil {
@@ -307,6 +318,22 @@ func checkPoolsAtDefaults() error {
 		}
 	}
 	return nil
+}
+
+// checkRealCard stops the run when the cluster's card is not the one of the
+// settings (checkPublished).
+func checkRealCard() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var params corev1.ConfigMap
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &params); err != nil {
+		return fmt.Errorf("read the policy parameters: %w", err)
+	}
+	var published resourcev1.ResourceSliceList
+	if err := k8sClient.List(ctx, &published); err != nil {
+		return fmt.Errorf("list the resource slices: %w", err)
+	}
+	return card.checkPublished(params.Data["pools"], published.Items)
 }
 
 // clusterNow is the API server's clock, to the second (serverDate): the

@@ -64,7 +64,9 @@ func TestMIGModeMismatch(t *testing.T) {
 	setParam(t, "migMode", "Dynamic")
 	setParam(t, "migTechnologyPreviewAcknowledged", "true")
 	waitPoolMIG(t, pool, v1alpha1.MIGModeStatic, metav1.ConditionTrue, v1alpha1.MIGReasonSettingDynamic)
-	waitPoolMIG(t, thirdPool, v1alpha1.MIGModeNone, metav1.ConditionFalse, v1alpha1.MIGReasonAligned)
+	if !card.real { // a real card has no second pool, of whole GPUs
+		waitPoolMIG(t, thirdPool, v1alpha1.MIGModeNone, metav1.ConditionFalse, v1alpha1.MIGReasonAligned)
+	}
 
 	ga := newAssignment(ns, "mig-new")
 	createAssignment(t, ga)

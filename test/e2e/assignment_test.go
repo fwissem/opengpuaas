@@ -24,7 +24,8 @@ import (
 )
 
 // These scenarios need the controller installed from deploy/ and the
-// simulated DRA driver (or a real one) offering a 20Gi device.
+// simulated DRA driver offering a 20Gi device, or a real one offering the size
+// of E2E_SLICE_SIZE (realcard_test.go).
 
 const (
 	consumerImage = "registry.access.redhat.com/ubi9/ubi-minimal:latest"
@@ -109,13 +110,14 @@ func poll(t *testing.T, timeout time.Duration, what string, cond func(ctx contex
 // sliceOf is a spec.memory of the given size.
 func sliceOf(size string) *resource.Quantity { return ptr.To(resource.MustParse(size)) }
 
-// newAssignment asks for 20Gi of the first pool, the one the policies know.
+// newAssignment asks for one slice of the first pool, the one the policies
+// know: 20Gi, or the size of the real card (realcard_test.go).
 func newAssignment(ns, name string) *v1alpha1.GPUReservation {
 	return &v1alpha1.GPUReservation{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 		Spec: v1alpha1.GPUReservationSpec{
 			Pool:     firstPool(),
-			Memory:   sliceOf("20Gi"),
+			Memory:   sliceOf(card.first.slice),
 			Duration: &metav1.Duration{Duration: time.Hour},
 			// No requester: gpureservation-policy accepts only the caller's own user
 			// name there, and the kubeconfig user varies between clusters.
@@ -170,9 +172,13 @@ func waitForAssignment(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.D
 	return got
 }
 
-// consumerPod uses the claim by name and prints the device environment the
-// driver injects, as hack/phase0/lib.sh pod_manifest does with attach=yes.
+// consumerPod uses the claim by name and prints the devices it sees
+// (printDevices), as hack/phase0/lib.sh pod_manifest does with attach=yes.
 func consumerPod(ns, name, claim string) *corev1.Pod {
+	cpu, memory := "50m", "32Mi"
+	if card.real {
+		cpu, memory = "500m", "256Mi" // the real driver's tool needs more than env
+	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
@@ -185,7 +191,7 @@ func consumerPod(ns, name, claim string) *corev1.Pod {
 			Containers: []corev1.Container{{
 				Name:    "main",
 				Image:   consumerImage,
-				Command: []string{"sh", "-c", "env | grep -E '^(GPU_DEVICE|DRA_)' ; sleep infinity"},
+				Command: []string{"sh", "-c", printDevices() + " ; sleep infinity"},
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: ptr.To(false),
 					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
@@ -194,7 +200,7 @@ func consumerPod(ns, name, claim string) *corev1.Pod {
 				},
 				Resources: corev1.ResourceRequirements{
 					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5m"), corev1.ResourceMemory: resource.MustParse("8Mi")},
-					Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+					Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
 					Claims:   []corev1.ResourceClaim{{Name: "gpu"}},
 				},
 			}},
@@ -261,13 +267,13 @@ func TestAssignmentReservesClaim(t *testing.T) {
 		return p.Status.Phase == corev1.PodRunning, podSeen(&p)
 	})
 
-	cs := clientset(t)
-	poll(t, time.Minute, "consumer log shows GPU_DEVICE_", func(ctx context.Context) (bool, string) {
-		raw, err := cs.CoreV1().Pods(ns).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
+	cs, mark := clientset(t), deviceMark(t, got)
+	poll(t, time.Minute, "consumer log shows the device "+mark, func(ctx context.Context) (bool, string) {
+		log, err := podLog(ctx, cs, ns, pod.Name, false)
 		if err != nil {
 			return false, err.Error()
 		}
-		return strings.Contains(string(raw), "GPU_DEVICE_"), string(raw)
+		return showsDevice(log, mark), log
 	})
 
 	waitForAssignment(t, ga, time.Minute, "consumers list the pod", func(g *v1alpha1.GPUReservation) bool {

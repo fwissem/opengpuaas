@@ -15,26 +15,20 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
 
-// poolVersions are the versions the simulated driver's ConfigMaps set
-// (patch 0005), as the driver publishes them: semantic versions.
-var poolVersions = []struct{ pool, driver, cuda string }{
-	{"gpu-a.example.com", "580.65.6", "13.0.0"},
-	{secondPool, "580.65.6", "13.0.0"},
-	{thirdPool, "570.172.8", "12.8.0"},
-}
-
 // TestPoolVersionsFromDriver: each GPUPool's status carries the driver and
-// CUDA versions the simulated driver publishes, the inventory API gives them
-// per pool, and the Inventory page shows them in one line under each pool.
+// CUDA versions the driver publishes (the simulated driver's ConfigMaps set
+// them, patch 0005; a real card's are settings, realcard_test.go), as semantic
+// versions, the inventory API gives them per pool, and the Inventory page shows
+// them in one line under each pool.
 func TestPoolVersionsFromDriver(t *testing.T) {
 	requireAssignmentAPI(t)
-	for _, want := range poolVersions {
-		poll(t, 2*time.Minute, "GPUPool "+want.pool+" carries the versions", func(ctx context.Context) (bool, string) {
+	for _, want := range card.pools() {
+		poll(t, 2*time.Minute, "GPUPool "+want.name+" carries the versions", func(ctx context.Context) (bool, string) {
 			var gp v1alpha1.GPUPool
-			if err := k8sClient.Get(ctx, client.ObjectKey{Name: want.pool}, &gp); err != nil {
+			if err := k8sClient.Get(ctx, client.ObjectKey{Name: want.name}, &gp); err != nil {
 				return false, err.Error()
 			}
-			return gp.Status.DriverVersion == want.driver && gp.Status.CUDAVersion == want.cuda,
+			return gp.Status.DriverVersion == want.driverVersion && gp.Status.CUDAVersion == want.cudaVersion,
 				fmt.Sprintf("driverVersion %q, cudaVersion %q", gp.Status.DriverVersion, gp.Status.CUDAVersion)
 		})
 	}
@@ -64,19 +58,19 @@ func TestPoolVersionsFromDriver(t *testing.T) {
 		if len(sections) != len(api.Pools)+1 {
 			return false, fmt.Sprintf("the inventory page has %d pool sections, the API %d pools", len(sections)-1, len(api.Pools))
 		}
-		for _, want := range poolVersions {
+		for _, want := range card.pools() {
 			at := -1
 			for i, p := range api.Pools {
-				if p.Name == want.pool && p.DriverVersion == want.driver && p.CUDAVersion == want.cuda {
+				if p.Name == want.name && p.DriverVersion == want.driverVersion && p.CUDAVersion == want.cudaVersion {
 					at = i
 				}
 			}
 			if at < 0 {
-				return false, fmt.Sprintf("API pool %s: %+v", want.pool, api.Pools)
+				return false, fmt.Sprintf("API pool %s: %+v", want.name, api.Pools)
 			}
-			line := fmt.Sprintf(`<p class="muted">Driver %s, CUDA %s</p>`, want.driver, want.cuda)
+			line := fmt.Sprintf(`<p class="muted">Driver %s, CUDA %s</p>`, want.driverVersion, want.cudaVersion)
 			if !strings.Contains(sections[at+1], line) {
-				return false, "the inventory page lacks " + line + " for " + want.pool
+				return false, "the inventory page lacks " + line + " for " + want.name
 			}
 		}
 		return true, ""

@@ -20,7 +20,7 @@ import (
 // third pool (hack/sim-driver, pool C) holds two whole cards of 80Gi on the
 // development cluster's single node; its DeviceClass selects full devices
 // only.
-const wholeCardPool = "gpu-c.example.com"
+var wholeCardPool = card.third.name
 
 // requireWholeCardPool fails unless pool C is deployed, and makes it a
 // whole-card pool until the test ends (a no-op when it is one already).
@@ -31,12 +31,12 @@ func requireWholeCardPool(t *testing.T) {
 		t.Fatalf("pool %s is not deployed: the whole-card scenarios need the simulated driver's pool C", wholeCardPool)
 	}
 	setPoolSpec(t, wholeCardPool, map[string]any{"mode": string(v1alpha1.PoolModeWholeCard)})
-	poll(t, 2*time.Minute, "pool C in whole cards, two per node", func(ctx context.Context) (bool, string) {
+	poll(t, 2*time.Minute, fmt.Sprintf("%s in whole cards, %d per node", wholeCardPool, card.third.cards), func(ctx context.Context) (bool, string) {
 		var gp v1alpha1.GPUPool
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: wholeCardPool}, &gp); err != nil {
 			return false, err.Error()
 		}
-		return gp.Spec.IsWholeCard() && gp.Status.CardsPerNode == 2, fmt.Sprintf("mode %q, cardsPerNode %d", gp.Spec.Mode, gp.Status.CardsPerNode)
+		return gp.Spec.IsWholeCard() && int(gp.Status.CardsPerNode) == card.third.cards, fmt.Sprintf("mode %q, cardsPerNode %d", gp.Spec.Mode, gp.Status.CardsPerNode)
 	})
 }
 
@@ -125,30 +125,43 @@ func TestWholeCardsStrictOrder(t *testing.T) {
 
 // TestPoolModeRefusesWrongShape: admission refuses a size on the whole-card
 // pool, a card count on a sliced pool, and more cards than one node holds,
-// each with its message.
+// each with its message. A real card is one pool: it is sliced for the second
+// case, then takes whole cards for the other two.
 func TestPoolModeRefusesWrongShape(t *testing.T) {
-	requireWholeCardPool(t)
 	ns := newTestNamespace(t, "whole-shape")
 	joinTeam(t, ns)
-	slice := newAssignment(ns, "slice-on-whole")
-	slice.Spec.Pool, slice.Spec.Memory = wholeCardPool, sliceOf("80Gi")
+	refused := func(ga *v1alpha1.GPUReservation, want string) {
+		t.Helper()
+		err := k8sClient.Create(opCtx(t), ga, client.DryRunAll)
+		wantPolicyDenial(t, ga.Name, err, want)
+		if err != nil && !strings.Contains(err.Error(), poolPolicy) {
+			t.Errorf("%s: denied by %v, want %s", ga.Name, err, poolPolicy)
+		}
+	}
 	cards := newAssignment(ns, "cards-on-sliced")
 	one := int32(1)
 	cards.Spec.Memory, cards.Spec.Cards = nil, &one
-	for _, tc := range []struct {
-		ga   *v1alpha1.GPUReservation
-		want string
-	}{
-		{slice, "pool " + wholeCardPool + " takes whole cards: set spec.cards (1 to 2), not spec.memory"},
-		{cards, "pool " + firstPool() + " is sliced: set spec.memory to one of its sizes"},
-		{cardsAssignment(ns, "three-cards", 3), "pool " + wholeCardPool + " has at most 2 cards on one node; 3 cannot be reserved together"},
-	} {
-		err := k8sClient.Create(opCtx(t), tc.ga, client.DryRunAll)
-		wantPolicyDenial(t, tc.ga.Name, err, tc.want)
-		if err != nil && !strings.Contains(err.Error(), poolPolicy) {
-			t.Errorf("%s: denied by %v, want %s", tc.ga.Name, err, poolPolicy)
-		}
+	sliced := "pool " + firstPool() + " is sliced: set spec.memory to one of its sizes"
+	if card.real {
+		// The one pool is sliced first, then takes whole cards.
+		requireAssignmentAPI(t)
+		setPoolSpec(t, firstPool(), map[string]any{"mode": string(v1alpha1.PoolModeSliced)})
+		poll(t, time.Minute, "a card count refused on the sliced pool", func(ctx context.Context) (bool, string) {
+			err := k8sClient.Create(ctx, cards.DeepCopy(), client.DryRunAll)
+			return err != nil && strings.Contains(err.Error(), sliced), fmt.Sprint(err)
+		})
+		refused(cards.DeepCopy(), sliced)
 	}
+	requireWholeCardPool(t)
+	slice := newAssignment(ns, "slice-on-whole")
+	slice.Spec.Pool, slice.Spec.Memory = wholeCardPool, sliceOf(card.third.slice)
+	n := int32(card.third.cards) //nolint:gosec // G115: one or two cards
+	refused(slice, fmt.Sprintf("pool %s takes whole cards: set spec.cards (1 to %d), not spec.memory", wholeCardPool, n))
+	if !card.real {
+		refused(cards, sliced)
+	}
+	refused(cardsAssignment(ns, "too-many-cards", n+1),
+		fmt.Sprintf("pool %s has at most %d cards on one node; %d cannot be reserved together", wholeCardPool, n, n+1))
 }
 
 // TestWholeCardQuotaCountsCards: a team quota of 80Gi on pool C takes one
@@ -156,22 +169,22 @@ func TestPoolModeRefusesWrongShape(t *testing.T) {
 func TestWholeCardQuotaCountsCards(t *testing.T) {
 	requireWholeCardPool(t)
 	team := newTeam(t, "whole-quota")
-	setTeamPools(t, team, quotaPool(wholeCardPool, "80Gi"))
+	setTeamPools(t, team, quotaPool(wholeCardPool, card.third.slice))
 	ns := teamNamespaces(t, team, 1)[0]
 	reserved(t, cardsAssignment(ns, "one-card", 1))
-	poll(t, 2*time.Minute, "GPUTeam usage 80Gi on pool C", func(ctx context.Context) (bool, string) {
+	poll(t, 2*time.Minute, "GPUTeam usage "+card.third.slice+" on "+wholeCardPool, func(ctx context.Context) (bool, string) {
 		var gt v1alpha1.GPUTeam
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: team}, &gt); err != nil {
 			return false, err.Error()
 		}
 		for _, u := range gt.Status.Usage {
 			if u.Pool == wholeCardPool {
-				return u.Used.String() == "80Gi", "used " + u.Used.String()
+				return u.Used.String() == card.third.slice, "used " + u.Used.String()
 			}
 		}
 		return false, fmt.Sprintf("usage %+v", gt.Status.Usage)
 	})
 	more := cardsAssignment(ns, "one-more", 1)
 	createAssignment(t, more)
-	waitOverQuota(t, more, "160Gi")
+	waitOverQuota(t, more, card.third.times(2))
 }

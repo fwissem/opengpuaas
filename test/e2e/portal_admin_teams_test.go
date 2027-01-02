@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -115,8 +116,8 @@ func portalSave(t *testing.T, admin *http.Client, host, path, action string, set
 // TestPortalAdminTeamsAndPools walks gpu-admin, bound to opengpuaas-admin for
 // the time of the test, through the Pools and Teams pages as a browser without
 // JavaScript: on the Pools page the quota per team of the first pool is set to
-// 40 GB; on the team's page the team's own quota becomes 20 GB and one of its
-// two namespaces is capped at 10 GB; the pool is switched off for the team and
+// two slices (40 GB); on the team's page the team's own quota becomes one slice
+// (20 GB) and one of its two namespaces is capped at half of it; the pool is switched off for the team and
 // on again. Each change is in the spec of the GPUPool or the GPUTeam and in its
 // trail, which the page shows, and a reservation over the new limit is refused
 // by the controller.
@@ -127,6 +128,13 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
 	pool := firstPool()
+	// The forms take whole GB: the GB of two slices, of one slice, and about
+	// half a slice, which no request fits in (40, 20 and 10 on the simulated
+	// pool).
+	twoGB, oneGB := card.first.wholeGB(2), card.first.wholeGB(1)
+	halfGB := (oneGB + 1) / 2
+	form := func(gb int64) []string { return []string{strconv.FormatInt(gb, 10)} }
+	gib := func(gb int64) resource.Quantity { return *resource.NewQuantity(gb<<30, resource.BinarySI) }
 	team := newTeam(t, "e2e-ptp")
 	nss := teamNamespaces(t, team, 2)
 	restorePool(t, pool)
@@ -143,7 +151,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 	bindPortalAdmin(t)
 	admin := portalLogin(t, host, tr, oauth, adminTestUser, password)
 
-	// The Pools page: the quota per team of the first pool is 40 GB.
+	// The Pools page: the quota per team of the first pool is two slices.
 	var gp v1alpha1.GPUPool
 	if err := k8sClient.Get(opCtx(t), client.ObjectKey{Name: pool}, &gp); err != nil {
 		t.Fatal(err)
@@ -155,8 +163,8 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 	if gp.Spec.OpenToEveryTeam(false) {
 		checked = append(checked, "default")
 	}
-	portalSave(t, admin, host, "/admin/pools", "/admin/pools/"+pool, url.Values{"teamQuota": {"40"}}, checked, "/admin/pools")
-	poll(t, time.Minute, "the GPUPool "+pool+" has teamQuota 40Gi and a trail entry of "+adminTestUser, func(ctx context.Context) (bool, string) {
+	portalSave(t, admin, host, "/admin/pools", "/admin/pools/"+pool, url.Values{"teamQuota": form(twoGB)}, checked, "/admin/pools")
+	poll(t, time.Minute, fmt.Sprintf("the GPUPool %s has teamQuota %dGi and a trail entry of %s", pool, twoGB, adminTestUser), func(ctx context.Context) (bool, string) {
 		var cur v1alpha1.GPUPool
 		if err := k8sClient.Get(ctx, client.ObjectKey{Name: pool}, &cur); err != nil {
 			return false, err.Error()
@@ -166,22 +174,22 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		if len(entries) > 0 {
 			last = entries[len(entries)-1].By + ": " + entries[len(entries)-1].What
 		}
-		want := resource.MustParse("40Gi")
+		want := gib(twoGB)
 		return cur.Spec.TeamQuota != nil && cur.Spec.TeamQuota.Cmp(want) == 0 && strings.HasPrefix(last, adminTestUser+": ") &&
 			strings.Contains(last, "team quota"), "teamQuota " + fmt.Sprint(cur.Spec.TeamQuota) + ", last trail entry " + last
 	})
 	waitForEvent(t, "GPUPool", pool, "AdminPoolSaved")
-	if code, _, page, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil); err != nil || code != http.StatusOK || !strings.Contains(string(page), "team quota 40 GB") {
+	if code, _, page, err := portalDo(admin, http.MethodGet, host, "/admin/pools", nil); err != nil || code != http.StatusOK || !strings.Contains(string(page), fmt.Sprintf("team quota %d GB", twoGB)) {
 		t.Errorf("the Pools page does not show the change in its trail: %d (%v)", code, err)
 	}
 
-	// The team within its 40 GB: one 20Gi reservation is Reserved.
+	// The team within its two slices: one reservation is Reserved.
 	reserved(t, newAssignment(nss[1], "within"))
 
-	// The Teams page: 20 GB for the team and a cap of 10 GB on its first namespace.
+	// The Teams page: one slice for the team and a cap of half of one on its first namespace.
 	teamPath := "/admin/teams/" + url.PathEscape(team)
 	action := teamPath + "/pools/" + pool
-	portalSave(t, admin, host, teamPath, action, url.Values{"quota": {"20"}, "cap." + nss[0]: {"10"}}, []string{"access"}, teamPath)
+	portalSave(t, admin, host, teamPath, action, url.Values{"quota": form(oneGB), "cap." + nss[0]: form(halfGB)}, []string{"access"}, teamPath)
 	getTeam := func(ctx context.Context) (*v1alpha1.GPUTeam, error) {
 		var list v1alpha1.GPUTeamList
 		if err := k8sClient.List(ctx, &list); err != nil {
@@ -194,7 +202,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		}
 		return nil, fmt.Errorf("no GPUTeam names team %s", team)
 	}
-	poll(t, time.Minute, "the GPUTeam of "+team+" has quota 20Gi, a cap of 10Gi on "+nss[0]+" and a trail entry", func(ctx context.Context) (bool, string) {
+	poll(t, time.Minute, fmt.Sprintf("the GPUTeam of %s has quota %dGi, a cap of %dGi on %s and a trail entry", team, oneGB, halfGB, nss[0]), func(ctx context.Context) (bool, string) {
 		gt, err := getTeam(ctx)
 		if err != nil {
 			return false, err.Error()
@@ -203,7 +211,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 			return false, fmt.Sprintf("spec %+v", gt.Spec)
 		}
 		p := gt.Spec.Pools[0]
-		q, c := resource.MustParse("20Gi"), resource.MustParse("10Gi")
+		q, c := gib(oneGB), gib(halfGB)
 		return p.Quota.Cmp(q) == 0 && p.NamespaceCaps[0].Namespace == nss[0] && p.NamespaceCaps[0].Memory.Cmp(c) == 0 &&
 			len(trailOf(t, gt)) == 1 && gt.Name == team, fmt.Sprintf("spec %+v trail %q", gt.Spec, gt.Annotations[annotationTrail])
 	})
@@ -213,7 +221,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		t.Errorf("the team page does not show its trail: %d (%v)", code, err)
 	}
 
-	// A reservation over the new limit is refused: the team holds 20Gi of its 20 GB.
+	// A reservation over the new limit is refused: the team holds its one slice.
 	over := newAssignment(nss[0], "over")
 	createAssignment(t, over)
 	waitForAssignment(t, over, 2*time.Minute, "the reservation over the team's new limit Failed OverQuota", func(g *v1alpha1.GPUReservation) bool {
@@ -222,7 +230,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 
 	// The pool switched off for the team, and back on: the access switch of a
 	// default pool is "not switched off".
-	portalSave(t, admin, host, teamPath, action, url.Values{"quota": {"20"}, "cap." + nss[0]: {"10"}}, nil, teamPath)
+	portalSave(t, admin, host, teamPath, action, url.Values{"quota": form(oneGB), "cap." + nss[0]: form(halfGB)}, nil, teamPath)
 	poll(t, time.Minute, "the pool is Off for team "+team, func(ctx context.Context) (bool, string) {
 		gt, err := getTeam(ctx)
 		if err != nil {
@@ -232,7 +240,7 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 		off := len(gt.Spec.Pools) == 1 && gt.Spec.Pools[0].Access == v1alpha1.PoolAccessOff
 		return off || !gp.Spec.OpenToEveryTeam(false), fmt.Sprintf("spec %+v", gt.Spec)
 	})
-	portalSave(t, admin, host, teamPath, action, url.Values{"quota": {"20"}, "cap." + nss[0]: {"10"}}, []string{"access"}, teamPath)
+	portalSave(t, admin, host, teamPath, action, url.Values{"quota": form(oneGB), "cap." + nss[0]: form(halfGB)}, []string{"access"}, teamPath)
 	poll(t, time.Minute, "the pool is back on for team "+team+", with a trail of three entries", func(ctx context.Context) (bool, string) {
 		gt, err := getTeam(ctx)
 		if err != nil {

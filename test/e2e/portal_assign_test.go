@@ -138,7 +138,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 		forged[k] = v
 	}
 	forged.Set(csrfField, "forged")
-	forged.Set("pick", pool+"/20Gi")
+	forged.Set("pick", pool+"/"+card.first.slice)
 	forged.Set("duration", "1h")
 	// The refusal is a page that says why and leads back to the form.
 	code, _, refused, err := portalPost(session, host, "/assign", forged)
@@ -153,7 +153,7 @@ func portalAssignScenario(t *testing.T, prefix string, grant func(*testing.T, st
 
 	// The request, with the token of the form.
 	name := "portal-" + mine[len(mine)-8:]
-	form.fields.Set("pick", pool+"/20Gi") // the row of the one list (a select: the form reader takes inputs only)
+	form.fields.Set("pick", pool+"/"+card.first.slice) // the row of the one list (a select: the form reader takes inputs only)
 	form.fields.Set("duration", "1h")
 	form.fields.Set("name", name)
 	ga := &v1alpha1.GPUReservation{}

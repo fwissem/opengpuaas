@@ -40,7 +40,7 @@ func records() *billing.CRStore {
 	return &billing.CRStore{Reader: k8sClient, Writer: k8sClient, Namespace: policyNamespace}
 }
 
-// reservedFor creates a 20Gi reservation in a new namespace of its own team
+// reservedFor creates a reservation of one slice in a new namespace of its own team
 // and waits until it is Reserved; the record is deleted at the end, as a
 // cluster administrator may.
 func reservedFor(t *testing.T, prefix string) (string, *v1alpha1.GPUReservation, time.Time) {
@@ -96,14 +96,17 @@ func holdGPU(t *testing.T) {
 
 // TestBillingRecordLifecycle: a 20Gi reservation held about 5 s then
 // deleted leaves one record with one closed interval from the stored
-// Reserved=True time, ended Deleted, of exactly 20 x seconds / 3600 GB-hours.
+// Reserved=True time, ended Deleted, of exactly 20 x seconds / 3600 GB-hours
+// (or the size of the real card's slice for 20).
 func TestBillingRecordLifecycle(t *testing.T) {
 	t.Parallel()
 	ns, ga, start := reservedFor(t, "billing")
+	slice := resource.MustParse(card.first.slice)
+	memory := slice.Value()
 	rec := waitForRecord(t, ga, "one open interval", func(r billing.Record) bool {
 		return len(r.Intervals) == 1 && r.Intervals[0].Open()
 	})
-	if !rec.Intervals[0].Start.Equal(start) || rec.Intervals[0].Team != ns || rec.Memory != 20<<30 || rec.Namespace != ns {
+	if !rec.Intervals[0].Start.Equal(start) || rec.Intervals[0].Team != ns || rec.Memory != memory || rec.Namespace != ns {
 		t.Errorf("open record %+v, want from %s for team %s", rec, start, ns)
 	}
 	time.Sleep(5 * time.Second)
@@ -134,8 +137,8 @@ func TestBillingRecordLifecycle(t *testing.T) {
 	if m := billing.MonthOf(iv.Start); m == billing.MonthOf(iv.End) {
 		lines := billing.Figures([]billing.Record{rec}, m, gone, func(billing.Key) billing.Key { return billing.Key{} })
 		secs := int64(iv.End.Sub(iv.Start) / time.Second)
-		if want := big.NewRat(20*secs, 3600); len(lines) != 1 || lines[0].GBHours().Cmp(want) != 0 {
-			t.Errorf("GB-hours %v, want 20 x %d / 3600 = %s", lines, secs, want.FloatString(6))
+		if want := big.NewRat(memory*secs, 3600<<30); len(lines) != 1 || lines[0].GBHours().Cmp(want) != 0 {
+			t.Errorf("GB-hours %v, want %s in GB x %d / 3600 = %s", lines, card.first.slice, secs, want.FloatString(6))
 		}
 	}
 }
@@ -250,7 +253,7 @@ func TestBillingRecordFenced(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: "forged"},
 			Spec: v1alpha1.GPUUsageRecordSpec{
 				Reservation: v1alpha1.UsageReservationRef{Namespace: ns, Name: "forged", UID: "00000000-0000-0000-0000-000000000000"},
-				Pool:        firstPool(), Memory: resource.MustParse("20Gi"),
+				Pool:        firstPool(), Memory: resource.MustParse(card.first.slice),
 				Intervals: []v1alpha1.UsageInterval{{Start: metav1.NewTime(time.Now().Add(-time.Hour)), Team: ns, Kind: v1alpha1.KindTimed}},
 			},
 		}

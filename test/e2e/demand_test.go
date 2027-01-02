@@ -33,6 +33,7 @@ func seriesValue(families map[string]*dto.MetricFamily, name string, labels map[
 // devices in use is at least 2.
 func TestDemandFiguresOnMetrics(t *testing.T) {
 	requireAssignmentAPI(t)
+	requireTwoSlices(t)
 	waitPoolBFree(t)
 	ns := newTestNamespace(t, "e2e-demand")
 	reader := serviceAccountToken(t, ns, "metrics-reader")
@@ -67,18 +68,27 @@ func TestDemandFiguresOnMetrics(t *testing.T) {
 
 	team := newTeam(t, "e2e-demand")
 	labelTeam(t, ns, team)
-	setTeamPools(t, team, quotaPool(firstPool(), "20Gi"))
-	reserved(t, newAssignment(ns, "within"))
+	setTeamPools(t, team, quotaPool(firstPool(), card.first.slice))
+	within := newAssignment(ns, "within")
+	reserved(t, within)
 	over := newAssignment(ns, "over")
 	createAssignment(t, over)
 	waitOverQuota(t, over, "team "+team+" is over its GPU quota in pool "+firstPool())
+	if card.real {
+		// The pool that the team now fills is the same one: its slice and its
+		// quota are given back first.
+		deleteAssignment(t, over)
+		deleteAssignment(t, within)
+		setTeamPools(t, team)
+		waitPoolBFree(t)
+	}
 
 	for _, name := range []string{"e2e-40-a", "e2e-40-b"} {
-		ga := poolBAssignment(ns, name, "40Gi")
+		ga := poolBAssignment(ns, name, card.second.slice)
 		createAssignment(t, ga)
 		waitReserved(t, ga)
 	}
-	third := poolBAssignment(ns, "e2e-40-c", "40Gi")
+	third := poolBAssignment(ns, "e2e-40-c", card.second.slice)
 	createAssignment(t, third)
 	waitNoCapacity(t, third)
 

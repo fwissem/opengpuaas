@@ -56,7 +56,7 @@ func waitPoolBCards(t *testing.T, what string, want int32) {
 func TestUnmanagedNodeLeavesPoolB(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
-	waitPoolBSizes(t, "40Gi,80Gi")
+	waitPoolBSizes(t, card.second.sizes)
 	sl, err := poolBSlices(opContext(t))
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestUnmanagedNodeLeavesPoolB(t *testing.T) {
 	ns := newTestNamespace(t, "e2e-unmanaged")
 	joinTeam(t, ns)
 	outside := newAssignment(ns, "outside")
-	outside.Spec.Pool, outside.Spec.Memory = secondPool, sliceOf("40Gi")
+	outside.Spec.Pool, outside.Spec.Memory = secondPool, sliceOf(card.second.slice)
 	createAssignment(t, outside)
 	if nodes == 1 {
 		waitForAssignment(t, outside, 2*time.Minute, "Pending: every node of pool b is outside OpenGPUaaS", func(g *v1alpha1.GPUReservation) bool {
@@ -118,7 +118,7 @@ func TestUnmanagedNodeLeavesPoolB(t *testing.T) {
 		}
 	}
 	back := newAssignment(ns, "back")
-	back.Spec.Pool, back.Spec.Memory = secondPool, sliceOf("40Gi")
+	back.Spec.Pool, back.Spec.Memory = secondPool, sliceOf(card.second.slice)
 	createAssignment(t, back)
 	waitReserved(t, back)
 	waitPoolBCards(t, "node "+node+"'s cards back in pool b", before)
