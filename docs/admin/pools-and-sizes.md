@@ -36,7 +36,7 @@ There are two kinds. A **managed pool** has a `GPUPoolClass`: a cluster administ
 
 ## Create, change and delete a pool in the portal
 
-This needs an installation with the operator, and a cluster administrator. The portal writes with that person's own rights. If the page says "Sign out and sign in again to manage pools", do that once: a session from before the update does not have the right yet.
+This needs an installation with the operator. Creating a pool, changing its nodes and deleting it need a cluster administrator: the portal writes with that person's own rights. Every portal administrator can set prices, open and close: the portal writes these settings with its own account. If the page says "Sign out and sign in again to manage pools", do that once: an older session may not have the right yet.
 
 ### Create a pool
 
