@@ -151,7 +151,7 @@ func renewHeld(t *testing.T, ga *v1alpha1.GPUReservation, typ string) {
 		func(*v1alpha1.GPUReservation) bool { return true })
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+		if err := same(k8sClient, ga).stays(opCtx(t), &cur); err != nil {
 			return err
 		}
 		cur.Spec.Duration = &metav1.Duration{Duration: cur.Spec.Duration.Duration + time.Hour}

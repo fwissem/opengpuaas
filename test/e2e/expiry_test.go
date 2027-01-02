@@ -134,7 +134,7 @@ func TestExpiryStopDelay(t *testing.T) {
 	})
 	poll(t, time.Minute, "duration shortened", func(ctx context.Context) (bool, string) {
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+		if err := same(k8sClient, ga).stays(ctx, &cur); err != nil {
 			return false, err.Error()
 		}
 		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
@@ -269,7 +269,7 @@ func TestExpiryDeletion(t *testing.T) {
 	// Expire it now.
 	poll(t, time.Minute, "duration shortened", func(ctx context.Context) (bool, string) {
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+		if err := same(k8sClient, ga).stays(ctx, &cur); err != nil {
 			return false, err.Error()
 		}
 		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
@@ -365,7 +365,7 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 
 	// Reclaim now, as the portal does: the mark, then the delete.
 	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+	if err := stillThere(k8sClient, ga, &cur); err != nil {
 		t.Fatal(err)
 	}
 	if err := changeSame(k8sClient, &cur, map[string]any{"metadata": map[string]any{"annotations": map[string]any{
@@ -373,7 +373,7 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 	}}}); err != nil {
 		t.Fatalf("mark the reservation for Reclaim now: %v", err)
 	}
-	if err := deleteSame(k8sClient, &cur); err != nil {
+	if err := k8sClient.Delete(opContext(t), &cur, client.Preconditions{UID: &cur.UID}); err != nil {
 		t.Fatalf("delete the reservation: %v", err)
 	}
 	var grace *int64

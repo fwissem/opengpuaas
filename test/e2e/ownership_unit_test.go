@@ -725,6 +725,7 @@ func TestGrantable(t *testing.T) {
 type secondRead struct {
 	*fakeCluster
 	reads int
+	noUID bool // the first read has no uid
 	then  func()
 }
 
@@ -732,7 +733,11 @@ func (c *secondRead) Get(ctx context.Context, k client.ObjectKey, obj client.Obj
 	if c.reads++; c.reads == 2 && c.then != nil {
 		c.then()
 	}
-	return c.fakeCluster.Get(ctx, k, obj, opts...)
+	err := c.fakeCluster.Get(ctx, k, obj, opts...)
+	if c.reads == 1 && c.noUID {
+		obj.SetUID("")
+	}
+	return err
 }
 
 // TestChangeMade: the object that was judged to be the run's own is the one that is
@@ -745,6 +750,7 @@ func TestChangeMade(t *testing.T) {
 		labels   map[string]any // nil: there is none
 		fake     bool           // the simulated driver
 		replaced bool
+		noUID    bool // in the first read
 		ending   bool
 		there    bool
 		writes   int // with what puts it back
@@ -752,13 +758,14 @@ func TestChangeMade(t *testing.T) {
 	}{
 		{name: "the run's own", labels: ours, there: true, writes: 2},
 		{name: "replaced between the two reads", labels: ours, replaced: true, there: true, err: errNotOurs},
+		{name: "read without a uid, then replaced", labels: ours, noUID: true, replaced: true, there: true, err: errNotOurs},
 		{name: "being deleted", labels: ours, ending: true, there: true, err: errNotOurs},
 		{name: "another run's", labels: theirs, there: true, err: errNotOurs},
 		{name: "another run's, simulated", labels: theirs, fake: true, there: true, writes: 2},
 		{name: "none"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			c := &secondRead{fakeCluster: &fakeCluster{}}
+			c := &secondRead{fakeCluster: &fakeCluster{}, noUID: tt.noUID}
 			if tt.labels != nil {
 				c.fakeCluster = clusterWith("settings", tt.labels, maps.Clone(old))
 			}

@@ -60,7 +60,7 @@ func setTimed(t *testing.T, def, maximum string) {
 func setDuration(ctx context.Context, c client.Client, ga *v1alpha1.GPUReservation, d time.Duration, opts ...client.UpdateOption) error {
 	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+		if err := same(k8sClient, ga).stays(ctx, &cur); err != nil {
 			return err
 		}
 		cur.Spec.Duration = &metav1.Duration{Duration: d}
