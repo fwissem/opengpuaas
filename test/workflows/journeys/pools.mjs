@@ -178,7 +178,10 @@ export const journeys = [
       await w.click(settings(w).getByRole('button', { name: 'Add price entry' }), 'Add price entry');
       await toast(w, 'Price entry added.');
       // The harness plays the controller: it applies the price before it answers the save.
-      await w.see(settings(w).getByRole('row', { name: /(?<![\d.])0\.55(?!\d)/ }), 'Applied, in force', 'the entry in the open list');
+      const price = settings(w).locator('tbody tr').filter({ has: w.page.locator(`th[id^="price-${w.fx.poolManaged}-"]`) });
+      await w.see(price.locator('td').nth(0), /^\s*0\.55 cost units\s*$/, 'the amount in the open list');
+      await w.see(price.locator('td').nth(1), /^\s*Applied, in force\s*$/, 'the state in the open list');
+      w.check((await price.count()) === 1, 'more than one price after the first');
       w.check((await now.count()) === 0, 'a second price is offered at once');
       w.check((await settings(w).getByRole('button', { name: /Remove/ }).count()) === 0, 'the first price can be removed after its start');
     },
