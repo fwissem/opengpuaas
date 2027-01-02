@@ -560,11 +560,10 @@ func TestSettingsIdleLines(t *testing.T) {
 		lack   []string
 	}{
 		{name: "defaults, no reservation", want: []string{"Idle after 4h without GPU activity", patch(`{"threshold":"4h"}`),
-			"Automatic release of unused GPUs: Off, whatever the settings say", "Automatic idle release is off.", patch(`{"release":"Off"}`),
-			"Activity source: Not known yet: no reservation holds a GPU"}, lack: []string{"is warned a lead before its release", `"releaseDelay"`}},
+			"An unused GPU is flagged, never released: the reservation keeps its normal end date.",
+			"Activity source: Not known yet: no reservation holds a GPU"}, lack: []string{"Automatic release", `"releaseDelay"`}},
 		{name: "release On stored", params: map[string]string{usage.ParamIdleThreshold: "1m", usage.ParamIdleRelease: "On", usage.ParamIdleReleaseDelay: "4m"},
-			want: []string{"Idle after 1m without GPU activity", "Automatic release of unused GPUs: Off, whatever the settings say", "Automatic idle release is off.", patch(`{"release":"Off"}`)},
-			lack: []string{"is warned a lead before its release", `"release":"On"`}},
+			want: []string{"Idle after 1m without GPU activity", "never released", "The settings idle.release and idle.releaseDelay have no effect."}},
 		{name: "no source", setup: func(s testServer) {
 			s.kube.put(reservedAssignment("team-b", "plain", s.clk.Now().Add(-time.Hour), s.clk.Now().Add(time.Hour)))
 		}, want: []string{"Activity source: None: nothing is measured, so nothing is flagged"}},
@@ -595,7 +594,7 @@ func TestSettingsIdleLines(t *testing.T) {
 				t.Fatalf("GET: %d", rec.Code)
 			}
 			idle := section(t, rec.Body.String(), "idle")
-			if !strings.Contains(idle, "Unknown usage triggers neither idle flags nor idle releases.") {
+			if !strings.Contains(idle, "Unknown usage triggers no idle flag.") {
 				t.Error("missing the effect of unknown usage on idle policy")
 			}
 			for _, w := range tt.want {

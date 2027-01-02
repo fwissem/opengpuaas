@@ -10,7 +10,7 @@ Source: the independent release audit of 29 Nov 2026 (Medium and Low findings) a
 
 ## Unused GPU, 2 Jan 2027
 
-- **The help text of the OpenGPUaaS resource still says that idle reservations are released** [Medium, open, owner decision: no] `oc explain` says of `spec.idle.release` that On is the default and releases idle reservations. That is false: nothing is released, whatever is stored, and the operator says so on `SpecValid`. Recommendation: correct the text with the next change of the Pools pages, before the release.
+- **The help text of the OpenGPUaaS resource still says that idle reservations are released** [Medium, fixed, owner decision: no] `oc explain` said of `spec.idle.release` that On is the default and releases idle reservations; the Settings page spoke of pending idle releases. Both were false: nothing is released, whatever is stored. The resource's text now says that `release` and `releaseDelay` have no effect, and the page that an unused GPU is flagged, never released. Recommendation: none.
 - **A bare past deletion date on a reservation already being deleted is still followed** [Low, open, owner decision: no] A stored `status.deleteAfter` in the past, without the condition of an idle release, cannot be told from a date of the reservation's own release, so its pods are stopped then. Only the controller writes the status, and the reservation is ending anyway. Recommendation: accept as it is.
 
 ## The cost before the user confirms, 31 Dec 2026
