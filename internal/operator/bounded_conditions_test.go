@@ -152,9 +152,13 @@ type profilesKube struct {
 	reservations []v1alpha1.GPUReservation
 }
 
-func (k *profilesKube) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
-	list.(*v1alpha1.GPUReservationList).Items = k.reservations
-	return nil
+func (k *profilesKube) List(_ context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	from, to, next, err := onePage(len(k.reservations), opts)
+	if err == nil {
+		list.(*v1alpha1.GPUReservationList).Items = k.reservations[from:to]
+		list.SetContinue(next)
+	}
+	return err
 }
 
 func (k *profilesKube) Get(_ context.Context, key client.ObjectKey, obj client.Object) error {

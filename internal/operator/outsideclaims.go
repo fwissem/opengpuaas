@@ -230,9 +230,14 @@ func eachPage[L any, P interface {
 	*L
 	client.ObjectList
 }](ctx context.Context, k Kube, look func(P)) error {
+	return pagesOf(ctx, k, func() P { return new(L) }, look)
+}
+
+// pagesOf is eachPage for a list that needs more than its type, as its kind.
+func pagesOf[P client.ObjectList](ctx context.Context, k Kube, empty func() P, look func(P)) error {
 	opts := []client.ListOption{client.Limit(claimPage)}
 	for {
-		list := P(new(L))
+		list := empty()
 		if err := k.List(ctx, list, opts...); err != nil {
 			return err
 		}
