@@ -27,6 +27,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
@@ -45,9 +46,8 @@ const (
 	clusterUIDEnv = "E2E_CLUSTER_UID"
 
 	// The ServiceAccount, as namespace/name, and its uid, that reads the
-	// platform's and the controller's metrics. The session makes it, gives it its
-	// rights and takes it away; the suite makes no right for it. Needed with the
-	// idle times of the run (idleThresholdEnv, idleReleaseDelayEnv).
+	// platform's and the controller's metrics, in every group. The session makes it,
+	// gives it its rights and takes it away; the suite makes no right for it.
 	exporterReaderEnv    = "E2E_EXPORTER_READER"
 	exporterReaderUIDEnv = "E2E_EXPORTER_READER_UID"
 
@@ -88,7 +88,7 @@ type cardSettings struct {
 	recutCommand, recutSizes        string         // what re-cuts a real card, and the sizes it then has
 	cluster                         string         // real: the uid of the cluster the run is for
 	idle                            usage.Settings // real: the idle settings the cluster must have
-	reader, readerUID               string         // real: who reads the metrics; "" for a run that reads none
+	reader, readerUID               string         // real: who reads the metrics
 	changes                         string         // real: the group that may change parameters, a key of changeable; "" for none
 }
 
@@ -189,27 +189,28 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 	return set, nil
 }
 
-// ofSession reads what the session set for a run with use and idle: all of it or
-// nothing. With nothing the cluster must have the product's own idle settings, and
-// also in a group that changes parameters: there the scenarios set the idle times.
+// ofSession reads what the session made and set: the reader of the metrics for every
+// run, and for one with use and idle both idle times. Without them the cluster must
+// have the product's own idle settings, and also in a group that changes
+// parameters: there the scenarios set the idle times.
 func (c *cardSettings) ofSession(getenv func(string) string) (errs []error) {
 	c.idle = usage.DefaultSettings()
-	envs := []string{idleThresholdEnv, idleReleaseDelayEnv, exporterReaderEnv, exporterReaderUIDEnv}
-	var missing []error
-	for _, env := range envs {
-		if getenv(env) == "" {
-			missing = append(missing, fmt.Errorf("%s is not set: a run with use and idle needs all of %v, another one none", env, envs))
-		}
-	}
-	if len(missing) > 0 {
-		if len(missing) == len(envs) && c.changes != idleSettingsGroup {
-			return nil
-		}
-		return missing
-	}
 	c.reader, c.readerUID = getenv(exporterReaderEnv), getenv(exporterReaderUIDEnv)
 	if !accountText.MatchString(c.reader) || !uidText.MatchString(c.readerUID) {
 		errs = append(errs, fmt.Errorf("%s=%q and %s=%q: want namespace/name of a ServiceAccount and its uid", exporterReaderEnv, c.reader, exporterReaderUIDEnv, c.readerUID))
+	}
+	times := []string{idleThresholdEnv, idleReleaseDelayEnv}
+	var missing []error
+	for _, env := range times {
+		if getenv(env) == "" {
+			missing = append(missing, fmt.Errorf("%s is not set: a run with use and idle needs both of %v, another one none", env, times))
+		}
+	}
+	if len(missing) == len(times) && c.changes != idleSettingsGroup {
+		return errs
+	}
+	if len(missing) > 0 {
+		return append(errs, missing...)
 	}
 	c.idle.Release = true
 	var err error
@@ -350,7 +351,9 @@ type cardState struct {
 	parent       string // the uuid of the card, set by ready
 	claims       []resourcev1.ResourceClaim
 	reservations []string          // every GPUReservation, as namespace/name
-	pools        map[string]string // the uid of each GPUPool, by its name
+	pools        map[string]string // the uid and the spec of each GPUPool, by its name
+	teams        map[string]string // the uid of each GPUTeam, by its name
+	admins       []string          // the subjects of the portal's administrators, sorted
 	leftovers    []string          // what an interrupted run left
 }
 
@@ -436,7 +439,7 @@ func sameSetting(a, b string) bool {
 const suiteMinimum = "1s"
 
 // asBefore is an error when the cluster is not as it was at the start: another
-// policy parameter, another GPUPool or another card.
+// policy parameter, GPUPool, GPUTeam, administrator or card.
 func (s cardState) asBefore(before cardState) error {
 	err := restored(before.params, s.params)
 	if s.parent != before.parent {
@@ -445,7 +448,62 @@ func (s cardState) asBefore(before cardState) error {
 	if !maps.Equal(s.pools, before.pools) {
 		err = errors.Join(err, fmt.Errorf("the GPUPools were %v and are %v", before.pools, s.pools))
 	}
+	if !maps.Equal(s.teams, before.teams) {
+		err = errors.Join(err, fmt.Errorf("the GPUTeams were %v and are %v", before.teams, s.teams))
+	}
+	if !slices.Equal(s.admins, before.admins) {
+		err = errors.Join(err, fmt.Errorf("the portal's administrators were %v and are %v", before.admins, s.admins))
+	}
 	return err
+}
+
+// candidateKeyPrefix starts the candidate team label key TestTeamLabelKeyChange
+// writes (the suffix is the run's).
+const candidateKeyPrefix = "e2e.example.com/squad-"
+
+// teamLabelLeft is where a run that was interrupted left its team label key, or
+// left one place with another key than the rest: param is the policy parameter,
+// literals the expression of the variable teamLabel of each policy. A key of the
+// cluster's own, the same in every place, is nothing left.
+func teamLabelLeft(param string, literals map[string]string) []string {
+	var left []string
+	if strings.HasPrefix(param, candidateKeyPrefix) {
+		left = append(left, "the team label key "+param+" in the policy parameters")
+	}
+	for _, name := range slices.Sorted(maps.Keys(literals)) {
+		switch key := strings.Trim(literals[name], `"'`); {
+		case strings.HasPrefix(key, candidateKeyPrefix):
+			left = append(left, "the team label key "+key+" in the policy "+name)
+		case key != param:
+			left = append(left, fmt.Sprintf("the team label key %q in the policy %s, where the policy parameters have %q", key, name, param))
+		}
+	}
+	return left
+}
+
+// suiteUser is one of the test users that the scenarios and the journeys sign in
+// as: no run starts while one is an administrator.
+var suiteUser = regexp.MustCompile(`^(alice|gpu-admin)(-[0-9]+)?$`)
+
+// suiteTeam is a GPUTeam that TestPortalAdminTeamsAndPools had the portal make: it
+// has no mark (runLabel), as each one that the suite makes itself.
+var suiteTeam = regexp.MustCompile(`^e2e-ptp-[0-9a-f]{8}$`)
+
+// poolLeft is what a pool has that only a scenario, or an administrator, sets and a
+// run on a real card does not start with. checkPoolsAtDefaults has the rest.
+func poolLeft(name string, s v1alpha1.GPUPoolSpec) []string {
+	var left []string
+	for what, has := range map[string]bool{
+		"maintenance": len(s.Maintenance) > 0, "a price": len(s.Pricing) > 0, "a name of its own": s.DisplayName != "",
+		"strict order": s.StrictOrder, "cards for whole use": len(s.WholeCardOnlyCards) > 0, "OpenShift AI": s.OpenShiftAI,
+		"the mode " + string(s.Mode): s.Mode != "" && s.Mode != v1alpha1.PoolModeSliced,
+	} {
+		if has {
+			left = append(left, what+" on the pool "+name)
+		}
+	}
+	slices.Sort(left)
+	return left
 }
 
 // restored is an error when the policy parameters are not those of the start.

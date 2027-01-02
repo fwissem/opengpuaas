@@ -84,6 +84,13 @@ type exporterRead struct {
 	bytes   int64     // the highest memory
 	oldest  time.Time // both series have samples from here
 	newest  time.Time // to here
+
+	use map[time.Time]float64 // the use in percent, by the time of its sample
+}
+
+// String leaves the single samples out.
+func (r exporterRead) String() string {
+	return fmt.Sprintf("{%d samples, at most %.2f %% and %d bytes, %s to %s}", r.samples, r.percent, r.bytes, r.oldest, r.newest)
 }
 
 // quietFor reports whether the device was seen without use for at least d.
@@ -91,9 +98,17 @@ func (r exporterRead) quietFor(d time.Duration) bool {
 	return r.samples >= 2 && r.percent < usage.ActivePercent && r.newest.Sub(r.oldest) >= d
 }
 
-// overlaps reports whether both were seen at one time.
-func (r exporterRead) overlaps(o exporterRead) bool {
-	return r.oldest.Before(o.newest) && o.oldest.Before(r.newest)
+// quietBeside reports whether the device had a sample without use at a moment at
+// which o had one with use, both series of both being there then. Prometheus gives
+// all that it reads of the exporter at once the same time.
+func (r exporterRead) quietBeside(o exporterRead) bool {
+	for at, percent := range o.use {
+		seen := func(d exporterRead) bool { return !at.Before(d.oldest) && !at.After(d.newest) }
+		if quiet, ok := r.use[at]; ok && percent >= usage.ActivePercent && quiet < usage.ActivePercent && seen(r) && seen(o) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseExporter reads the answer to query, asked at now over the time from on:
@@ -168,7 +183,10 @@ func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exp
 		if len(of[seriesUse]) == 0 || len(of[seriesMemory]) == 0 {
 			return nil, fmt.Errorf("%+v has %d samples of use and %d of memory since %s, want both", d, len(of[seriesUse]), len(of[seriesMemory]), from)
 		}
-		r := exporterRead{samples: len(of[seriesUse])}
+		r := exporterRead{samples: len(of[seriesUse]), use: map[time.Time]float64{}}
+		for at, ratio := range of[seriesUse] {
+			r.use[at] = 100 * ratio
+		}
 		r.percent = 100 * slices.Max(slices.Collect(maps.Values(of[seriesUse])))
 		r.bytes = int64(slices.Max(slices.Collect(maps.Values(of[seriesMemory]))))
 		for _, name := range []string{seriesUse, seriesMemory} {
@@ -183,6 +201,9 @@ func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exp
 			if first.After(r.oldest) {
 				r.oldest = first
 			}
+		}
+		if r.newest.Before(r.oldest) {
+			return nil, fmt.Errorf("%+v has no time with both use and memory: %s", d, r)
 		}
 		out[d] = r
 	}
@@ -221,8 +242,8 @@ func oneDevice(read map[exporterDevice]exporterRead) (exporterRead, error) {
 	return exporterRead{}, nil
 }
 
-// busyAndQuiet is an error unless exactly one slice is in use and another one, of
-// another instance, is seen without use at the same time. It does not say whose
+// busyAndQuiet is an error unless exactly one slice was in use and another one, of
+// another instance, had none at one and the same moment. It does not say whose
 // the quiet one is: the driver names no instance.
 func busyAndQuiet(read map[exporterDevice]exporterRead) error {
 	var busy []exporterDevice
@@ -233,7 +254,7 @@ func busyAndQuiet(read map[exporterDevice]exporterRead) error {
 	}
 	if len(busy) == 1 {
 		for d, r := range read {
-			if d.instance != busy[0].instance && r.overlaps(read[busy[0]]) {
+			if d.instance != busy[0].instance && r.quietBeside(read[busy[0]]) {
 				return nil
 			}
 		}

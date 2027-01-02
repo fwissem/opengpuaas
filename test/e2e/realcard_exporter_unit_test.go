@@ -102,6 +102,7 @@ func TestParseExporter(t *testing.T) {
 		{"no value", exporterAnswer(series(use, one, "x", good...), held), to, 0, "the sample"},
 		{"a quiet slice with a value that is none", exporterAnswer(busy, held, series(use, two, "NaN", good...), series(memory, two, "1", good...)), to, 0, "NaN"},
 		{"two values of one moment", exporterAnswer(busy, held, series(use, one+`,"pod":"new"`, "0.5", 30*time.Second)), to, 0, "0.03 and 0.5"},
+		{"no time with both series", exporterAnswer(series(use, one, "0.03", 90*time.Second), series(memory, one, "1", 30*time.Second)), to, 0, "no time with both"},
 		{"a sample of before", exporterAnswer(busy, held, series(use, one, "0.03", 121*time.Second)), to, 0, "outside"},
 		{"a sample of a second later", exporterAnswer(busy, held, series(use, one, "0", -time.Second)), to, 0, "outside"},
 		{"a sample of three parts", strings.Replace(exporterAnswer(busy, held), `"0.03"]`, `"0.03","0.9"]`, 1), to, 0, "3 parts"},
@@ -136,15 +137,36 @@ func TestParseExporter(t *testing.T) {
 
 func TestBusyAndQuiet(t *testing.T) {
 	at := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	// device has its use at each second after at, and both series over the span of it.
+	device := func(use map[int]float64) exporterRead {
+		r := exporterRead{samples: len(use), use: map[time.Time]float64{}}
+		for s, percent := range use {
+			when := at.Add(time.Duration(s) * time.Second)
+			r.use[when], r.percent = percent, max(r.percent, percent)
+			if r.oldest.IsZero() || when.Before(r.oldest) {
+				r.oldest = when
+			}
+			if when.After(r.newest) {
+				r.newest = when
+			}
+		}
+		return r
+	}
+	two := func(three, four map[int]float64) map[exporterDevice]exporterRead {
+		return map[exporterDevice]exporterRead{{instance: "3"}: device(three), {instance: "4"}: device(four)}
+	}
 	read := func(percents ...float64) map[exporterDevice]exporterRead {
 		m := map[exporterDevice]exporterRead{}
 		for i, p := range percents {
-			m[exporterDevice{instance: fmt.Sprint(i)}] = exporterRead{samples: 2, percent: p, oldest: at, newest: at.Add(time.Minute)}
+			m[exporterDevice{instance: fmt.Sprint(i)}] = device(map[int]float64{0: p, 60: p})
 		}
 		return m
 	}
-	apart := read(3, 0)
-	apart[exporterDevice{instance: "1"}] = exporterRead{samples: 2, oldest: at.Add(time.Minute), newest: at.Add(2 * time.Minute)}
+	// The sibling's memory is there only after the moment of the load.
+	late := two(map[int]float64{0: 3, 30: 0, 60: 0}, map[int]float64{0: 0, 30: 0, 60: 0})
+	sibling := late[exporterDevice{instance: "4"}]
+	sibling.oldest = at.Add(30 * time.Second)
+	late[exporterDevice{instance: "4"}] = sibling
 	same := map[exporterDevice]exporterRead{{instance: "3", profile: "a"}: read(3)[exporterDevice{instance: "0"}], {instance: "3", profile: "b"}: read(0)[exporterDevice{instance: "0"}]}
 	for _, tt := range []struct {
 		name string
@@ -156,7 +178,12 @@ func TestBusyAndQuiet(t *testing.T) {
 		{"none", read(0, 0), false},
 		{"both", read(3, 3), false},
 		{"one alone", read(3), false},
-		{"one after the other", apart, false},
+		{"both seen at one moment only", two(map[int]float64{0: 3, 60: 3}, map[int]float64{60: 0, 120: 0}), true},
+		{"the load over before the other one is seen", two(map[int]float64{5: 3, 35: 0, 55: 0}, map[int]float64{35: 0, 55: 0}), false},
+		{"the load at the start, the other one seen from the middle", two(map[int]float64{0: 3, 50: 0}, map[int]float64{30: 0, 50: 0}), false},
+		{"the load and the quiet one at the same moment", two(map[int]float64{5: 3, 35: 0, 55: 0}, map[int]float64{5: 0, 35: 0, 55: 0}), true},
+		{"the load between two samples of the other one", two(map[int]float64{0: 0, 30: 3, 60: 0}, map[int]float64{0: 0, 60: 0}), false},
+		{"the other one without memory at the moment of the load", late, false},
 		{"one instance under two names", same, false},
 		{"nothing", nil, false},
 	} {

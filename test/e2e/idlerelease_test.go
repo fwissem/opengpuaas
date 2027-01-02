@@ -480,10 +480,8 @@ func onlyReservations(t *testing.T, want ...types.UID) {
 	if err := k8sClient.List(opContext(t), &list); err != nil {
 		t.Fatalf("list the reservations: %v", err)
 	}
-	for _, g := range list.Items {
-		if !slices.Contains(want, g.UID) {
-			t.Fatalf("the reservation %s/%s is on the cluster too: the pool's counters are then not of this scenario alone", g.Namespace, g.Name)
-		}
+	if err := sameReservations(list.Items, want...); err != nil {
+		t.Fatalf("the pool's counters are not of this scenario alone: %v", err)
 	}
 }
 

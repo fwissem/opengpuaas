@@ -391,14 +391,14 @@ func runScript(t *testing.T, changes, output string, exit int, args ...string) (
 	t.Helper()
 	_, functions, env := shellWith(t, "cat", "tee", "tr", "sed", "mktemp", "rm")
 	bash, err := exec.LookPath("bash")
-	if err != nil || strings.Contains(strings.ToLower(bash), "system32") {
+	if err != nil || ofWindows(bash) {
 		t.Skipf("no bash for this test on this machine (%q, %v); CI runs this on Linux", bash, err)
 	}
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.ToSlash(filepath.Join(dir, name)) }
-	stub := "#!/bin/sh\n" + functions + "echo call >> '" + at("called") + "'\n" +
+	stub := "#!/bin/sh\n" + functions + "echo call >> \"$STUB_CALLED\"\n" +
 		"while [ $# -gt 0 ] && [ \"$1\" != -run ]; do shift; done; echo \"args: $*\"; echo \"settings: $E2E_REAL_CARD\"\n" +
-		"cat '" + at("result") + "'\nexit " + strconv.Itoa(exit) + "\n"
+		"cat \"$STUB_RESULT\"\nexit " + strconv.Itoa(exit) + "\n"
 	for name, text := range map[string]string{"stand-in": stub, "result": output} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o700); err != nil { //nolint:gosec // G306: the stand-in must run
 			t.Fatal(err)
@@ -413,7 +413,7 @@ func runScript(t *testing.T, changes, output string, exit int, args ...string) (
 	cmd := exec.CommandContext(ctx, bash, append([]string{"-c", functions + `. "$0"`, filepath.ToSlash(script), at("stand-in")}, args...)...) //nolint:gosec // G204: the script under test
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = dir
-	cmd.Env = append(env, "E2E_TIMEOUT=10m", "E2E_PARALLEL=1", changeSettingsEnv+"="+changes, "TMPDIR="+filepath.ToSlash(dir), "TMP="+dir, "TEMP="+dir)
+	cmd.Env = append(env, "STUB_CALLED="+at("called"), "STUB_RESULT="+at("result"), "E2E_TIMEOUT=10m", "E2E_PARALLEL=1", changeSettingsEnv+"="+changes, "TMPDIR="+filepath.ToSlash(dir), "TMP="+dir, "TEMP="+dir)
 	raw, err := cmd.CombinedOutput()
 	note, readErr := os.ReadFile(filepath.Join(dir, "called")) //nolint:gosec // G304: a file of this test
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {

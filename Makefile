@@ -291,13 +291,17 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # E2E_IDLE_THRESHOLD and E2E_IDLE_RELEASE_DELAY, for the others the product's own.
 # The run refuses to start otherwise, before it writes anything, and says the command.
 #
+# Every group needs E2E_EXPORTER_READER with E2E_EXPORTER_READER_UID: a
+# ServiceAccount, made for the run, that holds cluster-monitoring-view and
+# opengpuaas-metrics-reader. It alone reads metrics on a real card; the suite gives
+# no account a right to. What the suite makes cluster-wide has the label
+# opengpuaas.io/e2e-run (test/e2e/ownership_test.go).
+#
 # The scenarios of use and idle (TestUsage*, TestIdle*, TestPoolHistoryWritten,
 # U-idle-warning, U-usage-range) put a real load on the card and read it back:
 # deploy/components/activity-prometheus, the controller with
 # --usage-history-step=30s, E2E_LOAD_IMAGE, E2E_IDLE_THRESHOLD and
-# E2E_IDLE_RELEASE_DELAY (test/e2e/realcard_usage_test.go), and E2E_EXPORTER_READER
-# with E2E_EXPORTER_READER_UID: a ServiceAccount, made for the run, that holds
-# cluster-monitoring-view and opengpuaas-metrics-reader.
+# E2E_IDLE_RELEASE_DELAY (test/e2e/realcard_usage_test.go).
 #
 # A name with a slash is a part of a scenario, as one browser journey. Every
 # name must run and pass. What a group leaves out is named in its LEFT_OUT and

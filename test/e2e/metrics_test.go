@@ -149,9 +149,11 @@ func serviceCA(t *testing.T) *x509.CertPool {
 }
 
 // serviceAccountToken creates a ServiceAccount in ns and returns a
-// short-lived token for it.
+// short-lived token for it. Never on a real card: there the session's reader reads
+// the metrics (metricsToken).
 func serviceAccountToken(t *testing.T, ns, name string) string {
 	t.Helper()
+	noGrantOnRealCard(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cs := clientset(t)
@@ -166,6 +168,28 @@ func serviceAccountToken(t *testing.T, ns, name string) string {
 		t.Fatalf("token for %s/%s: %v", ns, name, err)
 	}
 	return tr.Status.Token
+}
+
+// noGrantOnRealCard fails a test that is about to make a reader of metrics of its
+// own on a real card.
+func noGrantOnRealCard(t *testing.T) {
+	t.Helper()
+	if card.real {
+		t.Fatalf("on a real card the metrics are read as %s only: the suite gives no account a right there", exporterReaderEnv)
+	}
+}
+
+// metricsToken returns a token that may read the controller's /metrics: of the
+// account name, made in ns and bound to the reader role, and on a real card of the
+// session's reader, where the suite grants nothing.
+func metricsToken(t *testing.T, ns, name string) string {
+	t.Helper()
+	if card.real {
+		return readerToken(t)
+	}
+	token := serviceAccountToken(t, ns, name)
+	bindMetricsReader(t, ns, name)
+	return token
 }
 
 // bindMetricsReader binds the reader role to the ServiceAccount and waits
@@ -183,23 +207,13 @@ func bindMetricsReader(t *testing.T, ns, sa string) {
 // ServiceAccount what access asks for.
 func bindClusterRole(t *testing.T, ns, sa, role string, access authorizationv1.SubjectAccessReviewSpec) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	noGrantOnRealCard(t)
 	crb := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + strings.TrimPrefix(role, "opengpuaas-") + "-" + ns},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: ns}},
 	}
-	if err := k8sClient.Create(ctx, crb); err != nil {
-		t.Fatalf("bind %s: %v", role, err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, crb); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete ClusterRoleBinding %s: %v", crb.Name, err)
-		}
-	})
+	own(t, crb)
 	user := "system:serviceaccount:" + ns + ":" + sa
 	what := user + " may get /metrics"
 	if access.ResourceAttributes != nil {
@@ -313,7 +327,8 @@ func thanosHost() (string, error) {
 }
 
 // thanosQuery returns what asks the platform Thanos querier query. It skips
-// the test where the platform monitoring is absent or out of reach.
+// the test where the platform monitoring is absent or out of reach; on a real card
+// it asks as the session's reader and never skips.
 func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
@@ -323,6 +338,9 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	}
 	host, err := thanosHost()
 	if err != nil {
+		if card.real {
+			t.Fatalf("the platform monitoring of a real card's cluster: %v", err)
+		}
 		// Skips here stay: platform monitoring is a platform capability, not the gate's environment (0.3 targets plain Kubernetes).
 		t.Skipf("platform monitoring absent or not readable: %v", err)
 	}
@@ -330,6 +348,9 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	// querier: a test ServiceAccount allowed to read the platform metrics
 	// gets a short-lived one.
 	token := cfg.BearerToken
+	if card.real {
+		token = readerToken(t)
+	}
 	if token == "" {
 		ns := newTestNamespace(t, "e2e-thanos")
 		token = serviceAccountToken(t, ns, "monitoring-viewer")
@@ -358,7 +379,7 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	}
 	if _, err := ask(); err != nil {
 		var netErr net.Error
-		if errors.As(err, &netErr) {
+		if errors.As(err, &netErr) && !card.real {
 			// Platform capability, see the skip above.
 			t.Skipf("the Thanos querier at %s is not reachable from here: %v", host, err)
 		}
@@ -424,8 +445,7 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "e2e-metrics-state")
 	joinTeam(t, ns)
-	reader := serviceAccountToken(t, ns, "metrics-reader")
-	bindMetricsReader(t, ns, "metrics-reader")
+	reader := metricsToken(t, ns, "metrics-reader")
 	pool := serviceCA(t)
 
 	ga := newAssignment(ns, "e2e-metrics")

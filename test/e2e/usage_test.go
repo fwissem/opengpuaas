@@ -123,12 +123,9 @@ type deviceUse struct {
 	stopped        time.Time      // real: the cluster's time when the load was told to stop
 }
 
-// useOf is the use of ga's device. In the simulated source the device reads
-// unknown until busy or idle. On a real card it starts the pod, sees it
-// Running and waits until the exporter has read the device without use, in
-// samples of this pod's own time, for longer than the product looks back: no load
-// of an earlier holder counts.
-func useOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
+// loadOf is the use of ga's device, on a real card with its pod Running and no
+// load yet.
+func loadOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
 	t.Helper()
 	u := &deviceUse{ga: ga}
 	if !card.real {
@@ -138,6 +135,35 @@ func useOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
 	requireMeasuredSlice(t)
 	u.target, u.ask = exporterTargetOf(t, ga), askExporter(t)
 	u.pod = startLoadPod(t, ga)
+	return u
+}
+
+// inUse is useOf for a scenario in which the idle time counts. On a real card that
+// time runs from the reservation on, through the start of the pod: the load
+// starts at once, and inUse returns when the exporter and the product have read
+// it. The scenario's idle time then begins at the end of this load (idle), however
+// long the setup took.
+func inUse(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
+	t.Helper()
+	u := loadOf(t, ga)
+	if card.real {
+		u.busy(t)
+		waitInUse(t, ga, requireActivitySource(t))
+	}
+	return u
+}
+
+// useOf is the use of ga's device. In the simulated source the device reads
+// unknown until busy or idle. On a real card it starts the pod, sees it
+// Running and waits until the exporter has read the device without use, in
+// samples of this pod's own time, for longer than the product looks back: no load
+// of an earlier holder counts.
+func useOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
+	t.Helper()
+	u := loadOf(t, ga)
+	if !card.real {
+		return u
+	}
 	quiet := requireActivitySource(t).lookback
 	u.waitExporter(t, quiet+3*time.Minute, 0, clusterNow(t), fmt.Sprintf("the device without use for %s", quiet), func(r exporterRead) bool {
 		return r.quietFor(quiet)
@@ -623,20 +649,24 @@ func realUsageFigures(t *testing.T, set usageSettings) {
 
 // TestIdleFlag: with the idle threshold at 1m (the params key idleThreshold,
 // restored afterwards), a reservation whose device reads 0 % is flagged idle,
-// and activity clears the flag. On a real card the threshold is the setting's,
+// and activity clears the flag. On a real card a load runs first, so that the idle
+// time is the scenario's, the threshold is the setting's,
 // and to be honest proof the 0 % is the exporter's for a slice with a running
 // pod, and the activity a load in that same pod.
 func TestIdleFlag(t *testing.T) {
 	set := requireActivitySource(t)
 	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
 	ns, ga := reservedAssignment(t, "idle")
-	u := useOf(t, ga)
+	u := inUse(t, ga)
 	u.idle(t)
 
 	idle := waitForAssignment(t, ga, set.threshold+set.judged, "Idle True (NoActivity) with idleSince", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
 	t.Logf("idle since %s in %s", idle.Status.Usage.IdleSince, ns)
+	if err := set.idleAfterLoad(idle.Status.Usage.IdleSince.Time, u.started, u.stopped); err != nil {
+		t.Error(err)
+	}
 	if idle.Status.Phase != v1alpha1.PhaseReserved {
 		t.Errorf("phase %s after the idle flag, want Reserved: the flag releases nothing", idle.Status.Phase)
 	}

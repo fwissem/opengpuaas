@@ -1,0 +1,499 @@
+//go:build !e2e
+
+package e2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"maps"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+)
+
+// fakeCluster keeps objects as an API server does: a uid for each new one, a
+// resourceVersion for each write, the two preconditions, and merge patches.
+type fakeCluster struct {
+	objs   map[string]map[string]any
+	n      int
+	writes []string
+	lost   int    // this many answers to writes are lost, the writes made
+	before func() // runs once, before the next write
+}
+
+var errLostAnswer = errors.New("the connection was lost")
+
+func (c *fakeCluster) GroupVersionKindFor(obj runtime.Object) (schema.GroupVersionKind, error) {
+	return apiutil.GVKForObject(obj, clientgoscheme.Scheme)
+}
+
+func (c *fakeCluster) key(obj client.Object) string {
+	gvk, err := c.GroupVersionKindFor(obj)
+	if err != nil {
+		panic(err)
+	}
+	return gvk.Kind + "/" + obj.GetNamespace() + "/" + obj.GetName()
+}
+
+func (c *fakeCluster) answer(name string) error {
+	c.writes = append(c.writes, name)
+	if c.lost > 0 {
+		c.lost--
+		return errLostAnswer
+	}
+	return nil
+}
+
+func (c *fakeCluster) interfere() {
+	if f := c.before; f != nil {
+		c.before = nil
+		f()
+	}
+}
+
+// put stores an object as somebody else would; an existing one gets a new
+// resourceVersion, a new one also a uid.
+func (c *fakeCluster) put(key string, o map[string]any) {
+	c.n++
+	u := unstructured.Unstructured{Object: o}
+	u.SetResourceVersion(strconv.Itoa(c.n))
+	if u.GetUID() == "" {
+		u.SetUID(types.UID("uid-" + strconv.Itoa(c.n)))
+	}
+	if c.objs == nil {
+		c.objs = map[string]map[string]any{}
+	}
+	c.objs[key] = o
+}
+
+func (c *fakeCluster) load(key string, into client.Object) error {
+	raw, err := json.Marshal(c.objs[key])
+	if err != nil {
+		return err
+	}
+	if u, ok := into.(*unstructured.Unstructured); ok {
+		u.Object = nil
+		return utiljson.Unmarshal(raw, &u.Object)
+	}
+	return json.Unmarshal(raw, into)
+}
+
+func (c *fakeCluster) Get(_ context.Context, k client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	gvk, err := c.GroupVersionKindFor(obj)
+	if err != nil {
+		return err
+	}
+	key := gvk.Kind + "/" + k.Namespace + "/" + k.Name
+	if c.objs[key] == nil {
+		return apierrors.NewNotFound(schema.GroupResource{Resource: gvk.Kind}, k.Name)
+	}
+	return c.load(key, obj)
+}
+
+func (c *fakeCluster) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+	c.interfere()
+	key := c.key(obj)
+	if c.objs[key] != nil {
+		return apierrors.NewAlreadyExists(schema.GroupResource{}, obj.GetName())
+	}
+	gvk, _ := c.GroupVersionKindFor(obj)
+	obj.GetObjectKind().SetGroupVersionKind(gvk)
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	var o map[string]any
+	if err := utiljson.Unmarshal(raw, &o); err != nil {
+		return err
+	}
+	c.put(key, o)
+	return c.answer("create " + key)
+}
+
+func (c *fakeCluster) Delete(_ context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	c.interfere()
+	key := c.key(obj)
+	if c.objs[key] == nil {
+		return apierrors.NewNotFound(schema.GroupResource{}, obj.GetName())
+	}
+	o := (&client.DeleteOptions{}).ApplyOptions(opts)
+	live := unstructured.Unstructured{Object: c.objs[key]}
+	if o.Preconditions == nil || o.Preconditions.UID == nil {
+		return errors.New("a delete without the uid")
+	}
+	if *o.Preconditions.UID != live.GetUID() {
+		return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("the uid"))
+	}
+	delete(c.objs, key)
+	return c.answer("delete " + key)
+}
+
+func (c *fakeCluster) Patch(_ context.Context, obj client.Object, patch client.Patch, _ ...client.PatchOption) error {
+	c.interfere()
+	key := c.key(obj)
+	raw, err := patch.Data(obj)
+	if err != nil {
+		return err
+	}
+	var p map[string]any
+	if err := utiljson.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	live := unstructured.Unstructured{Object: c.objs[key]}
+	if rv, _, _ := unstructured.NestedString(p, "metadata", "resourceVersion"); rv != live.GetResourceVersion() {
+		return apierrors.NewConflict(schema.GroupResource{}, obj.GetName(), errors.New("the resourceVersion"))
+	}
+	c.put(key, mergeJSON(c.objs[key], p))
+	if err := c.answer("patch " + key); err != nil {
+		return err
+	}
+	return c.load(key, obj)
+}
+
+func mergeJSON(o, p map[string]any) map[string]any {
+	out := maps.Clone(o)
+	if out == nil {
+		out = map[string]any{}
+	}
+	for k, v := range p {
+		old, _ := out[k].(map[string]any)
+		if m, ok := v.(map[string]any); ok {
+			out[k] = mergeJSON(old, m)
+		} else if out[k] = v; v == nil {
+			delete(out, k)
+		}
+	}
+	return out
+}
+
+// ends keeps what a test would run at its end, last first.
+type ends []func() error
+
+func (e *ends) add(f func() error) { *e = append(*e, f) }
+
+func (e *ends) run() error {
+	var errs []error
+	for _, f := range slices.Backward(*e) {
+		errs = append(errs, f())
+	}
+	return errors.Join(errs...)
+}
+
+func configMap(name string, data map[string]string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: name}, Data: data}
+}
+
+const settingsKey = "ConfigMap/ns/settings"
+
+func clusterWith(name string, labels map[string]any, data map[string]any) *fakeCluster {
+	c := &fakeCluster{}
+	c.put("ConfigMap/ns/"+name, map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"namespace": "ns", "name": name, "labels": labels}, "data": data})
+	return c
+}
+
+func TestCreateOwned(t *testing.T) {
+	tests := []struct {
+		name    string
+		cluster *fakeCluster
+		then    func(c *fakeCluster) // after the objects were made
+		err     error                // of the creation
+		endErr  error
+		left    []string // the objects after the end
+		writes  int
+	}{
+		{name: "made and taken away", cluster: &fakeCluster{}, writes: 4},
+		{name: "the second exists: nothing is written", cluster: clusterWith("two", nil, nil), err: errNotOurs, left: []string{"ConfigMap/ns/two"}},
+		{name: "one of an interrupted run exists: nothing is written", cluster: clusterWith("one", map[string]any{runLabel: "ANOTHER"}, nil), err: errNotOurs, left: []string{"ConfigMap/ns/one"}},
+		{name: "the answer to the first creation is lost", cluster: &fakeCluster{lost: 1}, err: errLostAnswer, writes: 2},
+		{name: "somebody makes the first one meanwhile", cluster: func() *fakeCluster {
+			c := &fakeCluster{}
+			c.before = func() { c.put("ConfigMap/ns/one", configMapJSON("one", nil)) }
+			return c
+		}(), err: apierrors.NewAlreadyExists(schema.GroupResource{}, "one"), endErr: errNotOurs, left: []string{"ConfigMap/ns/one"}},
+		{name: "one was replaced", cluster: &fakeCluster{}, then: func(c *fakeCluster) {
+			c.put("ConfigMap/ns/one", configMapJSON("one", nil))
+		}, endErr: errNotOurs, left: []string{"ConfigMap/ns/one"}, writes: 3},
+		{name: "one is replaced between the last look and the deletion", cluster: &fakeCluster{}, then: func(c *fakeCluster) {
+			c.before = func() { c.put("ConfigMap/ns/two", configMapJSON("two", nil)) }
+		}, endErr: errNotOurs, left: []string{"ConfigMap/ns/two"}, writes: 3},
+		{name: "the answer to a deletion is lost", cluster: &fakeCluster{}, then: func(c *fakeCluster) { c.lost = 1 }, writes: 4},
+		{name: "one is gone already", cluster: &fakeCluster{}, then: func(c *fakeCluster) { delete(c.objs, "ConfigMap/ns/one") }, writes: 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var end ends
+				err := createOwned(t.Context(), tt.cluster, end.add, configMap("one", nil), configMap("two", nil))
+				if (err == nil) != (tt.err == nil) || tt.err != nil && !errors.Is(err, tt.err) && !strings.Contains(err.Error(), tt.err.Error()) {
+					t.Errorf("made with %v, want %v", err, tt.err)
+				}
+				if tt.then != nil {
+					tt.then(tt.cluster)
+				}
+				if err := end.run(); !errors.Is(err, tt.endErr) {
+					t.Errorf("ended with %v, want %v", err, tt.endErr)
+				}
+				if left := slices.Sorted(maps.Keys(tt.cluster.objs)); !slices.Equal(left, tt.left) {
+					t.Errorf("left %v, want %v", left, tt.left)
+				}
+				if len(tt.cluster.writes) != tt.writes {
+					t.Errorf("writes %v, want %d", tt.cluster.writes, tt.writes)
+				}
+			})
+		})
+	}
+}
+
+func configMapJSON(name string, data map[string]any) map[string]any {
+	return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "ns", "name": name}, "data": data}
+}
+
+// TestOwnedObjectIsMarkedFirst: the label is on the object that is created, beside
+// its own labels, and what deletes it is registered before.
+func TestOwnedObjectIsMarkedFirst(t *testing.T) {
+	c, registered := &fakeCluster{}, false
+	obj := configMap("one", nil)
+	obj.Labels = map[string]string{"mine": "true"}
+	c.before = func() {
+		if !registered {
+			t.Error("created before its deletion was registered")
+		}
+	}
+	if err := createOwned(t.Context(), c, func(func() error) { registered = true }, obj); err != nil {
+		t.Fatal(err)
+	}
+	live := unstructured.Unstructured{Object: c.objs["ConfigMap/ns/one"]}
+	if got := live.GetLabels(); !maps.Equal(got, map[string]string{"mine": "true", runLabel: runMark}) {
+		t.Errorf("labels %v", got)
+	}
+}
+
+func TestChangeShared(t *testing.T) {
+	set := func(c *fakeCluster, key string, v any) {
+		c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"data": map[string]any{key: v}}))
+	}
+	replace := func(c *fakeCluster) { c.put(settingsKey, configMapJSON("settings", map[string]any{"a": "new"})) }
+	old := map[string]any{"a": "old", "other": "1"}
+	tests := []struct {
+		name   string
+		patch  map[string]any // of data
+		lost   int
+		before func(c *fakeCluster) // just before the write
+		then   func(c *fakeCluster) // after it
+		always bool
+		err    error
+		endErr error
+		want   map[string]any // the data after the end
+	}{
+		{name: "put back", patch: map[string]any{"a": "new"}, want: old},
+		{name: "a new key goes again", patch: map[string]any{"b": "new"}, want: old},
+		{name: "a removed key comes back", patch: map[string]any{"a": nil}, want: old},
+		{name: "the same value", patch: map[string]any{"a": "old"}, want: old},
+		{name: "the answer is lost", patch: map[string]any{"a": "new"}, lost: 1, want: old},
+		{name: "another key changed meanwhile stays", patch: map[string]any{"a": "new"},
+			before: func(c *fakeCluster) { set(c, "other", "2") }, then: func(c *fakeCluster) { set(c, "third", "3") },
+			want: map[string]any{"a": "old", "other": "2", "third": "3"}},
+		{name: "the key changed before the write", patch: map[string]any{"a": "new"}, before: func(c *fakeCluster) { set(c, "a", "theirs") },
+			err: errNotOurs, endErr: errNotOurs, want: map[string]any{"a": "theirs", "other": "1"}},
+		{name: "the key changed later", patch: map[string]any{"a": "new"}, then: func(c *fakeCluster) { set(c, "a", "theirs") },
+			endErr: errNotOurs, want: map[string]any{"a": "theirs", "other": "1"}},
+		{name: "the key changed later on the simulated cluster", patch: map[string]any{"a": "new"}, always: true,
+			then: func(c *fakeCluster) { set(c, "a", "ours too") }, want: old},
+		{name: "already put back", patch: map[string]any{"a": "new"}, then: func(c *fakeCluster) { set(c, "a", "old") }, want: old},
+		{name: "replaced before the write", patch: map[string]any{"a": "new"}, before: replace, err: errNotOurs, endErr: errNotOurs, want: map[string]any{"a": "new"}},
+		{name: "replaced later with the same value", patch: map[string]any{"a": "new"}, then: replace, endErr: errNotOurs, want: map[string]any{"a": "new"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := clusterWith("settings", nil, maps.Clone(old))
+				c.lost = tt.lost
+				if tt.before != nil {
+					c.before = func() { tt.before(c) }
+				}
+				var end ends
+				err := changeShared(c, end.add, configMap("settings", nil), tt.always, func(*unstructured.Unstructured) map[string]any {
+					return map[string]any{"data": tt.patch}
+				})
+				if !errors.Is(err, tt.err) {
+					t.Errorf("changed with %v, want %v", err, tt.err)
+				}
+				if tt.err == nil && tt.patch["a"] == "new" && c.objs[settingsKey]["data"].(map[string]any)["a"] != "new" {
+					t.Errorf("the change was not made: %v", c.objs[settingsKey])
+				}
+				if tt.then != nil {
+					tt.then(c)
+				}
+				if err := end.run(); !errors.Is(err, tt.endErr) {
+					t.Errorf("ended with %v, want %v", err, tt.endErr)
+				}
+				if got := c.objs[settingsKey]["data"]; !reflect.DeepEqual(got, tt.want) {
+					t.Errorf("data %v, want %v", got, tt.want)
+				}
+			})
+		})
+	}
+}
+
+// TestChangeSharedRefusesWithoutWrite: an object that is absent, or that has not
+// what the suite changes, is refused and nothing is written.
+func TestChangeSharedRefusesWithoutWrite(t *testing.T) {
+	for name, c := range map[string]*fakeCluster{"absent": {}, "without it": clusterWith("settings", nil, nil)} {
+		t.Run(name, func(t *testing.T) {
+			var end ends
+			err := changeShared(c, end.add, configMap("settings", nil), false, func(*unstructured.Unstructured) map[string]any { return nil })
+			if err == nil || len(c.writes) > 0 || len(end) > 0 {
+				t.Errorf("%v, writes %v, %d for the end; want an error and neither", err, c.writes, len(end))
+			}
+		})
+	}
+}
+
+// TestLabelsOfOthersStay: a label beside the suite's is not removed with it, when
+// the object had no labels before.
+func TestLabelsOfOthersStay(t *testing.T) {
+	c := clusterWith("settings", nil, nil)
+	label := func(key string) map[string]any {
+		return map[string]any{"metadata": map[string]any{"labels": map[string]any{key: "true"}}}
+	}
+	var end ends
+	if err := changeShared(c, end.add, configMap("settings", nil), false, func(*unstructured.Unstructured) map[string]any { return label("ours") }); err != nil {
+		t.Fatal(err)
+	}
+	c.put(settingsKey, mergeJSON(c.objs[settingsKey], label("theirs")))
+	if err := end.run(); err != nil {
+		t.Fatal(err)
+	}
+	live := unstructured.Unstructured{Object: c.objs[settingsKey]}
+	if got := live.GetLabels(); !maps.Equal(got, map[string]string{"theirs": "true"}) {
+		t.Errorf("labels %v, want only theirs", got)
+	}
+}
+
+func TestKeepShared(t *testing.T) {
+	parts := func(live *unstructured.Unstructured) map[string]any {
+		return map[string]any{"data": live.Object["data"]}
+	}
+	change := func(c *fakeCluster) {
+		c.put(settingsKey, mergeJSON(c.objs[settingsKey], map[string]any{"data": map[string]any{"a": nil, "b": "new", "deep": map[string]any{"x": "2", "y": "3"}}}))
+	}
+	old := map[string]any{"a": "old", "deep": map[string]any{"x": "1", "z": "0"}}
+	tests := []struct {
+		name string
+		then func(c *fakeCluster)
+		ours error
+		err  error
+		back bool
+	}{
+		{name: "nothing changed", then: func(*fakeCluster) {}, ours: errors.New("not asked"), back: true},
+		{name: "put back at every depth", then: change, back: true},
+		{name: "somebody else changed it", then: change, ours: errors.New("theirs"), err: errNotOurs},
+		{name: "replaced", then: func(c *fakeCluster) { c.put(settingsKey, configMapJSON("settings", nil)) }, err: errNotOurs},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := clusterWith("settings", nil, mergeJSON(nil, old))
+				var end ends
+				if err := keepShared(c, end.add, configMap("settings", nil), parts, func(_, _ *unstructured.Unstructured) error { return tt.ours }); err != nil {
+					t.Fatal(err)
+				}
+				tt.then(c)
+				if err := end.run(); !errors.Is(err, tt.err) {
+					t.Errorf("ended with %v, want %v", err, tt.err)
+				}
+				if got := c.objs[settingsKey]["data"]; reflect.DeepEqual(got, old) != tt.back {
+					t.Errorf("data %v, put back %v", got, tt.back)
+				}
+			})
+		})
+	}
+}
+
+func TestOnlyWriters(t *testing.T) {
+	at := func(second int64) *metav1.Time { return &metav1.Time{Time: time.Unix(second, 0)} }
+	entry := func(manager, sub string, when *metav1.Time) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{Manager: manager, Operation: metav1.ManagedFieldsOperationUpdate, Subresource: sub, Time: when}
+	}
+	before := &metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{entry("operator", "", at(10)), entry("controller", "status", at(10))}}
+	tests := []struct {
+		name string
+		add  []metav1.ManagedFieldsEntry
+		ok   bool
+	}{
+		{name: "nobody", add: before.ManagedFields, ok: true},
+		{name: "the portal, and the controller its status", add: []metav1.ManagedFieldsEntry{entry("operator", "", at(10)), entry("portal", "", at(20)), entry("controller", "status", at(30))}, ok: true},
+		{name: "somebody new", add: []metav1.ManagedFieldsEntry{entry("operator", "", at(10)), entry("kubectl-edit", "", at(20))}},
+		{name: "one of before, again", add: []metav1.ManagedFieldsEntry{entry("operator", "", at(20))}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := onlyWriters(&metav1.ObjectMeta{ManagedFields: tt.add}, before, "portal"); (err == nil) != tt.ok {
+				t.Errorf("%v, want none: %v", err, tt.ok)
+			}
+		})
+	}
+}
+
+func TestTrailOnlyOf(t *testing.T) {
+	entry := func(by, at string) string { return `{"at":"` + at + `","by":"` + by + `","what":"price"}` }
+	ours := func(user string) bool { return user == "tester" }
+	old := "[" + entry("owner", "1") + "]"
+	for _, tt := range []struct {
+		name, raw string
+		ok        bool
+	}{
+		{"none", "", true},
+		{"ours beside the old one", "[" + entry("owner", "1") + "," + entry("tester", "2") + "]", true},
+		{"a new one of somebody else", "[" + entry("tester", "2") + "," + entry("owner", "3") + "]", false},
+		{"no trail", "x", false},
+	} {
+		if err := trailOnlyOf(tt.raw, old, ours); (err == nil) != tt.ok {
+			t.Errorf("%s: %v, want none: %v", tt.name, err, tt.ok)
+		}
+	}
+}
+
+func TestGrantOurs(t *testing.T) {
+	binding := func(uid types.UID, users ...string) *rbacv1.ClusterRoleBinding {
+		b := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{UID: uid}}
+		for _, u := range users {
+			b.Subjects = append(b.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, Name: u})
+		}
+		return b
+	}
+	for _, tt := range []struct {
+		name string
+		live *rbacv1.ClusterRoleBinding
+		uid  types.UID
+		want bool
+	}{
+		{"the same binding", binding("1", "owner", "tester"), "1", true},
+		{"replaced, with the same user", binding("2", "tester"), "1", false},
+		{"made by a grant without an answer", binding("2", "tester"), "", true},
+		{"made by somebody else meanwhile", binding("2", "owner", "tester"), "", false},
+	} {
+		if got := grantOurs(tt.live, tt.uid, "tester"); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}

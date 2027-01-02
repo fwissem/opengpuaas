@@ -128,8 +128,7 @@ func TestStaticNoPacking(t *testing.T) {
 	pool := waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "static-nopack")
 	joinTeam(t, ns)
-	reader := serviceAccountToken(t, ns, "metrics-reader")
-	bindMetricsReader(t, ns, "metrics-reader")
+	reader := metricsToken(t, ns, "metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)

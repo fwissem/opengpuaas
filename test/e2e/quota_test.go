@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -70,48 +70,29 @@ func quotaPool(pool, quota string, caps ...string) v1alpha1.TeamPool {
 // existed.
 func setTeamPools(t *testing.T, team string, pools ...v1alpha1.TeamPool) {
 	t.Helper()
-	ctx := opCtx(t)
-	var gt v1alpha1.GPUTeam
-	err := k8sClient.Get(ctx, client.ObjectKey{Name: team}, &gt)
-	if apierrors.IsNotFound(err) {
-		gt = v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}, Spec: v1alpha1.GPUTeamSpec{Team: team,
-			Enabled: true, Pools: pools}}
-		if err := k8sClient.Create(ctx, &gt); err != nil {
-			t.Fatalf("create GPUTeam %s: %v", team, err)
-		}
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := k8sClient.Delete(ctx,
-				&v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}}); err != nil && !apierrors.IsNotFound(err) {
-				t.Errorf("delete GPUTeam %s: %v", team, err)
-			}
-		})
+	setTeamSpec(t, v1alpha1.GPUTeamSpec{Team: team, Enabled: true, Pools: pools}, map[string]any{"pools": pools})
+}
+
+// setTeamSpec creates the GPUTeam of spec's team, or changes the one that is there,
+// until the test ends. On a real card it changes only one that this run made.
+func setTeamSpec(t *testing.T, spec v1alpha1.GPUTeamSpec, patch map[string]any) {
+	t.Helper()
+	gt := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: spec.Team}, Spec: spec}
+	live, name, err := metaOf(opCtx(t), k8sClient, gt)
+	switch {
+	case err != nil:
+		t.Fatalf("read %s: %v", name, err)
+	case live == nil:
+		own(t, gt)
 		return
+	case card.real && !made(live):
+		t.Fatalf("%s exists and is not of this run: nothing was changed", name)
 	}
-	if err != nil {
-		t.Fatalf("get GPUTeam %s: %v", team, err)
-	}
-	previous := gt.Spec.Pools
-	update := func(ctx context.Context, pools []v1alpha1.TeamPool) error {
-		return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-			var cur v1alpha1.GPUTeam
-			if err := k8sClient.Get(ctx, client.ObjectKey{Name: team}, &cur); err != nil {
-				return err
-			}
-			cur.Spec.Pools = pools
-			return k8sClient.Update(ctx, &cur)
-		})
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := update(ctx, previous); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("restore the pools of GPUTeam %s: %v", team, err)
-		}
-	})
-	if err := update(ctx, pools); err != nil {
-		t.Fatalf("set the pools of GPUTeam %s: %v", team, err)
+	// Whoever changed the run's own object since, the portal for instance.
+	if err := changeShared(k8sClient, atEnd(t), gt, true, func(*unstructured.Unstructured) map[string]any {
+		return map[string]any{"spec": patch}
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 

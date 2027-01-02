@@ -15,6 +15,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
@@ -29,6 +30,7 @@ func realEnv(change map[string]string) func(string) string {
 		realCardEnv: "1", sliceSizeEnv: "9728Mi", cardLayoutEnv: strings.TrimSuffix(strings.Repeat("9728Mi,", 7), ","),
 		gpuPoolEnv: "nvidia-a100-sxm4-80gb.gpu.nvidia.com", gpuDriverEnv: "gpu.nvidia.com", gpuModelEnv: "NVIDIA A100-SXM4-80GB",
 		driverVersionEnv: "595.91.7", cudaVersionEnv: "13.2.0", clusterUIDEnv: thisCluster,
+		exporterReaderEnv: "session/reader", exporterReaderUIDEnv: readerUID,
 	}
 	maps.Copy(env, change)
 	return func(name string) string { return env[name] }
@@ -99,7 +101,8 @@ func TestCardSettingsRealCard(t *testing.T) {
 				driverVersion: "595.91.7", cudaVersion: "13.2.0",
 				cards: 1, slice: tt.slice, slices: tt.slices, sizes: tt.sizes, layout: tt.sorted, cardMemory: quantityText(tt.cardSize),
 			}
-			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID", cluster: thisCluster, idle: usage.DefaultSettings()}
+			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID", cluster: thisCluster, idle: usage.DefaultSettings(),
+				reader: "session/reader", readerUID: readerUID}
 			if got != want {
 				t.Errorf("settings:\n got %+v\nwant %+v", got, want)
 			}
@@ -130,16 +133,18 @@ func TestCardSettingsRefused(t *testing.T) {
 		{name: "layout with an empty slice", env: realEnv(map[string]string{cardLayoutEnv: "9728Mi,"}), want: []string{cardLayoutEnv}},
 		{name: "layout with a negative slice", env: realEnv(map[string]string{cardLayoutEnv: "9728Mi,-1Gi"}), want: []string{cardLayoutEnv, "-1Gi"}},
 		{name: "no slice of the size", env: realEnv(map[string]string{sliceSizeEnv: "20Gi"}), want: []string{sliceSizeEnv, "20Gi", cardLayoutEnv}},
-		{name: "real card on the defaults of the simulated one", env: fake(map[string]string{realCardEnv: "1"}), want: []string{sliceSizeEnv, cardLayoutEnv, gpuPoolEnv, gpuDriverEnv, gpuModelEnv, driverVersionEnv, cudaVersionEnv, clusterUIDEnv}},
+		{name: "real card on the defaults of the simulated one", env: fake(map[string]string{realCardEnv: "1"}), want: []string{sliceSizeEnv, cardLayoutEnv, gpuPoolEnv, gpuDriverEnv, gpuModelEnv, driverVersionEnv, cudaVersionEnv, clusterUIDEnv, exporterReaderEnv}},
 		{name: "real card, one setting missing", env: realEnv(map[string]string{cudaVersionEnv: ""}), want: []string{cudaVersionEnv}},
 		{name: "real card on a cluster that is not named", env: realEnv(map[string]string{clusterUIDEnv: ""}), want: []string{clusterUIDEnv}},
 		{name: "real card on a cluster named in another way", env: realEnv(map[string]string{clusterUIDEnv: "lab"}), want: []string{clusterUIDEnv, "lab"}},
-		{name: "idle times without a reader", env: realEnv(map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m"}), want: []string{exporterReaderEnv, exporterReaderUIDEnv}},
+		{name: "no reader, in any group", env: realEnv(map[string]string{exporterReaderEnv: "", exporterReaderUIDEnv: ""}), want: []string{exporterReaderEnv, exporterReaderUIDEnv}},
+		{name: "a reader without its uid", env: realEnv(map[string]string{exporterReaderUIDEnv: ""}), want: []string{exporterReaderUIDEnv}},
+		{name: "one idle time alone", env: realEnv(map[string]string{idleThresholdEnv: "2m"}), want: []string{idleReleaseDelayEnv}},
 		{name: "a reader that is no account", env: realEnv(map[string]string{idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m", exporterReaderEnv: "reader", exporterReaderUIDEnv: readerUID}), want: []string{exporterReaderEnv, `"reader"`}},
 		{name: "an idle time that is none", env: realEnv(map[string]string{idleThresholdEnv: "two", idleReleaseDelayEnv: "5m", exporterReaderEnv: "a/b", exporterReaderUIDEnv: readerUID}), want: []string{idleThresholdEnv}},
 		{name: "a right to change settings that is none", env: realEnv(map[string]string{changeSettingsEnv: "1"}), want: []string{changeSettingsEnv, `"1"`}},
 		{name: "a right to change settings, switch off", env: fake(map[string]string{changeSettingsEnv: settingsGroup}), want: []string{changeSettingsEnv, realCardEnv}},
-		{name: "changed idle settings without times and a reader", env: realEnv(map[string]string{changeSettingsEnv: idleSettingsGroup}), want: []string{idleThresholdEnv, idleReleaseDelayEnv, exporterReaderEnv, exporterReaderUIDEnv}},
+		{name: "changed idle settings without times", env: realEnv(map[string]string{changeSettingsEnv: idleSettingsGroup}), want: []string{idleThresholdEnv, idleReleaseDelayEnv}},
 		{name: "real card with a simulated pool", env: realEnv(map[string]string{gpuPoolEnv: "gpu-a.example.com"}), want: []string{gpuPoolEnv, "simulated"}},
 		{name: "real card with the simulated driver", env: realEnv(map[string]string{gpuDriverEnv: "gpu-a.example.com"}), want: []string{gpuDriverEnv, "simulated"}},
 		{name: "real card with a simulated model", env: realEnv(map[string]string{gpuModelEnv: "SIM-A-80GB"}), want: []string{gpuModelEnv, "simulated"}},
@@ -307,7 +312,6 @@ func TestReady(t *testing.T) {
 	c := realCard(t, "9728Mi", "40192Mi,9728Mi")
 	short := c
 	short.idle = usage.Settings{Threshold: 2 * time.Minute, Release: true, ReleaseDelay: 5 * time.Minute}
-	short.reader, short.readerUID = "session/reader", readerUID
 	const model = "NVIDIA A100-SXM4-80GB"
 	claim := func(driver string) resourcev1.ResourceClaim {
 		return resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
@@ -315,7 +319,7 @@ func TestReady(t *testing.T) {
 	}
 	param := func(key, value string) func(*cardState) { return func(s *cardState) { s.params[key] = value } }
 	set := func(s *cardState) {
-		s.params["idleThreshold"], s.params["idleReleaseDelay"], s.reader = "2m", "5m0s", readerUID
+		s.params["idleThreshold"], s.params["idleReleaseDelay"] = "2m", "5m0s"
 	}
 	for _, tt := range []struct {
 		name   string
@@ -330,14 +334,14 @@ func TestReady(t *testing.T) {
 
 		{"another cluster", c, func(s *cardState) { s.cluster = "6a1f0c52-8a3e-4c1b-9d27-0b5e3f4a7c12" }, clusterUIDEnv},
 		{"no cluster", c, func(s *cardState) { s.cluster = "" }, clusterUIDEnv},
-		{"a reader that was made again", short, func(s *cardState) { set(s); s.reader = thisCluster }, exporterReaderUIDEnv},
+		{"a reader that was made again", c, func(s *cardState) { s.reader = thisCluster }, exporterReaderUIDEnv},
 		{"a reservation", c, func(s *cardState) { s.reservations = []string{"team/one"} }, "team/one"},
 		{"a claim on the card", c, func(s *cardState) { s.claims = []resourcev1.ResourceClaim{claim(c.first.driver)} }, "card free"},
 		{"a claim that waits", c, func(s *cardState) { s.claims = []resourcev1.ResourceClaim{{}} }, "waits for a device"},
 		{"the stack switch on", c, param("switchGPUStack", "true"), "stack switch"},
 		{"what a run left", c, func(s *cardState) { s.leftovers = []string{"the namespace old"} }, "the namespace old"},
 		{"short times where the run has none", c, param("idleReleaseDelay", "5m0s"), `"idleReleaseDelay":"48h0m0s"`},
-		{"the product's times where the run has short ones", short, func(s *cardState) { s.reader = readerUID }, `"idleReleaseDelay":"5m0s"`},
+		{"the product's times where the run has short ones", short, func(*cardState) {}, `"idleReleaseDelay":"5m0s"`},
 		{"Off", c, param("idleRelease", "Off"), `"idleRelease":"On"`},
 		{"a setting that cannot be read", c, param("idleRelease", "maybe"), "maybe"},
 		{"the minimum duration of an install", c, param("minimumDuration", "10m"), `"minimumDuration":"1s"`},
@@ -348,6 +352,7 @@ func TestReady(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s := cardState{
 				cluster:   thisCluster,
+				reader:    readerUID,
 				params:    map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "On", "idleReleaseDelay": "48h", "minimumDuration": "1s"},
 				pools:     map[string]string{c.first.name: "uid"},
 				published: inTwo(publishedBy(c.first.driver, cardDevice(model, "GPU-1", "3g.40gb", "40192Mi")), publishedBy(c.first.driver, cardDevice(model, "GPU-1", "1g.10gb", "9728Mi"))),
@@ -359,6 +364,71 @@ func TestReady(t *testing.T) {
 				t.Errorf("the card is %q, want GPU-1", s.parent)
 			}
 		})
+	}
+}
+
+// TestTeamLabelLeft: a change of the team label key that stopped halfway is seen in
+// whatever place it is, and a key of the cluster's own is not taken for one.
+func TestTeamLabelLeft(t *testing.T) {
+	const theirs, candidate = "example.com/team", candidateKeyPrefix + "0a1b2c3d"
+	names := []string{"claims", "pods", "team"}
+	// Bit 0 is the parameter, the others are the policies.
+	for changed := range 1 << (len(names) + 1) {
+		key := func(bit int) string {
+			if changed&(1<<bit) != 0 {
+				return candidate
+			}
+			return theirs
+		}
+		literals := map[string]string{}
+		for i, name := range names {
+			literals[name] = `"` + key(i+1) + `"`
+		}
+		left := strings.Join(teamLabelLeft(key(0), literals), "; ")
+		if (left == "") != (changed == 0) {
+			t.Errorf("parameter %s, policies %v: left %q", key(0), literals, left)
+		}
+		if got := strings.Contains(left, "in the policy parameters"); got != (changed&1 != 0) {
+			t.Errorf("parameter %s, policies %v: left %q, names the parameter %v", key(0), literals, left, got)
+		}
+	}
+	// A change to another key of the cluster's own, not finished.
+	if left := teamLabelLeft(theirs, map[string]string{"pods": `"` + theirs + `"`, "team": `"example.com/squad"`}); len(left) != 1 || !strings.Contains(left[0], "policy team") {
+		t.Errorf("one policy with another key: %v", left)
+	}
+}
+
+func TestPoolLeft(t *testing.T) {
+	if left := poolLeft("pool", v1alpha1.GPUPoolSpec{Mode: v1alpha1.PoolModeSliced}); len(left) > 0 {
+		t.Errorf("a pool at its defaults: %v", left)
+	}
+	for want, spec := range map[string]v1alpha1.GPUPoolSpec{
+		"maintenance":    {Maintenance: make([]v1alpha1.CardMaintenance, 1)},
+		"a price":        {Pricing: make([]v1alpha1.PriceWeight, 1)},
+		"a name":         {DisplayName: "Sim A"},
+		"strict order":   {StrictOrder: true},
+		"whole use":      {WholeCardOnlyCards: []string{"GPU-1"}},
+		"OpenShift AI":   {OpenShiftAI: true},
+		"mode WholeCard": {Mode: v1alpha1.PoolModeWholeCard},
+	} {
+		if left := poolLeft("pool", spec); len(left) != 1 || !strings.Contains(left[0], want) {
+			t.Errorf("%s: %v", want, left)
+		}
+	}
+}
+
+// TestSuiteNames: what a run that was killed leaves under these names is the
+// suite's, and the names of a cluster's own are not.
+func TestSuiteNames(t *testing.T) {
+	for name, want := range map[string]bool{"alice": true, "gpu-admin": true, "gpu-admin-4": true, "alice-2": true, "malice": false, "gpu-administrator": false} {
+		if suiteUser.MatchString(name) != want {
+			t.Errorf("user %s: %v", name, !want)
+		}
+	}
+	for name, want := range map[string]bool{"e2e-ptp-0a1b2c3d": true, "e2e-ptp": false, "vision-0a1b2c3d": false} {
+		if suiteTeam.MatchString(name) != want {
+			t.Errorf("team %s: %v", name, !want)
+		}
 	}
 }
 
@@ -377,6 +447,8 @@ func TestAsBefore(t *testing.T) {
 		{"no pool", cardState{parent: "GPU-1", params: before.params}, "GPUPools"},
 		{"a pool more", cardState{parent: "GPU-1", pools: map[string]string{"pool": "1", "more": "2"}, params: before.params}, "GPUPools"},
 		{"a parameter", cardState{parent: "GPU-1", pools: before.pools}, "a was"},
+		{"a team more", cardState{parent: "GPU-1", pools: before.pools, params: before.params, teams: map[string]string{"new": "1"}}, "GPUTeams"},
+		{"an administrator more", cardState{parent: "GPU-1", pools: before.pools, params: before.params, admins: []string{"User/gpu-admin"}}, "administrators"},
 	} {
 		if err := tt.after.asBefore(before); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want an error with %q", tt.name, err, tt.want)

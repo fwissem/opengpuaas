@@ -166,8 +166,7 @@ func TestBillingMetricsAgree(t *testing.T) {
 	}
 	want, _ := lines[0].GBHours().Float64()
 
-	token := serviceAccountToken(t, ns, "billing-metrics-reader")
-	bindMetricsReader(t, ns, "billing-metrics-reader")
+	token := metricsToken(t, ns, "billing-metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)

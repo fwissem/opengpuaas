@@ -25,6 +25,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,6 +44,9 @@ var (
 	// apiHTTP and apiServer reach the API server for its clock (clusterNow).
 	apiHTTP   *http.Client
 	apiServer string
+	// runBegan is the API server's time when a run on a real card began; zero with
+	// the simulated driver.
+	runBegan time.Time
 )
 
 // card is the card of this run (realcard_test.go); run stops on cardErr.
@@ -144,6 +148,10 @@ func run(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "e2e: the real card is not ready for the run: %v\n", err)
 			return 1
 		}
+		if runBegan, err = serverDate(context.Background(), apiHTTP, apiServer+"/version"); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: read the API server's clock: %v\n", err)
+			return 1
+		}
 	} else if err := sweepStackSwitch(); err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
@@ -160,7 +168,7 @@ func run(m *testing.M) int {
 	}
 	code := m.Run()
 	if err := restore(); err != nil {
-		fmt.Fprintf(os.Stderr, "e2e: FAILED, the cluster keeps the suite's minimum duration: %v\n", err)
+		fmt.Fprintf(os.Stderr, "e2e: FAILED, the cluster keeps the suite's minimum duration or its namespace: %v\n", err)
 		code = max(code, 1)
 	}
 	if card.real {
@@ -219,8 +227,7 @@ func setSuiteMinimumDuration(value string) (func() error, error) {
 		if rerr := patch(oldValue); rerr != nil {
 			err = errors.Join(err, fmt.Errorf("restore it: %w", rerr))
 		}
-		done()
-		return nil, err
+		return nil, errors.Join(err, done())
 	}
 	if err := waitUntil(time.Minute, "a request of a second admitted", func(ctx context.Context) (bool, string) {
 		err := probe(ctx)
@@ -231,19 +238,18 @@ func setSuiteMinimumDuration(value string) (func() error, error) {
 		if rerr := patch(oldValue); rerr != nil {
 			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, rerr)
 		}
-		done()
-		return nil, err
+		return nil, errors.Join(err, done())
 	}
 	return func() error {
-		defer done()
 		// Refused for the minimum again: the restored value is in force.
-		return waitUntil(time.Minute, "the minimum duration restored and in force", func(ctx context.Context) (bool, string) {
+		err := waitUntil(time.Minute, "the minimum duration restored and in force", func(ctx context.Context) (bool, string) {
 			if err := patch(oldValue); err != nil {
 				return false, err.Error()
 			}
 			err := probe(ctx)
 			return err != nil && strings.Contains(err.Error(), "minimum"), fmt.Sprint(err)
 		})
+		return errors.Join(err, done())
 	}, nil
 }
 
@@ -271,8 +277,8 @@ func sweepProbeNamespaces() {
 
 // secondRequestProbe creates a scratch namespace with a team and the level
 // default, and returns a dry-run create of a reservation of a second there
-// and what deletes the namespace.
-func secondRequestProbe(teamLabel, levelLabel string) (func(context.Context) error, func(), error) {
+// and what deletes the namespace, whose error makes the run red.
+func secondRequestProbe(teamLabel, levelLabel string) (func(context.Context) error, func() error, error) {
 	if teamLabel == "" || levelLabel == "" {
 		return nil, nil, fmt.Errorf("the policy parameters set no teamLabel or levelLabel")
 	}
@@ -294,12 +300,8 @@ func secondRequestProbe(teamLabel, levelLabel string) (func(context.Context) err
 		ga.Spec.Duration.Duration = time.Second
 		return k8sClient.Create(ctx, ga, client.DryRunAll)
 	}
-	done := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
-			fmt.Fprintf(os.Stderr, "e2e: delete namespace %s: %v\n", name, err)
-		}
+	done := func() error {
+		return deleteIf(k8sClient, ns, func(live metav1.Object) bool { return live.GetUID() == ns.UID })
 	}
 	return probe, done, nil
 }
@@ -369,6 +371,8 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		namespaces   corev1.NamespaceList
 		bindings     rbacv1.ClusterRoleBindingList
 		reader       corev1.ServiceAccount
+		unmanaged    corev1.NodeList
+		teams        v1alpha1.GPUTeamList
 	)
 	if err := r.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
 		return s, fmt.Errorf("read which cluster it is: %w", err)
@@ -384,7 +388,7 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	if err := r.List(ctx, &namespaces, client.MatchingLabels{"opengpuaas/test": "true"}); err != nil {
 		return s, fmt.Errorf("list the namespaces of earlier runs: %w", err)
 	}
-	for _, list := range []client.ObjectList{&published, &claims, &reservations, &pools, &bindings} {
+	for _, list := range []client.ObjectList{&published, &claims, &reservations, &pools, &bindings, &teams} {
 		if err := r.List(ctx, list); err != nil {
 			return s, fmt.Errorf("list %T: %w", list, err)
 		}
@@ -392,17 +396,34 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	if err := r.List(ctx, &nodes, client.HasLabels{onlyBLabel}); err != nil {
 		return s, fmt.Errorf("list the nodes: %w", err)
 	}
+	if err := r.List(ctx, &unmanaged, client.MatchingLabels{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}); err != nil {
+		return s, fmt.Errorf("list the nodes outside OpenGPUaaS: %w", err)
+	}
 	objs, err := stackFixtures(ctx, r)
 	if err != nil {
 		return s, fmt.Errorf("look for the objects of the GPU stack switch scenario: %w", err)
 	}
 	s.cluster, s.reader, s.params, s.published, s.claims = string(system.UID), string(reader.UID), params.Data, published.Items, claims.Items
-	if s.leftovers, err = settingsLeft(ctx, r); err != nil {
+	if s.leftovers, err = settingsLeft(ctx, r, params.Data["teamLabel"]); err != nil {
 		return s, err
 	}
-	s.pools = map[string]string{}
+	s.pools, s.teams = map[string]string{}, map[string]string{}
 	for _, p := range pools.Items {
-		s.pools[p.Name] = string(p.UID)
+		spec, err := json.Marshal(p.Spec)
+		if err != nil {
+			return s, err
+		}
+		s.pools[p.Name] = string(p.UID) + " " + string(spec)
+		s.leftovers = append(s.leftovers, poolLeft(p.Name, p.Spec)...)
+	}
+	for _, g := range teams.Items {
+		s.teams[g.Name] = string(g.UID)
+		if suiteTeam.MatchString(g.Name) {
+			s.leftovers = append(s.leftovers, "the GPUTeam "+g.Name)
+		}
+	}
+	for _, n := range unmanaged.Items {
+		s.leftovers = append(s.leftovers, "the label "+v1alpha1.LabelManaged+" on the node "+n.Name)
 	}
 	for _, n := range namespaces.Items {
 		s.leftovers = append(s.leftovers, "the namespace "+n.Name)
@@ -411,6 +432,16 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		if strings.HasPrefix(b.Name, "e2e-") {
 			s.leftovers = append(s.leftovers, "the ClusterRoleBinding "+b.Name)
 		}
+		if b.Name != adminBinding {
+			continue
+		}
+		for _, subject := range b.Subjects {
+			s.admins = append(s.admins, subject.Kind+"/"+subject.Name)
+			if subject.Kind == rbacv1.UserKind && suiteUser.MatchString(subject.Name) {
+				s.leftovers = append(s.leftovers, "the test user "+subject.Name+" as an administrator of the portal")
+			}
+		}
+		slices.Sort(s.admins)
 	}
 	for _, g := range reservations.Items {
 		s.reservations = append(s.reservations, g.Namespace+"/"+g.Name)
@@ -430,20 +461,22 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 // interrupted; what does not is never touched.
 const fixtureLabel = "opengpuaas.io/test-fixture"
 
-// settingsLeft is what an interrupted run of settingsGroup left beside the policy
-// parameters: the policies with its team label key, the webhook's Secret, and what
-// TestOpenShiftAIOption made or opened. It reads no content of a Secret.
-func settingsLeft(ctx context.Context, r client.Reader) ([]string, error) {
-	var left []string
+// settingsLeft is what an interrupted run left cluster-wide: its team label key in
+// the policy parameters (teamLabel) or a policy, the webhook's Secret, what
+// TestOpenShiftAIOption made or opened, and whatever has the mark of a run. It reads
+// no content of a Secret.
+func settingsLeft(ctx context.Context, r client.Reader, teamLabel string) ([]string, error) {
 	var policies admissionregistrationv1.ValidatingAdmissionPolicyList
 	if err := r.List(ctx, &policies); err != nil {
 		return nil, fmt.Errorf("list the policies: %w", err)
 	}
+	literals := map[string]string{}
 	for _, p := range policies.Items {
-		if i := teamLabelVariable(p.Spec.Variables); i >= 0 && strings.Contains(p.Spec.Variables[i].Expression, candidateKeyPrefix) {
-			left = append(left, "a team label key in the policy "+p.Name)
+		if i := teamLabelVariable(p.Spec.Variables); i >= 0 {
+			literals[p.Name] = p.Spec.Variables[i].Expression
 		}
 	}
+	left := teamLabelLeft(teamLabel, literals)
 	for _, k := range []struct{ group, version, kind, label string }{
 		{"", "v1", "Secret", "opengpuaas/test"},
 		{"apiextensions.k8s.io", "v1", "CustomResourceDefinition", fixtureLabel},
@@ -454,10 +487,13 @@ func settingsLeft(ctx context.Context, r client.Reader) ([]string, error) {
 		{"rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", fixtureLabel},
 		{"apps", "v1", "Deployment", fixtureLabel},
 		{v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, "GPUPool", fixtureLabel},
+		{"rbac.authorization.k8s.io", "v1", "ClusterRole", runLabel},
+		{"rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", runLabel},
+		{v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, "GPUTeam", runLabel},
 	} {
 		var list metav1.PartialObjectMetadataList
 		list.SetGroupVersionKind(schema.GroupVersionKind{Group: k.group, Version: k.version, Kind: k.kind + "List"})
-		if err := r.List(ctx, &list, client.MatchingLabels{k.label: "true"}); err != nil {
+		if err := r.List(ctx, &list, client.HasLabels{k.label}); err != nil {
 			return nil, fmt.Errorf("list each %s of the scenarios: %w", k.kind, err)
 		}
 		for _, o := range list.Items {
@@ -557,20 +593,10 @@ func newTestNamespace(t *testing.T, prefix string) string {
 		},
 	}}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := k8sClient.Create(ctx, ns); err != nil {
-		t.Fatalf("create namespace %s: %v", ns.Name, err)
-	}
-	rememberNamespace(t, ns.Name)
-
+	// Runs after the deletion that own registers.
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		if err := k8sClient.Delete(ctx, ns); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete namespace %s: %v", ns.Name, err)
-			return
-		}
 		for ctx.Err() == nil {
 			err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ns), &corev1.Namespace{})
 			if apierrors.IsNotFound(err) {
@@ -580,6 +606,37 @@ func newTestNamespace(t *testing.T, prefix string) string {
 		}
 		t.Errorf("namespace %s not deleted in time", ns.Name)
 	})
+	own(t, ns)
+	rememberNamespace(t, ns.Name)
 
 	return ns.Name
+}
+
+// atEnd registers what puts a write of the test back; a failure is the test's.
+func atEnd(t *testing.T) func(func() error) {
+	return func(f func() error) {
+		t.Cleanup(func() {
+			if err := f(); err != nil {
+				t.Errorf("COULD NOT PUT BACK what the test changed: %v", err)
+			}
+		})
+	}
+}
+
+// own creates objs as the run's (createOwned) and deletes them when the test ends.
+func own(t *testing.T, objs ...client.Object) {
+	t.Helper()
+	if err := createOwned(opContext(t), k8sClient, atEnd(t), objs...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// change merge-patches an object that the run did not make, and puts the old
+// values back when the test ends (changeShared): on a real card only while the
+// object still says what the test wrote.
+func change(t *testing.T, obj client.Object, patch map[string]any) {
+	t.Helper()
+	if err := changeShared(k8sClient, atEnd(t), obj, !card.real, func(*unstructured.Unstructured) map[string]any { return patch }); err != nil {
+		t.Fatal(err)
+	}
 }

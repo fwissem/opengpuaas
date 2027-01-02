@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -66,50 +65,10 @@ func lifetimeTeamOf(t *testing.T, user, prefix, limit string) string {
 }
 
 // bindWorkflowAdmin is bindPortalAdmin for user, without its checks of the
-// binding (TestPortal's scenarios hold those): scripts/grant-admin.sh --user
-// user, a wait for the admin marker, and --remove at the end only when the
-// test added user.
+// binding (TestPortal's scenarios hold those).
 func bindWorkflowAdmin(t *testing.T, user string) {
 	t.Helper()
-	holds := func() bool {
-		crb := readAdminBinding(t)
-		return crb != nil && slices.ContainsFunc(crb.Subjects, func(s rbacv1.Subject) bool {
-			return s.Kind == rbacv1.UserKind && s.Name == user
-		})
-	}
-	if holds() {
-		t.Logf("%s was already a subject of %s: the cleanup keeps it", user, adminBinding)
-	} else {
-		// Before the grant: the script can add the subject and still fail.
-		t.Cleanup(func() {
-			out, err := grantAdminScript(t, "--remove", "--user", user)
-			t.Logf("grant-admin.sh --remove --user %s:\n%s", user, out)
-			if err != nil {
-				t.Errorf("grant-admin.sh --remove --user %s: %v", user, err)
-			}
-		})
-	}
-	out, err := grantAdminScript(t, "--user", user)
-	t.Logf("grant-admin.sh --user %s:\n%s", user, out)
-	if err != nil {
-		t.Fatalf("grant-admin.sh --user %s: %v", user, err)
-	}
-	if !holds() {
-		t.Fatalf("grant-admin.sh --user %s left %s without the user", user, adminBinding)
-	}
-	poll(t, time.Minute, user+" holds the admin marker", func(ctx context.Context) (bool, string) {
-		sar := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-			User:   user,
-			Groups: []string{"system:authenticated"},
-			ResourceAttributes: &authorizationv1.ResourceAttributes{
-				Verb: "administer", Group: "opengpuaas.io", Resource: "gpureservations", Subresource: "admin",
-			},
-		}}
-		if err := k8sClient.Create(ctx, sar); err != nil {
-			return false, err.Error()
-		}
-		return sar.Status.Allowed, fmt.Sprintf("allowed=%v reason=%q", sar.Status.Allowed, sar.Status.Reason)
-	})
+	grantPortalAdmin(t, user)
 }
 
 // bindNamespacePatcherOf is bindNamespacePatcher for user, under a name of
@@ -122,22 +81,16 @@ func bindNamespacePatcherOf(t *testing.T, user string) {
 	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name},
 		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
 		Subjects: []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: rbacv1.UserKind, Name: user}}}
-	for _, obj := range []client.Object{role, binding} {
-		// A run that was aborted leaves the fixed-name objects: replace them.
-		if err := k8sClient.Delete(opCtx(t), obj.DeepCopyObject().(client.Object)); err != nil && !apierrors.IsNotFound(err) {
-			t.Fatalf("delete a leftover %s: %v", obj.GetName(), err)
-		}
-		if err := k8sClient.Create(opCtx(t), obj); err != nil {
-			t.Fatalf("create %s: %v", obj.GetName(), err)
-		}
-		t.Cleanup(func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			if err := k8sClient.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) {
-				t.Errorf("delete %s: %v", obj.GetName(), err)
+	if !card.real {
+		// A run that was aborted leaves the fixed-name objects: replace them. On a
+		// real card own refuses them.
+		for _, obj := range []client.Object{role, binding} {
+			if err := k8sClient.Delete(opCtx(t), obj.DeepCopyObject().(client.Object)); err != nil && !apierrors.IsNotFound(err) {
+				t.Fatalf("delete a leftover %s: %v", obj.GetName(), err)
 			}
-		})
+		}
 	}
+	own(t, role, binding)
 }
 
 // requirePoolHeadroom fails the parallel phase before it starts when a
@@ -547,7 +500,7 @@ func workflowUsageRange(t *testing.T, id workflowIdentity) workflowFixtures {
 	})
 	if card.real {
 		fx.NoHourly = true
-		useOf(t, placed).busy(t)
+		inUse(t, placed)
 	} else {
 		seedHourlyHistory(t, placed)
 		uuid, instance := simDevice(t, placed)

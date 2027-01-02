@@ -3,9 +3,7 @@
 package e2e
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,7 +15,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -193,77 +190,7 @@ func wantSizeDenial(t *testing.T, err error, policy, want string) {
 // changed when the test ends.
 func setPoolSpec(t *testing.T, pool string, spec map[string]any) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	var gp v1alpha1.GPUPool
-	if err := k8sClient.Get(ctx, client.ObjectKey{Name: pool}, &gp); err != nil {
-		t.Fatalf("get GPUPool %s: %v", pool, err)
-	}
-	restore := map[string]any{}
-	for k := range spec {
-		switch k {
-		case "enabled":
-			restore[k] = gp.Spec.Enabled
-		case "displayName":
-			restore[k] = gp.Spec.DisplayName
-			if gp.Spec.DisplayName == "" {
-				restore[k] = nil
-			}
-		case "default":
-			restore[k] = gp.Spec.Default
-		case "mode":
-			restore[k] = string(cmp.Or(gp.Spec.Mode, v1alpha1.PoolModeSliced))
-		case "strictOrder":
-			restore[k] = nil
-			if gp.Spec.StrictOrder {
-				restore[k] = true
-			}
-		case "openshiftAI":
-			restore[k] = nil
-			if gp.Spec.OpenShiftAI {
-				restore[k] = true
-			}
-		case "teamQuota":
-			restore[k] = nil
-			if gp.Spec.TeamQuota != nil {
-				restore[k] = gp.Spec.TeamQuota.String()
-			}
-		case "wholeCardOnlyCards":
-			restore[k] = nil
-			if len(gp.Spec.WholeCardOnlyCards) > 0 {
-				restore[k] = gp.Spec.WholeCardOnlyCards
-			}
-		case "level":
-			restore[k] = nil
-			if gp.Spec.Level != "" {
-				restore[k] = gp.Spec.Level
-			}
-		case "maintenance":
-			restore[k] = nil
-			if len(gp.Spec.Maintenance) > 0 {
-				restore[k] = gp.Spec.Maintenance
-			}
-		default:
-			t.Fatalf("setPoolSpec: no restore for spec.%s", k)
-		}
-	}
-	patch := func(ctx context.Context, spec map[string]any) error {
-		body, err := json.Marshal(map[string]any{"spec": spec})
-		if err != nil {
-			return err
-		}
-		return k8sClient.Patch(ctx, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, client.RawPatch(types.MergePatchType, body))
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := patch(ctx, restore); err != nil {
-			t.Errorf("restore the spec of GPUPool %s: %v", pool, err)
-		}
-	})
-	if err := patch(ctx, spec); err != nil {
-		t.Fatalf("patch the spec of GPUPool %s: %v", pool, err)
-	}
+	change(t, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, map[string]any{"spec": spec})
 }
 
 // TestUnknownSizeRejectedAtApply checks that a size the second pool does not

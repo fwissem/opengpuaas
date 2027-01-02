@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/prometheus/common/model"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/usage"
@@ -91,6 +93,23 @@ func (s usageSettings) fullNotice(published, releaseAt time.Time) error {
 	lead := usage.Settings{Threshold: s.threshold, Release: true, ReleaseDelay: s.delay}.Lead()
 	if published.IsZero() || releaseAt.Sub(published) < lead {
 		return fmt.Errorf("the warning of %s names the date %s, want at least %s between them", published, releaseAt, lead)
+	}
+	return nil
+}
+
+// sameReservations is an error unless the cluster has exactly the reservations
+// with these uids: one that is missing is no better than one more.
+func sameReservations(have []v1alpha1.GPUReservation, want ...types.UID) error {
+	missing := slices.Clone(want)
+	for _, g := range have {
+		i := slices.Index(missing, g.UID)
+		if i < 0 {
+			return fmt.Errorf("the reservation %s/%s is on the cluster too", g.Namespace, g.Name)
+		}
+		missing = slices.Delete(missing, i, i+1)
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("the reservations with the uids %v are not on the cluster", missing)
 	}
 	return nil
 }
@@ -172,7 +191,7 @@ func readCounter(metrics, name string, labels map[string]string) (counterRead, e
 // since is how much the counter rose: an error when another process counts now,
 // or none says when it started.
 func (c counterRead) since(before counterRead) (float64, error) {
-	if !(before.process > 0) || c.process != before.process || c.value < before.value {
+	if !(before.process > 0) || math.IsInf(before.process, 0) || c.process != before.process || c.value < before.value {
 		return 0, fmt.Errorf("the counter was %+v and is %+v, want the same controller and no less", before, c)
 	}
 	return c.value - before.value, nil

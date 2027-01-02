@@ -22,22 +22,30 @@ type loadRun struct {
 	out bytes.Buffer
 }
 
+// ofWindows reports whether a program is one that Windows brings under the name of
+// a Linux tool: its bash, or the one of its Store, starts a Linux machine.
+func ofWindows(path string) bool {
+	path = strings.ToLower(path)
+	return strings.Contains(path, "system32") || strings.Contains(path, "windowsapps")
+}
+
 // shellWith finds sh and the tools for a script run here. The script gets each
-// tool as a function with its whole path, and an empty folder as its PATH: no
-// other program of this machine can be started by name.
+// tool as a function, its whole path as data in the environment, and an empty
+// folder as its PATH: no other program of this machine can be started by name.
 func shellWith(t *testing.T, tools ...string) (sh, functions string, env []string) {
 	t.Helper()
 	find := func(tool string) string {
 		path, err := exec.LookPath(tool)
-		if err != nil || strings.Contains(path, "'") || strings.Contains(strings.ToLower(path), "system32") {
+		if err != nil || ofWindows(path) {
 			t.Skipf("no %s for this test on this machine (%q, %v); CI runs this on Linux", tool, path, err)
 		}
 		return filepath.ToSlash(path)
 	}
-	for _, tool := range tools {
-		functions += tool + "() { '" + find(tool) + "' \"$@\"; }\n"
-	}
 	env = []string{"PATH=" + t.TempDir()}
+	for _, tool := range tools {
+		functions += tool + "() { \"$TOOL_" + tool + "\" \"$@\"; }\n"
+		env = append(env, "TOOL_"+tool+"="+find(tool))
+	}
 	if runtime.GOOS == "windows" {
 		env = append(env, "SYSTEMROOT="+os.Getenv("SYSTEMROOT"))
 	}

@@ -15,6 +15,7 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -120,6 +121,33 @@ func TestIdleAfterLoad(t *testing.T) {
 	}
 	if err := simulated.idleAfterLoad(started, time.Time{}, time.Time{}); err != nil {
 		t.Errorf("simulated, without a load: %v", err)
+	}
+}
+
+func TestSameReservations(t *testing.T) {
+	list := func(uids ...types.UID) []v1alpha1.GPUReservation {
+		var out []v1alpha1.GPUReservation
+		for _, uid := range uids {
+			out = append(out, v1alpha1.GPUReservation{ObjectMeta: metav1.ObjectMeta{Name: "r", UID: uid}})
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name string
+		have []v1alpha1.GPUReservation
+		want []types.UID
+		ok   bool
+	}{
+		{"none", nil, nil, true},
+		{"the one", list("1"), []types.UID{"1"}, true},
+		{"one more", list("1", "2"), []types.UID{"1"}, false},
+		{"the one is missing", nil, []types.UID{"1"}, false},
+		{"another one in its place", list("2"), []types.UID{"1"}, false},
+		{"one of two", list("1"), []types.UID{"1", "2"}, false},
+	} {
+		if err := sameReservations(tt.have, tt.want...); (err == nil) != tt.ok {
+			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
+		}
 	}
 }
 
@@ -232,6 +260,10 @@ func TestReadCounter(t *testing.T) {
 	}
 	if _, err := before.since(counterRead{value: 1}); err == nil {
 		t.Error("a controller that does not say when it started passes for the same one")
+	}
+	endless := counterRead{value: 2, process: math.Inf(1)}
+	if _, err := endless.since(endless); err == nil {
+		t.Error("two controllers that started at no real time pass for the same one")
 	}
 }
 

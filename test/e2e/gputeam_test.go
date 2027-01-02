@@ -4,14 +4,13 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -36,44 +35,14 @@ func paramValue(t *testing.T, key string) (string, bool) {
 // for the whole run, or the test fails.
 func setParam(t *testing.T, key, value string) {
 	t.Helper()
-	old, had := paramValue(t, key)
 	if !card.mayChange(key) {
-		if !had || !sameSetting(old, value) {
+		if old, had := paramValue(t, key); !had || !sameSetting(old, value) {
 			t.Fatalf("the policy parameter %s is %q, want %q: on a real card the session sets it before the run: %s", key, old, value, paramsCommand(map[string]string{key: value}))
 		}
 		return
 	}
-	patch := func(v any) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		cm := &corev1.ConfigMap{}
-		cm.Namespace, cm.Name = policyNamespace, policyParams
-		body, _ := json.Marshal(map[string]any{"data": map[string]any{key: v}})
-		return k8sClient.Patch(ctx, cm, client.RawPatch("application/merge-patch+json", body))
-	}
-	// Before the change: one whose answer is lost may have been made.
-	t.Cleanup(func() {
-		var v any = old
-		if !had {
-			v = nil
-		}
-		if err := waitUntil(time.Minute, "the parameter "+key+" back", func(ctx context.Context) (bool, string) {
-			if err := patch(v); err != nil {
-				return false, err.Error()
-			}
-			var cm corev1.ConfigMap
-			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
-				return false, err.Error()
-			}
-			now, has := cm.Data[key]
-			return has == had && now == old, fmt.Sprintf("%q, set %v; want %q, %v", now, has, old, had)
-		}); err != nil {
-			t.Errorf("restore %s: %v", key, err)
-		}
-	})
-	if err := patch(value); err != nil {
-		t.Fatalf("set %s: %v", key, err)
-	}
+	change(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: policyParams}},
+		map[string]any{"data": map[string]any{key: value}})
 }
 
 // requireChange fails the test, before it writes anything, unless it may change
@@ -123,16 +92,7 @@ func TestGPUTeamStatus(t *testing.T) {
 	labelNS(t, a, map[string]string{teamKey: team})
 	labelNS(t, b, map[string]string{teamKey: team})
 
-	gt := &v1alpha1.GPUTeam{}
-	gt.Name, gt.Spec.Team, gt.Spec.Enabled = team, team, true
-	{
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Create(ctx, gt); err != nil {
-			t.Fatalf("create GPUTeam: %v", err)
-		}
-	}
-	t.Cleanup(func() { _ = k8sClient.Delete(context.Background(), gt) })
+	teamObject(t, team)
 
 	want := []string{a, b}
 	slices.Sort(want)

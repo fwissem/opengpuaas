@@ -74,8 +74,7 @@ func wholeCardReservation(t *testing.T, prefix string) (*v1alpha1.GPUReservation
 	requireAssignmentAPI(t)
 	if card.real {
 		_, ga := reservedAssignment(t, prefix)
-		u := useOf(t, ga)
-		u.busy(t)
+		u := inUse(t, ga)
 		if card.first.slice == card.first.cardMemory {
 			return ga, "", u
 		}
@@ -423,7 +422,7 @@ func restartController(t *testing.T) {
 	old := map[string]bool{}
 	for i := range pods.Items {
 		old[string(pods.Items[i].UID)] = true
-		if err := k8sClient.Delete(opContext(t), &pods.Items[i]); err != nil && !apierrors.IsNotFound(err) {
+		if err := k8sClient.Delete(opContext(t), &pods.Items[i], client.Preconditions{UID: &pods.Items[i].UID}); err != nil && !apierrors.IsNotFound(err) {
 			t.Fatalf("delete controller pod %s: %v", pods.Items[i].Name, err)
 		}
 	}

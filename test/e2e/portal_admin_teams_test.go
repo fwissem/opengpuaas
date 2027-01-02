@@ -4,10 +4,12 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,10 +18,9 @@ import (
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -29,55 +30,48 @@ import (
 // portal (docs/architecture.md, the trail).
 const annotationTrail = "opengpuaas.io/trail"
 
+// portalManager is the portal in an object's managedFields: its program's name.
+const portalManager = "portal"
+
 // trailOf reads the trail of an object: the entries the portal appended,
 // oldest first.
-func trailOf(t *testing.T, obj client.Object) []struct {
-	At, By, What string
-	Generation   int64
-} {
+func trailOf(t *testing.T, obj client.Object) []trailEntry {
 	t.Helper()
-	var entries []struct {
-		At, By, What string
-		Generation   int64
-	}
-	raw := obj.GetAnnotations()[annotationTrail]
-	if raw == "" {
-		return nil
-	}
-	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
-		t.Fatalf("the trail of %s is not a trail: %v (%q)", obj.GetName(), err, raw)
+	entries, err := readTrail(obj.GetAnnotations()[annotationTrail])
+	if err != nil {
+		t.Fatalf("the trail of %s: %v", obj.GetName(), err)
 	}
 	return entries
 }
 
+// suiteAdmin reports whether user is an administrator of the suite: the one of the
+// scenarios, or one of the journeys' (workflowIdentities).
+func suiteAdmin(user string) bool {
+	return user == adminTestUser || strings.HasPrefix(user, adminTestUser+"-")
+}
+
 // restorePool restores the spec of the GPUPool and removes the portal's trail
-// when the test ends: the pool is shared by every test.
+// when the test ends: the pool is shared by every test. On a real card it does so
+// only when nobody but the suite and its administrators changed the pool since.
 func restorePool(t *testing.T, pool string) {
 	t.Helper()
-	var before v1alpha1.GPUPool
-	if err := k8sClient.Get(opCtx(t), client.ObjectKey{Name: pool}, &before); err != nil {
-		t.Fatalf("get GPUPool %s: %v", pool, err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-			var cur v1alpha1.GPUPool
-			if err := k8sClient.Get(ctx, client.ObjectKey{Name: pool}, &cur); err != nil {
-				return err
-			}
-			cur.Spec = before.Spec
-			if before.Annotations[annotationTrail] == "" {
-				delete(cur.Annotations, annotationTrail)
-			} else {
-				cur.Annotations[annotationTrail] = before.Annotations[annotationTrail]
-			}
-			return k8sClient.Update(ctx, &cur)
-		})
-		if err != nil {
-			t.Errorf("restore GPUPool %s: %v", pool, err)
+	parts := func(live *unstructured.Unstructured) map[string]any {
+		trail := map[string]any{}
+		if raw, ok := live.GetAnnotations()[annotationTrail]; ok {
+			trail[annotationTrail] = raw
 		}
-	})
+		return map[string]any{"spec": live.Object["spec"], "metadata": map[string]any{"annotations": trail}}
+	}
+	ours := func(live, before *unstructured.Unstructured) error {
+		if !card.real {
+			return nil
+		}
+		return errors.Join(onlyWriters(live, before, portalManager, filepath.Base(os.Args[0])),
+			trailOnlyOf(live.GetAnnotations()[annotationTrail], before.GetAnnotations()[annotationTrail], suiteAdmin))
+	}
+	if err := keepShared(k8sClient, atEnd(t), &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}}, parts, ours); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // portalSave loads the page at path as the administrator, takes the form that
@@ -140,12 +134,11 @@ func TestPortalAdminTeamsAndPools(t *testing.T) {
 	restorePool(t, pool)
 	// The portal creates the team's object on the first save; the cluster
 	// administrator removes it, the portal never deletes one.
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}}); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete GPUTeam %s: %v", team, err)
-		}
+	atEnd(t)(func() error {
+		return deleteIf(k8sClient, &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: team}}, func(live metav1.Object) bool {
+			trail := live.GetAnnotations()[annotationTrail]
+			return !card.real || trail != "" && trailOnlyOf(trail, "", suiteAdmin) == nil
+		})
 	})
 
 	bindPortalAdmin(t)

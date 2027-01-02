@@ -18,6 +18,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -79,15 +80,27 @@ func TestUnmanagedNodeLeavesPoolB(t *testing.T) {
 	before := gp.Status.Cards
 	perNode := before / nodes // the simulated driver repeats its cards on every node
 
-	// Registered first, so that it runs last: the label never outlives the test.
+	// Registered first, so that it runs last: the label never outlives the test. On
+	// a real card a label that is there already is refused, and only the one
+	// written here is taken off.
+	marked := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}}
+	if live, _, err := metaOf(opContext(t), k8sClient, marked); card.real && (err != nil || live == nil || live.Labels[v1alpha1.LabelManaged] != "") {
+		t.Fatalf("node %s: %v, or it has the label %s already: nothing was changed", node, err, v1alpha1.LabelManaged)
+	}
 	t.Cleanup(func() {
+		if card.real {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := setNodeManaged(ctx, node, ""); err != nil {
 			t.Errorf("remove the label %s of node %s: %v; remove it by hand before the next run", v1alpha1.LabelManaged, node, err)
 		}
 	})
-	if err := setNodeManaged(opContext(t), node, v1alpha1.LabelManagedFalse); err != nil {
+	var takeOff func() error
+	if err := changeShared(k8sClient, func(back func() error) { takeOff = back; atEnd(t)(back) }, marked, !card.real, func(*unstructured.Unstructured) map[string]any {
+		return map[string]any{"metadata": map[string]any{"labels": map[string]any{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}}}
+	}); err != nil {
 		t.Fatalf("label node %s: %v", node, err)
 	}
 
@@ -109,7 +122,7 @@ func TestUnmanagedNodeLeavesPoolB(t *testing.T) {
 	waitPoolBCards(t, "node "+node+"'s cards out of pool b", before-perNode)
 
 	// Back in OpenGPUaaS.
-	if err := setNodeManaged(opContext(t), node, ""); err != nil {
+	if err := takeOff(); err != nil {
 		t.Fatalf("remove the label of node %s: %v", node, err)
 	}
 	if nodes == 1 {

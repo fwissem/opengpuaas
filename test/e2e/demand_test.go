@@ -36,8 +36,7 @@ func TestDemandFiguresOnMetrics(t *testing.T) {
 	requireTwoSlices(t)
 	waitPoolBFree(t)
 	ns := newTestNamespace(t, "e2e-demand")
-	reader := serviceAccountToken(t, ns, "metrics-reader")
-	bindMetricsReader(t, ns, "metrics-reader")
+	reader := metricsToken(t, ns, "metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)

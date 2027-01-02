@@ -1,0 +1,397 @@
+package e2e
+
+// No build tag, as realcard_test.go: make test-unit checks this without a
+// cluster (ownership_unit_test.go).
+//
+// What the suite makes or changes of a cluster that others use too. An object is
+// the run's own when it carries the run's mark, and is deleted only while it does,
+// by its uid. A change of a shared object is put back only while the object is
+// the same one and still says what the suite wrote. What puts it back is
+// registered before the write: one whose answer was lost may have been made.
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"time"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	utiljson "k8s.io/apimachinery/pkg/util/json"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// runLabel marks what a run made; its value is one of this process alone.
+const runLabel = "opengpuaas.io/e2e-run"
+
+var runMark = rand.Text()
+
+// errNotOurs is an object that is not, or no longer, the run's: it stays as it is.
+var errNotOurs = errors.New("not of this run, left as it is")
+
+// ownClient is what these helpers need of a cluster.
+type ownClient interface {
+	Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error
+	Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error
+	Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error
+	Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error
+	GroupVersionKindFor(obj runtime.Object) (schema.GroupVersionKind, error)
+}
+
+// again tries for about a minute. What a second try cannot change ends it.
+func again(try func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for {
+		err := try(ctx)
+		if err == nil || errors.Is(err, errNotOurs) || apierrors.IsNotFound(err) || apierrors.IsInvalid(err) ||
+			apierrors.IsForbidden(err) || apierrors.IsBadRequest(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func named(gvk schema.GroupVersionKind, obj client.Object) string {
+	return gvk.Kind + " " + client.ObjectKeyFromObject(obj).String()
+}
+
+// metaOf is the metadata of the live object, nil when there is none. It reads no
+// content, so none of a Secret.
+func metaOf(ctx context.Context, c ownClient, obj client.Object) (*metav1.PartialObjectMetadata, string, error) {
+	gvk, err := c.GroupVersionKindFor(obj)
+	if err != nil {
+		return nil, "", err
+	}
+	live := &metav1.PartialObjectMetadata{}
+	live.SetGroupVersionKind(gvk)
+	err = c.Get(ctx, client.ObjectKeyFromObject(obj), live)
+	if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil, named(gvk, obj), nil
+	}
+	return live, named(gvk, obj), err
+}
+
+// made reports whether this run made the object.
+func made(o metav1.Object) bool { return o.GetLabels()[runLabel] == runMark }
+
+// createOwned creates objs with the run's mark. When one of them exists already it
+// writes nothing. atEnd gets what deletes each, before it is created.
+func createOwned(ctx context.Context, c ownClient, atEnd func(func() error), objs ...client.Object) error {
+	for _, obj := range objs {
+		live, name, err := metaOf(ctx, c, obj)
+		if err != nil {
+			return fmt.Errorf("look for %s before it is made: %w", name, err)
+		}
+		if live != nil {
+			return fmt.Errorf("%s exists already: %w", name, errNotOurs)
+		}
+	}
+	for _, obj := range objs {
+		labels := map[string]string{}
+		maps.Copy(labels, obj.GetLabels())
+		labels[runLabel] = runMark
+		obj.SetLabels(labels)
+		atEnd(func() error { return deleteIf(c, obj, made) }) //nolint:contextcheck // the end of a test has its own time
+		if err := c.Create(ctx, obj); err != nil {
+			return fmt.Errorf("create %s: %w", obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// deleteIf deletes the live object that ours accepts, and no other that takes its
+// name meanwhile. One that is gone is no error.
+func deleteIf(c ownClient, obj client.Object, ours func(metav1.Object) bool, opts ...client.DeleteOption) error {
+	return again(func(ctx context.Context) error {
+		live, name, err := metaOf(ctx, c, obj)
+		if err != nil {
+			return fmt.Errorf("read %s before it is deleted: %w", name, err)
+		}
+		if live == nil {
+			return nil
+		}
+		if !ours(live) {
+			return fmt.Errorf("delete %s: %w", name, errNotOurs)
+		}
+		err = c.Delete(ctx, live, append(slices.Clone(opts), client.Preconditions{UID: &live.UID})...)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete %s: %w", name, err)
+		}
+		return nil
+	})
+}
+
+// shared is an object of the cluster that the run changes and does not own.
+type shared struct {
+	c    ownClient
+	obj  client.Object
+	name string
+	uid  types.UID // of the first read
+}
+
+// read is the object as it is now: an error when another one has its name.
+func (s *shared) read(ctx context.Context) (*unstructured.Unstructured, error) {
+	gvk, err := s.c.GroupVersionKindFor(s.obj)
+	if err != nil {
+		return nil, err
+	}
+	s.name = named(gvk, s.obj)
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(gvk)
+	if err := s.c.Get(ctx, client.ObjectKeyFromObject(s.obj), live); err != nil {
+		return nil, fmt.Errorf("read %s: %w", s.name, err)
+	}
+	if s.uid = cmp.Or(s.uid, live.GetUID()); s.uid != live.GetUID() {
+		return nil, fmt.Errorf("%s was replaced by another one: %w", s.name, errNotOurs)
+	}
+	return live, nil
+}
+
+// write sends the merge patch, which the API server refuses when anybody wrote
+// since live was read. live is then the answer.
+func (s *shared) write(ctx context.Context, live *unstructured.Unstructured, patch map[string]any) error {
+	body, metadata := maps.Clone(patch), map[string]any{}
+	if m, ok := patch["metadata"].(map[string]any); ok {
+		maps.Copy(metadata, m)
+	}
+	metadata["resourceVersion"] = live.GetResourceVersion()
+	body["metadata"] = metadata
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	if err := s.c.Patch(ctx, live, client.RawPatch(types.MergePatchType, raw)); err != nil {
+		return fmt.Errorf("change %s: %w", s.name, err)
+	}
+	return nil
+}
+
+// plain is a patch as the API server reads it.
+func plain(patch map[string]any) (map[string]any, error) {
+	raw, err := json.Marshal(patch)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	return out, utiljson.Unmarshal(raw, &out)
+}
+
+// valuesAt is what live has where patch writes, nil where it has nothing: the
+// patch that puts live back.
+func valuesAt(live, patch map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range patch {
+		now := live[k]
+		inNow, isMap := now.(map[string]any)
+		if inPatch, ok := v.(map[string]any); ok && (isMap || now == nil) {
+			out[k] = valuesAt(inNow, inPatch)
+		} else {
+			out[k] = now
+		}
+	}
+	return out
+}
+
+// changeShared sends the merge patch that change makes of the live object (nil
+// when the object has not what the suite changes), and
+// gives atEnd what puts the old values back. That leaves alone an object that was
+// replaced, or that no longer says what was written here, unless always is set: for
+// the simulated driver's cluster, and for an object that is the run's own.
+func changeShared(c ownClient, atEnd func(func() error), obj client.Object, always bool, change func(live *unstructured.Unstructured) map[string]any) error {
+	s := &shared{c: c, obj: obj}
+	var before, wrote map[string]any
+	if err := again(func(ctx context.Context) error {
+		live, err := s.read(ctx)
+		if err != nil {
+			return err
+		}
+		patch := change(live)
+		if patch == nil {
+			return fmt.Errorf("%s has not what the suite changes: %w", s.name, errNotOurs)
+		}
+		if wrote, err = plain(patch); err != nil {
+			return err
+		}
+		before = valuesAt(live.Object, wrote)
+		return nil
+	}); err != nil {
+		return err
+	}
+	atEnd(func() error {
+		return again(func(ctx context.Context) error {
+			live, err := s.read(ctx)
+			if err != nil {
+				return fmt.Errorf("put back %v: %w", before, err)
+			}
+			now := valuesAt(live.Object, wrote)
+			if reflect.DeepEqual(now, before) {
+				return nil
+			}
+			if !always && !reflect.DeepEqual(now, wrote) {
+				return fmt.Errorf("%s was %v, the suite wrote %v and it is now %v: %w", s.name, before, wrote, now, errNotOurs)
+			}
+			return s.write(ctx, live, before)
+		})
+	})
+	return again(func(ctx context.Context) error {
+		live, err := s.read(ctx)
+		if err != nil {
+			return err
+		}
+		now := valuesAt(live.Object, wrote)
+		if reflect.DeepEqual(now, wrote) {
+			return nil // also when the answer to the write was lost
+		}
+		if !reflect.DeepEqual(now, before) {
+			return fmt.Errorf("%s was %v and is %v before the suite wrote: %w", s.name, before, now, errNotOurs)
+		}
+		if err := s.write(ctx, live, wrote); err != nil {
+			return err
+		}
+		wrote = valuesAt(live.Object, wrote) // as the API server keeps it
+		return nil
+	})
+}
+
+// undo is the merge patch that makes live what before was, at every depth.
+func undo(live, before map[string]any) map[string]any {
+	out := map[string]any{}
+	for k := range live {
+		if _, ok := before[k]; !ok {
+			out[k] = nil
+		}
+	}
+	for k, old := range before {
+		now, same := live[k]
+		inOld, ok := old.(map[string]any)
+		inNow, isMap := now.(map[string]any)
+		switch {
+		case same && reflect.DeepEqual(now, old):
+		case ok && isMap:
+			out[k] = undo(inNow, inOld)
+		default:
+			out[k] = old
+		}
+	}
+	return out
+}
+
+// keepShared gives atEnd what makes the parts of the object, which the product
+// changes for the suite, what they were. ours judges the object before that, with
+// the one of the start.
+func keepShared(c ownClient, atEnd func(func() error), obj client.Object, parts func(live *unstructured.Unstructured) map[string]any, ours func(live, before *unstructured.Unstructured) error) error {
+	s := &shared{c: c, obj: obj}
+	var before *unstructured.Unstructured
+	if err := again(func(ctx context.Context) (err error) {
+		before, err = s.read(ctx)
+		return err
+	}); err != nil {
+		return err
+	}
+	atEnd(func() error {
+		return again(func(ctx context.Context) error {
+			live, err := s.read(ctx)
+			if err != nil {
+				return err
+			}
+			back := undo(parts(live), parts(before))
+			if len(back) == 0 {
+				return nil
+			}
+			if err := ours(live, before); err != nil {
+				return fmt.Errorf("%s is not put back: %w: %w", s.name, errNotOurs, err)
+			}
+			return s.write(ctx, live, back)
+		})
+	})
+	return nil
+}
+
+// onlyWriters is an error when anybody but the writers changed the object, its
+// status aside, since before: the API server keeps the time of each one's last
+// change.
+func onlyWriters(live, before metav1.Object, writers ...string) error {
+	type writer struct {
+		manager, operation string
+		at                 int64
+	}
+	writersOf := func(o metav1.Object) (out []writer) {
+		for _, f := range o.GetManagedFields() {
+			if f.Subresource == "" {
+				w := writer{manager: f.Manager, operation: string(f.Operation)}
+				if f.Time != nil {
+					w.at = f.Time.Unix()
+				}
+				out = append(out, w)
+			}
+		}
+		return out
+	}
+	known := writersOf(before)
+	for _, w := range writersOf(live) {
+		if !slices.Contains(writers, w.manager) && !slices.Contains(known, w) {
+			return fmt.Errorf("%s changed it too, at %s", w.manager, time.Unix(w.at, 0).UTC())
+		}
+	}
+	return nil
+}
+
+// trailEntry is one change that an administrator made in the portal.
+type trailEntry struct {
+	At, By, What string
+	Generation   int64
+}
+
+func readTrail(raw string) ([]trailEntry, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var entries []trailEntry
+	if err := json.Unmarshal([]byte(raw), &entries); err != nil {
+		return nil, fmt.Errorf("%q is not a trail: %w", raw, err)
+	}
+	return entries, nil
+}
+
+// trailOnlyOf is an error when a trail has an entry that is not in before and not
+// of one of the suite's administrators.
+func trailOnlyOf(raw, before string, ours func(user string) bool) error {
+	entries, err := readTrail(raw)
+	old, oldErr := readTrail(before)
+	if err := errors.Join(err, oldErr); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !ours(e.By) && !slices.Contains(old, e) {
+			return fmt.Errorf("%s changed it in the portal at %s", e.By, e.At)
+		}
+	}
+	return nil
+}
+
+// grantOurs reports whether the binding is the one the suite added user to: the
+// one with the uid that was read, or, when the grant made it and its answer was
+// lost, one that names nobody else.
+func grantOurs(live *rbacv1.ClusterRoleBinding, uid types.UID, user string) bool {
+	if uid != "" {
+		return live.UID == uid
+	}
+	return len(live.Subjects) == 1 && live.Subjects[0].Kind == rbacv1.UserKind && live.Subjects[0].Name == user
+}

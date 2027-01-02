@@ -25,11 +25,10 @@ import (
 )
 
 // reclaimsCounter reads opengpuaas_reclaims_total of a pool from the
-// controller's /metrics as a ServiceAccount of ns bound to the reader role.
+// controller's /metrics with a token of metricsToken.
 func reclaimsCounter(t *testing.T, ns string) func(pool string) float64 {
 	t.Helper()
-	token := serviceAccountToken(t, ns, "reclaim-metrics-reader")
-	bindMetricsReader(t, ns, "reclaim-metrics-reader")
+	token := metricsToken(t, ns, "reclaim-metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)
