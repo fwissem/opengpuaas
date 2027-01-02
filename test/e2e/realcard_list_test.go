@@ -50,8 +50,8 @@ var leftOutParts = map[string]string{
 // journeysNowhere are the journeys that no cut of one real card can show.
 var journeysNowhere = []string{"A-observe", "B-no-access", "U-offline-pool"}
 
-// notOnOneCard are the scenarios that use a card and are on no list, with the
-// reason. The scenarios that use none run on the simulated labs only.
+// notOnOneCard are the scenarios that use a card and are in no group, with the
+// reason.
 var notOnOneCard = map[string]string{
 	"TestUnhealthyFreeCardLeavesThePool":    "a card cannot be made to fail, and OpenShift 4.22 drops the marks of one",
 	"TestUnhealthyReservedCardKeepsRunning": "a card cannot be made to fail, and OpenShift 4.22 drops the marks of one",
@@ -85,6 +85,43 @@ var notOnOneCard = map[string]string{
 	"TestGrantRightsLive":          "gives the rights to the simulated driver's namespace",
 	"TestGoneCardFlagsReservation": "the driver must lose the card on command, which only the simulated one does",
 	"TestMIGLayoutLostAfterReboot": "the driver must lose the cut on command, which only the simulated one does",
+}
+
+// noCard are the scenarios that show nothing about a card: they run on the
+// simulated labs only.
+var noCard = []string{
+	// Installs, rights, policies and refusals, read or tried without a write.
+	"TestAssignmentRejectedWithoutTeam", "TestBillingRecordFenced", "TestControllerPodDeletePolicy", "TestUsageHistoryFenced",
+	"TestInstallPrint", "TestMinimumDuration", "TestUserCannotApproveOwnLifetime", "TestMetricsEndpointsRequireAuthorization",
+	"TestPlatformPrometheusScrapes", "TestNamespaceAdminCannotChangeTeam", "TestOLMInstall", "TestPolicyParamsGuard",
+	"TestPoliciesTypeChecked", "TestTypeCheckDetectsSchemaErrors", "TestUserCannotWriteGPUClaims", "TestUserCannotCreateAllocationPod",
+	"TestUnknownPoolRejected", "TestPortalCannotDeleteTeamsOrCreatePools", "TestPortalHasNoNamespaceWrite", "TestPortalHasNoQuotaWrite",
+	"TestPreflightFailsOnNamespaceWriter", "TestPreflightFailsOnSharedClass", "TestProbeLabelerScope", "TestProbeMIGScope",
+	"TestDRAAPIServed", "TestNamespaceHelper",
+	// Teams, namespaces, sessions and pages without a reservation.
+	"TestGPUTeamStatus", "TestPortalAdminNamespaces", "TestBillingReportDenied", "TestPortalNoLevelMessage", "TestPortalSignOut",
+	"TestPortalProxySignOutAsksForLogin", "TestPortalRefusedSessionSignsOut", "TestPortalAdminThroughRoute", "TestProtectedClassOnNoPortalPage",
+	// They make reservations, and check how many may be made or who may write
+	// on one: none waits for a card or looks at it.
+	"TestChurnLimitOcCreate", "TestChurnLimitCreateDeleteLoop", "TestChurnLimitZero", "TestReservationQuotaBoundsCreates",
+	"TestGPUReservationMetadataPolicy",
+}
+
+// unplaced are the scenarios that are in none of the lists, and those that are
+// in noCard and elsewhere too. group has the names of the Makefile's groups.
+func unplaced(scenarios, group map[string]bool) (wrong []string) {
+	for _, n := range slices.Sorted(maps.Keys(scenarios)) {
+		places := 0
+		for _, in := range []bool{group[n], notOnOneCard[n] != "", slices.Contains(noCard, n)} {
+			if in {
+				places++
+			}
+		}
+		if places != 1 {
+			wrong = append(wrong, fmt.Sprintf("%s is in %d of: a group, notOnOneCard, noCard", n, places))
+		}
+	}
+	return wrong
 }
 
 // makefileVar is the value of a variable of the Makefile (NAME := value), its
@@ -211,11 +248,36 @@ func TestRealCardListNamesTests(t *testing.T) {
 			}
 		}
 	}
-	everywhere := testsOf(t, true)
+	everywhere, grouped := testsOf(t, true), map[string]bool{}
+	for n := range group {
+		top, _, _ := strings.Cut(n, "/")
+		grouped[top] = true
+	}
+	// A scenario is a test that only a build with a cluster has.
+	scenarios := maps.Clone(everywhere)
+	for n := range testsOf(t, false) {
+		delete(scenarios, n)
+	}
+	for _, w := range unplaced(scenarios, grouped) {
+		t.Error(w)
+	}
+	for _, n := range noCard {
+		if !scenarios[n] {
+			t.Errorf("%s is in noCard and is no scenario", n)
+		}
+	}
 	for _, n := range slices.Sorted(maps.Keys(notOnOneCard)) {
 		if !everywhere[n] {
 			t.Errorf("%s is left out and is no test", n)
 		}
+	}
+}
+
+func TestUnplaced(t *testing.T) {
+	scenarios := map[string]bool{"TestNew": true, "TestChurnLimitZero": true, "TestManagedPool": true, "TestA": true}
+	if got := strings.Join(unplaced(scenarios, map[string]bool{"TestA": true, "TestManagedPool": true}), "; "); got !=
+		"TestManagedPool is in 2 of: a group, notOnOneCard, noCard; TestNew is in 0 of: a group, notOnOneCard, noCard" {
+		t.Errorf("got %q", got)
 	}
 }
 

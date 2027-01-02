@@ -7,7 +7,7 @@ package e2e
 // writes a figure: a pod holds the slice, a real load starts and stops in it,
 // and the product reads the NVIDIA exporter through Prometheus. The three
 // settings below are required there and have no default: the image must be one
-// the site has, and short idle times need the owner's word.
+// the site has, and idle times this short release GPUs: set them on purpose.
 
 import (
 	"errors"
@@ -19,6 +19,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -38,6 +41,22 @@ const (
 	// loadLoops run side by side: one alone stays at the product's limit of
 	// 1 %, 24 gave 3 % on a 20 GB slice of an A100 (14 December 2026).
 	loadLoops = 24
+	// loadPodDeadline ends the load when the test that started it cannot, as
+	// after go test -timeout. No scenario holds its pod that long.
+	loadPodDeadline = time.Hour
+
+	// productWrites is how old the product lets the figures of a status get
+	// when nothing else changes (usageWritePeriod, internal/controller).
+	productWrites = 5 * time.Minute
+
+	// On a real card the product may release only after it asked Prometheus for
+	// the raw samples: proofAfter a release date at the earliest, and proofPause
+	// later again when it got no answer. A product that asks nothing is earlier.
+	proofAfter = 150 * time.Second
+	proofPause = 5 * time.Minute
+	// sampleAge is how long before its end a load can have its last sample of
+	// use: an exporter that refreshes each minute, read each half minute.
+	sampleAge = 90 * time.Second
 )
 
 // usageSettings are the load and the times of these scenarios.
@@ -45,7 +64,68 @@ type usageSettings struct {
 	loadImage        string        // "" with the simulated source
 	threshold, delay time.Duration // the idle threshold and the delay of the idle release
 	wait             time.Duration // until a change of use is in the status
-	slack            time.Duration // after a date, for what happens at it
+	judged           time.Duration // as wait, for what the product must prove first: Idle True, a release date
+	slack            time.Duration // after a date, until what happens at it has happened
+	lookback         time.Duration // longer than the time one read of the product covers
+	early            time.Duration // how long before the end of a load the idle time may begin
+}
+
+// writtenLately reports whether a last activity in the status, read at now,
+// is as young as a product makes it that still sees the use.
+func (s usageSettings) writtenLately(last, now time.Time) bool {
+	return now.Sub(last) <= productWrites+s.wait
+}
+
+// idleAfterLoad is an error when the idle time began before the load (both
+// times are the cluster's, cut to the second) or too long before its end.
+func (s usageSettings) idleAfterLoad(since, started, stopped time.Time) error {
+	if since.Before(started.Add(-2*time.Second)) || since.Before(stopped.Add(-s.early)) {
+		return fmt.Errorf("idle since %s: the load ran from %s to %s, want at most %s before its end", since, started, stopped, s.early)
+	}
+	return nil
+}
+
+// releaseLeftOn is an error when the policy parameters release idle
+// reservations after less than an hour: no site asks for that, a run that could
+// not put its settings back leaves it, and the next one would keep it for good.
+// The release itself is On by default, after 48h.
+func releaseLeftOn(params map[string]string) error {
+	on, err := usage.ParseRelease(params[usage.ParamIdleRelease])
+	if err != nil {
+		return err
+	}
+	delay, err := usage.ParseReleaseDelay(params[usage.ParamIdleReleaseDelay])
+	if err != nil {
+		return err
+	}
+	if on && delay < time.Hour {
+		return fmt.Errorf("the idle release is On after %s, left by an interrupted run: put %s, %s and %s of the policy parameters back first",
+			delay, usage.ParamIdleRelease, usage.ParamIdleReleaseDelay, usage.ParamIdleThreshold)
+	}
+	return nil
+}
+
+// sourceReads is an error unless the controller's own metrics say that its
+// last read of the source worked and left at least unmatched devices without a
+// figure. Without it a source the controller may not read looks the same in a
+// reservation: usage unknown, source unavailable.
+func sourceReads(metrics string, unmatched int) error {
+	parser := expfmt.NewTextParser(model.UTF8Validation)
+	families, err := parser.TextToMetricFamilies(strings.NewReader(metrics))
+	if err != nil {
+		return fmt.Errorf("the controller's metrics: %w", err)
+	}
+	gauge := func(name string) float64 {
+		if m := families[name].GetMetric(); len(m) == 1 {
+			return m[0].GetGauge().GetValue()
+		}
+		return -1 // not there
+	}
+	up, devices := gauge("opengpuaas_activity_source_up"), gauge("opengpuaas_activity_devices_unmatched")
+	if up != 1 || devices < float64(unmatched) {
+		return fmt.Errorf("the controller's activity source: up %v, %v devices without a figure; want 1 and at least %d", up, devices, unmatched)
+	}
+	return nil
 }
 
 // readUsageSettings reads the settings. interval is the controller's time
@@ -53,7 +133,7 @@ type usageSettings struct {
 func readUsageSettings(getenv func(string) string, onCard bool, interval time.Duration) (usageSettings, error) {
 	// As deploy/components/sim-activity has it: a read every 10s, and the
 	// shortest delay the product takes.
-	set := usageSettings{threshold: time.Minute, delay: usage.MinReleaseDelay, wait: 2 * time.Minute, slack: 40 * time.Second}
+	set := usageSettings{threshold: time.Minute, delay: usage.MinReleaseDelay, wait: 2 * time.Minute, judged: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}
 	envs := []string{loadImageEnv, idleThresholdEnv, idleReleaseDelayEnv}
 	if !onCard {
 		for _, env := range envs {
@@ -84,7 +164,8 @@ func readUsageSettings(getenv func(string) string, onCard bool, interval time.Du
 		*d.into = v
 	}
 	// Two reads, and the exporter's and Prometheus' own half minutes.
-	set.wait, set.slack = 2*interval+90*time.Second, interval+30*time.Second
+	set.wait, set.lookback = 2*interval+90*time.Second, interval+time.Minute
+	set.judged, set.slack, set.early = set.wait+proofPause, proofAfter+proofPause+interval, sampleAge
 	if set.threshold < time.Minute || set.threshold > set.delay {
 		return usageSettings{}, fmt.Errorf("%s=%s: want from 1m to %s=%s", idleThresholdEnv, set.threshold, idleReleaseDelayEnv, set.delay)
 	}
@@ -128,6 +209,15 @@ while :; do
 done`, loadLoops, loadProgram)
 }
 
+// makeLoadPod has a consumer pod run the load when asked. It has no limits,
+// the load needs more than a consumer pod, and it ends by itself.
+func makeLoadPod(pod *corev1.Pod, image string) {
+	deadline := int64(loadPodDeadline.Seconds())
+	pod.Spec.ActiveDeadlineSeconds = &deadline
+	c := &pod.Spec.Containers[0]
+	c.Image, c.Command, c.Resources.Limits = image, []string{"sh", "-c", loadScript()}, nil
+}
+
 // deviceSeries are the labels that name one device in the exporter's series.
 // The profile, not the instance, names a slice: the driver gives no instance.
 func deviceSeries(d resourcev1.Device, driver string) (string, error) {
@@ -155,10 +245,17 @@ type exporterRead struct {
 	bytes   int64   // the highest memory
 }
 
+// deviceMax is a figure per device over a time, grouped as the product does:
+// a new exporter pod, or a label of the pod that uses the device, gives more
+// series of one device, not more devices.
+func deviceMax(fn, series, labels string, over time.Duration) string {
+	return fmt.Sprintf(`max by (UUID, GPU_I_ID, GPU_I_PROFILE) (%s(%s{%s}[%ds]))`, fn, series, labels, int(over.Seconds()))
+}
+
 // exporterQuery asks for the three figures of exporterRead at once.
 func exporterQuery(labels string, over time.Duration) string {
 	part := func(what, fn, series string) string {
-		return fmt.Sprintf(`label_replace(%s(%s{%s}[%ds]), "what", %q, "", "")`, fn, series, labels, int(over.Seconds()), what)
+		return fmt.Sprintf(`label_replace(%s, "what", %q, "", "")`, deviceMax(fn, series, labels, over), what)
 	}
 	return strings.Join([]string{part("samples", "count_over_time", seriesUse), part("use", "max_over_time", seriesUse), part("memory", "max_over_time", seriesMemory)}, " or ")
 }

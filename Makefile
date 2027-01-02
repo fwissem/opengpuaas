@@ -292,15 +292,18 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # name must run and pass. What a group leaves out is named in its LEFT_OUT and
 # is not started; any other skip is red, whatever its reason.
 #
+# E2E_WORKFLOWS_WORKERS (default 1): each worker needs two free slices of the
+# asked size, so at most three in journeys, and only one in use and whole.
+#
 # small: seven slices of 9728Mi.
-E2E_REAL_CARD_SMALL_COUNT := 63
+E2E_REAL_CARD_SMALL_COUNT := 64
 E2E_REAL_CARD_SMALL := \
 	TestAssignmentReservesClaim TestBillingRecordLifecycle TestBillingMetricsAgree TestBillingTeamMove \
 	TestEndedReservationRenewal TestEndedReservationReclaim TestReleaseStopDelay TestExpiryStopDelay TestExpiryDeletion \
 	TestForcedStopCapsGracePeriod TestReservationNode TestNoLevelNoGPU TestLifetimeWaitsForApproval \
 	TestLifetimeBeyondTeamLimit TestLifetimeNeverExpires TestControllerMetricsShowAssignments \
 	TestReservationNoticesReachTheReceiver TestGPUReservationPolicy TestPortalAdminTeamsAndPools TestPortalAdminPages \
-	TestPortalApprovesLifetime TestPortalAssignThroughRoute TestPortalAssignThroughRouteAsAdmin TestBillingReportAndExport \
+	TestPortalApprovesLifetime TestPortalApproveRefusedOverLimit TestPortalAssignThroughRoute TestPortalAssignThroughRouteAsAdmin TestBillingReportAndExport \
 	TestPortalExtendStopsAtMaximum TestPortalRequestLifetime TestPortalPastReservations TestPortalShowsTeamQuota \
 	TestPortalAdminReclaimNow TestQueuedThenReserved TestTeamQuotaSharedAcrossNamespaces TestTeamQuotaConcurrent \
 	TestTeamDefaultsOverrideAndCap TestQuotaLoweredKeepsRunning TestTeamLabelKeyChange TestTeammatesNotShown \

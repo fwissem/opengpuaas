@@ -139,7 +139,7 @@ func run(m *testing.M) int {
 	}
 	if card.real {
 		if err := checkRealCard(); err != nil {
-			fmt.Fprintf(os.Stderr, "e2e: the real card is not the one of the settings: %v\n", err)
+			fmt.Fprintf(os.Stderr, "e2e: the real card is not ready for the run: %v\n", err)
 			return 1
 		}
 	}
@@ -321,13 +321,16 @@ func checkPoolsAtDefaults() error {
 }
 
 // checkRealCard stops the run when the cluster's card is not the one of the
-// settings (checkPublished).
+// settings (checkPublished), or a killed run left its short idle release on.
 func checkRealCard() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var params corev1.ConfigMap
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &params); err != nil {
 		return fmt.Errorf("read the policy parameters: %w", err)
+	}
+	if err := releaseLeftOn(params.Data); err != nil {
+		return err
 	}
 	var published resourcev1.ResourceSliceList
 	if err := k8sClient.List(ctx, &published); err != nil {

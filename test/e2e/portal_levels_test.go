@@ -156,9 +156,9 @@ func TestPortalPoolsOfMyLevel(t *testing.T) {
 // refused (409, O14) but created (Part B decision 1): it joins the waiting
 // list, and its NoCapacity message begins with exactly "Pool X is full,
 // contact the administrator.".
-var fullRow40 = regexp.MustCompile(regexp.QuoteMeta(gbLabel(card.second.slice)) + ` slice - full - (nobody|[1-9][0-9]*) waiting\b`)
-
 func TestPortalPoolFullMessage(t *testing.T) {
+	// Here and not for the package: with refused settings the size is empty.
+	fullRow := regexp.MustCompile(regexp.QuoteMeta(gbLabel(card.second.slice)) + ` slice - full - (nobody|[1-9][0-9]*) waiting\b`)
 	s := newLevelsSession(t, "e2e-portal-poolfull")
 	requireTwoSlices(t)
 	waitPoolBFree(t)
@@ -171,7 +171,7 @@ func TestPortalPoolFullMessage(t *testing.T) {
 	body := s.page(t, path, "the inventory shows no free "+card.second.slice+" device of "+secondPool, func(b string) bool {
 		// The row's words in GB (decision 37); its value stays pool/40Gi.
 		// A full size names who waits instead of "0 of 2 free" (F9 R9).
-		return fullRow40.MatchString(textOfHTML(b))
+		return fullRow.MatchString(textOfHTML(b))
 	})
 	form := pageForm(t, body, "/assign")
 	form.fields.Set("pick", secondPool+"/"+card.second.slice)

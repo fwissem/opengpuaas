@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -32,9 +33,10 @@ func TestUsageSettings(t *testing.T) {
 		want usageSettings
 		err  string
 	}{
-		{"simulated, as always", nil, false, usageSettings{threshold: time.Minute, delay: 2 * time.Minute, wait: 2 * time.Minute, slack: 40 * time.Second}, ""},
+		{"simulated, as always", nil, false, usageSettings{threshold: time.Minute, delay: 2 * time.Minute, wait: 2 * time.Minute, judged: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}, ""},
 		{"simulated with a real card's setting", with(idleThresholdEnv, "2m"), false, usageSettings{}, "is for a real card"},
-		{"real", env, true, usageSettings{loadImage: env[loadImageEnv], threshold: 2 * time.Minute, delay: 5 * time.Minute, wait: 210 * time.Second, slack: 90 * time.Second}, ""},
+		{"real", env, true, usageSettings{loadImage: env[loadImageEnv], threshold: 2 * time.Minute, delay: 5 * time.Minute, wait: 210 * time.Second,
+			judged: 510 * time.Second, slack: 510 * time.Second, lookback: 2 * time.Minute, early: 90 * time.Second}, ""},
 		{"real without an image", with(loadImageEnv, ""), true, usageSettings{}, loadImageEnv + " is not set"},
 		{"real without a threshold", with(idleThresholdEnv, ""), true, usageSettings{}, idleThresholdEnv + " is not set"},
 		{"real without a delay", with(idleReleaseDelayEnv, ""), true, usageSettings{}, idleReleaseDelayEnv + " is not set"},
@@ -52,6 +54,126 @@ func TestUsageSettings(t *testing.T) {
 				t.Errorf("got %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// usageRuns are the settings of the two kinds of run.
+func usageRuns(t *testing.T) (simulated, onCard usageSettings) {
+	t.Helper()
+	simulated, err := readUsageSettings(func(string) string { return "" }, false, 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{loadImageEnv: "image", idleThresholdEnv: "2m", idleReleaseDelayEnv: "5m"}
+	onCard, err = readUsageSettings(func(k string) string { return env[k] }, true, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return simulated, onCard
+}
+
+// TestWrittenLately: a busy reservation's last activity is written each five
+// minutes only, and later when a higher peak began them anew.
+func TestWrittenLately(t *testing.T) {
+	source, err := os.ReadFile("../../internal/controller/usage.go")
+	if err != nil || !strings.Contains(string(source), "usageWritePeriod = 5 * time.Minute") {
+		t.Errorf("the product's usageWritePeriod is no longer 5 minutes (%v): change productWrites", err)
+	}
+	simulated, onCard := usageRuns(t)
+	now := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name string
+		set  usageSettings
+		age  time.Duration
+		want bool
+	}{
+		{"simulated, one write at the start", simulated, 2*time.Minute + 42*time.Second, true},
+		{"real, a higher peak after two minutes", onCard, 4*time.Minute + 32*time.Second, true},
+		{"simulated, not read any more", simulated, 7*time.Minute + time.Second, false},
+		{"real, not read any more", onCard, 8*time.Minute + 31*time.Second, false},
+	} {
+		if got := tt.set.writtenLately(now.Add(-tt.age), now); got != tt.want {
+			t.Errorf("%s: %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+func TestIdleAfterLoad(t *testing.T) {
+	simulated, onCard := usageRuns(t)
+	started := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name         string
+		set          usageSettings
+		since, ended time.Duration // after the start
+		ok           bool
+	}{
+		{"the poll after the end", onCard, 6 * time.Minute, 5 * time.Minute, true},
+		{"the last sample of use", onCard, 3*time.Minute + 30*time.Second, 5 * time.Minute, true},
+		{"long before the end", onCard, 3*time.Minute + 29*time.Second, 5 * time.Minute, false},
+		{"before a short load", onCard, -3 * time.Second, time.Minute, false},
+		{"simulated, the clock cut to the second", simulated, 5*time.Minute - 2*time.Second, 5 * time.Minute, true},
+		{"simulated, before the end", simulated, 5*time.Minute - 3*time.Second, 5 * time.Minute, false},
+	} {
+		if err := tt.set.idleAfterLoad(started.Add(tt.since), started, started.Add(tt.ended)); (err == nil) != tt.ok {
+			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
+		}
+	}
+	if err := simulated.idleAfterLoad(started, time.Time{}, time.Time{}); err != nil {
+		t.Errorf("simulated, without a load: %v", err)
+	}
+}
+
+func TestReleaseLeftOn(t *testing.T) {
+	for _, tt := range []struct {
+		name, release, delay string
+		ok                   bool
+	}{
+		{"the product's default", "On", "48h", true},
+		{"nothing set", "", "", true},
+		{"an hour", "On", "1h", true},
+		{"left by a run", "On", "5m0s", false},
+		{"left by a run, Off", "Off", "5m0s", true},
+		{"not readable", "maybe", "48h", false},
+	} {
+		if err := releaseLeftOn(map[string]string{"idleRelease": tt.release, "idleReleaseDelay": tt.delay}); (err == nil) != tt.ok {
+			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
+		}
+	}
+}
+
+func TestSourceReads(t *testing.T) {
+	text := func(up, unmatched string) string {
+		out := "# TYPE opengpuaas_activity_source_up gauge\n# TYPE opengpuaas_activity_devices_unmatched gauge\n"
+		if up != "" {
+			out += "opengpuaas_activity_source_up " + up + "\n"
+		}
+		return out + "opengpuaas_activity_devices_unmatched " + unmatched + "\n"
+	}
+	for _, tt := range []struct {
+		name, metrics string
+		ok            bool
+	}{
+		{"read, two slices of one size", text("1", "2"), true},
+		{"every read refused", text("0", "2"), false},
+		{"no source", text("", "2"), false},
+		{"read, and one of them has a figure", text("1", "1"), false},
+		{"no metrics", "", false},
+		{"no text of metrics", "<html>", false},
+	} {
+		if err := sourceReads(tt.metrics, 2); (err == nil) != tt.ok {
+			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
+		}
+	}
+}
+
+func TestMakeLoadPod(t *testing.T) {
+	pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "other"}}}}
+	makeLoadPod(pod, "image")
+	if d := pod.Spec.ActiveDeadlineSeconds; d == nil || *d != 3600 {
+		t.Errorf("deadline %v, want an hour: after a time-out of go test nothing else ends the load", d)
+	}
+	if c := pod.Spec.Containers[0]; c.Image != "image" || !strings.Contains(strings.Join(c.Command, " "), loadProgram) {
+		t.Errorf("container %+v", c)
 	}
 }
 
@@ -218,7 +340,9 @@ func TestExporterFigures(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if q := exporterQuery(`UUID="GPU-1"`, time.Minute); strings.Count(q, `{UUID="GPU-1"}[60s]`) != 3 || strings.Count(q, " or ") != 2 {
+	// Grouped as the product does: two series of one slice are one device.
+	if q := exporterQuery(`UUID="GPU-1"`, time.Minute); strings.Count(q, `{UUID="GPU-1"}[60s]`) != 3 || strings.Count(q, " or ") != 2 ||
+		strings.Count(q, "label_replace(max by (UUID, GPU_I_ID, GPU_I_PROFILE) (") != 3 {
 		t.Errorf("query %s", q)
 	}
 }

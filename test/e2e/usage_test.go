@@ -111,6 +111,7 @@ type deviceUse struct {
 	uuid, instance string      // simulated
 	pod            *corev1.Pod // real: runs loadScript
 	labels         string      // real: the device in the exporter's series
+	started        time.Time   // real: the cluster's time when the load was asked for
 	stopped        time.Time   // real: the cluster's time when the load was told to stop
 }
 
@@ -128,7 +129,7 @@ func useOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
 	requireMeasuredSlice(t)
 	u.labels = exporterLabels(t, ga)
 	u.pod = startLoadPod(t, ga)
-	u.waitExporter(t, requireActivitySource(t).slack+30*time.Second, "the device without use", func(r exporterRead) bool {
+	u.waitExporter(t, requireActivitySource(t).lookback, "the device without use", func(r exporterRead) bool {
 		return r.samples >= 2 && r.percent < usage.ActivePercent
 	})
 	return u
@@ -142,7 +143,14 @@ func (u *deviceUse) busy(t *testing.T) {
 		setSimDevice(t, u.uuid, u.instance, simSeries(u.uuid, u.instance, 0.5, 1024))
 		return
 	}
+	u.started = clusterNow(t)
 	podShell(t, u.pod, "rm -f /tmp/load-failed; : > /tmp/load; i=0; until [ -e /tmp/load-on ]; do [ $i -lt 20 ] || exit 1; i=$((i+1)); sleep 1; done")
+	u.seenBusy(t)
+}
+
+// seenBusy fails unless the exporter shows the load now and no loop failed.
+func (u *deviceUse) seenBusy(t *testing.T) {
+	t.Helper()
 	u.waitExporter(t, time.Minute, "the load", func(r exporterRead) bool { return r.percent >= usage.ActivePercent })
 	podShell(t, u.pod, "[ ! -e /tmp/load-failed ] || { cat /tmp/load-failed; exit 1; }")
 }
@@ -251,12 +259,11 @@ func exporterLabels(t *testing.T, ga *v1alpha1.GPUReservation) string {
 }
 
 // startLoadPod starts the pod that holds ga's slice and runs the load when
-// asked. It has no limits: the load needs more than a consumer pod.
+// asked.
 func startLoadPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 	t.Helper()
 	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
-	c := &pod.Spec.Containers[0]
-	c.Image, c.Command, c.Resources.Limits = requireActivitySource(t).loadImage, []string{"sh", "-c", loadScript()}, nil
+	makeLoadPod(pod, requireActivitySource(t).loadImage)
 	startPod(t, pod)
 	return pod
 }
@@ -501,7 +508,7 @@ func TestIdleFlag(t *testing.T) {
 	u := useOf(t, ga)
 	u.idle(t)
 
-	idle := waitForAssignment(t, ga, set.threshold+set.wait, "Idle True (NoActivity) with idleSince", func(g *v1alpha1.GPUReservation) bool {
+	idle := waitForAssignment(t, ga, set.threshold+set.judged, "Idle True (NoActivity) with idleSince", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
 	t.Logf("idle since %s in %s", idle.Status.Usage.IdleSince, ns)
@@ -540,7 +547,9 @@ func TestUsageUnknown(t *testing.T) {
 // one busy and one idle. The product cannot tell them apart, so both are
 // unknown, and the idle release, switched on, releases neither. To be honest
 // proof the exporter must show one slice of the profile in use and another one
-// without at the same time: the source works, and a guess would be wrong.
+// without at the same time, so a guess would be wrong, and the controller's own
+// metrics must say that it reads the source and names neither slice: a source
+// it may not read gives the same status.
 func realUsageUnknown(t *testing.T, set usageSettings) {
 	if card.first.slices < 2 {
 		t.Fatalf("the card has one slice of %s=%s, this test needs two of one size: run it on a card cut with more", sliceSizeEnv, card.first.slice)
@@ -575,7 +584,7 @@ func realUsageUnknown(t *testing.T, set usageSettings) {
 		}
 		return busy == 1 && quiet >= 1, fmt.Sprintf("use of the slices of this profile: %v", seen)
 	}
-	query := fmt.Sprintf("max_over_time(%s{%s}[1m])", seriesUse, u.labels)
+	query := deviceMax("max_over_time", seriesUse, u.labels, time.Minute)
 	ask = realQuery(t, query)
 	poll(t, 3*time.Minute, "the exporter shows one busy slice and an idle one", bothSeen)
 	unknown := func(g *v1alpha1.GPUReservation) bool {
@@ -585,6 +594,19 @@ func realUsageUnknown(t *testing.T, set usageSettings) {
 	for _, ga := range []*v1alpha1.GPUReservation{first, second} {
 		waitForAssignment(t, ga, set.wait, "Idle Unknown (SourceUnavailable) with unknownSince", unknown)
 	}
+	metrics := controllerMetrics(t, first.Namespace)
+	sourceSeen := func(when string) {
+		t.Helper()
+		read := metrics()
+		poll(t, set.wait, "the controller reads its source and names neither slice, "+when, func(context.Context) (bool, string) {
+			body, err := read()
+			if err == nil {
+				err = sourceReads(body, 2)
+			}
+			return err == nil, fmt.Sprint(err)
+		})
+	}
+	sourceSeen("at the start")
 	for {
 		for _, ga := range []*v1alpha1.GPUReservation{first, second} {
 			if got := staysUnreleased(t, ga, time.Time{}); !unknown(got) {
@@ -598,6 +620,7 @@ func realUsageUnknown(t *testing.T, set usageSettings) {
 	}
 	ask = realQuery(t, query) // the first one's token may have ended
 	poll(t, time.Minute, "one busy slice and an idle one at the end as well", bothSeen)
+	sourceSeen("at the end")
 	stillRunning(t, u.pod)
 	stillRunning(t, idlePod)
 }

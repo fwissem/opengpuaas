@@ -522,7 +522,7 @@ func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 	setParam(t, usage.ParamIdleReleaseDelay, set.delay.String())
 	setParam(t, usage.ParamIdleRelease, "On")
 	u.idle(t)
-	scheduled := waitForAssignment(t, ga, set.delay+set.wait, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
+	scheduled := waitForAssignment(t, ga, set.delay+set.judged, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
 			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil
 	})

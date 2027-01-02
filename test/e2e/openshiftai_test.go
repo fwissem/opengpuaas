@@ -582,11 +582,14 @@ func TestOpenShiftAIOption(t *testing.T) {
 		}
 		return pod.Status.Phase == corev1.PodRunning, podSeen(pod)
 	})
-	cs := clientset(t)
-	poll(t, time.Minute, "the workbench's log shows its GPU", func(ctx context.Context) (bool, string) {
+	var ofRed v1alpha1.GPUReservation
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: red, Name: "gpu-of-red"}, &ofRed); err != nil {
+		t.Fatal(err)
+	}
+	cs, gpu := clientset(t), deviceMark(t, &ofRed)
+	poll(t, time.Minute, "the workbench's log shows the GPU of its reservation", func(ctx context.Context) (bool, string) {
 		out, err := podLog(ctx, cs, red, pod.Name, false)
-		n := len(deviceLines(out))
-		return err == nil && n > 0 && (n == 1 || !card.real), fmt.Sprintf("%v %s", err, out)
+		return err == nil && showsDevice(out, gpu), fmt.Sprintf("want %s: %v %s", gpu, err, out)
 	})
 
 	// A subtest: it skips where the platform monitoring is out of reach.
