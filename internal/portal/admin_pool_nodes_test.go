@@ -502,7 +502,7 @@ func TestPoolNodesGuards(t *testing.T) {
 	}
 	// No form for who may not change it, nor for a pool that goes.
 	revokeAll(s, poolManagerRules[4])
-	if body := s.do("GET", "/admin/pools/"+nodesPool, "root").Body.String(); strings.Contains(body, nodesPath) || !strings.Contains(textOf(body), "Only a cluster administrator creates, changes or deletes a pool.") {
+	if body := s.do("GET", "/admin/pools/"+nodesPool, "root").Body.String(); strings.Contains(body, nodesPath) || !strings.Contains(textOf(body), "Only a cluster administrator creates a pool, changes its nodes or deletes it.") {
 		t.Error("offered to who may not")
 	}
 	s = managedPoolSite(t)

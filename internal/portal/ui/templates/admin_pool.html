@@ -77,7 +77,7 @@
 {{end}}
 {{if or .Close .MayDelete}}
 <section class="card" id="end">
-  <div class="card-title"><h2>Close or delete</h2></div>
+  <div class="card-title"><h2>{{if not .MayDelete}}Close{{else if .Close}}Close or delete{{else}}Delete{{end}}</h2></div>
   {{with .Close}}
   <form method="post" action="/admin/pools/{{$.AdminPool.Name}}" class="inline-form" id="close">
     <input type="hidden" name="{{$.CSRFField}}" value="{{$.CSRF}}">
@@ -94,7 +94,7 @@
     <button type="submit" class="btn btn-danger">Delete the pool</button>
   </form>
   {{end}}
-  <p class="muted">Closing stops new reservations, and the pool can be opened again. Deleting cannot be undone. Each asks first.</p>
+  <p class="muted">{{if .Close}}Closing stops new reservations, and the pool can be opened again. {{end}}{{if .MayDelete}}Deleting cannot be undone. {{end}}The portal asks first.</p>
 </section>
 {{end}}
 {{with .YAML}}

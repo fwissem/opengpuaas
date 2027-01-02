@@ -50,7 +50,7 @@
       <label for="pool-name">Technical name</label>
       <input type="text" id="pool-name" name="name" value="{{.Name}}" size="48" maxlength="253" autocapitalize="none" spellcheck="false" aria-describedby="pool-name-help">
       <div class="muted" id="pool-name-help">
-        <p>Fixed, and never used again. Users see the display name.</p>
+        <p>Fixed. Once the pool is accepted, no other pool can ever have this name. Users see the display name.</p>
         {{range .Models}}{{if and .Proposed (not .Why)}}<p>Empty: <code>{{.Proposed}}</code> for {{.Model}}</p>{{end}}{{end}}
       </div>
     </div>

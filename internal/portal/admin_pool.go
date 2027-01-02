@@ -270,7 +270,8 @@ type poolPage struct {
 	Blockers       []poolBlocker
 	MoreBlockers   int
 	BlockersUnread bool
-	// RightsWhy says why the administrator is offered no change.
+	// RightsWhy says why the administrator is not offered the nodes and the
+	// deletion. Close does not depend on it.
 	RightsWhy string
 	// Nodes is the form to change the nodes; nil: it is not offered.
 	Nodes *poolNodesForm

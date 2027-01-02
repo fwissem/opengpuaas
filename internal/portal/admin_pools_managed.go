@@ -26,8 +26,8 @@ type managedPools struct {
 	// Early are the pools that the running portal does not know: made a moment
 	// ago, being prepared, or refused.
 	Early []poolLine
-	// ListProblem says that some may be missing, RightsWhy why no change is
-	// offered.
+	// ListProblem says that some may be missing, RightsWhy why no pool can be
+	// created here.
 	ListProblem, RightsWhy string
 	// Listed: the pools were listed, so what is not here does not exist.
 	Listed bool

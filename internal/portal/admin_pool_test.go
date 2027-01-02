@@ -396,9 +396,9 @@ func poolPageText(t *testing.T, s testServer, name string) string {
 func TestPoolPageRights(t *testing.T) {
 	t.Parallel()
 	const (
-		notYou  = "Only a cluster administrator creates, changes or deletes a pool."
-		session = "Sign out and sign in again to manage pools. If this stays, the role opengpuaas-pool-editor is missing from the cluster."
-		unknown = "Your rights cannot be checked now, so nothing is offered to change here."
+		notYou  = "Only a cluster administrator creates a pool, changes its nodes or deletes it."
+		session = "Sign out and sign in again to create a pool, change its nodes or delete it. If this stays, the role opengpuaas-pool-editor is missing from the cluster."
+		unknown = "Your rights cannot be checked now, so you cannot create a pool, change its nodes or delete it here."
 	)
 	page := func(s testServer, scopes []string) string {
 		id := auth.Identity{User: "root", Groups: []string{"portal-admins"}}
@@ -450,6 +450,31 @@ func TestPoolPageRights(t *testing.T) {
 		for _, name := range []string{"pool-a", "not-there"} {
 			if rec := s.do("GET", "/admin/pools/"+name, user); !isNotFoundPage(rec) {
 				t.Errorf("%s reads %s: %d", user, name, rec.Code)
+			}
+		}
+	}
+}
+
+// TestPoolPageOfAPortalAdministrator: who is no cluster administrator closes an
+// open pool, and is offered neither its nodes nor its deletion. The words say
+// the same as the buttons.
+func TestPoolPageOfAPortalAdministrator(t *testing.T) {
+	t.Parallel()
+	for _, cluster := range []bool{true, false} {
+		s, _ := newPoolServer(t, "pool-a")
+		s.kube.poolClasses["pool-a"] = acceptedPool("pool-a")
+		s.kube.gpuPools = []v1alpha1.GPUPool{*openSettings("pool-a", s.clk.Now())}
+		if !cluster {
+			revokeAll(s, poolManagerRules...)
+		}
+		body := mainContent(s.do("GET", "/admin/pools/pool-a", "root").Body.String())
+		for part, want := range map[string]bool{
+			`id="close"`: true, ">Close the pool<": true, "Closing stops new reservations": true, "The portal asks first.": true,
+			`id="nodes"`: cluster, `/delete"`: cluster, "Deleting cannot be undone.": cluster, "<h2>Close or delete</h2>": cluster,
+			"<h2>Close</h2>": !cluster, "Only a cluster administrator creates a pool, changes its nodes or deletes it.": !cluster,
+		} {
+			if strings.Contains(body, part) != want {
+				t.Errorf("a cluster administrator %t: %q on the page %t, want %t", cluster, part, !want, want)
 			}
 		}
 	}

@@ -236,7 +236,7 @@ func TestNewPoolForm(t *testing.T) {
 	body, text := page("?model=" + newPoolCard)
 	for _, want := range []string{
 		newPoolCard + ", 3 cards on 2 nodes", "NVIDIA L4, 1 card on 1 node", "node-a, 2 cards", "node-b, 1 card", "Every node with this card, also nodes added later",
-		"sim-a-80gb." + driverA + " for " + newPoolCard, "A pool cannot have a card with this name.", "Fixed, and never used again.",
+		"sim-a-80gb." + driverA + " for " + newPoolCard, "A pool cannot have a card with this name.", "Fixed. Once the pool is accepted, no other pool can ever have this name.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q in\n%s", want, text)
@@ -762,7 +762,7 @@ func TestNewPoolGuards(t *testing.T) {
 	for what, tc := range map[string]struct {
 		scopes, token, want string
 	}{
-		"an old session": {auth.DefaultRequiredScopes, tokenRoot, "Sign out and sign in again to manage pools."},
+		"an old session": {auth.DefaultRequiredScopes, tokenRoot, "Sign out and sign in again to create a pool, change its nodes or delete it."},
 		"no token":       {auth.PoolScopes, "", ""},
 	} {
 		s := newPoolSite(t)
@@ -790,7 +790,7 @@ func TestNewPoolGuards(t *testing.T) {
 		}
 	}
 	revokeAll(s, poolManagerRules[2])
-	if rec := s.do("GET", routeAdminNewPool, "root"); rec.Code != http.StatusForbidden || !strings.Contains(textOf(rec.Body.String()), "Only a cluster administrator creates, changes or deletes a pool.") {
+	if rec := s.do("GET", routeAdminNewPool, "root"); rec.Code != http.StatusForbidden || !strings.Contains(textOf(rec.Body.String()), "Only a cluster administrator creates a pool, changes its nodes or deletes it.") {
 		t.Errorf("without the right to create: %d", rec.Code)
 	}
 	// Without managed pools there is no such address.

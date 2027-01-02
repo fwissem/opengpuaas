@@ -93,7 +93,7 @@ func TestPoolsPageLinesOfManagedPools(t *testing.T) {
 	before := list.calls
 	rows, _, body = poolLines(t, s)
 	if len(rows) != 2 || !strings.Contains(rows[0], "Open") || list.calls != before ||
-		!strings.Contains(textOf(body), "Only a cluster administrator creates, changes or deletes a pool.") {
+		!strings.Contains(textOf(body), "Only a cluster administrator creates a pool, changes its nodes or deletes it.") {
 		t.Errorf("a portal administrator: rows %q, %d lists", rows, list.calls-before)
 	}
 	// Preparing, closed or removed is no fault to warn of at the top.

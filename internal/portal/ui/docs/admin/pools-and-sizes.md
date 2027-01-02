@@ -36,18 +36,18 @@ There are two kinds. A **managed pool** has a `GPUPoolClass`: a cluster administ
 
 ## Create, change and delete a pool in the portal
 
-This needs an installation with the operator. Creating a pool, changing its nodes and deleting it need a cluster administrator: the portal writes with that person's own rights. Every portal administrator can set prices, open and close: the portal writes these settings with its own account. If the page says "Sign out and sign in again to manage pools", do that once: an older session may not have the right yet.
+This needs an installation with the operator. Creating a pool, changing its nodes and deleting it need a cluster administrator: the portal writes with that person's own rights. Every portal administrator can set prices, open and close: the portal writes these settings with its own account. If the page says "Sign out and sign in again to create a pool, change its nodes or delete it", do that once: your session does not carry the right for pools.
 
 ### Create a pool
 
-1. On **Pools and cards**, choose **Create a pool** and pick the card model. **Advanced** holds the nodes (every node with the card, or only those you tick) and the technical name. The technical name is fixed, and is never used again after the pool is deleted.
+1. On **Pools and cards**, choose **Create a pool** and pick the card model. **Advanced** holds the nodes (every node with the card, or only those you tick) and the technical name. The technical name is fixed. Once the operator has accepted the pool, no other pool can ever have this name, also after the pool is deleted.
 2. Press **Check**. The next page says what will happen. It also shows the pool as a file for Git: use the file or the button, not both.
 3. Press **Create pool**. The preparation takes about five minutes. New requests and changes in every pool wait a moment meanwhile; what runs is not touched.
-4. The pool starts closed, unless settings of its name existed before. Its page lists what is missing: a price (0 for free use), a team with access, and the switch. You can stop here and go on another day.
+4. The pool starts closed: nobody can reserve. The exception is a pool whose name has settings already, from Git or from an earlier try: it can open by itself as soon as it is ready. The page before **Create pool** says so. The page of the pool lists what is missing: a price (0 for free use), a team with access, and the switch. You can stop here and go on another day.
 
 ### Set the first price
 
-A pool that never had a price can take its first one **From now**: it starts when you save it, never before, and it stays. Or choose a later day: it then starts at 00:00 UTC of that day, as each later price does. A pool with slices needs a cost per GB-hour; a cost per card-hour alone prices nothing there, and is refused. If the pool is switched on and nothing else is missing, the first price opens it.
+A pool that never had a price can take its first one **From now**: it starts when you save it, never before, and it stays. Or choose a later day: it then starts at 00:00 UTC of that day, as each later price does. A pool with slices needs a cost per GB-hour; a cost per card-hour alone prices nothing there, and is refused. If the pool is switched on and nothing else is missing, the first price opens it, and the portal does not ask first.
 
 A pool of whole cards takes a cost per card-hour alone, unless slices reserved before still run in it: they would have no price, and an hour without a price is never billed later. Enter a cost per GB-hour too. Whole cards still pay by the card.
 
@@ -114,8 +114,8 @@ Change a pool in one place. When both changed it:
 
 This section is for a pool that the operator manages, one with a `GPUPoolClass`. For a pool whose `DeviceClass` was made by hand, see "Removing a pool made by hand" above.
 
-1. If Git keeps the pool, take its file out of Git first. Otherwise Git makes the `GPUPoolClass` again, and it is refused because its name was used.
-2. Delete it: **Delete the pool** on its page in the portal, or `oc delete gpupoolclass <name>`. **This cannot be cancelled, and the name can never be used again**, not even for the same cards. The name shown to users can be the same.
+1. If Git keeps the pool, take its file out of Git first. Otherwise Git makes the `GPUPoolClass` again, and a pool that was accepted before is then refused, because its name is used up.
+2. Delete it: **Delete the pool** on its page in the portal, or `oc delete gpupoolclass <name>`. **This cannot be cancelled.** The technical name of a pool that was accepted can never be used again, not even for the same cards. The name shown to users can be the same. The portal refuses the deletion while a reservation holds the pool. `oc` does not: the deletion is asked at once and waits for the reservations.
 3. Wait. The page of the pool, or `oc get gpupoolclass <name> -o yaml` in the condition `Accepted`, says what the pool still has: running reservations, those being released, waiting requests and claims outside a reservation. The object goes by itself once nothing is left, usually within 5 minutes.
 
 What happens meanwhile:

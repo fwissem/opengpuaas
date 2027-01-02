@@ -58,20 +58,21 @@ func poolRights(ctx context.Context, can accessReview, id auth.Identity, verb st
 func poolRightWords(right poolRight) string {
 	switch right {
 	case poolRightNone:
-		return "Only a cluster administrator creates, changes or deletes a pool."
+		return "Only a cluster administrator creates a pool, changes its nodes or deletes it."
 	case poolRightOldSession:
-		return "Sign out and sign in again to manage pools. If this stays, the role " + auth.PoolEditorRole + " is missing from the cluster."
+		return "Sign out and sign in again to create a pool, change its nodes or delete it. If this stays, the role " + auth.PoolEditorRole + " is missing from the cluster."
 	}
 	return ""
 }
 
-// poolRightsWhy says why a page offers id no change of a managed pool; empty:
-// it may.
+// poolRightsWhy says why a page does not let id create a managed pool, change its
+// nodes or delete it; empty: it may. The settings of a pool, closed or open too,
+// are for every administrator of the portal.
 func (s *Server) poolRightsWhy(ctx context.Context, id auth.Identity, verb string) string {
 	right, err := poolRights(ctx, s.checker.CanFresh, id, verb)
 	if err != nil {
-		s.log.Warn("access review failed: the pools are shown without a way to change them", "user", id.User, "error", err)
-		return "Your rights cannot be checked now, so nothing is offered to change here."
+		s.log.Warn("access review failed: the pools are shown without a way to create, change or delete one", "user", id.User, "error", err)
+		return "Your rights cannot be checked now, so you cannot create a pool, change its nodes or delete it here."
 	}
 	return poolRightWords(right)
 }
