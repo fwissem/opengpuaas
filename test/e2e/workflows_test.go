@@ -91,8 +91,17 @@ type workflowFixtures struct {
 	NoLevelNamespace string `json:"noLevelNamespace,omitempty"` // the user may edit it; a team label, no level
 
 	ReleaseAt string `json:"releaseAt,omitempty"` // the date the controller scheduled the idle release for, RFC 3339 UTC to the minute
+	NoHourly  bool   `json:"noHourly,omitempty"`  // a real card: no hourly figure was seeded
 	Problem   string `json:"problem,omitempty"`   // the text of a problem a card has on Observe
 	Card      string `json:"card,omitempty"`      // the address of that card's page
+
+	// The card of the run (cardSettings), for every journey: the size the
+	// scenarios ask for as a page says it and as a request names it, and on a
+	// real card that there is one pool, with the texts of all its sizes.
+	SliceText string `json:"sliceText"`
+	SliceSize string `json:"sliceSize"`
+	OnePool   bool   `json:"onePool,omitempty"`
+	SizeTexts string `json:"sizeTexts,omitempty"` // comma-separated
 
 	durationAnchor time.Time        // captured before the journey; unexported
 	id             workflowIdentity // who runs the journey; unexported, so never in the fixtures file
@@ -285,6 +294,15 @@ func reservationExists(t *testing.T, fx workflowFixtures) {
 	}
 }
 
+// sliceReserved is reservationExists for a journey that chose the asked size.
+func sliceReserved(t *testing.T, fx workflowFixtures) {
+	t.Helper()
+	reservationExists(t, fx)
+	if m := getReservation(t, fx).Spec.Memory; m == nil || m.Cmp(*sliceOf(card.first.slice)) != 0 {
+		t.Errorf("the journey reserved %v, want a slice of %s", m, card.first.slice)
+	}
+}
+
 // reservationGone waits for the released reservation to be deleted.
 func reservationGone(t *testing.T, fx workflowFixtures) {
 	t.Helper()
@@ -323,13 +341,14 @@ func extendedOnce(t *testing.T, fx workflowFixtures) {
 // a row of its own or a property every row keeps (A-reservations filters on
 // its namespace; A-usage, A-settings, A-home and U-inventory read headings and
 // tiles, not counts). The first pool's 8 slices hold the at most 2 that one
-// journey takes on each of the 4 workers.
+// journey takes on each of the 4 workers. On a real card journeysLeftOut names
+// the ones that are left out there.
 func workflowJourneys() []workflowJourney {
 	none := func(*testing.T, workflowIdentity) workflowFixtures { return workflowFixtures{} }
 	return []workflowJourney{
 		// Team user.
 		{id: "U-inventory", setup: workflowUser},
-		{id: "U-reserve-slice", setup: workflowNamed, verify: reservationExists},
+		{id: "U-reserve-slice", setup: workflowNamed, verify: sliceReserved},
 		{id: "U-reserve-whole-card", setup: workflowNamed, verify: reservationExists},
 		{id: "U-add-days", setup: workflowReserved, verify: extendedOnce},
 		{id: "U-release", setup: workflowReserved, verify: reservationGone},
@@ -379,14 +398,14 @@ func workflowJourneys() []workflowJourney {
 		{id: "A-inventory", admin: true, setup: none},
 
 		// Team administration, as the administrator.
-		{id: "T-approve-lifetime", admin: true, serial: true, setup: workflowLifetime("40Gi"), verify: decided(v1alpha1.DecisionApproved)}, // reads the bell's cluster-wide count of waiting requests
+		{id: "T-approve-lifetime", admin: true, serial: true, setup: workflowLifetime(card.first.times(2)), verify: decided(v1alpha1.DecisionApproved)}, // reads the bell's cluster-wide count of waiting requests
 		{id: "T-approve-needs-limit", admin: true, setup: workflowLifetime(""), verify: stillUndecided},
-		{id: "T-refuse-lifetime", admin: true, setup: workflowLifetime("40Gi"), verify: decided(v1alpha1.DecisionRefused)},
+		{id: "T-refuse-lifetime", admin: true, setup: workflowLifetime(card.first.times(2)), verify: decided(v1alpha1.DecisionRefused)},
 		{id: "T-team-quota", admin: true, setup: workflowTeam},
 		{id: "T-team-switches", admin: true, setup: workflowTeam},
 		{id: "T-namespace-labels", admin: true, setup: workflowLabels},
 		{id: "B-own-request", admin: true, setup: workflowOwnRequest, verify: stillUndecided},
-		{id: "B-approve-stale", admin: true, setup: workflowLifetime("40Gi"), verify: stillUndecided},
+		{id: "B-approve-stale", admin: true, setup: workflowLifetime(card.first.times(2)), verify: stillUndecided},
 		{id: "B-team-quota-invalid", admin: true, setup: workflowTeam, verify: quotaUnchanged},
 		{id: "B-reclaim-no-reason", admin: true, setup: workflowConsumer, verify: notReclaimed},
 
@@ -410,7 +429,7 @@ func workflowJourneys() []workflowJourney {
 		{id: "B-csrf", setup: workflowUser, verify: wantReservations(0, inNamespace)},
 		{id: "B-not-found", setup: none},
 		{id: "B-rate-limit", serial: true, setup: workflowReserved, verify: notExtended}, // walks into the write rate limit
-		{id: "B-admin-routes", setup: workflowLifetime("40Gi"), verify: stillUndecided},
+		{id: "B-admin-routes", setup: workflowLifetime(card.first.times(2)), verify: stillUndecided},
 	}
 }
 
@@ -485,11 +504,23 @@ func TestWorkflows(t *testing.T) {
 // cluster afterwards.
 func workflowSubtest(t *testing.T, env workflowEnv, j workflowJourney, id workflowIdentity) {
 	t.Helper()
+	if why := card.journeyLeftOut(j.id); why != "" {
+		t.Skipf("journey %s is left out on this card: %s", j.id, why)
+	}
 	var fx workflowFixtures
 	if j.setup != nil {
 		fx = j.setup(t, id)
 	}
 	fx.id = id
+	fx.SliceText, fx.SliceSize = gbLabel(card.first.slice), card.first.slice
+	if card.real {
+		fx.OnePool = true
+		var texts []string
+		for _, size := range card.first.sizeList() {
+			texts = append(texts, gbLabel(size))
+		}
+		fx.SizeTexts = strings.Join(texts, ",")
+	}
 	runWorkflowJourney(t, env, j, fx)
 	if j.verify != nil && !t.Failed() {
 		j.verify(t, fx)

@@ -28,7 +28,10 @@ import (
 
 // The usage histories and the node of a reservation (decision 38). The
 // history scenarios need the development component deploy/components/
-// sim-activity: the simulated source and --usage-history-step=30s.
+// sim-activity: the simulated source and --usage-history-step=30s. On a real
+// card they need the same step with --activity-source=prometheus, and the
+// figures are those of a load that runs in a pod on the slice: to be honest
+// proof a slot must hold use and memory together.
 
 // historyDenial is the refusal of gpuusagehistory-write-protection.
 const historyDenial = "GPU usage histories are written only by the GPU portal controller and cluster administrators"
@@ -37,21 +40,45 @@ const historyDenial = "GPU usage histories are written only by the GPU portal co
 // writer's 30 s wake and a poll or two of the source.
 const historyWait = 3 * time.Minute
 
+// slotWait is historyWait, and on a real card, read every minute, the time for
+// two more reads.
+func slotWait(t *testing.T) time.Duration {
+	t.Helper()
+	if card.real {
+		return historyWait + requireActivitySource(t).wait
+	}
+	return historyWait
+}
+
 // requireHistoryStep fails unless the controller steps its histories by 30 s.
 func requireHistoryStep(t *testing.T) {
 	t.Helper()
-	requireSimulatedActivity(t)
+	requireActivitySource(t)
 	if v, _ := controllerArg(t, "usage-history-step"); v != "30s" {
-		t.Fatalf("the controller runs with --usage-history-step=%q, this test needs 30s: include deploy/components/sim-activity in the overlay you deploy from", v)
+		how := "include deploy/components/sim-activity in the overlay you deploy from"
+		if card.real {
+			how = "add --usage-history-step=30s to the controller's arguments in the overlay you deploy from"
+		}
+		t.Fatalf("the controller runs with --usage-history-step=%q, this test needs 30s: %s", v, how)
 	}
 }
 
 // wholeCardReservation reserves the largest size of the first pool that
 // publishes two (a whole card: power and temperature are kept) and makes the
-// simulated source report it at 35 %, 9 GiB, 300 W and 55 °C.
+// simulated source report it at 35 %, 9 GiB, 300 W and 55 °C. On a real card it
+// reserves the asked size, and a load runs in a pod on it until the test ends;
+// the instance is then "" for the whole card only.
 func wholeCardReservation(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string) {
 	t.Helper()
 	requireAssignmentAPI(t)
+	if card.real {
+		_, ga := reservedAssignment(t, prefix)
+		useOf(t, ga).busy(t)
+		if card.first.slice == card.first.cardMemory {
+			return ga, ""
+		}
+		return ga, "a slice of " + card.first.slice
+	}
 	var pool string
 	var largest resource.Quantity
 	for _, p := range deployedPools(t) {
@@ -97,15 +124,21 @@ func waitForHistory(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.Dura
 
 // TestUsageHistoryWritten: the simulated 35 % and 9 GiB of a whole card
 // appear in its reservation's history as 35 and 9216 MiB, with 300 W and
-// 55 °C; the history is owned by the reservation.
+// 55 °C; the history is owned by the reservation. On a real card: the use and
+// memory of the load, and of a card that is not cut its power and temperature.
 func TestUsageHistoryWritten(t *testing.T) {
 	requireHistoryStep(t)
 	ga, instance := wholeCardReservation(t, "history")
 	if instance != "" {
 		t.Logf("the largest size is a slice (instance %q): power and temperature are not kept", instance)
 	}
-	h := waitForHistory(t, ga, historyWait, "a slot of 35 % and 9216 MiB", func(h *v1alpha1.GPUUsageHistory) bool {
+	h := waitForHistory(t, ga, slotWait(t), "a slot of 35 % and 9216 MiB, or of the load", func(h *v1alpha1.GPUUsageHistory) bool {
 		f := h.Spec.Fine
+		if card.real {
+			drawn := func(v int32) bool { return v > 0 }
+			return loadSlots(f, true, 0) > 0 && (instance != "" ||
+				slices.ContainsFunc(f.PowerWatts, drawn) && slices.ContainsFunc(f.TemperatureCelsius, drawn))
+		}
 		for i := range f.MemoryMiB {
 			if f.MemoryMiB[i] == 9216 && f.UtilizationPercent[i] == 35 &&
 				(instance != "" || (len(f.PowerWatts) > i && f.PowerWatts[i] == 300 && f.TemperatureCelsius[i] == 55)) {
@@ -187,8 +220,9 @@ func waitForCardErrors(t *testing.T, key client.ObjectKey, what string, check fu
 // controller a counter, of an earlier run: only slots that began after a
 // change are judged, on the cluster's clock. About 4 minutes.
 func TestCardErrorHistory(t *testing.T) {
+	requireWrittenFigures(t)
 	requireHistoryStep(t)
-	setIdleRelease(t, "On")
+	set := setIdleRelease(t, "On")
 	ga, uuid, instance := reservedIdleable(t, "card-errors")
 	key, cardID := cardHistoryOf(t, ga)
 	errorSeries := func(ecc int) string {
@@ -200,12 +234,12 @@ func TestCardErrorHistory(t *testing.T) {
 
 	// Idle, a model loaded: 1024 MiB and 0 %.
 	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 1024)+errorSeries(5))
-	set := clusterNow(t).Add(clockSlack)
-	releaseAt := waitScheduled(t, ga).Status.Usage.ReleaseAt.Time
+	reported := clusterNow(t).Add(clockSlack)
+	releaseAt := waitScheduled(t, ga, set).Status.Usage.ReleaseAt.Time
 	// The first slot that began after the change must end before the next
 	// one, at most two steps later; the warning takes about as long. It is
 	// judged from the history at the end, so its write takes no time here.
-	time.Sleep(max(untilCluster(t, set.Add(time.Minute)), 0))
+	time.Sleep(max(untilCluster(t, reported.Add(time.Minute)), 0))
 	if left := untilCluster(t, releaseAt); left < 15*time.Second {
 		t.Fatalf("only %s left before the release: too late to judge that it is withdrawn", left)
 	}
@@ -224,7 +258,7 @@ func TestCardErrorHistory(t *testing.T) {
 
 	var wrong error
 	h := waitForCardErrors(t, key, "a slot with Xid 79 and 1024 MiB, then two with the errors alone", func(f *v1alpha1.UsageSeries) bool {
-		base, ok := slotWithXid(f, set, 79, 1024)
+		base, ok := slotWithXid(f, reported, 79, 1024)
 		if !ok {
 			return false
 		}
@@ -315,8 +349,8 @@ func TestUsageHistoryFenced(t *testing.T) {
 func TestUsageHistoryGoesWithReservation(t *testing.T) {
 	requireHistoryStep(t)
 	ga, _ := wholeCardReservation(t, "history-gc")
-	h := waitForHistory(t, ga, historyWait, "a written slot", func(h *v1alpha1.GPUUsageHistory) bool {
-		return slices.Contains(h.Spec.Fine.MemoryMiB, 9216)
+	h := waitForHistory(t, ga, slotWait(t), "a written slot", func(h *v1alpha1.GPUUsageHistory) bool {
+		return loadSlots(h.Spec.Fine, card.real, 9216) >= 1
 	})
 	if err := k8sClient.Delete(opContext(t), ga); err != nil {
 		t.Fatalf("delete the reservation: %v", err)
@@ -341,14 +375,8 @@ func TestUsageHistoryGoesWithReservation(t *testing.T) {
 func TestUsageHistoryControllerRestart(t *testing.T) {
 	requireHistoryStep(t)
 	ga, _ := wholeCardReservation(t, "history-restart")
-	before := waitForHistory(t, ga, historyWait, "two written slots", func(h *v1alpha1.GPUUsageHistory) bool {
-		n := 0
-		for _, m := range h.Spec.Fine.MemoryMiB {
-			if m == 9216 {
-				n++
-			}
-		}
-		return n >= 2
+	before := waitForHistory(t, ga, slotWait(t), "two written slots", func(h *v1alpha1.GPUUsageHistory) bool {
+		return loadSlots(h.Spec.Fine, card.real, 9216) >= 2
 	})
 	restartController(t)
 	after := waitForHistory(t, ga, 4*time.Minute, "a slot written after the restart", func(h *v1alpha1.GPUUsageHistory) bool {

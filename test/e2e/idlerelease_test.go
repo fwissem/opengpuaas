@@ -35,22 +35,26 @@ import (
 // releases nothing in the other scenarios. The scenarios with the release
 // On share one switch and run in parallel; Off is a global switch, so
 // TestIdleReleaseOff runs on its own.
+//
+// On a real card the threshold and the delay are the run's settings
+// (realcard_usage_test.go), a pod holds the slice, and the use is a real load
+// that starts and stops in it: to be honest proof every scenario must see the
+// exporter agree before it waits for the product. With one slice of the asked
+// size they run one after the other (TestMain).
 
-const (
-	idleReleaseDelay = usage.MinReleaseDelay
-	// releaseSlack covers the poll interval (10s in the development
-	// component), the status write and the requeue around a date.
-	releaseSlack = 40 * time.Second
-)
+// releaseSlack covers the poll interval (10s in the development component),
+// the status write and the requeue around a date.
+const releaseSlack = 40 * time.Second
 
 // setIdleRelease sets the idle settings of these tests: threshold 1m, the
 // release On or Off after 2m.
-func setIdleRelease(t *testing.T, release string) {
+func setIdleRelease(t *testing.T, release string) usageSettings {
 	t.Helper()
-	requireSimulatedActivity(t)
-	setParam(t, usage.ParamIdleThreshold, "1m")
-	setParam(t, usage.ParamIdleReleaseDelay, idleReleaseDelay.String())
+	set := requireActivitySource(t)
+	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
+	setParam(t, usage.ParamIdleReleaseDelay, set.delay.String())
 	setParam(t, usage.ParamIdleRelease, release)
+	return set
 }
 
 // simDevices are the simulated series of the devices the running tests
@@ -69,6 +73,7 @@ var simDevices = struct {
 // no test drives a device, the ConfigMap is restored.
 func setSimDevice(t *testing.T, uuid, instance, series string) {
 	t.Helper()
+	requireWrittenFigures(t)
 	key := uuid + "/" + instance
 	update := func(series string) error {
 		simDevices.Lock()
@@ -147,16 +152,17 @@ func writeSimActivity() error {
 	})
 }
 
-// idleAssignment reserves a 20Gi slice in a new namespace and makes the
-// simulated source report its device at 0 %.
-func idleAssignment(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string, string) {
+// idleAssignment reserves a slice of the asked size in a new namespace and has
+// its device read 0 %.
+func idleAssignment(t *testing.T, prefix string) (*v1alpha1.GPUReservation, *deviceUse) {
 	t.Helper()
-	ga, uuid, instance := reservedIdleable(t, prefix)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
-	return ga, uuid, instance
+	_, ga := reservedAssignment(t, prefix)
+	u := useOf(t, ga)
+	u.idle(t)
+	return ga, u
 }
 
-// reservedIdleable reserves as idleAssignment does but leaves the device
+// reservedIdleable reserves a slice and leaves its simulated device
 // unlisted (usage unknown, no idle clock) until the test writes its series.
 func reservedIdleable(t *testing.T, prefix string) (*v1alpha1.GPUReservation, string, string) {
 	t.Helper()
@@ -168,17 +174,17 @@ func reservedIdleable(t *testing.T, prefix string) (*v1alpha1.GPUReservation, st
 // waitScheduled waits for the warning: IdleReleaseScheduled True with a
 // release date about the delay after idleSince (at least the lead after the
 // warning), and the Warning event.
-func waitScheduled(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
+func waitScheduled(t *testing.T, ga *v1alpha1.GPUReservation, set usageSettings) *v1alpha1.GPUReservation {
 	t.Helper()
-	// The warning comes at idleSince + delay - lead, about a minute in; the
-	// wait allows for the idle threshold and a loaded controller.
-	got := waitForAssignment(t, ga, idleReleaseDelay+time.Minute, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
+	// The warning comes at idleSince + delay - lead, half the delay; the wait
+	// allows for the idle threshold and a loaded controller.
+	got := waitForAssignment(t, ga, set.delay/2+set.wait, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
 			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil && g.Status.Usage.IdleSince != nil
 	})
 	u := got.Status.Usage
-	if want := u.IdleSince.Add(idleReleaseDelay); u.ReleaseAt.Before(&metav1.Time{Time: want}) || u.ReleaseAt.Time.After(want.Add(releaseSlack)) {
-		t.Errorf("releaseAt %s, want about idleSince %s + %s", u.ReleaseAt, u.IdleSince, idleReleaseDelay)
+	if want := u.IdleSince.Add(set.delay); u.ReleaseAt.Before(&metav1.Time{Time: want}) || u.ReleaseAt.Time.After(want.Add(set.slack)) {
+		t.Errorf("releaseAt %s, want about idleSince %s + %s", u.ReleaseAt, u.IdleSince, set.delay)
 	}
 	if msg := conditionMessage(got, v1alpha1.ConditionIdleReleaseScheduled); !strings.Contains(msg, "unless its GPU is used") {
 		t.Errorf("warning message %q", msg)
@@ -329,34 +335,54 @@ func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, rele
 // TestIdleRelease runs the scenarios with the release On in parallel, each
 // on its own device and namespace.
 func TestIdleRelease(t *testing.T) {
-	setIdleRelease(t, "On")
+	if card.real {
+		// Before the release is On: the first pull of the image must not take
+		// a reservation's idle time.
+		if !t.Run("the load's image", func(t *testing.T) {
+			_, ga := reservedAssignment(t, "idle-image")
+			startLoadPod(t, ga)
+		}) {
+			t.Fatal("the pod of the load does not run")
+		}
+	}
+	set := setIdleRelease(t, "On")
 	t.Run("scenarios", func(t *testing.T) {
-		t.Run("Released", func(t *testing.T) { t.Parallel(); idleReleased(t) })
-		t.Run("CancelledOnActivity", func(t *testing.T) { t.Parallel(); idleReleaseCancelledOnActivity(t) })
-		t.Run("SourceDown", func(t *testing.T) { t.Parallel(); idleReleaseSourceDown(t) })
-		t.Run("Lifetime", func(t *testing.T) { t.Parallel(); idleReleaseLifetime(t) })
+		t.Run("Released", func(t *testing.T) { t.Parallel(); idleReleased(t, set) })
+		t.Run("CancelledOnActivity", func(t *testing.T) { t.Parallel(); idleReleaseCancelledOnActivity(t, set) })
+		t.Run("SourceDown", func(t *testing.T) { t.Parallel(); idleReleaseSourceDown(t, set) })
+		t.Run("Lifetime", func(t *testing.T) { t.Parallel(); idleReleaseLifetime(t, set) })
+		t.Run("Busy", func(t *testing.T) { t.Parallel(); idleReleaseBusy(t, set) })
 	})
 }
 
-// idleReleased: an idle reservation with a pod on its claim gets the Warning
+// idleReleased: an idle reservation with a running pod on its claim gets the Warning
 // IdleReleaseScheduled with releaseAt about idleSince + the delay, which the portal
 // shows (the user's warning, the Admin State column); at that date it is
 // released (IdleReleased, DeletedAfterIdleRelease), the pod is stopped and the
 // counter rises by one. Then the user reserves again under the same name and
-// gets a GPU (the team quota bounds it).
-func idleReleased(t *testing.T) {
-	ga, uuid, instance := reservedIdleable(t, "idle-release")
+// gets a GPU (the team quota bounds it). On a real card the pod ran a load
+// first: to be honest proof the product must have seen it, and count the idle
+// time from its end, not from the reservation.
+func idleReleased(t *testing.T, set usageSettings) {
+	_, ga := reservedAssignment(t, "idle-release")
 	counter := idleReleasedCounter(t, ga.Namespace)
 	before := counter(ga.Spec.Pool)
-	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
-	if err := k8sClient.Create(opContext(t), pod); err != nil {
-		t.Fatalf("create consumer pod: %v", err)
+	u := useOf(t, ga)
+	pod := u.holder(t)
+	if card.real {
+		u.busy(t)
+		waitInUse(t, ga, set)
 	}
 	pages := releasePages(t, ga.Namespace)
 	// The slow setup is done: only now does the device read idle, so the
 	// whole lead is left for the portal checks.
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
-	scheduled := waitScheduled(t, ga)
+	u.idle(t)
+	scheduled := waitScheduled(t, ga, set)
+	stillRunning(t, pod)
+	// Both are the cluster's clock, cut to the second.
+	if since := scheduled.Status.Usage.IdleSince.Time; since.Before(u.stopped.Add(-2 * time.Second)) {
+		t.Errorf("idle since %s, before the load stopped at %s", since, u.stopped)
+	}
 	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
 	pages.showRelease(t, ga, releaseAt)
 
@@ -397,47 +423,94 @@ func idleReleased(t *testing.T) {
 // reservation, whose delay has long passed, is warned at once, so the Off
 // setting is what held it back.
 func TestIdleReleaseOff(t *testing.T) {
-	setIdleRelease(t, "Off")
-	ga, _, _ := idleAssignment(t, "idle-off")
-	idle := waitForAssignment(t, ga, 3*time.Minute, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
+	set := setIdleRelease(t, "Off")
+	ga, _ := idleAssignment(t, "idle-off")
+	idle := waitForAssignment(t, ga, set.threshold+set.wait, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
-	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(idleReleaseDelay+releaseSlack))
+	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(set.delay+set.slack))
 	if got.Status.Usage == nil || got.Status.Usage.ReleaseAt != nil || !idleIs(got, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) {
 		t.Errorf("after the delay with the release off: usage %+v, Idle %q", got.Status.Usage, conditionMessage(got, v1alpha1.ConditionIdle))
 	}
 
 	setParam(t, usage.ParamIdleRelease, "On")
-	waitForAssignment(t, ga, 2*time.Minute, "IdleReleaseScheduled True once the release is On", func(g *v1alpha1.GPUReservation) bool {
+	waitForAssignment(t, ga, set.wait, "IdleReleaseScheduled True once the release is On", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled)
 	})
 }
 
 // idleReleaseCancelledOnActivity: GPU activity after the warning withdraws
 // the release (IdleReleaseCancelled) and nothing is released at the date that
-// was announced.
-func idleReleaseCancelledOnActivity(t *testing.T) {
-	ga, uuid, instance := idleAssignment(t, "idle-cancel")
-	releaseAt := waitScheduled(t, ga).Status.Usage.ReleaseAt.Time
+// was announced. On a real card the activity is a load that starts in the pod
+// that was idle, and the same pod runs on past the date.
+func idleReleaseCancelledOnActivity(t *testing.T, set usageSettings) {
+	ga, u := idleAssignment(t, "idle-cancel")
+	releaseAt := waitScheduled(t, ga, set).Status.Usage.ReleaseAt.Time
 
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.5, 1024))
-	waitForAssignment(t, ga, usageWait, "IdleReleaseScheduled False (IdleReleaseCancelled) and Idle False", func(g *v1alpha1.GPUReservation) bool {
+	u.busy(t)
+	waitForAssignment(t, ga, set.wait, "IdleReleaseScheduled False (IdleReleaseCancelled) and Idle False", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) &&
 			idleIs(g, metav1.ConditionFalse, v1alpha1.ReasonActive) && g.Status.Usage != nil && g.Status.Usage.ReleaseAt == nil
 	})
 	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleaseCancelled", time.Minute)
-	staysUnreleased(t, ga, releaseAt.Add(releaseSlack))
+	staysUnreleased(t, ga, releaseAt.Add(set.slack))
+	if u.pod != nil {
+		stillRunning(t, u.pod)
+	}
+}
+
+// idleReleaseBusy: a reservation whose pod uses the GPU from the start is never
+// called idle and never scheduled, past the delay, and its pod runs on. To be
+// honest proof the last reading must show the use, not a reading of before.
+func idleReleaseBusy(t *testing.T, set usageSettings) {
+	_, ga := reservedAssignment(t, "idle-busy")
+	u := useOf(t, ga)
+	pod := u.holder(t)
+	u.busy(t)
+	waitInUse(t, ga, set)
+	until := clusterNow(t).Add(set.delay + set.slack)
+	for {
+		got := staysUnreleased(t, ga, time.Time{})
+		if idleIs(got, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) || got.Status.Usage == nil || got.Status.Usage.IdleSince != nil {
+			t.Fatalf("a busy reservation: usage %+v, Idle %q; want no idle time at any moment", got.Status.Usage, conditionMessage(got, v1alpha1.ConditionIdle))
+		}
+		if now := clusterNow(t); now.After(until) {
+			last := got.Status.Usage.LastActivity
+			if !idleIs(got, metav1.ConditionFalse, v1alpha1.ReasonActive) || last == nil || now.Sub(last.Time) > set.wait {
+				t.Errorf("Idle %q, last activity %v at %s: the use was not read up to the end", conditionMessage(got, v1alpha1.ConditionIdle), last, now)
+			}
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+	stillRunning(t, pod)
+}
+
+// waitInUse waits until the product has read the use that began: in use, no
+// idle time running and no release scheduled.
+func waitInUse(t *testing.T, ga *v1alpha1.GPUReservation, set usageSettings) {
+	t.Helper()
+	waitForAssignment(t, ga, set.wait, "Idle False (Active), no idle time and no release", func(g *v1alpha1.GPUReservation) bool {
+		return idleIs(g, metav1.ConditionFalse, v1alpha1.ReasonActive) && g.Status.Usage != nil && g.Status.Usage.LastActivity != nil &&
+			g.Status.Usage.IdleSince == nil && g.Status.Usage.ReleaseAt == nil
+	})
 }
 
 // idleReleaseSourceDown: the device's readings removed after the warning
 // make its usage unknown: the release is withdrawn and nothing is released
-// at the announced date.
-func idleReleaseSourceDown(t *testing.T) {
-	ga, uuid, instance := idleAssignment(t, "idle-down")
-	releaseAt := waitScheduled(t, ga).Status.Usage.ReleaseAt.Time
+// at the announced date. It is left out on a real card: the readings stop
+// there only with the exporter, which the GPU Operator owns and starts again,
+// and which every other scenario reads. The suite has no way to stop it that is
+// proven to be undone.
+func idleReleaseSourceDown(t *testing.T, set usageSettings) {
+	if card.real {
+		t.Skip("left out on a real card: it needs the GPU exporter stopped for minutes, which the suite cannot do and undo safely; a step of its own shows it")
+	}
+	ga, u := idleAssignment(t, "idle-down")
+	releaseAt := waitScheduled(t, ga, set).Status.Usage.ReleaseAt.Time
 
-	setSimDevice(t, uuid, instance, "")
-	got := waitForAssignment(t, ga, usageWait, "Idle Unknown, the release withdrawn", func(g *v1alpha1.GPUReservation) bool {
+	setSimDevice(t, u.uuid, u.instance, "")
+	got := waitForAssignment(t, ga, set.wait, "Idle Unknown, the release withdrawn", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) &&
 			condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionFalse, v1alpha1.ReasonIdleReleaseCancelled) &&
 			g.Status.Usage != nil && g.Status.Usage.ReleaseAt == nil
@@ -445,28 +518,28 @@ func idleReleaseSourceDown(t *testing.T) {
 	if msg := conditionMessage(got, v1alpha1.ConditionIdleReleaseScheduled); !strings.Contains(msg, "unknown") {
 		t.Errorf("withdrawal message %q does not say the usage is unknown", msg)
 	}
-	staysUnreleased(t, ga, releaseAt.Add(releaseSlack))
+	staysUnreleased(t, ga, releaseAt.Add(set.slack))
 }
 
 // idleReleaseLifetime: an active Lifetime reservation (approved as
 // lifetime_test.go does) with no GPU activity is flagged idle and never
-// scheduled or released.
-func idleReleaseLifetime(t *testing.T) {
+// scheduled or released. On a real card a pod holds the slice, idle.
+func idleReleaseLifetime(t *testing.T, set usageSettings) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "idle-lt")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, lifetimePool("20Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.slice))
 	ga := lifetimeRequest(t, ns, "forever")
 	reserved(t, ga)
 	approveAsClusterAdmin(t, ga)
 	active := waitActive(t, ga)
-	uuid, instance := simDevice(t, active)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
+	u := useOf(t, active)
+	u.idle(t)
 
-	idle := waitForAssignment(t, ga, 3*time.Minute, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
+	idle := waitForAssignment(t, ga, set.threshold+set.wait, "Idle True (NoActivity)", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionTrue, v1alpha1.ReasonNoActivity) && g.Status.Usage != nil && g.Status.Usage.IdleSince != nil
 	})
-	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(idleReleaseDelay+releaseSlack))
+	got := staysUnreleased(t, ga, idle.Status.Usage.IdleSince.Add(set.delay+set.slack))
 	if got.Status.Usage.ReleaseAt != nil || !condition(got, v1alpha1.ConditionLifetime, metav1.ConditionTrue, v1alpha1.ReasonLifetimeActive) {
 		t.Errorf("an idle active Lifetime: releaseAt %v, Lifetime %q", got.Status.Usage.ReleaseAt, conditionMessage(got, v1alpha1.ConditionLifetime))
 	}

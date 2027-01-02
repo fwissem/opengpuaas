@@ -28,10 +28,6 @@ import (
 // function makes its objects with the helpers of this package and leaves the
 // cleanup to the test's t.Cleanup, so a journey leaves nothing behind.
 
-// slicesOfFirstPool is how many slices the simulated driver's first pool
-// offers (2 cards of 4 slices of 20 GB, docs/test-workflows.md section 1).
-const slicesOfFirstPool = 8
-
 // workflowReservedGA is workflowReserved with the reservation itself.
 func workflowReservedGA(t *testing.T, id workflowIdentity) (workflowFixtures, *v1alpha1.GPUReservation) {
 	t.Helper()
@@ -144,25 +140,24 @@ func bindNamespacePatcherOf(t *testing.T, user string) {
 	}
 }
 
-// cardsOfThirdPool is how many whole cards the simulated driver's third pool
-// offers (docs/test-workflows.md section 1).
-const cardsOfThirdPool = 2
-
 // requirePoolHeadroom fails the parallel phase before it starts when a
 // leftover or standing reservation holds what its journeys need at once:
 // each worker's journey may hold 2 slices of the first pool, and
-// U-reserve-whole-card one of the third pool's cards. Without the check a
-// journey would wait on the waiting list and time out.
+// U-reserve-whole-card one of the third pool's cards (a real card is one
+// pool, and has no journey of both). Without the check a journey would wait on
+// the waiting list and time out.
 func requirePoolHeadroom(t *testing.T, workers int) {
 	t.Helper()
-	for _, p := range []struct {
+	type need struct {
 		pool       string
 		size, need int
 		unit       string
-	}{
-		{pool: firstPool(), size: slicesOfFirstPool, need: 2 * workers, unit: "20 GB slices"},
-		{pool: thirdPool, size: cardsOfThirdPool, need: 2, unit: "whole cards"},
-	} {
+	}
+	needs := []need{{pool: firstPool(), size: card.first.slices, need: 2 * workers, unit: gbLabel(card.first.slice) + " slices"}}
+	if !card.real {
+		needs = append(needs, need{pool: thirdPool, size: card.third.slices, need: 2, unit: "whole cards"})
+	}
+	for _, p := range needs {
 		what := fmt.Sprintf("%d free %s of %s for %d workers (a leftover or standing reservation holds them: release it, or lower %s)",
 			p.need, p.unit, p.pool, workers, workflowsWorkersEnv)
 		poll(t, time.Minute, what, func(ctx context.Context) (bool, string) {
@@ -175,7 +170,8 @@ func requirePoolHeadroom(t *testing.T, workers int) {
 	}
 }
 
-// workflowFull holds every slice of the first pool with another team.
+// workflowFull holds every slice of the first pool, of every size, with another
+// team.
 func workflowFull(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	fx := workflowNamed(t, id)
@@ -183,8 +179,9 @@ func workflowFull(t *testing.T, id workflowIdentity) workflowFixtures {
 	labelTeam(t, holder)
 	fx.OtherNamespace = holder
 	var held []*v1alpha1.GPUReservation
-	for i := range slicesOfFirstPool {
+	for i, size := range card.first.allSlices() {
 		ga := newAssignment(holder, fmt.Sprintf("hold-%d", i))
+		ga.Spec.Memory = sliceOf(size)
 		createAssignment(t, ga)
 		held = append(held, ga)
 	}
@@ -252,7 +249,7 @@ func workflowLifetime(limit string) func(*testing.T, workflowIdentity) workflowF
 // with a lifetime limit that fits it, to be made Lifetime by an administrator.
 func workflowTimedInLifetimeTeam(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
-	ns := lifetimeTeamOf(t, id.user, "wf-lt", "40Gi")
+	ns := lifetimeTeamOf(t, id.user, "wf-lt", card.first.times(2))
 	fx := workflowFixtures{Namespace: ns, Team: testTeamOf(t, ns), PoolSlice: firstPool(), Reservation: newTeam(t, "wf-r")}
 	waitUnchanged(t, reservedBy(t, id.user, ns, fx.Reservation, v1alpha1.KindTimed))
 	return fx
@@ -273,14 +270,14 @@ func workflowOwnRequest(t *testing.T, id workflowIdentity) workflowFixtures {
 	return fx
 }
 
-// workflowAtLimit is a reservation that fills the team's limit of 20 GB on the
-// first pool.
+// workflowAtLimit is a reservation that fills the team's limit on the first
+// pool: one slice.
 func workflowAtLimit(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	fx, _ := workflowReservedGA(t, id)
 	fx.Team = testTeamOf(t, fx.Namespace)
 	fx.PoolSecond = secondPool
-	setTeamPools(t, fx.Team, quotaPool(firstPool(), "20Gi"))
+	setTeamPools(t, fx.Team, quotaPool(firstPool(), card.first.slice))
 	return fx
 }
 
@@ -338,7 +335,7 @@ func workflowNoLevel(t *testing.T, id workflowIdentity) workflowFixtures {
 }
 
 // workflowTeam is a team of one namespace with a quota of 100 GB on the first
-// pool, holding one reservation of 20 GB.
+// pool, holding one slice.
 func workflowTeam(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	team := newTeam(t, "wf-team")
@@ -506,19 +503,26 @@ const (
 // simulated source reports at 0 %, with the idle threshold at 1 minute, the
 // release On after idleWarningDelay: it returns when the controller has
 // scheduled the release (the warning of My reservations), and tells the date.
+// On a real card a pod holds the slice without a load, the exporter reads it at
+// 0 %, and the times are the run's settings.
 func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
-	requireSimulatedActivity(t)
-	setParam(t, usage.ParamIdleThreshold, "1m")
-	setParam(t, usage.ParamIdleReleaseDelay, idleWarningDelay.String())
-	setParam(t, usage.ParamIdleRelease, "On")
+	set := requireActivitySource(t)
+	if !card.real {
+		set.delay = idleWarningDelay
+	}
 	fx, ga := workflowReservedGA(t, id)
 	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ClaimName != "" && g.Status.Device != ""
 	})
-	uuid, instance := simDevice(t, placed)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0, 0))
-	scheduled := waitForAssignment(t, ga, idleWarningDelay+2*time.Minute, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
+	u := useOf(t, placed)
+	// After the setup: on a real card the first pull of the load's image must
+	// not take the idle time.
+	setParam(t, usage.ParamIdleThreshold, set.threshold.String())
+	setParam(t, usage.ParamIdleReleaseDelay, set.delay.String())
+	setParam(t, usage.ParamIdleRelease, "On")
+	u.idle(t)
+	scheduled := waitForAssignment(t, ga, set.delay+set.wait, "IdleReleaseScheduled True with releaseAt", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionIdleReleaseScheduled, metav1.ConditionTrue, v1alpha1.ReasonReleaseScheduled) &&
 			g.Status.Usage != nil && g.Status.Usage.ReleaseAt != nil
 	})
@@ -531,7 +535,9 @@ func workflowIdleWarning(t *testing.T, id workflowIdentity) workflowFixtures {
 // both windows of My reservations: the controller's own slots of the simulated
 // 35 % and 9 GiB (the history step is 30 s, requireHistoryStep) for the last
 // 24 hours, and hourly figures seeded as the cluster administrator, who may
-// write a history, for the last 14 days.
+// write a history, for the last 14 days. On a real card nothing is written by
+// hand: the slots are those of a load in a pod on the slice, and the 14 days
+// have no figure.
 func workflowUsageRange(t *testing.T, id workflowIdentity) workflowFixtures {
 	t.Helper()
 	requireHistoryStep(t)
@@ -539,11 +545,16 @@ func workflowUsageRange(t *testing.T, id workflowIdentity) workflowFixtures {
 	placed := waitForAssignment(t, ga, 3*time.Minute, "the reservation holds a device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.ClaimName != "" && g.Status.Device != ""
 	})
-	seedHourlyHistory(t, placed)
-	uuid, instance := simDevice(t, placed)
-	setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.35, 9216))
-	waitForHistory(t, placed, historyWait, "a slot of 35 % and 9216 MiB", func(h *v1alpha1.GPUUsageHistory) bool {
-		return slices.Contains(h.Spec.Fine.MemoryMiB, 9216)
+	if card.real {
+		fx.NoHourly = true
+		useOf(t, placed).busy(t)
+	} else {
+		seedHourlyHistory(t, placed)
+		uuid, instance := simDevice(t, placed)
+		setSimDevice(t, uuid, instance, simSeries(uuid, instance, 0.35, 9216))
+	}
+	waitForHistory(t, placed, slotWait(t), "a slot of 35 % and 9216 MiB, or of the load", func(h *v1alpha1.GPUUsageHistory) bool {
+		return loadSlots(h.Spec.Fine, card.real, 9216) >= 1
 	})
 	return fx
 }
