@@ -64,7 +64,10 @@ func realCard(t *testing.T, size, layout string) cardSettings {
 	return c
 }
 
-func TestJourneysLeftOut(t *testing.T) {
+// journeyTable are the ids of workflowJourneys, read from its source: it is in
+// the e2e build only.
+func journeyTable(t *testing.T) map[string]bool {
+	t.Helper()
 	table, err := os.ReadFile("workflows_test.go")
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +79,11 @@ func TestJourneysLeftOut(t *testing.T) {
 	if len(known) != 68 {
 		t.Fatalf("read %d journeys of the table, want 68", len(known))
 	}
+	return known
+}
+
+func TestJourneysLeftOut(t *testing.T) {
+	known := journeyTable(t)
 	simulated, err := readCardSettings(func(string) string { return "" })
 	if err != nil {
 		t.Fatal(err)

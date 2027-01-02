@@ -19,8 +19,36 @@ import (
 	"testing"
 )
 
-// realCardGroups are the groups of make e2e-real-card.
-var realCardGroups = []string{"small", "mixed", "recut", "whole"}
+const (
+	smallCut = "9728Mi,9728Mi,9728Mi,9728Mi,9728Mi,9728Mi,9728Mi"
+	mixedCut = "9728Mi,9728Mi,19968Mi,40192Mi"
+)
+
+// realCardGroups are the groups of make e2e-real-card, each with the size it
+// asks for and the cut of its card (the memory of a card that is not cut is the
+// site's: the value here only says that slice and card are one).
+var realCardGroups = []struct{ name, size, layout string }{
+	{"small", "9728Mi", smallCut},
+	{"journeys", "9728Mi", smallCut},
+	{"mixed", "9728Mi", mixedCut},
+	{"use", "19968Mi", mixedCut},
+	{"recut", "9728Mi", smallCut},
+	{"whole", "81920Mi", "81920Mi"},
+}
+
+// inTwoGroups are the scenarios that show something else on another card.
+var inTwoGroups = map[string]string{
+	"TestUsageHistoryWritten": "use and memory of a slice; of a whole card its power and temperature too",
+}
+
+// leftOutParts are the parts of a listed scenario that a group may leave out
+// by name, with the reason; the reason of a journey is journeysLeftOut's.
+var leftOutParts = map[string]string{
+	"TestIdleRelease/scenarios/SourceDown": "needs the GPU exporter stopped, which the suite cannot do and undo safely",
+}
+
+// journeysNowhere are the journeys that no cut of one real card can show.
+var journeysNowhere = []string{"A-observe", "B-no-access", "U-offline-pool"}
 
 // notOnOneCard are the scenarios that use a card and are on no list, with the
 // reason. The scenarios that use none run on the simulated labs only.
@@ -57,19 +85,6 @@ var notOnOneCard = map[string]string{
 	"TestGrantRightsLive":          "gives the rights to the simulated driver's namespace",
 	"TestGoneCardFlagsReservation": "the driver must lose the card on command, which only the simulated one does",
 	"TestMIGLayoutLostAfterReboot": "the driver must lose the cut on command, which only the simulated one does",
-
-	// Not adapted yet: they read the simulated activity source, or run the
-	// journeys of a browser.
-	"TestUsageHistoryWritten":             "not adapted to a real activity source",
-	"TestUsageHistoryGoesWithReservation": "not adapted to a real activity source",
-	"TestUsageHistoryControllerRestart":   "not adapted to a real activity source",
-	"TestPoolHistoryWritten":              "not adapted to a real activity source",
-	"TestIdleRelease":                     "not adapted to a real activity source",
-	"TestIdleReleaseOff":                  "not adapted to a real activity source",
-	"TestUsageFigures":                    "not adapted to a real activity source",
-	"TestIdleFlag":                        "not adapted to a real activity source",
-	"TestUsageUnknown":                    "not adapted to a real activity source",
-	"TestWorkflows":                       "the journeys are not adapted to one real card",
 }
 
 // makefileVar is the value of a variable of the Makefile (NAME := value), its
@@ -171,8 +186,14 @@ func TestRealCardListNamesTests(t *testing.T) {
 	if len(static) < 100 {
 		t.Fatalf("only %d tests found in the e2e build: the search is broken", len(static))
 	}
+	// The journeys are named one by one, so that each is seen to run.
+	delete(static, "TestWorkflows")
+	for id := range journeyTable(t) {
+		static["TestWorkflows/"+id] = true
+	}
 	group := map[string]string{}
-	for _, g := range realCardGroups {
+	for _, card := range realCardGroups {
+		g := card.name
 		names, count, err := realCardList(makefile, g)
 		if err != nil {
 			t.Fatal(err)
@@ -181,7 +202,7 @@ func TestRealCardListNamesTests(t *testing.T) {
 			t.Errorf("group %s: %s", g, w)
 		}
 		for _, n := range names {
-			if group[n] != "" {
+			if group[n] != "" && inTwoGroups[n] == "" {
 				t.Errorf("%s is in the groups %s and %s", n, group[n], g)
 			}
 			group[n] = g
@@ -194,6 +215,65 @@ func TestRealCardListNamesTests(t *testing.T) {
 	for _, n := range slices.Sorted(maps.Keys(notOnOneCard)) {
 		if !everywhere[n] {
 			t.Errorf("%s is left out and is no test", n)
+		}
+	}
+}
+
+// TestRealCardLeftOut: what a group leaves out is a part that exists, for a
+// reason the code knows, and never one the group promises. Every journey is
+// promised by a group whose card can show it, or is one that no card can.
+func TestRealCardLeftOut(t *testing.T) {
+	makefile, journeys := readMakefile(t), journeyTable(t)
+	promised := map[string]bool{}
+	for _, g := range realCardGroups {
+		names, _, err := realCardList(makefile, g.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cannot := realCard(t, g.size, g.layout).journeysLeftOut()
+		for _, n := range names {
+			if id, ok := strings.CutPrefix(n, "TestWorkflows/"); ok {
+				promised[id] = true
+				if why := cannot[id]; why != "" {
+					t.Errorf("group %s promises %s, which would be skipped there: %s", g.name, id, why)
+				}
+			}
+		}
+		text, _ := makefileVar(makefile, "E2E_REAL_CARD_"+strings.ToUpper(g.name)+"_LEFT_OUT")
+		left := strings.Fields(text)
+		for _, n := range left {
+			id, journey := strings.CutPrefix(n, "TestWorkflows/")
+			if slices.Contains(names, n) {
+				t.Errorf("group %s promises %s and leaves it out", g.name, n)
+			}
+			if journey && cannot[id] == "" || !journey && leftOutParts[n] == "" {
+				t.Errorf("group %s leaves out %s, and no reason is known for it on that card", g.name, n)
+			}
+			if top, _, _ := strings.Cut(n, "/"); !journey && !slices.Contains(names, top) {
+				t.Errorf("group %s leaves out %s and does not run %s", g.name, n, top)
+			}
+		}
+		if g.name == "journeys" {
+			for id := range journeys {
+				if n := "TestWorkflows/" + id; !slices.Contains(names, n) && !slices.Contains(left, n) {
+					t.Errorf("group journeys neither promises %s nor leaves it out by name", id)
+				}
+			}
+		}
+	}
+	for id := range journeys {
+		if promised[id] == slices.Contains(journeysNowhere, id) {
+			t.Errorf("journey %s: promised by a group %v, want each journey in a group or known to fit no card", id, promised[id])
+		}
+	}
+	source, err := os.ReadFile("idlerelease_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range leftOutParts {
+		// A part that was renamed would be started, and skip: red only on the card.
+		if part := n[strings.LastIndex(n, "/")+1:]; !strings.Contains(string(source), `t.Run("`+part+`"`) {
+			t.Errorf("%s is left out and is no part of a scenario", n)
 		}
 	}
 }
@@ -235,32 +315,47 @@ func TestRealCardTarget(t *testing.T) {
 	if err != nil {
 		t.Skip("no make here; CI runs this on Linux")
 	}
-	names, _, err := realCardList(readMakefile(t), "whole")
-	if err != nil {
-		t.Fatal(err)
+	makefile := readMakefile(t)
+	line := func(result, name string) string {
+		return fmt.Sprintf("%s--- %s: %s (1.00s)\n", strings.Repeat("    ", strings.Count(name, "/")), result, name)
 	}
-	line := func(result, name string) string { return fmt.Sprintf("--- %s: %s (1.00s)\n", result, name) }
-	all := ""
-	for _, n := range names {
-		all += line("PASS", n)
+	passed := func(group string) (names []string, output string) {
+		names, _, err := realCardList(makefile, group)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range names {
+			output += line("PASS", n)
+		}
+		return names, output
 	}
+	names, all := passed("whole")
+	_, use := passed("use")
+	_, journeys := passed("journeys")
+	const release = "TestWorkflows/U-release"
 	for _, tt := range []struct {
 		name, group, output string
 		exit                int
 		green               bool
 		want                string
 	}{
-		{"all passed", "whole", all, 0, true, "3 of 3 scenarios passed"},
+		{"all passed", "whole", all, 0, true, "5 of 5 scenarios passed"},
 		{"one skipped", "whole", strings.Replace(all, "PASS: "+names[0], "SKIP: "+names[0], 1), 0, false, "did not run: " + names[0]},
 		{"one missing", "whole", strings.TrimPrefix(all, line("PASS", names[0])), 0, false, "did not run: " + names[0]},
-		{"none ran", "whole", "testing: warning: no tests to run\nPASS\n", 0, false, "0 of 3 scenarios passed"},
-		{"a part skipped", "whole", all + "    " + line("SKIP", names[0]+"/part"), 0, false, "a part failed or was skipped"},
+		{"none ran", "whole", "testing: warning: no tests to run\nPASS\n", 0, false, "0 of 5 scenarios passed"},
+		{"a part skipped", "whole", all + line("SKIP", names[0]+"/part"), 0, false, "a part failed or was skipped"},
+		{"the journeys", "journeys", line("PASS", "TestWorkflows") + journeys, 0, true, "left out by name: TestWorkflows/U-offline-pool"},
+		{"a journey skipped with a reason", "journeys", line("PASS", "TestWorkflows") + strings.Replace(journeys, "PASS: "+release+" (", "SKIP: "+release+" (", 1) + "        workflows_test.go:1: journey U-release is skipped by its script: a reason\n", 0, false, "did not run: " + release + "\n"},
+		{"a journey that never started", "journeys", line("PASS", "TestWorkflows") + strings.Replace(journeys, line("PASS", release), "", 1), 0, false, "did not run: " + release + "\n"},
+		// The left out part is never started: a skip of it says the pattern is wrong.
+		{"use", "use", use, 0, true, "args: -run ^TestUsageFigures$|^TestIdleFlag$|^TestIdleRelease$|^TestIdleReleaseOff$|^TestUsageHistoryWritten$|^TestUsageHistoryGoesWithReservation$|^TestUsageHistoryControllerRestart$|^TestWorkflows$/^U-idle-warning$|^TestWorkflows$/^U-usage-range$ -skip ^TestIdleRelease$/^scenarios$/^SourceDown$\n"},
+		{"a left out part skips all the same", "use", use + line("SKIP", "TestIdleRelease/scenarios/SourceDown"), 0, false, "a part failed or was skipped"},
 		{"go test red", "whole", all, 1, false, "go test was not green"},
 		{"no such group", "half", all, 0, false, "usage: make e2e-real-card"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			stub := "#!/bin/sh\n[ \"$1\" = test ] || exit 0\ncat \"$STUB_OUT\"\nexit " + strconv.Itoa(tt.exit) + "\n"
+			stub := "#!/bin/sh\n[ \"$1\" = test ] || exit 0\nwhile [ $# -gt 0 ] && [ \"$1\" != -run ]; do shift; done; echo \"args: $*\"\ncat \"$STUB_OUT\"\nexit " + strconv.Itoa(tt.exit) + "\n"
 			if err := os.WriteFile(filepath.Join(dir, "go"), []byte(stub), 0o700); err != nil { //nolint:gosec // G306: it must run
 				t.Fatal(err)
 			}

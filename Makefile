@@ -281,8 +281,19 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # E2E_CUDA_VERSION. A name without a test, or a wrong number, fails make
 # test-unit (test/e2e/realcard_list_test.go), which also says what is left out
 # and why. TestReservationNoticesReachTheReceiver needs E2E_NOTIFICATIONS.
+#
+# The scenarios of use and idle (TestUsage*, TestIdle*, TestPoolHistoryWritten,
+# U-idle-warning, U-usage-range) put a real load on the card and read it back:
+# deploy/components/activity-prometheus, the controller with
+# --usage-history-step=30s, and E2E_LOAD_IMAGE, E2E_IDLE_THRESHOLD and
+# E2E_IDLE_RELEASE_DELAY (test/e2e/realcard_usage_test.go).
+#
+# A name with a slash is a part of a scenario, as one browser journey. Every
+# name must run and pass. What a group leaves out is named in its LEFT_OUT and
+# is not started; any other skip is red, whatever its reason.
+#
 # small: seven slices of 9728Mi.
-E2E_REAL_CARD_SMALL_COUNT := 61
+E2E_REAL_CARD_SMALL_COUNT := 63
 E2E_REAL_CARD_SMALL := \
 	TestAssignmentReservesClaim TestBillingRecordLifecycle TestBillingMetricsAgree TestBillingTeamMove \
 	TestEndedReservationRenewal TestEndedReservationReclaim TestReleaseStopDelay TestExpiryStopDelay TestExpiryDeletion \
@@ -301,36 +312,81 @@ E2E_REAL_CARD_SMALL := \
 	TestDefaultPools TestDefaultLevelSeesDefaultPools TestPoolDisabled TestMaintenanceScheduledWarnsAndBounds \
 	TestMaintenanceStartsAndClears TestMaintenanceNodeShortcut TestUnmanagedNodeLeavesPoolB \
 	TestStaticMIGCardOffersNoWholeCard TestPortalPoolsShowsLayout \
-	TestMIGModeMismatch TestOpenShiftAIOption
+	TestMIGModeMismatch TestOpenShiftAIOption \
+	TestUsageUnknown TestPoolHistoryWritten
+# journeys: the browser journeys, on the cut of small. Left out: a second pool
+# (U-offline-pool, B-no-access) and a card error (A-observe) cannot be had on one
+# real card; U-reserve-whole-card is in whole; U-idle-warning and U-usage-range
+# are in use, as the product measures a slice only when it is alone of its size.
+E2E_REAL_CARD_JOURNEYS_COUNT := 62
+E2E_REAL_CARD_JOURNEYS := \
+	TestWorkflows/U-inventory TestWorkflows/U-reserve-slice TestWorkflows/U-add-days TestWorkflows/U-release \
+	TestWorkflows/U-full-pool TestWorkflows/U-use-in-pod TestWorkflows/U-help-search TestWorkflows/U-help \
+	TestWorkflows/U-add-days-bound TestWorkflows/U-extend-expired TestWorkflows/U-release-with-pods \
+	TestWorkflows/U-lifetime-request TestWorkflows/U-ending-soon TestWorkflows/U-ending-amber \
+	TestWorkflows/U-past-reservations TestWorkflows/U-billing TestWorkflows/U-limit-table TestWorkflows/U-no-team \
+	TestWorkflows/U-theme TestWorkflows/U-sign-out TestWorkflows/U-no-reload-while-typing TestWorkflows/U-show-sizes \
+	TestWorkflows/A-home TestWorkflows/A-reservations TestWorkflows/A-pools-and-cards TestWorkflows/A-teams-namespaces \
+	TestWorkflows/A-renew TestWorkflows/A-delete TestWorkflows/A-reclaim TestWorkflows/A-make-lifetime \
+	TestWorkflows/A-past TestWorkflows/A-pool-settings TestWorkflows/A-price TestWorkflows/A-maintenance \
+	TestWorkflows/A-usage TestWorkflows/A-settings TestWorkflows/A-guide TestWorkflows/A-inventory \
+	TestWorkflows/T-approve-lifetime TestWorkflows/T-approve-needs-limit TestWorkflows/T-refuse-lifetime \
+	TestWorkflows/T-team-quota TestWorkflows/T-team-switches TestWorkflows/T-namespace-labels \
+	TestWorkflows/B-own-request TestWorkflows/B-approve-stale TestWorkflows/B-team-quota-invalid \
+	TestWorkflows/B-reclaim-no-reason TestWorkflows/B-other-team-namespace TestWorkflows/B-invalid-values \
+	TestWorkflows/B-double-click TestWorkflows/B-back-reload TestWorkflows/B-over-quota TestWorkflows/B-no-team-no-level \
+	TestWorkflows/B-stale-forms TestWorkflows/B-release-twice TestWorkflows/B-two-tabs TestWorkflows/B-session-expiry \
+	TestWorkflows/B-csrf TestWorkflows/B-not-found TestWorkflows/B-rate-limit TestWorkflows/B-admin-routes
+E2E_REAL_CARD_JOURNEYS_LEFT_OUT := \
+	TestWorkflows/U-offline-pool TestWorkflows/B-no-access TestWorkflows/A-observe \
+	TestWorkflows/U-reserve-whole-card TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
 # mixed: two slices of 9728Mi (the asked size), one of 19968Mi, one of 40192Mi.
 E2E_REAL_CARD_MIXED_COUNT := 9
 E2E_REAL_CARD_MIXED := \
 	TestNoCapacityThenRelease TestPortalPoolFullMessage TestPortalWaitingList TestDemandFiguresOnMetrics \
 	TestEndedReservationRelease TestEndedReservationExpiry TestUnknownSizeRejectedAtApply TestUnknownSizeRejected \
 	TestStaticSizesAreCutSlices
+# use: the same cut as mixed, no new one; the asked size is 19968Mi, which is
+# alone of its size. Left out: SourceDown needs the GPU exporter stopped, which
+# the suite cannot do and undo safely.
+E2E_REAL_CARD_USE_COUNT := 9
+E2E_REAL_CARD_USE := \
+	TestUsageFigures TestIdleFlag TestIdleRelease TestIdleReleaseOff \
+	TestUsageHistoryWritten TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
+	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
+E2E_REAL_CARD_USE_LEFT_OUT := TestIdleRelease/scenarios/SourceDown
 # recut: as small; E2E_RECUT_COMMAND and E2E_RECUT_LAYOUT cut the card again.
 E2E_REAL_CARD_RECUT_COUNT := 1
 E2E_REAL_CARD_RECUT := TestStaticLayoutChangeFlagsReservation
 # whole: slicing off; the size and the layout are the whole memory.
-E2E_REAL_CARD_WHOLE_COUNT := 3
-E2E_REAL_CARD_WHOLE := TestPoolModeRefusesWrongShape TestWholeCardQuotaCountsCards TestProtectedClassRefused
+# TestUsageHistoryWritten is in use as well: power and temperature are kept for
+# a whole card only.
+E2E_REAL_CARD_WHOLE_COUNT := 5
+E2E_REAL_CARD_WHOLE := \
+	TestPoolModeRefusesWrongShape TestWholeCardQuotaCountsCards TestProtectedClassRefused \
+	TestUsageHistoryWritten TestWorkflows/U-reserve-whole-card
 
 # Green only when go test is green and every scenario of the group ran and
-# passed: go test alone is green when one was skipped or none was found.
+# passed: go test alone is green when one was skipped or none was found. go test
+# matches -run and -skip level by level: the name A/B is the pattern ^A$/^B$.
 .PHONY: e2e-real-card
-e2e-real-card: ## Run GROUP=small|mixed|recut|whole of the scenarios for one real A100 on the cluster in KUBECONFIG.
-	@case "$(GROUP)" in \
+e2e-real-card: ## Run GROUP=small|journeys|mixed|use|recut|whole of the scenarios for one real A100 on the cluster in KUBECONFIG.
+	@left=""; case "$(GROUP)" in \
 		small) names="$(E2E_REAL_CARD_SMALL)"; want=$(E2E_REAL_CARD_SMALL_COUNT) ;; \
+		journeys) names="$(E2E_REAL_CARD_JOURNEYS)"; want=$(E2E_REAL_CARD_JOURNEYS_COUNT); left="$(E2E_REAL_CARD_JOURNEYS_LEFT_OUT)" ;; \
 		mixed) names="$(E2E_REAL_CARD_MIXED)"; want=$(E2E_REAL_CARD_MIXED_COUNT) ;; \
+		use) names="$(E2E_REAL_CARD_USE)"; want=$(E2E_REAL_CARD_USE_COUNT); left="$(E2E_REAL_CARD_USE_LEFT_OUT)" ;; \
 		recut) names="$(E2E_REAL_CARD_RECUT)"; want=$(E2E_REAL_CARD_RECUT_COUNT) ;; \
 		whole) names="$(E2E_REAL_CARD_WHOLE)"; want=$(E2E_REAL_CARD_WHOLE_COUNT) ;; \
-		*) echo "usage: make e2e-real-card GROUP=small|mixed|recut|whole"; exit 2 ;; esac; \
+		*) echo "usage: make e2e-real-card GROUP=small|journeys|mixed|use|recut|whole"; exit 2 ;; esac; \
+	pattern() { echo $$1 | sed 's,/,$$/^,g; s, ,$$|^,g; s,^..*$$,^&$$,'; }; \
+	[ -z "$$left" ] || echo "e2e-real-card $(GROUP): left out by name: $$left"; \
 	out="$$(mktemp)" || exit 1; trap 'rm -f "$$out"' EXIT; \
 	{ E2E_REAL_CARD=1 go test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL) \
-		-run "^($$(echo $$names | tr ' ' '|'))\$$" 2>&1; echo "e2e-real-card: go test ended with $$?"; } | tee "$$out"; \
+		-run "$$(pattern "$$names")" -skip "$$(pattern "$$left")" 2>&1; echo "e2e-real-card: go test ended with $$?"; } | tee "$$out"; \
 	passed=0; bad=""; \
 	for n in $$names; do \
-		if grep -q "^--- PASS: $$n (" "$$out"; then passed=$$((passed + 1)); else bad="$$bad $$n"; fi; \
+		if grep -q "^ *--- PASS: $$n (" "$$out"; then passed=$$((passed + 1)); else bad="$$bad $$n"; fi; \
 	done; \
 	echo "e2e-real-card $(GROUP): $$passed of $$want scenarios passed"; \
 	[ -z "$$bad" ] || { echo "FAIL: did not pass, was skipped or did not run:$$bad"; exit 1; }; \
