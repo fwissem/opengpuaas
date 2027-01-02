@@ -3,12 +3,15 @@ package operator
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -361,21 +364,16 @@ func (r *Reconciler) closeFence(ctx context.Context, fence []*unstructured.Unstr
 // an administrator takes it back. Nor can the controller disable any without
 // its right, which found tells.
 func (r *Reconciler) offeredProfiles(ctx context.Context, found optionRemoval) (string, error) {
-	var list v1alpha1.GPUReservationList
-	if err := r.Kube.List(ctx, &list); err != nil {
-		return "", fmt.Errorf("list the reservations: %w", err)
+	named, unnamed, err := r.reservationProfiles(ctx)
+	if err != nil {
+		if u, ok := errors.AsType[*url.Error](err); ok {
+			err = u.Err // the status shows it: without the address, which has the token of the page
+		}
+		return "", fmt.Errorf("%s: %w", cannotRead("list the reservations", err), err)
 	}
-	named := 0
 	var lost []string
-	for i := range list.Items {
-		ga := &list.Items[i]
-		if ga.Status.OpenShiftAIProfile != "" {
-			named++
-			continue
-		}
-		if ga.Status.ClaimName == "" { // marked or not: the mark may have gone since
-			continue
-		}
+	for i := range unnamed {
+		ga := &unnamed[i]
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(hwprofile.GroupVersionKind)
 		err := r.Kube.Get(ctx, client.ObjectKey{Namespace: ga.Namespace, Name: ga.Status.ClaimName}, live)
@@ -400,6 +398,32 @@ func (r *Reconciler) offeredProfiles(ctx context.Context, found optionRemoval) (
 			hwprofile.DisabledAnnotation+`="true" on `+pools.NameList(lost))
 	}
 	return strings.Join(out, "; "), nil
+}
+
+// reservationProfiles counts the reservations that name a profile, and gives of
+// the others that have a claim what offeredProfiles needs. It is complete or an
+// error, never a part, as claimsNaming.
+func (r *Reconciler) reservationProfiles(ctx context.Context) (named int, unnamed []v1alpha1.GPUReservation, err error) {
+	ctx, cancel := context.WithTimeout(ctx, usesLimit)
+	defer cancel()
+	err = eachPage(ctx, r.Kube, func(l *v1alpha1.GPUReservationList) {
+		for i := range l.Items {
+			ga := &l.Items[i]
+			switch {
+			case ga.Status.OpenShiftAIProfile != "":
+				named++
+			case ga.Status.ClaimName != "": // marked or not: the mark may have gone since
+				unnamed = append(unnamed, v1alpha1.GPUReservation{
+					ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, UID: ga.UID},
+					Status:     v1alpha1.GPUReservationStatus{ClaimName: ga.Status.ClaimName},
+				})
+			}
+		}
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return named, unnamed, nil
 }
 
 // profileRight is the binding that gives the controller its right on the
