@@ -31,7 +31,7 @@ func TestReservationPayloadAllowlist(t *testing.T) {
 		{"expiry_soon", "A reservation for team alpha in pool Training GPUs ends soon at " + when + "."},
 		{"stop_time", "A reservation for team alpha in pool Training GPUs reached its stop time at " + when + "."},
 		{"request_served", "A waiting request for team alpha in pool Training GPUs received a GPU at " + when + "."},
-		{"idle_warning", "A reservation for team alpha in pool Training GPUs has been idle since " + when + "."},
+		{"idle_warning", "A reservation for team alpha in pool Training GPUs was flagged: no GPU use seen since " + when + "."},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
 			e := reservationPayloadFixture(tc.kind)

@@ -302,14 +302,20 @@ type idleSteps struct {
 
 func newIdleSteps(t *testing.T, ago time.Duration, webhook bool) *idleSteps {
 	t.Helper()
-	n := &idleSteps{running(t, ago, true), &sentNotices{}, webhook}
+	n := &idleSteps{nodesWorld: running(t, ago, true), sent: &sentNotices{}}
 	n.reservationNotices = n.sent
 	if webhook {
-		s := n.teamPublisher.Settings()
-		s.NotificationEvents, s.notificationPolicyUID = []string{"idle_warning"}, "policy"
-		n.teamPublisher.settings.Store(&s)
+		n.noticesOn()
 	}
 	return n
+}
+
+// noticesOn switches the webhook's idle notice on.
+func (n *idleSteps) noticesOn() {
+	s := n.teamPublisher.Settings()
+	s.NotificationEvents, s.notificationPolicyUID = []string{"idle_warning"}, "policy"
+	n.teamPublisher.settings.Store(&s)
+	n.webhook = true
 }
 
 // look checks the flag after f, and how many warnings came of it: as many
@@ -449,4 +455,116 @@ func TestIdleWarningOfTwoClocks(t *testing.T) {
 	meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionReserved).LastTransitionTime = metav1.NewTime(now.Add(-5 * time.Hour))
 	n.put(ga)
 	n.look(t, "flagged", usage.Figures{SampledAt: now, IdleSince: now.Add(-5*time.Hour - 3*time.Second)}, metav1.ConditionTrue, 1)
+}
+
+// TestIdleUseNeverWritten: the GPU was used and is unused again before the
+// controller could write either, so the flag was on all the time. That is a new
+// period: one event, one webhook notice, the old notice withdrawn. New figures
+// of the same period are none.
+func TestIdleUseNeverWritten(t *testing.T) {
+	n := newIdleSteps(t, 10*time.Minute, true)
+	now := time.Now().Truncate(time.Second)
+	at := func(h int) time.Time { return now.Add(time.Duration(-h) * time.Hour) }
+	f := usage.Figures{SampledAt: at(20), LastActivity: at(30), IdleSince: at(30)}
+	n.look(t, "flagged", f, metav1.ConditionTrue, 1)
+	first := (*n.sent)[0]
+	f.SampledAt, f.PeakMemory = at(15), 1<<30
+	n.look(t, "new figures, the same period", f, metav1.ConditionTrue, 0)
+	f.SampledAt, f.LastActivity, f.IdleSince = at(1), at(10), at(10)
+	ga := n.look(t, "used and unused again, neither written", f, metav1.ConditionTrue, 1)
+	if len(*n.sent) != 1 {
+		t.Fatalf("webhook notices %+v, want one", *n.sent)
+	}
+	second := (*n.sent)[0]
+	if reservationNoticeStands(ga, first, now) || !reservationNoticeStands(ga, second, now) {
+		t.Error("want the old notice withdrawn and the new one kept")
+	}
+	n.look(t, "a controller that starts", f, metav1.ConditionTrue, 0)
+}
+
+// TestIdleUseWithinTheWritePeriod: a new unused period is written and told at
+// once, though the stored figures are young and no peak changed. Other figures
+// of a period that was told wait as before.
+func TestIdleUseWithinTheWritePeriod(t *testing.T) {
+	n := newIdleSteps(t, 10*time.Minute, true)
+	s := n.teamPublisher.Settings()
+	s.Idle.Threshold = time.Minute
+	n.teamPublisher.settings.Store(&s)
+	now := time.Now().Truncate(time.Second)
+	at := func(seconds int) time.Time { return now.Add(time.Duration(-seconds) * time.Second) }
+	f := usage.Figures{SampledAt: at(180), LastActivity: at(300), IdleSince: at(300)}
+	n.look(t, "flagged", f, metav1.ConditionTrue, 1)
+	first := (*n.sent)[0]
+	f.SampledAt, f.IdleSince = at(100), at(170)
+	ga := n.look(t, "the source was away, never used between", f, metav1.ConditionTrue, 0)
+	if got := ga.Status.Usage.SampledAt.Time; !got.Equal(at(180)) {
+		t.Errorf("sampledAt %s, want %s: figures of the same period wait", got, at(180))
+	}
+	f.SampledAt, f.LastActivity, f.IdleSince = at(30), at(120), at(120)
+	ga = n.look(t, "used and unused again within the write period", f, metav1.ConditionTrue, 1)
+	if reservationNoticeStands(ga, first, now) {
+		t.Error("the notice of the old period still stands")
+	}
+	n.look(t, "a controller that starts", f, metav1.ConditionTrue, 0)
+}
+
+// TestIdleNoticesSwitchedOn: switching the webhook's notice on tells nothing of
+// a period that was told by event, also after an outage; the next period is told
+// by both.
+func TestIdleNoticesSwitchedOn(t *testing.T) {
+	n := newIdleSteps(t, 10*time.Minute, false)
+	now := time.Now().Truncate(time.Second)
+	at := func(h int) time.Time { return now.Add(time.Duration(-h) * time.Hour) }
+	f := usage.Figures{SampledAt: at(20), LastActivity: at(30), IdleSince: at(30)}
+	n.look(t, "flagged", f, metav1.ConditionTrue, 1)
+	n.noticesOn()
+	n.look(t, "the notice switched on", f, metav1.ConditionTrue, 0)
+	n.look(t, "source down", f.Fold(nil, false, time.Minute, at(19), at(30)), metav1.ConditionUnknown, 0)
+	f.SampledAt, f.IdleSince = at(12), at(18)
+	n.look(t, "flagged again, never used between", f, metav1.ConditionTrue, 0)
+	f.SampledAt, f.LastActivity, f.IdleSince = at(1), at(10), at(10)
+	n.look(t, "used, and unused again", f, metav1.ConditionTrue, 1)
+}
+
+// TestNoIdleNoticeFromTheEndOn: at the end and after it nothing is told and no
+// queued notice leaves, though the phase still says Reserved. An active Lifetime
+// has no end, and a renewal moves it.
+func TestNoIdleNoticeFromTheEndOn(t *testing.T) {
+	n := newIdleSteps(t, 10*time.Minute, true)
+	now := time.Now().Truncate(time.Second)
+	f := usage.Figures{SampledAt: now, IdleSince: now.Add(-10 * time.Hour), LastActivity: now.Add(-10 * time.Hour)}
+	told := n.look(t, "flagged", f, metav1.ConditionTrue, 1)
+	queued := (*n.sent)[0]
+	end := told.Status.ExpiresAt.Time
+	later := metav1.NewTime(end.Add(time.Hour))
+	for _, tc := range []struct {
+		name string
+		at   time.Time
+		ends *metav1.Time
+		want bool
+	}{
+		{"an instant before the end", end.Add(-time.Nanosecond), &metav1.Time{Time: end}, true},
+		{"at the end", end, &metav1.Time{Time: end}, false},
+		{"after the end", end.Add(time.Second), &metav1.Time{Time: end}, false},
+		{"an active Lifetime", end.Add(time.Second), nil, true},
+		{"renewed", end.Add(time.Second), &later, true},
+	} {
+		for _, flag := range []metav1.ConditionStatus{metav1.ConditionTrue, metav1.ConditionUnknown} {
+			ga := told.DeepCopy()
+			ga.Status.ExpiresAt = tc.ends
+			meta.FindStatusCondition(ga.Status.Conditions, v1alpha1.ConditionIdle).Status = flag
+			if got := reservationNoticeStands(ga, queued, tc.at); got != tc.want {
+				t.Errorf("%s, Idle %s: the queued notice stands %t, want %t", tc.name, flag, got, tc.want)
+			}
+			ga.Status.Notified = nil
+			n.warnIdle(ga, tc.at)
+			want := 0
+			if tc.want && flag == metav1.ConditionTrue {
+				want = 1
+			}
+			if said := recorded(n.told(t)); len(said) != want || len(ga.Status.Notified) != 2*want {
+				t.Errorf("%s, Idle %s: told %q, markers %v; want %d event and as many notices", tc.name, flag, said, ga.Status.Notified, want)
+			}
+		}
+	}
 }
