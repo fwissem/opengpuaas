@@ -290,7 +290,7 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # which no other group runs with. Whoever starts a
 # run saves the parameters and sets these before, and puts them back and compares
 # them after it, also after a run that was killed: minimumDuration 1s for every
-# group; for small, use, idle, outage, whole and wholecard the times of E2E_IDLE_THRESHOLD and
+# group; for small, use, history, idle, outage, whole and wholecard the times of E2E_IDLE_THRESHOLD and
 # E2E_IDLE_RELEASE_DELAY with the release On, in idle Off, for the others the
 # install's own. The release does nothing, and that is what they show.
 # The run refuses to start otherwise, before it writes anything, and says the command.
@@ -301,7 +301,7 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # no account a right to. What the suite makes cluster-wide has the label
 # opengpuaas.io/e2e-run (test/e2e/ownership_test.go).
 #
-# The scenarios of use, idle, outage, observe and wholecard (TestUsage*, TestIdle*,
+# The scenarios of use, history, idle, outage, observe and wholecard (TestUsage*, TestIdle*,
 # TestPoolHistoryWritten, U-idle-warning, U-usage-range, TestCard*) put a real load on the card and read it back:
 # deploy/components/activity-prometheus, the controller with
 # --usage-history-step=30s, E2E_LOAD_IMAGE, and but for observe E2E_IDLE_THRESHOLD
@@ -312,7 +312,7 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # is not started; any other skip is red, whatever its reason.
 #
 # E2E_WORKFLOWS_WORKERS (default 1): each worker needs two free slices of the
-# asked size, so at most three in journeys, and only one in use and whole.
+# asked size, so at most three in journeys, and only one in history and whole.
 #
 # small: seven slices of 9728Mi.
 E2E_REAL_CARD_SMALL_COUNT := 57
@@ -378,9 +378,12 @@ E2E_REAL_CARD_MIXED := \
 # alone of its size.
 # TestCardLeftEmpty is the last scenario here, in idle and in outage: nothing is
 # left on the card.
-E2E_REAL_CARD_USE_COUNT := 7
-E2E_REAL_CARD_USE := \
-	TestUsageFigures TestCardLeftEmpty \
+E2E_REAL_CARD_USE_COUNT := 2
+E2E_REAL_CARD_USE := TestUsageFigures TestCardLeftEmpty
+# history: as use, with the same size and the same environment. A group of its own
+# for its time.
+E2E_REAL_CARD_HISTORY_COUNT := 5
+E2E_REAL_CARD_HISTORY := \
 	TestUsageHistoryWritten TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
 	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
 # idle: as use, with the same size and the same environment, but the release starts
@@ -411,7 +414,7 @@ E2E_REAL_CARD_LAYOUT_PARTS := TestCardLayout/F1_1 TestCardLayout/F1_2 TestCardLa
 E2E_REAL_CARD_RECUT_COUNT := 1
 E2E_REAL_CARD_RECUT := TestStaticLayoutChangeFlagsReservation
 # whole: slicing off; the size and the layout are the whole memory.
-# TestUsageHistoryWritten is in use as well: power and temperature are kept for
+# TestUsageHistoryWritten is in history as well: power and temperature are kept for
 # a whole card only.
 E2E_REAL_CARD_WHOLE_COUNT := 5
 E2E_REAL_CARD_WHOLE := \
@@ -425,18 +428,19 @@ E2E_REAL_CARD_WHOLECARD_PARTS_COUNT := 3
 E2E_REAL_CARD_WHOLECARD_PARTS := TestCardWhole/F1_5 TestCardWhole/F1_6 TestCardWhole/F3_1
 
 # GROUP when it is one of these words, else nothing: it goes into a shell command.
-E2E_REAL_CARD_GROUP = $(if $(filter 1,$(words $(GROUP))),$(filter small settings journeys mixed use idle outage observe layout recut whole wholecard,$(GROUP)))
+E2E_REAL_CARD_GROUP = $(if $(filter 1,$(words $(GROUP))),$(filter small settings journeys mixed use history idle outage observe layout recut whole wholecard,$(GROUP)))
 
 # skip and must are how many parts a group leaves out and has: a list that is
 # lost must not look like one that is empty. hack/e2e-real-card.sh has the rules.
 .PHONY: e2e-real-card
-e2e-real-card: ## Run GROUP=small|settings|journeys|mixed|use|idle|outage|observe|layout|recut|whole|wholecard of the scenarios for one real A100 on the cluster in KUBECONFIG.
+e2e-real-card: ## Run GROUP=small|settings|journeys|mixed|use|history|idle|outage|observe|layout|recut|whole|wholecard of the scenarios for one real A100 on the cluster in KUBECONFIG.
 	@left=""; parts=""; skip=0; must=0; case "$(E2E_REAL_CARD_GROUP)" in \
 		small) names="$(E2E_REAL_CARD_SMALL)"; want=$(E2E_REAL_CARD_SMALL_COUNT) ;; \
 		settings) names="$(E2E_REAL_CARD_SETTINGS)"; want=$(E2E_REAL_CARD_SETTINGS_COUNT) ;; \
 		journeys) names="$(E2E_REAL_CARD_JOURNEYS)"; want=$(E2E_REAL_CARD_JOURNEYS_COUNT); left="$(E2E_REAL_CARD_JOURNEYS_LEFT_OUT)"; skip=6 ;; \
 		mixed) names="$(E2E_REAL_CARD_MIXED)"; want=$(E2E_REAL_CARD_MIXED_COUNT) ;; \
 		use) names="$(E2E_REAL_CARD_USE)"; want=$(E2E_REAL_CARD_USE_COUNT) ;; \
+		history) names="$(E2E_REAL_CARD_HISTORY)"; want=$(E2E_REAL_CARD_HISTORY_COUNT) ;; \
 		idle) names="$(E2E_REAL_CARD_IDLE)"; want=$(E2E_REAL_CARD_IDLE_COUNT) ;; \
 		outage) names="$(E2E_REAL_CARD_OUTAGE)"; want=$(E2E_REAL_CARD_OUTAGE_COUNT); parts="$(E2E_REAL_CARD_OUTAGE_PARTS)"; must=$(E2E_REAL_CARD_OUTAGE_PARTS_COUNT) ;; \
 		observe) names="$(E2E_REAL_CARD_OBSERVE)"; want=$(E2E_REAL_CARD_OBSERVE_COUNT); parts="$(E2E_REAL_CARD_OBSERVE_PARTS)"; must=$(E2E_REAL_CARD_OBSERVE_PARTS_COUNT) ;; \
@@ -444,7 +448,7 @@ e2e-real-card: ## Run GROUP=small|settings|journeys|mixed|use|idle|outage|observ
 		wholecard) names="$(E2E_REAL_CARD_WHOLECARD)"; want=$(E2E_REAL_CARD_WHOLECARD_COUNT); parts="$(E2E_REAL_CARD_WHOLECARD_PARTS)"; must=$(E2E_REAL_CARD_WHOLECARD_PARTS_COUNT) ;; \
 		recut) names="$(E2E_REAL_CARD_RECUT)"; want=$(E2E_REAL_CARD_RECUT_COUNT) ;; \
 		whole) names="$(E2E_REAL_CARD_WHOLE)"; want=$(E2E_REAL_CARD_WHOLE_COUNT) ;; \
-		*) echo "usage: make e2e-real-card GROUP=small|settings|journeys|mixed|use|idle|outage|observe|layout|recut|whole|wholecard"; exit 2 ;; esac; \
+		*) echo "usage: make e2e-real-card GROUP=small|settings|journeys|mixed|use|history|idle|outage|observe|layout|recut|whole|wholecard"; exit 2 ;; esac; \
 	E2E_TIMEOUT="$(E2E_TIMEOUT)" E2E_PARALLEL="$(E2E_PARALLEL)" bash hack/e2e-real-card.sh \
 		go "$(E2E_REAL_CARD_GROUP)" "$$want" "$$names" "$$skip" "$$left" "$$must" "$$parts"
 

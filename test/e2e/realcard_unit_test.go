@@ -215,7 +215,7 @@ func TestMayChange(t *testing.T) {
 		start            idleParams
 	}{
 		{"the simulated driver", func(string) string { return "" }, true, true, idleParams{}},
-		{"small, use, whole", realEnv(session), false, false, idleParams{2 * time.Minute, 5 * time.Minute, true}},
+		{"small, use, history, whole", realEnv(session), false, false, idleParams{2 * time.Minute, 5 * time.Minute, true}},
 		{"journeys, mixed, recut", realEnv(nil), false, false, ownIdle()},
 		{settingsGroup, realEnv(map[string]string{changeSettingsEnv: settingsGroup}), true, false, ownIdle()},
 		{idleGroup, realEnv(idle), false, true, idleParams{2 * time.Minute, 5 * time.Minute, false}},
