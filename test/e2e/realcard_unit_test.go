@@ -458,6 +458,32 @@ func TestAsBefore(t *testing.T) {
 	}
 }
 
+// TestOnCard: every device must be of the card of the start, on one node.
+func TestOnCard(t *testing.T) {
+	const driver = "gpu.example.com"
+	slice := func(node, uuid string) resourcev1.ResourceSlice {
+		s := publishedBy(driver, cardDevice("A100", uuid, "of-"+node+uuid, "9728Mi"))
+		s.Spec.NodeName, s.Spec.Pool.Name = &node, node+uuid
+		return s
+	}
+	other := slice("m", "GPU-2")
+	other.Spec.Driver = "net.example.com"
+	if node, devices, err := onCard([]resourcev1.ResourceSlice{other, slice("n", "GPU-1")}, driver, "GPU-1"); err != nil || node != "n" || len(devices) != 1 {
+		t.Errorf("%q, %v, %v", node, devices, err)
+	}
+	for name, published := range map[string][]resourcev1.ResourceSlice{
+		"none": nil, "no node": {slice("", "GPU-1")}, "another card": {slice("n", "GPU-2")},
+		"two cards": {slice("n", "GPU-1"), slice("n", "GPU-2")}, "two nodes": {slice("n", "GPU-1"), slice("m", "GPU-1")},
+	} {
+		if node, _, err := onCard(published, driver, "GPU-1"); err == nil {
+			t.Errorf("%s: %s", name, node)
+		}
+	}
+	if node, _, err := onCard([]resourcev1.ResourceSlice{slice("n", "")}, driver, ""); err == nil {
+		t.Errorf("a card without a name: %s", node)
+	}
+}
+
 func TestSameSetting(t *testing.T) {
 	for _, tt := range []struct {
 		a, b string

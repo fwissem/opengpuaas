@@ -53,20 +53,30 @@ const idleLifeEnd = 2 * time.Hour
 type idleWatch struct {
 	until       time.Time     // a release would have come by then
 	apart       time.Duration // readings further apart than this are two
+	release     string        // the stored setting of the release, all the time
+	lifetime    string        // the reason of the condition Lifetime, all the time; "" for none asked
 	first, last time.Time     // the readings after until
 }
 
 // look judges one look at the reservation. fine is its history, read before it;
 // nil: the readings are those of its status, as the simulated source makes one
-// appear at once. It reports whether the watch is over, and is an error when the
-// reservation is released, or to be, or no longer called idle.
-func (w *idleWatch) look(g *v1alpha1.GPUReservation, fine *v1alpha1.UsageSeries) (bool, error) {
+// appear at once. release is the stored setting now. It reports whether the watch is
+// over, and is an error when the reservation is released, or to be, or no longer called
+// idle, and when what the step is about does not stand: the setting, the request or its
+// approval, and a normal end far enough behind, as nothing is released shortly before it.
+func (w *idleWatch) look(g *v1alpha1.GPUReservation, fine *v1alpha1.UsageSeries, release string) (bool, error) {
 	if err := unreleased(g); err != nil {
 		return false, err
 	}
 	c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionIdle)
 	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonNoActivity || g.Status.Usage == nil {
 		return false, fmt.Errorf("condition Idle %+v, usage %+v; want it idle all the time", c, g.Status.Usage)
+	}
+	if !sameSetting(release, w.release) {
+		return false, fmt.Errorf("the stored release is %q, want %q all the time", release, w.release)
+	}
+	if l := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionLifetime); w.lifetime != "" && (l == nil || l.Reason != w.lifetime) {
+		return false, fmt.Errorf("condition Lifetime %+v, want %s all the time", l, w.lifetime)
 	}
 	if fine == nil {
 		if at := g.Status.Usage.SampledAt; at != nil {
@@ -78,6 +88,9 @@ func (w *idleWatch) look(g *v1alpha1.GPUReservation, fine *v1alpha1.UsageSeries)
 				w.saw(slotStart(fine, i))
 			}
 		}
+	}
+	if end := g.Status.ExpiresAt; end != nil && (!end.After(w.until) || !end.After(w.last)) {
+		return false, fmt.Errorf("its own end %s lies within the step until %s", end, w.until)
 	}
 	return w.last.Sub(w.first) > w.apart, nil
 }

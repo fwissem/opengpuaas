@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -25,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	utiljson "k8s.io/apimachinery/pkg/util/json"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 )
@@ -351,6 +353,63 @@ func TestChangeShared(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// TestChangeSame: only the object that was read, as it was asked for, is changed; one
+// that took its name, or that somebody changed meanwhile, is never written.
+func TestChangeSame(t *testing.T) {
+	const key = "Deployment/ns/one"
+	deployment := func() map[string]any {
+		return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": map[string]any{"namespace": "ns", "name": "one", "generation": int64(1)}, "spec": map[string]any{"replicas": int64(1)}}
+	}
+	edit := func(patch map[string]any) func(c *fakeCluster) {
+		return func(c *fakeCluster) { c.put(key, mergeJSON(c.objs[key], patch)) }
+	}
+	replace := func(c *fakeCluster) { c.put(key, deployment()) }
+	pause := edit(map[string]any{"metadata": map[string]any{"generation": int64(2)}, "spec": map[string]any{"paused": true}})
+	for _, tt := range []struct {
+		name         string
+		then, before func(c *fakeCluster) // after the read, and just before the write
+		lost         int
+		err          error
+	}{
+		{name: "as it was read"},
+		{name: "only its status changed", before: edit(map[string]any{"status": map[string]any{"replicas": int64(1)}})},
+		{name: "the answer is lost", lost: 1},
+		{name: "replaced", then: replace, err: errNotOurs},
+		{name: "replaced just before the write", before: replace, err: errNotOurs},
+		{name: "changed", then: pause, err: errNotOurs},
+		{name: "changed just before the write", before: pause, err: errNotOurs},
+		{name: "being deleted", then: edit(map[string]any{"metadata": map[string]any{"deletionTimestamp": "2027-01-02T12:00:00Z"}}), err: errNotOurs},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c := &fakeCluster{lost: tt.lost}
+				c.put(key, deployment())
+				var obj appsv1.Deployment
+				if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ns", Name: "one"}, &obj); err != nil {
+					t.Fatal(err)
+				}
+				if tt.then != nil {
+					tt.then(c)
+				}
+				if tt.before != nil {
+					c.before = func() { tt.before(c) }
+				}
+				err := changeSame(c, &obj, map[string]any{"spec": map[string]any{"replicas": 3}})
+				replicas, _, _ := unstructured.NestedInt64(c.objs[key], "spec", "replicas")
+				if !errors.Is(err, tt.err) || (replicas == 3) != (tt.err == nil) || (len(c.writes) == 1) != (tt.err == nil) {
+					t.Errorf("%v, replicas %d, writes %v", err, replicas, c.writes)
+				}
+				if tt.err == nil && ptr.Deref(obj.Spec.Replicas, 0) != 3 {
+					t.Errorf("the answer is %+v", obj.Spec)
+				}
+			})
+		})
+	}
+	if c := clusterWith("settings", nil, nil); !errors.Is(changeSame(c, configMap("settings", nil), map[string]any{"data": nil}), errNotOurs) || len(c.writes) > 0 {
+		t.Errorf("an object that was never read: writes %v", c.writes)
 	}
 }
 

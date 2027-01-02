@@ -13,7 +13,6 @@ import (
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -28,6 +27,8 @@ type idleLife struct {
 	pod  *corev1.Pod
 	want string // what it holds (holding)
 	mib  int    // simulated: the memory it was last seen with
+
+	release, lifetime string // what idleWatch wants of them in the steps that come
 }
 
 // TestIdleFlag is the life of one reservation with a pod on its claim. Under load
@@ -51,7 +52,7 @@ func TestIdleFlag(t *testing.T) {
 	got := waitForAssignment(t, ga, 3*time.Minute, "phase Reserved with claim and device", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != "" && g.Status.Device != "" && g.Status.ExpiresAt != nil
 	})
-	l := &idleLife{set: set, u: loadOf(t, got)}
+	l := &idleLife{set: set, u: loadOf(t, got), release: usage.ReleaseOff}
 	if l.pod = l.u.pod; l.pod == nil {
 		l.pod = runConsumer(t, got)
 	}
@@ -70,6 +71,7 @@ func TestIdleFlag(t *testing.T) {
 	l.stays(t, "release Off", until)
 
 	setParam(t, usage.ParamIdleRelease, "On")
+	l.release = "On"
 	l.stays(t, "release On", release())
 	toldOnce(t, ga)
 
@@ -77,16 +79,19 @@ func TestIdleFlag(t *testing.T) {
 		l.outages(t)
 	}
 
-	if err := k8sClient.Patch(opContext(t), got.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"kind":"Lifetime"}}`))); err != nil {
+	asked := got.DeepCopy()
+	if err := changeSame(k8sClient, asked, map[string]any{"spec": map[string]any{"kind": "Lifetime"}}); err != nil {
 		t.Fatalf("ask for a Lifetime: %v", err)
 	}
 	waitForAssignment(t, ga, time.Minute, "the Lifetime waiting for its approval", func(g *v1alpha1.GPUReservation) bool {
 		return condition(g, v1alpha1.ConditionLifetime, metav1.ConditionFalse, v1alpha1.ReasonAwaitingApproval)
 	})
+	l.lifetime = v1alpha1.ReasonAwaitingApproval
 	l.stays(t, "a Lifetime not approved", release())
 
-	approveAsClusterAdmin(t, ga)
+	approveAsClusterAdmin(t, asked)
 	active := waitActive(t, ga)
+	l.lifetime = v1alpha1.ReasonLifetimeActive
 	// Only its end is another one: it has none any more.
 	l.want = strings.Replace(l.want, fmt.Sprintf(" until %s,", got.Status.ExpiresAt), fmt.Sprintf(" until %s,", active.Status.ExpiresAt), 1)
 	l.stays(t, "an approved Lifetime", release())
@@ -122,7 +127,7 @@ func (l *idleLife) used(t *testing.T, step string) {
 // (idleWatch).
 func (l *idleLife) stays(t *testing.T, step string, until time.Time) {
 	t.Helper()
-	w := idleWatch{until: until, apart: l.set.apart}
+	w := idleWatch{until: until, apart: l.set.apart, release: l.release, lifetime: l.lifetime}
 	for give := time.Now().Add(untilCluster(t, until) + l.set.wait + historyWait); ; time.Sleep(5 * time.Second) {
 		var fine *v1alpha1.UsageSeries
 		if card.real {
@@ -140,7 +145,8 @@ func (l *idleLife) stays(t *testing.T, step string, until time.Time) {
 		if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(l.u.ga), &cur); err != nil {
 			t.Fatalf("%s: read %s: %v", step, l.u.ga.Name, err)
 		}
-		over, err := w.look(&cur, fine)
+		stored, _ := paramValue(t, usage.ParamIdleRelease)
+		over, err := w.look(&cur, fine, stored)
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
@@ -186,9 +192,14 @@ func (l *idleLife) away(t *testing.T, ga *v1alpha1.GPUReservation) {
 		settleLoad(t, l.pod)
 	}
 	deleteAssignment(t, ga)
-	for _, obj := range []client.Object{ga, &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: ga.Status.ClaimName}}, l.pod} {
+	for _, obj := range []client.Object{ga, getClaimObject(ga), l.pod} {
 		waitDeleted(t, obj)
 	}
+}
+
+// getClaimObject names the reservation's claim.
+func getClaimObject(ga *v1alpha1.GPUReservation) *resourcev1.ResourceClaim {
+	return &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: ga.Status.ClaimName}}
 }
 
 // waitDeleted waits until the object is not there.

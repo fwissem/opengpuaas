@@ -19,10 +19,10 @@ import (
 // paramValue reads a key of the policy parameters.
 func paramValue(t *testing.T, key string) (string, bool) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 	var cm corev1.ConfigMap
-	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
+	if err := again(func(ctx context.Context) error {
+		return k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm)
+	}); err != nil {
 		t.Fatalf("read the policy parameters: %v", err)
 	}
 	v, ok := cm.Data[key]

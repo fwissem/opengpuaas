@@ -213,7 +213,7 @@ func oldCourse(t *testing.T, o *oldRelease, set usageSettings, interval time.Dur
 		if o.poll(g, now); late && !now.After(w.until) {
 			continue
 		}
-		if over, err := w.look(g, nil); err != nil || over {
+		if over, err := w.look(g, nil, ""); err != nil || over {
 			return err
 		}
 	}
@@ -241,13 +241,34 @@ func TestIdleWatchReadsTheHistory(t *testing.T) {
 		g, _, _ := idleHeld(until)
 		w := idleWatch{until: until, apart: time.Minute}
 		fine := &v1alpha1.UsageSeries{StepSeconds: 30, End: metav1.NewTime(until.Add(tt.end)), UtilizationPercent: tt.used, MemoryMiB: make([]int32, len(tt.used))}
-		if over, err := w.look(g, fine); err != nil || over != tt.over {
+		if over, err := w.look(g, fine, ""); err != nil || over != tt.over {
 			t.Errorf("%s: over %v, %v; want %v", tt.name, over, err, tt.over)
 		}
 	}
 	g, _, _ := idleHeld(until)
 	g.Status.Conditions[0].Status = metav1.ConditionUnknown
-	if _, err := (&idleWatch{until: until}).look(g, nil); err == nil {
+	if _, err := (&idleWatch{until: until}).look(g, nil, ""); err == nil {
 		t.Error("a reservation of unknown use passes for an idle one")
+	}
+	for name, tt := range map[string]struct {
+		release string
+		ends    time.Duration // after until
+		reason  string        // of the condition Lifetime
+		right   bool
+	}{
+		"as it was set":                 {"On", time.Hour, v1alpha1.ReasonAwaitingApproval, true},
+		"the setting ignored or undone": {"Off", time.Hour, v1alpha1.ReasonAwaitingApproval, false},
+		"an end within the step":        {"On", 0, v1alpha1.ReasonAwaitingApproval, false},
+		"approved by somebody":          {"On", time.Hour, v1alpha1.ReasonLifetimeActive, false},
+		"no Lifetime any more":          {"On", time.Hour, "", false},
+	} {
+		g, _, _ := idleHeld(until)
+		ends := metav1.NewTime(until.Add(tt.ends))
+		g.Status.ExpiresAt = &ends
+		g.Status.Conditions = append(g.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionLifetime, Reason: tt.reason})
+		w := idleWatch{until: until, release: "On", lifetime: v1alpha1.ReasonAwaitingApproval}
+		if _, err := w.look(g, nil, tt.release); (err == nil) != tt.right {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

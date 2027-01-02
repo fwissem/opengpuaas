@@ -26,6 +26,7 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/utils/ptr"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
@@ -320,6 +321,27 @@ func currentDevices(published []resourcev1.ResourceSlice, driver string) ([]publ
 		}
 	}
 	return out, nil
+}
+
+// onCard is what the driver publishes, and its node: an error unless every device is of
+// the card with the uuid, on one node.
+func onCard(published []resourcev1.ResourceSlice, driver, uuid string) (node string, devices []publishedDevice, err error) {
+	if devices, err = currentDevices(published, driver); err != nil {
+		return "", nil, err
+	}
+	right := uuid != "" && len(devices) > 0
+	for _, s := range published {
+		if n := ptr.Deref(s.Spec.NodeName, ""); s.Spec.Driver == driver {
+			right, node = right && n != "" && (node == "" || n == node), n
+		}
+	}
+	for _, d := range devices {
+		right = right && cmp.Or(deviceText(d.Device, driver, "parentUUID"), deviceText(d.Device, driver, "uuid")) == uuid
+	}
+	if !right {
+		return "", nil, fmt.Errorf("the %d devices of %s are not all of the card %q on one node, as %s", len(devices), driver, uuid, node)
+	}
+	return node, devices, nil
 }
 
 // checkPublished compares a real card's settings with the cluster: the pools

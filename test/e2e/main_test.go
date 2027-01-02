@@ -20,6 +20,7 @@ import (
 	"time"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -47,7 +48,12 @@ var (
 	// runBegan is the API server's time when a run on a real card began; zero with
 	// the simulated driver.
 	runBegan time.Time
+	// cardUUID is the real card, as it was before the run.
+	cardUUID string
 )
+
+// exporterSwitch is the GPU Operator's own label that keeps the exporter on a node.
+const exporterSwitch = "nvidia.com/gpu.deploy.dcgm-exporter"
 
 // card is the card of this run (realcard_test.go); run stops on cardErr.
 var card, cardErr = readCardSettings(os.Getenv)
@@ -84,7 +90,8 @@ func run(m *testing.M) int {
 	// leave the run green. Only TestOLMInstall (without E2E_OLM) and
 	// TestReservationNoticesReachTheReceiver (without E2E_NOTIFICATIONS), which
 	// need another install, may skip.
-	if os.Getenv(passwordEnv) == "" {
+	// The group layout of a real card logs nobody in.
+	if os.Getenv(passwordEnv) == "" && !(card.real && flag.Lookup("test.run").Value.String() == "^TestCardLayout$") {
 		fmt.Fprintf(os.Stderr, "e2e: %s is not set: export it as the password of %s and %s\n", passwordEnv, testUser, adminTestUser)
 		return 1
 	}
@@ -148,6 +155,7 @@ func run(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "e2e: the real card is not ready for the run: %v\n", err)
 			return 1
 		}
+		cardUUID = before.parent
 		if runBegan, err = serverDate(context.Background(), apiHTTP, apiServer+"/version"); err != nil {
 			fmt.Fprintf(os.Stderr, "e2e: read the API server's clock: %v\n", err)
 			return 1
@@ -373,6 +381,8 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 		reader       corev1.ServiceAccount
 		unmanaged    corev1.NodeList
 		teams        v1alpha1.GPUTeamList
+		controller   appsv1.Deployment
+		noExporter   corev1.NodeList
 	)
 	if err := r.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
 		return s, fmt.Errorf("read which cluster it is: %w", err)
@@ -399,6 +409,10 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	if err := r.List(ctx, &unmanaged, client.MatchingLabels{v1alpha1.LabelManaged: v1alpha1.LabelManagedFalse}); err != nil {
 		return s, fmt.Errorf("list the nodes outside OpenGPUaaS: %w", err)
 	}
+	if err := errors.Join(r.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: controllerDeployment}, &controller),
+		r.List(ctx, &noExporter, client.MatchingLabels{exporterSwitch: "false"})); err != nil {
+		return s, fmt.Errorf("look for stopped parts: %w", err)
+	}
 	objs, err := stackFixtures(ctx, r)
 	if err != nil {
 		return s, fmt.Errorf("look for the objects of the GPU stack switch scenario: %w", err)
@@ -406,6 +420,12 @@ func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
 	s.cluster, s.reader, s.params, s.published, s.claims = string(system.UID), string(reader.UID), params.Data, published.Items, claims.Items
 	if s.leftovers, err = settingsLeft(ctx, r, params.Data["teamLabel"]); err != nil {
 		return s, err
+	}
+	if n := controller.Spec.Replicas; n != nil && *n == 0 {
+		s.leftovers = append(s.leftovers, "the controller with 0 replicas")
+	}
+	for _, n := range noExporter.Items {
+		s.leftovers = append(s.leftovers, "the label "+exporterSwitch+"=false on the node "+n.Name)
 	}
 	s.pools, s.teams = map[string]string{}, map[string]string{}
 	for _, p := range pools.Items {
@@ -490,6 +510,8 @@ func settingsLeft(ctx context.Context, r client.Reader, teamLabel string) ([]str
 		{"rbac.authorization.k8s.io", "v1", "ClusterRole", runLabel},
 		{"rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", runLabel},
 		{v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, "GPUTeam", runLabel},
+		{v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, "GPUNodeLayout", runLabel},
+		{"resource.k8s.io", "v1", "DeviceClass", runLabel},
 	} {
 		var list metav1.PartialObjectMetadataList
 		list.SetGroupVersionKind(schema.GroupVersionKind{Group: k.group, Version: k.version, Kind: k.kind + "List"})
@@ -522,8 +544,11 @@ func checkRealCardAfter(before cardState) error {
 // (old-error E74: the laptop's clock is not synchronised).
 func clusterNow(t *testing.T) time.Time {
 	t.Helper()
-	now, err := serverDate(opContext(t), apiHTTP, apiServer+"/version")
-	if err != nil {
+	var now time.Time
+	if err := again(func(ctx context.Context) (err error) {
+		now, err = serverDate(ctx, apiHTTP, apiServer+"/version")
+		return err
+	}); err != nil {
 		t.Fatalf("read the API server's clock: %v", err)
 	}
 	return now

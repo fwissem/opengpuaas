@@ -347,7 +347,7 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces"},
 		})
 	}
-	hc := &http.Client{Timeout: 30 * time.Second, Transport: ingressTransport(t, host, discoverOAuth(t))}
+	hc := noRedirect(ingressTransport(t, host, discoverOAuth(t)), nil) // the token goes nowhere else
 	u := "https://" + host + "/api/v1/query?query=" + url.QueryEscape(query)
 	if card.real {
 		u += "&partial_response=false" // what one stack did not say must not look like nothing

@@ -166,7 +166,7 @@ func (s *shared) read(ctx context.Context) (*unstructured.Unstructured, error) {
 
 // write sends the merge patch, which the API server refuses when anybody wrote
 // since live was read. live is then the answer.
-func (s *shared) write(ctx context.Context, live *unstructured.Unstructured, patch map[string]any) error {
+func (s *shared) write(ctx context.Context, live *unstructured.Unstructured, patch map[string]any, opts ...client.PatchOption) error {
 	body, metadata := maps.Clone(patch), map[string]any{}
 	if m, ok := patch["metadata"].(map[string]any); ok {
 		maps.Copy(metadata, m)
@@ -177,7 +177,7 @@ func (s *shared) write(ctx context.Context, live *unstructured.Unstructured, pat
 	if err != nil {
 		return err
 	}
-	if err := s.c.Patch(ctx, live, client.RawPatch(types.MergePatchType, raw)); err != nil {
+	if err := s.c.Patch(ctx, live, client.RawPatch(types.MergePatchType, raw), opts...); err != nil {
 		return fmt.Errorf("change %s: %w", s.name, err)
 	}
 	return nil
@@ -209,13 +209,43 @@ func valuesAt(live, patch map[string]any) map[string]any {
 	return out
 }
 
+// changeSame sends the merge patch to the object that was read as obj: the one with its
+// uid and generation, so the same spec, and not being deleted. The API server refuses it
+// when anybody wrote since the last look, and each try looks again. obj is then the answer.
+func changeSame(c ownClient, obj client.Object, patch map[string]any, opts ...client.PatchOption) error {
+	wrote, err := plain(patch)
+	if err != nil {
+		return err
+	}
+	s := &shared{c: c, obj: obj, uid: obj.GetUID()}
+	if s.uid == "" {
+		return fmt.Errorf("%s was never read: %w", obj.GetName(), errNotOurs)
+	}
+	return again(func(ctx context.Context) error {
+		live, err := s.read(ctx)
+		if err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(valuesAt(live.Object, wrote), wrote) { // else the answer to the write was lost
+			if live.GetGeneration() != obj.GetGeneration() || live.GetDeletionTimestamp() != nil {
+				return fmt.Errorf("%s is being deleted or was changed by somebody else: %w", s.name, errNotOurs)
+			}
+			if err := s.write(ctx, live, wrote, opts...); err != nil {
+				return err
+			}
+		}
+		return runtime.DefaultUnstructuredConverter.FromUnstructured(live.Object, obj)
+	})
+}
+
 // changeShared sends the merge patch that change makes of the live object (nil
 // when the object has not what the suite changes), and
 // gives atEnd what puts the old values back. That leaves alone an object that was
-// replaced, or that no longer says what was written here, unless always is set: for
+// replaced since obj was read, when it has a uid, or since the first look, or that no
+// longer says what was written here, unless always is set: for
 // the simulated driver's cluster, and for an object that is the run's own.
 func changeShared(c ownClient, atEnd func(func() error), obj client.Object, always bool, change func(live *unstructured.Unstructured) map[string]any) error {
-	s := &shared{c: c, obj: obj}
+	s := &shared{c: c, obj: obj, uid: obj.GetUID()}
 	var before, wrote map[string]any
 	if err := again(func(ctx context.Context) error {
 		live, err := s.read(ctx)

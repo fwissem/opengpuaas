@@ -47,18 +47,11 @@ func clusterAdminName(t *testing.T) string {
 	return review.Status.UserInfo.Username
 }
 
-// approveAs approves the request as c, the client of the user by: an approval
-// names its author (gpureservation-static-policy, rule f2).
-func approveAs(t *testing.T, c client.Client, by string, ga *v1alpha1.GPUReservation, opts ...client.UpdateOption) error {
+// approveAs approves the request ga, as it was read, as c, the client of the user by: an
+// approval names its author (gpureservation-static-policy, rule f2).
+func approveAs(t *testing.T, c client.Client, by string, ga *v1alpha1.GPUReservation, opts ...client.PatchOption) error {
 	t.Helper()
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
-			return err
-		}
-		cur.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: by}
-		return c.Update(opCtx(t), &cur, opts...)
-	})
+	return changeSame(c, ga.DeepCopy(), map[string]any{"spec": map[string]any{"approval": v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: by}}}, opts...)
 }
 
 // approveAsClusterAdmin approves the request with oc as a second cluster

@@ -236,26 +236,27 @@ func TestJudgeFigures(t *testing.T) {
 	const gib = 1 << 30
 	load := exporterRead{samples: 4, percent: 3.2, bytes: 3 * gib}
 	for _, tt := range []struct {
-		name        string
-		u           *v1alpha1.GPUReservationUsage
-		during, all exporterRead
-		reserved    string
-		err         string
+		name     string
+		u        *v1alpha1.GPUReservationUsage
+		during   exporterRead
+		reserved string
+		err      string
 	}{
-		{"the load", figures(3, 2, 3*gib, "9728Mi"), load, load, "19968Mi", ""},
-		{"nothing smaller", figures(3, 2, 3*gib, ""), load, load, "9728Mi", ""},
-		{"none yet", nil, load, load, "19968Mi", "no figures"},
-		{"no load", figures(0, 0, gib, ""), exporterRead{samples: 4, percent: 0.4, bytes: gib}, load, "19968Mi", "no load to measure"},
-		{"peak too low", figures(2, 2, 3*gib, "9728Mi"), load, load, "19968Mi", "peak 2"},
-		{"peak from nowhere", figures(35, 2, 3*gib, "9728Mi"), load, load, "19968Mi", "peak 35"},
-		{"no average", figures(3, 0, 3*gib, "9728Mi"), load, load, "19968Mi", "average 0"},
-		{"another memory", figures(3, 2, 9*gib, "9728Mi"), load, load, "19968Mi", "peak memory"},
-		{"a use that is no number", figures(3, 2, 3*gib, "9728Mi"), exporterRead{samples: 4, percent: math.NaN(), bytes: 3 * gib}, load, "19968Mi", "cannot be"},
-		{"a use without end", figures(3, 2, 3*gib, "9728Mi"), load, exporterRead{samples: 4, percent: math.Inf(1), bytes: 3 * gib}, "19968Mi", "cannot be"},
-		{"no suggestion", figures(3, 2, 3*gib, ""), load, load, "19968Mi", "suggested size"},
-		{"a wrong suggestion", figures(3, 2, 3*gib, "19968Mi"), load, load, "40192Mi", "suggested size"},
+		{"the load", figures(3, 2, 3*gib, "9728Mi"), load, "19968Mi", ""},
+		{"nothing smaller", figures(3, 2, 3*gib, ""), load, "9728Mi", ""},
+		{"none yet", nil, load, "19968Mi", "no figures"},
+		{"no load", figures(0, 0, gib, ""), exporterRead{samples: 4, percent: 0.4, bytes: gib}, "19968Mi", "no load to measure"},
+		{"peak too low", figures(2, 2, 3*gib, "9728Mi"), load, "19968Mi", "peak 2"},
+		{"an older higher peak", figures(35, 2, 3*gib, "9728Mi"), load, "19968Mi", "peak 35"},
+		{"an older higher memory", figures(3, 2, 4*gib, "9728Mi"), load, "19968Mi", "peak memory"},
+		{"no average", figures(3, 0, 3*gib, "9728Mi"), load, "19968Mi", "average 0"},
+		{"another memory", figures(3, 2, 9*gib, "9728Mi"), load, "19968Mi", "peak memory"},
+		{"a use that is no number", figures(3, 2, 3*gib, "9728Mi"), exporterRead{samples: 4, percent: math.NaN(), bytes: 3 * gib}, "19968Mi", "cannot be"},
+		{"a use without end", figures(3, 2, 3*gib, "9728Mi"), exporterRead{samples: 4, percent: math.Inf(1), bytes: 3 * gib}, "19968Mi", "cannot be"},
+		{"no suggestion", figures(3, 2, 3*gib, ""), load, "19968Mi", "suggested size"},
+		{"a wrong suggestion", figures(3, 2, 3*gib, "19968Mi"), load, "40192Mi", "suggested size"},
 	} {
-		err := judgeFigures(tt.u, tt.during, tt.all, tt.reserved, sizes)
+		err := judgeFigures(tt.u, tt.during, tt.reserved, sizes)
 		if (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) {
 			t.Errorf("%s: %v, want %q", tt.name, err, tt.err)
 		}

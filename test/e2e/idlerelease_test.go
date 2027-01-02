@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -215,7 +216,7 @@ func staysUnreleased(t *testing.T, ga *v1alpha1.GPUReservation, until time.Time)
 func stillUnreleased(t *testing.T, ga *v1alpha1.GPUReservation) *v1alpha1.GPUReservation {
 	t.Helper()
 	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+	if err := again(func(ctx context.Context) error { return k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur) }); err != nil {
 		t.Fatalf("read %s: %v", ga.Name, err)
 	}
 	if err := unreleased(&cur); err != nil {
@@ -285,10 +286,13 @@ func runConsumer(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 func held(t *testing.T, cur *v1alpha1.GPUReservation, pod *corev1.Pod) string {
 	t.Helper()
 	var p corev1.Pod
-	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(pod), &p); err != nil {
-		t.Fatalf("read pod %s: %v", pod.Name, err)
+	claim := getClaimObject(cur)
+	if err := again(func(ctx context.Context) error {
+		return errors.Join(k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &p), k8sClient.Get(ctx, client.ObjectKeyFromObject(claim), claim))
+	}); err != nil {
+		t.Fatalf("read the pod %s and the claim %s: %v", pod.Name, claim.Name, err)
 	}
-	names, err := holding(cur, getClaim(t, cur.Namespace, cur.Status.ClaimName), &p)
+	names, err := holding(cur, claim, &p)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,10 +24,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -35,13 +33,11 @@ import (
 )
 
 const (
-	// exporterSwitch is the GPU Operator's own label that keeps the exporter on a node.
-	exporterSwitch = "nvidia.com/gpu.deploy.dcgm-exporter"
-
 	observeCardsCSV    = "/admin/observe/cards.csv"
 	observeProblemsCSV = "/admin/observe/problems.csv"
 
 	unknownSoon = 210 * time.Second // until the product says that it has no readings
+	endsSoon    = 210 * time.Second // from its end until a reservation has neither pod nor claim
 	// figuresGone is how long the last figures may stand before the Problems list
 	// has them as missing: two slots, the longest time between two reads and the
 	// writer's delay (20.5 minutes).
@@ -75,15 +71,15 @@ func reserveOn(t *testing.T, prefix, size string, d time.Duration) *v1alpha1.GPU
 // switched is a part that is stopped and started: where, and what it then is.
 type switched struct {
 	what  string
-	obj   client.Object
+	obj   client.Object                          // as it was read at the start, with its uid
 	off   map[string]any                         // the merge patch that stops it
 	state func(ctx context.Context) (int, error) // its pods, and an error unless they are as they should run
 }
 
-// stop stops the part and waits until it has no pod. It returns what starts it
-// again, which waits until it runs and returns when it was asked for. Whatever
+// stop stops the part, waits until it has no pod and returns the time of that, and what
+// starts it again, which waits until it runs and returns the time of that. Whatever
 // happens, the end of the test starts it and is red unless it runs then.
-func (s switched) stop(t *testing.T) (start func() time.Time) {
+func (s switched) stop(t *testing.T) (stopped time.Time, start func() time.Time) {
 	t.Helper()
 	if !card.real || card.changes != outageGroup {
 		t.Fatalf("%s=%q: only the group %s may stop %s", changeSettingsEnv, card.changes, outageGroup, s.what)
@@ -107,89 +103,129 @@ func (s switched) stop(t *testing.T) (start func() time.Time) {
 		n, err := s.state(ctx)
 		return n == 0, fmt.Sprintf("%d pods, %v", n, err)
 	})
-	return func() time.Time {
+	return clusterNow(t), func() time.Time {
 		t.Helper()
-		at := clusterNow(t)
 		if err := back(); err != nil {
 			t.Fatal(err)
 		}
 		poll(t, 7*time.Minute, s.what+" runs again", runs)
-		return at
+		return clusterNow(t)
+	}
+}
+
+// operatorPod returns what finds the pod of an app of the GPU Operator on the node
+// (podOf). Which workload that is, by its uid, is settled now.
+func operatorPod(t *testing.T, app, container, node string) func(ctx context.Context) (*corev1.Pod, int, error) {
+	t.Helper()
+	ns := exporterNamespace(t)
+	var sets appsv1.DaemonSetList
+	if err := k8sClient.List(opContext(t), &sets, client.InNamespace(ns)); err != nil {
+		t.Fatal(err)
+	}
+	set, err := setOf(sets.Items, app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(ctx context.Context) (*corev1.Pod, int, error) {
+		var pods corev1.PodList
+		if err := k8sClient.List(ctx, &pods, client.InNamespace(ns), client.MatchingLabels(set.Spec.Selector.MatchLabels)); err != nil {
+			return nil, -1, err
+		}
+		return podOf(pods.Items, set.UID, node, container)
 	}
 }
 
 // exporterOn is the NVIDIA exporter of the node.
-func exporterOn(t *testing.T, node string) switched {
+func exporterOn(t *testing.T, name string) switched {
 	t.Helper()
-	ns := exporterNamespace(t)
+	node, pod := &corev1.Node{}, operatorPod(t, "nvidia-dcgm-exporter", "nvidia-dcgm-exporter", name)
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: name}, node); err != nil {
+		t.Fatal(err)
+	}
 	return switched{
-		what: "the exporter", obj: &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: node}},
+		what: "the exporter", obj: node,
 		off: map[string]any{"metadata": map[string]any{"labels": map[string]any{exporterSwitch: "false"}}},
 		state: func(ctx context.Context) (int, error) {
-			pods, err := podsOn(ctx, ns, "nvidia-dcgm-exporter", node)
-			if err != nil {
-				return -1, err
-			}
-			if len(pods) != 1 || !podReady(&pods[0]) {
-				return len(pods), fmt.Errorf("want one pod that is ready on %s", node)
-			}
-			return 1, nil
+			_, n, err := pod(ctx)
+			return n, err
 		},
 	}
 }
 
 // theController is the product's controller.
-func theController() switched {
+func theController(t *testing.T) switched {
+	t.Helper()
+	first, _, err := controllerPods(opContext(t), k8sClient, policyNamespace, controllerDeployment)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return switched{
-		what: "the controller", obj: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: controllerDeployment}},
+		what: "the controller", obj: first,
 		off: map[string]any{"spec": map[string]any{"replicas": 0}},
 		state: func(ctx context.Context) (int, error) {
 			dep, pods, err := controllerPods(ctx, k8sClient, policyNamespace, controllerDeployment)
-			if err != nil {
-				return -1, err
+			if err != nil || dep.UID != first.UID {
+				return -1, cmp.Or(err, errNotOurs)
 			}
 			return len(pods.Items), controllerReady(dep, pods)
 		},
 	}
 }
 
-// podsOn are the pods of an app of the GPU Operator on the node.
-func podsOn(ctx context.Context, ns, app, node string) ([]corev1.Pod, error) {
-	var list corev1.PodList
-	if err := k8sClient.List(ctx, &list, client.InNamespace(ns), client.MatchingLabels{"app": app}); err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(list.Items, func(p corev1.Pod) bool { return p.Spec.NodeName != node }), nil
-}
+// cardTool runs nvidia-smi in the driver's pod of the card's node, and in no other one
+// than it found first.
+type cardTool func(ctx context.Context, args ...string) (string, error)
 
-func podReady(p *corev1.Pod) bool {
-	return p.DeletionTimestamp.IsZero() && slices.ContainsFunc(p.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	})
-}
-
-// cardTool runs nvidia-smi in the GPU Operator's driver pod of the node.
-func cardTool(ctx context.Context, t *testing.T, ns, node string, args ...string) (string, error) {
+func newCardTool(t *testing.T, node string) cardTool {
 	t.Helper()
-	pods, err := podsOn(ctx, ns, "nvidia-driver-daemonset", node)
-	if err != nil || len(pods) != 1 {
-		return "", fmt.Errorf("%d driver pods on %s, want one: %w", len(pods), node, errors.Join(err, errNoRow))
-	}
-	out, err := exec.CommandContext(ctx, ocBinary(t), append([]string{"-n", ns, "exec", pods[0].Name, "-c", "nvidia-driver-ctr", "--", "nvidia-smi"}, args...)...).Output()
+	const container = "nvidia-driver-ctr"
+	pod := operatorPod(t, "nvidia-driver-daemonset", container, node)
+	first, _, err := pod(opContext(t))
 	if err != nil {
-		return "", fmt.Errorf("nvidia-smi %v: %w", args, err)
+		t.Fatal(err)
 	}
-	return string(out), nil
+	same := func(ctx context.Context) error {
+		p, _, err := pod(ctx)
+		if err == nil && p.UID != first.UID {
+			err = errPodReplaced
+		}
+		return err
+	}
+	return func(ctx context.Context, args ...string) (string, error) {
+		if err := same(ctx); err != nil {
+			return "", err
+		}
+		var said strings.Builder
+		cmd := exec.CommandContext(ctx, ocBinary(t), append([]string{"-n", first.Namespace, "exec", first.Name, "-c", container, "--", "nvidia-smi"}, args...)...)
+		cmd.Stderr = &said
+		out, err := cmd.Output()
+		if err != nil {
+			return "", fmt.Errorf("nvidia-smi %v: %w: %.300q, and %.300q", args, err, said.String(), out)
+		}
+		return string(out), same(ctx)
+	}
 }
 
-// readCard is what the card's own tool says now.
-func readCard(ctx context.Context, t *testing.T, ns, node string) (toolCard, error) {
-	t.Helper()
-	answer, err := cardTool(ctx, t, ns, node, "-q", "-x")
+// read is what the tool says now of the card of the run.
+func (run cardTool) read(ctx context.Context) (toolCard, error) {
+	answer, err := run(ctx, "-q", "-x")
 	if err != nil {
 		return toolCard{}, err
 	}
-	return readTool(answer)
+	tool, err := readTool(answer)
+	if err != nil || tool.uuid != cardUUID {
+		return tool, fmt.Errorf("the card %q, want %s: %w: %.300q", tool.uuid, cardUUID, cmp.Or(err, errNoRow), answer)
+	}
+	return tool, nil
+}
+
+// instance is the GPU instance of the one slice with the profile.
+func (run cardTool) instance(ctx context.Context, profile string) (string, error) {
+	answer, err := run(ctx, "mig", "-lgi")
+	if err != nil {
+		return "", err
+	}
+	return toolInstance(answer, profile)
 }
 
 // file reads a page or a file of the portal as the administrator.
@@ -217,14 +253,24 @@ func (p portalPages) figures(node string) (row map[string]string, problems strin
 // TestCardOutage: the exporter stops and comes back, once while the controller is
 // away too. A, unused and flagged, is then unknown, never released, and flagged
 // again by new readings, told once in all. B ends by its own time without a figure.
-// The pages show no figure that was not read, why, and what to do.
+// The pages show no figure that was not read, why, and what to do. After a part that
+// failed nothing more is stopped: the end of the test starts what is not running.
 func TestCardOutage(t *testing.T) {
 	requireRealCard(t)
 	set := requireActivitySource(t)
 	requireMeasuredSlice(t)
+	if grace := deployedExpiryGrace(t); grace > maxE2EGrace {
+		t.Fatalf("the controller runs with --expiry-grace=%s, this test needs at most %s", grace, maxE2EGrace)
+	}
 	node, _ := cardOf(t)
-	exporter, began := exporterOn(t, node), clusterNow(t)
-	const free = "40192Mi"
+	const free, freeProfile = "40192Mi", "3g.40gb"
+	// Read late below: an answer of another form must show before the time is paid for.
+	tool := newCardTool(t, node)
+	_, err := tool.read(opContext(t))
+	if _, err2 := tool.instance(opContext(t), freeProfile); err != nil || err2 != nil {
+		t.Fatal(errors.Join(err, err2))
+	}
+	exporter, controller, began := exporterOn(t, node), theController(t), clusterNow(t)
 
 	first := reserveOn(t, "outage-a", card.first.slice, idleLifeEnd)
 	pages := idlePages(t, first.Namespace)
@@ -236,42 +282,39 @@ func TestCardOutage(t *testing.T) {
 		a.same(t, "A", cur)
 		return cur
 	}
-	flagged := func(t *testing.T, after time.Time) {
+	flagged := func(t *testing.T, back, stopped time.Time) {
 		t.Helper()
-		poll(t, set.threshold+330*time.Second, "A flagged by a reading after "+after.String(), func(context.Context) (bool, string) {
-			cur := look(t)
-			err := idleAfter(cur, after)
-			if err == nil && cur.Status.Usage.UnknownSince != nil {
-				err = fmt.Errorf("unknown since %s", cur.Status.Usage.UnknownSince)
-			}
+		poll(t, set.threshold+330*time.Second, "A flagged by a reading after "+back.String(), func(context.Context) (bool, string) {
+			err := flaggedAgain(look(t), back, stopped)
 			return err == nil, fmt.Sprint(err)
 		})
 	}
-	unknown := func(t *testing.T) {
+	unknown := func(t *testing.T, since time.Time) {
 		t.Helper()
-		poll(t, unknownSoon, "A unknown", func(context.Context) (bool, string) {
+		poll(t, max(0, untilCluster(t, since.Add(unknownSoon))), "A unknown", func(context.Context) (bool, string) {
 			cur := look(t)
 			return idleIs(cur, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) && cur.Status.Usage != nil && cur.Status.Usage.UnknownSince != nil,
 				fmt.Sprintf("Idle %q, usage %+v", conditionMessage(cur, v1alpha1.ConditionIdle), cur.Status.Usage)
 		})
+		if err := inTime(clusterNow(t), since, unknownSoon); err != nil {
+			t.Fatal(err)
+		}
 		away(t, exporter)
 	}
-	flagged(t, began)
+	flagged(t, began, began)
 	waitTold(t, first)
 
 	b := reserveOn(t, "outage-b", free, 20*time.Minute)
-	bPod := runConsumer(t, b)
+	endOfB := watchEnd(t, b, runConsumer(t, b))
 
-	startController := theController().stop(t)
-	startExporter := exporter.stop(t)
+	_, startController := controller.stop(t)
+	stopped, startExporter := exporter.stop(t)
 	time.Sleep(time.Minute)
-	startController()
-	t.Run("F12_11", unknown)
-	t.Run("F12_6b", func(t *testing.T) {
-		endsByItself(t, b, bPod, func() { look(t) })
+	running := startController()
+	if !t.Run("F12_11", func(t *testing.T) { unknown(t, running) }) || !t.Run("F12_6b", func(t *testing.T) {
+		endOfB(t, func() { look(t) })
 		away(t, exporter)
-	})
-	t.Run("F3_4", func(t *testing.T) {
+	}) || !t.Run("F3_4", func(t *testing.T) {
 		poll(t, figuresGone, "the pages without figures, with why and what to do", func(context.Context) (bool, string) {
 			look(t)
 			row, problems, err := pages.figures(node)
@@ -284,9 +327,11 @@ func TestCardOutage(t *testing.T) {
 			return err == nil, fmt.Sprint(err)
 		})
 		away(t, exporter)
-	})
+	}) {
+		return
+	}
 	back := startExporter()
-	t.Run("F3_4b", func(t *testing.T) {
+	if !t.Run("F3_4b", func(t *testing.T) {
 		poll(t, 10*time.Minute, "the pages with new figures", func(context.Context) (bool, string) {
 			look(t)
 			row, problems, err := pages.figures(node)
@@ -295,14 +340,17 @@ func TestCardOutage(t *testing.T) {
 			}
 			return err == nil, fmt.Sprint(err)
 		})
-	})
-	t.Run("F12_11b", func(t *testing.T) { flagged(t, back) })
-	t.Run("F12_1", func(t *testing.T) { threeAgree(t, set, free, node) })
+	}) || !t.Run("F12_11b", func(t *testing.T) { flagged(t, back, stopped) }) ||
+		!t.Run("F12_1", func(t *testing.T) { threeAgree(t, set, free, tool) }) {
+		return
+	}
 
-	startExporter = exporter.stop(t)
-	t.Run("F12_6", unknown)
+	stopped, startExporter = exporter.stop(t)
+	if !t.Run("F12_6", func(t *testing.T) { unknown(t, stopped) }) {
+		return
+	}
 	back = startExporter()
-	t.Run("F12_6c", func(t *testing.T) { flagged(t, back) })
+	t.Run("F12_6c", func(t *testing.T) { flagged(t, back, stopped) })
 	t.Run("F12_6d", func(t *testing.T) { toldOnce(t, first) })
 }
 
@@ -314,55 +362,61 @@ func away(t *testing.T, s switched) {
 	}
 }
 
-// endsByItself waits until the reservation is Expired and its pod and claim are
-// gone: not before its end, and at most 3.5 minutes after it.
-func endsByItself(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod, meanwhile func()) {
+// watchEnd reads what the reservation holds now, and returns what waits for its end by its
+// own time (ownEnd).
+func watchEnd(t *testing.T, ga *v1alpha1.GPUReservation, pod *corev1.Pod) func(t *testing.T, meanwhile func()) {
 	t.Helper()
-	end := ga.Status.ExpiresAt.Time
-	gone := func(ctx context.Context, obj client.Object, uid types.UID) (bool, error) {
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)
-		return apierrors.IsNotFound(err) || err == nil && obj.GetUID() != uid, client.IgnoreNotFound(err)
-	}
 	claim := getClaim(t, ga.Namespace, ga.Status.ClaimName)
-	poll(t, untilCluster(t, end)+210*time.Second, ga.Name+" ended by its own time", func(ctx context.Context) (bool, string) {
-		meanwhile()
-		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
-			return false, err.Error()
-		}
-		noPod, podErr := gone(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: pod.Namespace, Name: pod.Name}}, pod.UID)
-		noClaim, claimErr := gone(ctx, &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: claim.Namespace, Name: claim.Name}}, claim.UID)
-		seen := fmt.Sprintf("phase %s, pod gone %v, claim gone %v, %v", cur.Status.Phase, noPod, noClaim, errors.Join(podErr, claimErr))
-		if cur.UID != ga.UID || clusterNow(t).Before(end) && (cur.Status.Phase != v1alpha1.PhaseReserved || noPod || noClaim) { //nolint:contextcheck // it bounds its read with its own timeout
-			t.Fatalf("before its end %s: %s", end, seen)
-		}
-		return cur.Status.Phase == v1alpha1.PhaseExpired && noPod && noClaim, seen
-	})
+	w := ownEnd{reservation: ga.UID, pod: pod.UID, claim: claim.UID, end: ga.Status.ExpiresAt.Time, long: endsSoon, apart: 45 * time.Second}
+	return func(t *testing.T, meanwhile func()) {
+		t.Helper()
+		poll(t, untilCluster(t, w.end)+w.long+time.Minute, ga.Name+" ended by its own time", func(context.Context) (bool, string) {
+			meanwhile()
+			var l endLook
+			var cur v1alpha1.GPUReservation
+			if err := again(func(ctx context.Context) error { //nolint:contextcheck // it bounds its read with its own timeout
+				return errors.Join(l.reservation.read(ctx, ga, &cur), l.pod.read(ctx, pod, &corev1.Pod{}), l.claim.read(ctx, claim, &resourcev1.ResourceClaim{}))
+			}); err != nil {
+				t.Fatal(err)
+			}
+			l.phase, l.at = cur.Status.Phase, clusterNow(t) //nolint:contextcheck // it bounds its read with its own timeout
+			over, err := w.look(l)
+			if err != nil {
+				t.Fatalf("%s: %v", ga.Name, err)
+			}
+			return over, fmt.Sprintf("%+v", l)
+		})
+	}
+}
+
+// read is a look at what has the name of obj now, by cur.
+func (o *seenObject) read(ctx context.Context, obj, cur client.Object) error {
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), cur); err != nil {
+		*o = seenObject{}
+		return client.IgnoreNotFound(err)
+	}
+	*o = seenObject{cur.GetUID(), cur.GetDeletionTimestamp() != nil}
+	return nil
 }
 
 // threeAgree loads a slice of the size and is red unless the product, the exporter
 // and the card's own tool agree about it.
-func threeAgree(t *testing.T, set usageSettings, size, node string) {
+func threeAgree(t *testing.T, set usageSettings, size string, tool cardTool) {
 	t.Helper()
-	began, ns := clusterNow(t), exporterNamespace(t)
 	u := loadOf(t, reserveOn(t, "outage-load", size, time.Hour))
-	figuresAgree(t, set, u, began, func() {
+	figuresAgree(t, set, u, func() {
 		poll(t, 3*time.Minute, "the exporter and the card's own tool agree", func(ctx context.Context) (bool, string) {
-			cut, err := cardTool(ctx, t, ns, node, "mig", "-lgi")
+			instance, err := tool.instance(ctx, u.target.profile)
 			if err != nil {
 				return false, err.Error()
 			}
-			instance, err := toolInstance(cut, u.target.profile)
-			if err != nil {
-				return false, err.Error()
-			}
-			tool, err := readCard(ctx, t, ns, node)
+			says, err := tool.read(ctx)
 			if err != nil {
 				return false, err.Error()
 			}
 			read, err := u.ask(ctx, u.target, 0, u.started)
 			if err == nil {
-				err = toolAgrees(read, tool, instance)
+				err = toolAgrees(read, says, instance)
 			}
 			return err == nil, fmt.Sprint(err)
 		})
@@ -427,28 +481,32 @@ func TestCardObserve(t *testing.T) {
 	t.Run("F3_5", func(t *testing.T) {
 		const o = "/admin/observe"
 		key, _ := cardHistoryOf(t, ga)
-		files := map[string]string{}
-		for _, path := range []string{
-			o, o + "/cards", o + "/cards/" + key.Name, o + "/time", o + "/problems",
-			o + "/models.csv", observeCardsCSV, observeProblemsCSV, o + "/time/hours.csv", o + "/time/days.csv", o + "/time/teams.csv",
+		const model, late = "model", 9 * time.Minute // a pool's hour is written when it ends
+		for path, want := range map[string]struct {
+			text    string
+			columns []string
+			above0  string // a column with a figure above 0
+			wait    time.Duration
+		}{
+			o: {text: "<h1>Fleet overview"}, o + "/cards": {text: "<h1>Cards"}, o + "/cards/" + key.Name: {text: "<h1>Card 0, "},
+			o + "/time": {text: "<h1>Over time"}, o + "/problems": {text: "<h1>Problems"},
+			observeProblemsCSV:    {columns: []string{"level", "problem", "fix", "no_data_reason"}},
+			o + "/time/teams.csv": {columns: []string{"pool", "team", "gb_hours", "share_percent"}},
+			o + "/models.csv":     {text: card.first.model, columns: []string{model}, above0: "cards"},
+			observeCardsCSV:       {text: card.first.model, columns: []string{model}, above0: "compute_percent"},
+			o + "/time/hours.csv": {above0: "capacity_gb", wait: late}, o + "/time/days.csv": {above0: "hours_counted", wait: late},
 		} {
-			body, err := pages.file(path)
-			if err != nil {
-				t.Error(err)
-			}
-			files[path] = body
-		}
-		for path, column := range map[string]string{
-			o + "/models.csv": "cards", o + "/time/hours.csv": "capacity_gb", o + "/time/days.csv": "hours_counted", observeCardsCSV: "compute_percent",
-		} {
-			if v, err := most(files[path], column); err != nil || !(v > 0) {
-				t.Errorf("%s: %s is at most %v (%v), want more than 0", path, column, v, err)
-			}
-		}
-		for _, path := range []string{o + "/models.csv", observeCardsCSV} {
-			if !strings.Contains(files[path], card.first.model) {
-				t.Errorf("%s does not name the model %s", path, card.first.model)
-			}
+			poll(t, want.wait, path+" has what it must have", func(context.Context) (bool, string) {
+				body, err := pages.file(path)
+				if err == nil && want.columns != nil {
+					_, err = csvRows(body, want.columns...)
+				}
+				highest := 1.0
+				if err == nil && want.above0 != "" {
+					highest, err = most(body, want.above0)
+				}
+				return err == nil && highest > 0 && strings.Contains(body, want.text), fmt.Sprintf("%q in it %v, %s at most %v, %v", want.text, strings.Contains(body, want.text), want.above0, highest, err)
+			})
 		}
 	})
 	t.Run("F14_1", func(t *testing.T) {
@@ -456,11 +514,11 @@ func TestCardObserve(t *testing.T) {
 		for _, ep := range metricsEndpoints {
 			jobs = append(jobs, ep.service)
 		}
-		ask := thanosQuery(t, fmt.Sprintf("up{namespace=%q}", portalNamespace))
+		ask := thanosQuery(t, fmt.Sprintf("up{namespace=%q}[2m]", portalNamespace))
 		poll(t, time.Minute, "the user workload monitoring alone reads the product", func(context.Context) (bool, string) {
 			r, err := ask()
 			if err == nil {
-				err = userStackReads(r, jobs)
+				err = userStackReads(r, jobs, clusterNow(t)) //nolint:contextcheck // it bounds its read with its own timeout
 			}
 			return err == nil, fmt.Sprint(err)
 		})
@@ -502,14 +560,10 @@ func (p cardPlan) sevenSmall() v1alpha1.GPUNodeLayoutCard {
 // again every minute.
 func (p cardPlan) ask(t *testing.T, cards []v1alpha1.GPUNodeLayoutCard, phase string, plan []v1alpha1.GPUNodeLayoutCard, right func(s *v1alpha1.GPUNodeLayoutStatus) bool) {
 	t.Helper()
-	cur := p.obj.DeepCopy()
-	before := cur.DeepCopy()
-	cur.Spec.Cards = cards
-	if err := k8sClient.Patch(opContext(t), cur, client.MergeFrom(before)); err != nil {
+	if err := changeSame(k8sClient, p.obj, map[string]any{"spec": map[string]any{"cards": cards}}); err != nil {
 		t.Fatalf("ask for the layout %+v: %v", cards, err)
 	}
-	p.obj.Spec = *cur.Spec.DeepCopy()
-	asked := cur.Generation
+	cur, asked := p.obj.DeepCopy(), p.obj.Generation
 	poll(t, 4*time.Minute, fmt.Sprintf("the plan for %+v is %s", cards, phase), func(ctx context.Context) (bool, string) {
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(p.obj), cur); err != nil {
 			return false, err.Error()
@@ -545,6 +599,9 @@ func TestCardLayout(t *testing.T) {
 	cut, small := plan.cut(cutOf(devices, card.first.driver)), []v1alpha1.GPUNodeLayoutCard{plan.sevenSmall()}
 	_, ga := reservedAssignment(t, "layout")
 	holder := ga.Namespace + "/" + ga.Name
+	if len(cut.Profiles) < 2 {
+		t.Fatalf("the card is cut as %v, this test needs a mixed cut", cut.Profiles)
+	}
 
 	t.Run("F1_1", func(t *testing.T) {
 		plan.ask(t, nil, "Ready", nil, func(s *v1alpha1.GPUNodeLayoutStatus) bool { return shows(s, cut, holder) })
@@ -561,17 +618,16 @@ func TestCardLayout(t *testing.T) {
 		plan.ask(t, small, "Ready", small, func(s *v1alpha1.GPUNodeLayoutStatus) bool {
 			return shows(s, cut) && slices.Equal(s.Changed, []int32{0}) && len(s.ModeChanges) == 0
 		})
+		whole := []v1alpha1.GPUNodeLayoutCard{plan.whole()}
+		plan.ask(t, whole, "Ready", whole, func(s *v1alpha1.GPUNodeLayoutStatus) bool {
+			return shows(s, cut) && slices.Equal(s.Changed, []int32{0}) && slices.Equal(s.ModeChanges, []int32{0})
+		})
 	})
 	t.Run("F1_4", func(t *testing.T) {
 		if after := asIs(); after != before {
 			t.Errorf("the node and its devices before:\n%s\nand after the plans:\n%s", before, after)
 		}
 	})
-}
-
-// getClaimObject names the reservation's claim.
-func getClaimObject(ga *v1alpha1.GPUReservation) *resourcev1.ResourceClaim {
-	return &resourcev1.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: ga.Namespace, Name: ga.Status.ClaimName}}
 }
 
 // handMadeClaim is a claim on a device of the card that no reservation made, by a
@@ -603,8 +659,8 @@ func TestCardWhole(t *testing.T) {
 			return shows(s, whole[0]) && slices.Equal(s.Changed, []int32{0}) && slices.Equal(s.ModeChanges, []int32{0})
 		})
 	})
-	// The plan that TestCardLayout could make of the cut card is this one by rule: what
-	// was asked for. Here it must be the card as it is now.
+	// By rule a plan is what was asked for, and nothing changes when that is the card as
+	// it is now.
 	t.Run("F1_6", func(t *testing.T) {
 		plan.ask(t, whole, "Ready", whole, func(s *v1alpha1.GPUNodeLayoutStatus) bool {
 			return shows(s, whole[0]) && len(s.Changed) == 0 && len(s.ModeChanges) == 0
@@ -622,11 +678,12 @@ func TestCardWhole(t *testing.T) {
 
 // TestCardLeftEmpty is the last scenario of use, idle and outage: no pod of the run,
 // no claim and no program is on the card, and the exporter has read each of its slices
-// twice since then without use.
+// twice since then without use. In use and idle nothing showed that the card's own tool
+// sees the program of a load, as F12_1 does in outage: there the exporter is the proof.
 func TestCardLeftEmpty(t *testing.T) {
 	requireRealCard(t)
 	node, devices := cardOf(t)
-	ns, driver := exporterNamespace(t), card.first.driver
+	ns, driver, tool := exporterNamespace(t), card.first.driver, newCardTool(t, node)
 	poll(t, 2*time.Minute, "nothing on the card", func(ctx context.Context) (bool, string) {
 		var pods corev1.PodList
 		var claims resourcev1.ResourceClaimList
@@ -648,10 +705,10 @@ func TestCardLeftEmpty(t *testing.T) {
 				return false, fmt.Sprintf("the claim %s/%s holds a device", claims.Items[i].Namespace, claims.Items[i].Name)
 			}
 		}
-		tool, err := readCard(ctx, t, ns, node)
-		return err == nil && tool.programs == 0, fmt.Sprintf("%d pods of the run gone, the card's own tool: %+v, %v", started, tool, err)
+		says, err := tool.read(ctx)
+		return err == nil && len(says.programs) == 0, fmt.Sprintf("%d pods of the run gone, the card's own tool: %+v, %v", started, says, err)
 	})
-	after, ask := clusterNow(t), askExporter(t)
+	after, ask := clusterNow(t).Add(sampleAge), askExporter(t) // the last load may show until then
 	targets, number := map[string]exporterTarget{}, map[string]int{}
 	for _, d := range devices {
 		size, _ := deviceMemory(d.Device, driver)
@@ -663,7 +720,7 @@ func TestCardLeftEmpty(t *testing.T) {
 		number[to.profile]++
 	}
 	for _, profile := range slices.Sorted(maps.Keys(targets)) {
-		poll(t, 4*time.Minute, "each slice "+profile+" at zero in two new readings", func(ctx context.Context) (bool, string) {
+		poll(t, sampleAge+4*time.Minute, "each slice "+profile+" at zero in two new readings", func(ctx context.Context) (bool, string) {
 			read, err := ask(ctx, targets[profile], 0, after)
 			if err == nil {
 				err = slicesAtZero(read, number[profile])

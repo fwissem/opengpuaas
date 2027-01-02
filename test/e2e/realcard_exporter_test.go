@@ -231,11 +231,15 @@ func exporterSample(v []json.RawMessage) (time.Time, float64, error) {
 
 // thanosResult is the part of a Prometheus query answer the test reads.
 type thanosResult struct {
-	Status string `json:"status"`
-	Data   struct {
-		Result []struct {
-			Metric map[string]string `json:"metric"`
-			Value  []any             `json:"value"`
+	Status   string   `json:"status"`
+	Warnings []string `json:"warnings"`
+	Infos    []string `json:"infos"`
+	Data     struct {
+		ResultType string `json:"resultType"`
+		Result     []struct {
+			Metric map[string]string   `json:"metric"`
+			Value  []any               `json:"value"`
+			Values [][]json.RawMessage `json:"values"` // of a range
 		} `json:"result"`
 	} `json:"data"`
 }

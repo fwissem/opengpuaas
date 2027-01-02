@@ -353,24 +353,16 @@ func exporterNamespace(t *testing.T) string {
 	return usage.DefaultPrometheusNamespace
 }
 
-// cardOf is the node of the one real card, and what the driver publishes of it.
+// cardOf is the node of the one real card of the run, and what the driver publishes of it.
 func cardOf(t *testing.T) (node string, devices []publishedDevice) {
 	t.Helper()
 	var published resourcev1.ResourceSliceList
 	if err := k8sClient.List(opContext(t), &published); err != nil {
 		t.Fatalf("list resource slices: %v", err)
 	}
-	devices, err := currentDevices(published.Items, card.first.driver)
+	node, devices, err := onCard(published.Items, card.first.driver, cardUUID)
 	if err != nil {
 		t.Fatal(err)
-	}
-	for _, s := range published.Items {
-		if s.Spec.Driver == card.first.driver && s.Spec.NodeName != nil {
-			node = *s.Spec.NodeName
-		}
-	}
-	if node == "" || len(devices) == 0 {
-		t.Fatalf("the driver %s publishes %d devices on the node %q", card.first.driver, len(devices), node)
 	}
 	return node, devices
 }
@@ -434,8 +426,21 @@ var errPodReplaced = errors.New("the pod is another one or being deleted")
 // startedPods are the pods that startPod made in this run, by uid.
 var startedPods sync.Map
 
-// startPod creates the pod and waits until it runs; pod is then the one of the
-// cluster. The time covers the first pull of the load's image.
+// samePod is an error unless the pod is still the one that was created, and not being
+// deleted; cur is it as it is now.
+func samePod(ctx context.Context, pod *corev1.Pod) (cur *corev1.Pod, err error) {
+	cur = &corev1.Pod{}
+	if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), cur); err != nil {
+		return cur, err
+	}
+	if cur.UID != pod.UID || cur.DeletionTimestamp != nil {
+		return cur, fmt.Errorf("pod %s, uid %s, was %s: %w", pod.Name, cur.UID, pod.UID, errPodReplaced)
+	}
+	return cur, nil
+}
+
+// startPod creates the pod and waits until it runs, that one and no other of its name; pod
+// is then the one of the cluster. The time covers the first pull of the load's image.
 func startPod(t *testing.T, pod *corev1.Pod) {
 	t.Helper()
 	if err := k8sClient.Create(opContext(t), pod); err != nil {
@@ -443,9 +448,14 @@ func startPod(t *testing.T, pod *corev1.Pod) {
 	}
 	startedPods.Store(pod.UID, pod.Namespace+"/"+pod.Name)
 	poll(t, 5*time.Minute, "pod "+pod.Name+" Running", func(ctx context.Context) (bool, string) {
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+		cur, err := samePod(ctx, pod)
+		if errors.Is(err, errPodReplaced) {
+			t.Fatal(err)
+		}
+		if err != nil {
 			return false, err.Error()
 		}
+		*pod = *cur
 		return pod.Status.Phase == corev1.PodRunning, podSeen(pod)
 	})
 }
@@ -454,13 +464,13 @@ func startPod(t *testing.T, pod *corev1.Pod) {
 // stopped.
 func stillRunning(t *testing.T, pod *corev1.Pod) {
 	t.Helper()
-	var cur corev1.Pod
-	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(pod), &cur); err != nil {
-		t.Fatalf("read pod %s: %v", pod.Name, err)
+	cur, err := samePod(opContext(t), pod)
+	if err != nil {
+		t.Fatalf("read pod %s: %v: %s", pod.Name, err, podSeen(cur))
 	}
 	restarted := slices.ContainsFunc(cur.Status.ContainerStatuses, func(s corev1.ContainerStatus) bool { return s.RestartCount > 0 })
-	if cur.UID != pod.UID || cur.DeletionTimestamp != nil || cur.Status.Phase != corev1.PodRunning || restarted {
-		t.Fatalf("pod %s (uid %s, was %s) no longer runs as it was started: %s", pod.Name, cur.UID, pod.UID, podSeen(&cur))
+	if cur.Status.Phase != corev1.PodRunning || restarted {
+		t.Fatalf("pod %s (uid %s, was %s) no longer runs as it was started: %s", pod.Name, cur.UID, pod.UID, podSeen(cur))
 	}
 }
 
@@ -474,6 +484,9 @@ func podShell(t *testing.T, pod *corev1.Pod, script string) {
 
 func podShellErr(ctx context.Context, t *testing.T, pod *corev1.Pod, script string) error {
 	t.Helper()
+	if _, err := samePod(ctx, pod); err != nil {
+		return err
+	}
 	out, err := exec.CommandContext(ctx, ocBinary(t), "-n", pod.Namespace, "exec", pod.Name, "--", "sh", "-c", script).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("in pod %s, %q: %w: %s", pod.Name, script, err, out)
@@ -638,14 +651,16 @@ func TestUsageFigures(t *testing.T) {
 // peak use, peak memory and hint agree with what the exporter read, not with a
 // figure known beforehand.
 func realUsageFigures(t *testing.T, set usageSettings) {
-	began := clusterNow(t)
+	// The product's first read covers the time just before the reservation, and the
+	// exporter can still show the load of the scenario before this one.
+	time.Sleep(sampleAge + set.lookback)
 	_, ga := reservedAssignment(t, "usage")
-	figuresAgree(t, set, useOf(t, ga), began, func() {})
+	figuresAgree(t, set, useOf(t, ga), func() {})
 }
 
 // figuresAgree loads u's device and is red unless the product's figures are the
-// exporter's. began is before the reservation; underLoad is called while it runs.
-func figuresAgree(t *testing.T, set usageSettings, u *deviceUse, began time.Time, underLoad func()) {
+// exporter's for the same load. underLoad is called while it runs.
+func figuresAgree(t *testing.T, set usageSettings, u *deviceUse, underLoad func()) {
 	t.Helper()
 	ga := u.ga
 	u.busy(t)
@@ -657,14 +672,14 @@ func figuresAgree(t *testing.T, set usageSettings, u *deviceUse, began time.Time
 	time.Sleep(set.wait)
 	stillRunning(t, u.pod)
 	u.idle(t)
-	during, all := u.since(t, u.started), u.since(t, began.Add(-2*time.Minute))
-	t.Logf("the exporter during the load: %+v, in all: %+v", during, all)
+	during := u.since(t, u.started)
+	t.Logf("the exporter during the load: %+v", during)
 	poll(t, set.wait, "the product's figures agree with the exporter's", func(ctx context.Context) (bool, string) {
 		var g v1alpha1.GPUReservation
 		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &g); err != nil {
 			return false, err.Error()
 		}
-		if err := judgeFigures(g.Status.Usage, during, all, ga.Spec.Memory.String(), card.first.sizeList()); err != nil {
+		if err := judgeFigures(g.Status.Usage, during, ga.Spec.Memory.String(), card.first.sizeList()); err != nil {
 			return false, err.Error()
 		}
 		return true, ""

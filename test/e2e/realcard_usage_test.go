@@ -208,15 +208,17 @@ func makeLoadPod(pod *corev1.Pod, image string) {
 	c.Image, c.Command, c.Resources.Limits = image, []string{"sh", "-c", loadPodScript("/tmp", loadProgram)}, nil
 }
 
+// near reports whether a is at most the share of b, or least, away from b.
+func near(a, b, share, least float64) bool { return math.Abs(a-b) <= max(share*b, least) }
+
 // possible reports whether the figures are finite and in range (false for NaN).
 func (r exporterRead) possible() bool {
 	return r.samples > 0 && r.percent >= 0 && r.percent <= 100 && r.bytes >= 0
 }
 
-// judgeFigures compares a reservation's figures with the exporter's: during,
-// the time of the load, which the product must have seen, and all, a longer
-// time around it, above which it can have seen nothing. sizes are the pool's.
-func judgeFigures(u *v1alpha1.GPUReservationUsage, during, all exporterRead, reserved string, sizes []string) error {
+// judgeFigures compares a reservation's figures with the exporter's during the load, of
+// the same device and time: no more and no less. sizes are the pool's.
+func judgeFigures(u *v1alpha1.GPUReservationUsage, during exporterRead, reserved string, sizes []string) error {
 	// The product rounds to whole percents, and may keep memory in MiB.
 	const half, mib = 0.5, 1 << 20
 	if u == nil || u.PeakGPUPercent == nil || u.AverageGPUPercent == nil || u.PeakMemory == nil {
@@ -224,16 +226,16 @@ func judgeFigures(u *v1alpha1.GPUReservationUsage, during, all exporterRead, res
 	}
 	peak, avg, memory := float64(*u.PeakGPUPercent), float64(*u.AverageGPUPercent), u.PeakMemory.Value()
 	switch {
-	case !during.possible() || !all.possible():
-		return fmt.Errorf("the exporter's figures cannot be: %+v, %+v", during, all)
+	case !during.possible():
+		return fmt.Errorf("the exporter's figures cannot be: %+v", during)
 	case during.percent < usage.ActivePercent:
 		return fmt.Errorf("the exporter saw %.2f %% during the load: there was no load to measure", during.percent)
-	case peak < during.percent-half || peak > all.percent+half:
-		return fmt.Errorf("peak %v %%, the exporter saw %.2f during the load and %.2f in all", peak, during.percent, all.percent)
+	case !near(peak, during.percent, 0, half):
+		return fmt.Errorf("peak %v %%, the exporter saw %.2f during the load", peak, during.percent)
 	case avg <= 0 || avg > peak:
 		return fmt.Errorf("average %v %% with a peak of %v %%", avg, peak)
-	case memory < during.bytes-mib || memory > all.bytes+mib:
-		return fmt.Errorf("peak memory %d, the exporter saw %d during the load and %d in all", memory, during.bytes, all.bytes)
+	case !near(float64(memory), float64(during.bytes), 0, mib):
+		return fmt.Errorf("peak memory %d, the exporter saw %d during the load", memory, during.bytes)
 	}
 	want := ""
 	for _, s := range sizes { // smallest first
