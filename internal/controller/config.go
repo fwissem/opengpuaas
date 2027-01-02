@@ -26,17 +26,18 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/inventory"
 	"github.com/fwissem/opengpuaas/internal/pools"
+	"github.com/fwissem/opengpuaas/internal/reservation"
 	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 const (
 	// Finalizer holds a deleted assignment until its claim is released.
-	Finalizer = "opengpuaas.io/release"
+	Finalizer = reservation.Finalizer
 
 	// LabelPartOf marks every object the controller creates.
-	LabelPartOf = "app.kubernetes.io/part-of"
+	LabelPartOf = reservation.LabelPartOf
 	// PartOfValue is the value of LabelPartOf.
-	PartOfValue = "opengpuaas"
+	PartOfValue = reservation.PartOfValue
 	// LabelAssignment names the assignment an object belongs to.
 	LabelAssignment = "opengpuaas.io/assignment"
 	// LabelRole tells what an object is for.
