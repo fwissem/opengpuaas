@@ -482,6 +482,32 @@ func TestIdleUseNeverWritten(t *testing.T) {
 	n.look(t, "a controller that starts", f, metav1.ConditionTrue, 0)
 }
 
+// TestIdleUseWithinTheWritePeriod: a new unused period is written and told at
+// once, though the stored figures are young and no peak changed. Other figures
+// of a period that was told wait as before.
+func TestIdleUseWithinTheWritePeriod(t *testing.T) {
+	n := newIdleSteps(t, 10*time.Minute, true)
+	s := n.teamPublisher.Settings()
+	s.Idle.Threshold = time.Minute
+	n.teamPublisher.settings.Store(&s)
+	now := time.Now().Truncate(time.Second)
+	at := func(seconds int) time.Time { return now.Add(time.Duration(-seconds) * time.Second) }
+	f := usage.Figures{SampledAt: at(180), LastActivity: at(300), IdleSince: at(300)}
+	n.look(t, "flagged", f, metav1.ConditionTrue, 1)
+	first := (*n.sent)[0]
+	f.SampledAt, f.IdleSince = at(100), at(170)
+	ga := n.look(t, "the source was away, never used between", f, metav1.ConditionTrue, 0)
+	if got := ga.Status.Usage.SampledAt.Time; !got.Equal(at(180)) {
+		t.Errorf("sampledAt %s, want %s: figures of the same period wait", got, at(180))
+	}
+	f.SampledAt, f.LastActivity, f.IdleSince = at(30), at(120), at(120)
+	ga = n.look(t, "used and unused again within the write period", f, metav1.ConditionTrue, 1)
+	if reservationNoticeStands(ga, first, now) {
+		t.Error("the notice of the old period still stands")
+	}
+	n.look(t, "a controller that starts", f, metav1.ConditionTrue, 0)
+}
+
 // TestIdleNoticesSwitchedOn: switching the webhook's notice on tells nothing of
 // a period that was told by event, also after an outage; the next period is told
 // by both.

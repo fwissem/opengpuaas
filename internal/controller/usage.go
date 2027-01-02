@@ -564,7 +564,8 @@ func isExpired(ga *v1alpha1.GPUReservation, now time.Time) bool {
 }
 
 // usageDue reports whether the reservation's status.usage and Idle condition
-// must be written: the idle state changed, a peak or the hint changed, or the
+// must be written: the idle state changed, a peak or the hint changed, the GPU
+// was used since and is unused again (a new period to tell, warnIdle), or the
 // stored figures are older than usageWritePeriod and differ. Otherwise the
 // figures wait in the poller: at most one write per reservation per period.
 func usageDue(ga *v1alpha1.GPUReservation, want *v1alpha1.GPUReservationUsage, cond metav1.Condition, now time.Time) bool {
@@ -576,7 +577,8 @@ func usageDue(ga *v1alpha1.GPUReservation, want *v1alpha1.GPUReservationUsage, c
 	if equality.Semantic.DeepEqual(stored, want) {
 		return false
 	}
-	changed := !equality.Semantic.DeepEqual(stored.PeakGPUPercent, want.PeakGPUPercent) ||
+	changed := cond.Status == metav1.ConditionTrue && timeOf(want.LastActivity).After(timeOf(stored.LastActivity)) ||
+		!equality.Semantic.DeepEqual(stored.PeakGPUPercent, want.PeakGPUPercent) ||
 		!equality.Semantic.DeepEqual(stored.PeakMemory, want.PeakMemory) ||
 		!equality.Semantic.DeepEqual(stored.SuggestedSize, want.SuggestedSize)
 	return changed || stored.SampledAt == nil || now.Sub(stored.SampledAt.Time) >= usageWritePeriod
