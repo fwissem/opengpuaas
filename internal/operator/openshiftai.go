@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -538,18 +539,15 @@ func (r *Reconciler) profilesSwitched(ctx context.Context, namespace string) (bo
 }
 
 // switchProfiles sets the switch of the hardware profiles, which the
-// controller follows.
+// controller follows. It writes that key alone: the option's stage runs also
+// when the application was not applied, and the other parameters, the GPU stack
+// switch among them, must wait for the policies.
 func (r *Reconciler) switchProfiles(ctx context.Context, s Settings, on bool) error {
 	was, err := r.profilesSwitched(ctx, s.Namespace)
 	if err != nil || was == on {
 		return err
 	}
-	s.OpenShiftAI, s.OpenShiftAIProfiles = false, on
-	application, err := Render(s)
-	if err != nil {
-		return err
-	}
-	return r.Kube.Apply(ctx, application.Find("ConfigMap", PolicyParamsConfigMap))
+	return r.patchParameter(ctx, s.Namespace, hwprofile.ParamProfiles, strconv.FormatBool(on))
 }
 
 // policyContentAnnotation, on the option's policies, is a digest of the spec

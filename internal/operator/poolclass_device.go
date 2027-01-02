@@ -329,7 +329,10 @@ func (r *Reconciler) putClassRulesBack(ctx context.Context, rules *classRules) e
 			continue
 		}
 		if !rules.unreadRules[policy] && !rules.refuses(policy) {
-			if err := r.applyNamed(ctx, rules.want.Find(policy[0], name)); err != nil {
+			err := r.applyNamed(ctx, rules.want.Find(policy[0], name))
+			if errors.Is(err, errStackSwitchOn) { // the names of the pools are in place all the same
+				ctrl.LoggerFrom(ctx).Error(err, "put back a policy with its earlier device-plugin names; the install pass sees to the rest", "policy", name)
+			} else if err != nil {
 				errs = append(errs, fmt.Errorf("apply %s %s: %w", policy[0], name, err))
 			}
 		}

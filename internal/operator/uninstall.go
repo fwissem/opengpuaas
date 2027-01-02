@@ -286,7 +286,10 @@ func (r *Reconciler) repairPolicies(ctx context.Context, cr *v1alpha1.OpenGPUaaS
 	if want, err = Render(s.WithPolicySettings(settings)); err != nil {
 		return err
 	}
-	ok, _, err := r.applyPolicies(ctx, cr, want[PartPolicies])
+	ok, on, _, err := r.applyPolicies(ctx, cr, want[PartPolicies], false)
+	if on != nil {
+		ctrl.LoggerFrom(ctx).Error(on, "the device-plugin names in the policies stay as they were; the uninstall goes on")
+	}
 	if ok {
 		cr.Status.PolicySettings = &settings
 	}
