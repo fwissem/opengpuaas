@@ -3,36 +3,51 @@
 {{define "content"}}
 <div class="page-header">
   <h1>Pools and cards</h1>
-  <p class="muted">The GPU pools of the cluster: who may use them, and how much. A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.</p>
+  <p class="muted">The GPU pools of the cluster: who may use them, and how much. {{if .AdminP.Managed}}A pool gives the cards of one model; its sizes always come from the driver.{{else}}A pool is a DeviceClass that selects one product name; its sizes always come from the driver. The controller creates a pool's object, the portal changes its settings and never creates or deletes one.{{end}}</p>
 </div>
 {{with .AdminP}}
 {{$csrf := $.CSRF}}{{$field := $.CSRFField}}
-<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.</div>
+<div class="alert alert-info" role="status">{{if .NewPoolsKnown}}New pools are {{if .NewPoolsDefault}}default{{else}}not default{{end}}. {{if .NewPoolsDefault}}A pool the controller detects on the cluster starts open to every team.{{else}}A pool the controller detects on the cluster starts closed: no team can use it until it is granted on the Teams page.{{end}}{{else}}Whether new pools are default cannot be read now.{{end}} This is a setting of the installation: see the <a href="/admin/settings">Settings</a> page.{{if .Managed}} A pool created in the portal starts closed, unless it has settings already.{{end}}</div>
 {{if .LevelsProblem}}<div class="alert alert-warning" role="status">{{.LevelsProblem}}</div>{{end}}
-{{range .Rows}}{{if not .Enabled}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
+{{range .Rows}}{{if and (not .Enabled) (not .State)}}<div class="alert alert-warning" role="status">Pool {{.Title}} is disabled. Its running reservations are not stopped; new reservations and renewals on it are refused for every team.</div>
 {{end}}{{end}}
 {{range .Rows}}{{if .SharingAlert}}<div class="alert alert-danger" role="status">Sharing is not safe in pool {{.Title}}: {{.SharingAlert}}. Slices shared between teams must be MIG slices only; see the preflight check 17 and the sharing policy in the architecture document.</div>
 {{end}}{{end}}
 <section class="card" id="pools">
-  <div class="card-title"><h2>Pools</h2></div>
-  {{if .Rows}}
+  <div class="card-title"><h2>Pools</h2>{{with .Managed}}{{if not .RightsWhy}} <a class="btn btn-primary" href="/admin/new-pool">Create a pool</a>{{end}}{{end}}</div>
+  {{$managed := .Managed}}{{with $managed}}{{with .RightsWhy}}<p class="muted" id="pools-rights">{{.}}</p>{{end}}{{with .ListProblem}}<div class="alert alert-warning" role="status">{{.}}</div>{{end}}{{end}}
+  {{if or .Rows (and $managed $managed.Early)}}
   <table class="table" id="pool-list">
-    <thead><tr><th scope="col">Pool</th><th scope="col">Service level</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th></tr></thead>
+    <thead><tr><th scope="col">Pool</th>{{if $managed}}<th scope="col">State</th>{{end}}<th scope="col">Service level</th><th scope="col">Enabled</th><th scope="col">Quota per team</th><th scope="col">Sizes</th><th scope="col">Cards</th>{{if $managed}}<th scope="col">Page</th>{{end}}</tr></thead>
     <tbody>
     {{range .Rows}}
       <tr>
-        <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>
+        <th scope="row"><a href="#pool-{{.Name}}">{{.Title}}</a>{{if .State}}{{with .Model}}<br><span class="muted">{{.}}</span>{{end}}{{end}}
           <details class="tech"><summary>Raw names</summary><dl class="facts"><dt>DeviceClass</dt><dd><code>{{.Name}}</code></dd>{{if .Model}}<dt>Model</dt><dd><code>{{.Model}}</code></dd>{{end}}</dl></details></th>
+        {{if $managed}}<td>{{with .State}}{{.Word}}{{else}}{{if not .Enabled}}Disabled{{else if .Problem}}Not known now{{else}}Open{{end}} <span class="muted">(made by hand)</span>{{end}}</td>{{end}}
         <td>{{if .Default}}<span class="label">Default</span> <span class="muted">Open at every access level.</span>{{else if .Level}}<span class="label">Level {{.Level}}</span> <span class="muted">This level and above.</span>{{else}}<span class="label">Grant only</span> <span class="muted">Granted teams only.</span>{{end}}</td>
         <td>{{if .Enabled}}<span class="label label-green">Enabled</span>{{else}}<span class="label">Disabled</span>{{end}}</td>
         <td class="nowrap">{{.QuotaText}}</td>
         <td>{{range $i, $s := .Sizes}}{{if $i}}, {{end}}<span class="nowrap">{{gb $s.Memory}}</span>{{else}}<span class="muted">none published</span>{{end}}</td>
         <td class="num">{{len .Cards}}</td>
+        {{if $managed}}<td>{{if .State}}<a href="/admin/pools/{{.Name}}" aria-label="Pool page of {{.Title}}">Pool page</a>{{end}}</td>{{end}}
       </tr>
     {{end}}
+    {{with $managed}}{{range .Early}}
+      <tr>
+        <th scope="row">{{.Title}}<br><span class="muted">{{.Model}}</span><br><code>{{.Name}}</code></th>
+        <td>{{.State.Word}}</td>
+        <td>-</td><td>-</td><td>-</td><td>-</td><td class="num">-</td>
+        <td><a href="/admin/pools/{{.Name}}" aria-label="Pool page of {{.Title}}">Pool page</a></td>
+      </tr>
+    {{end}}{{end}}
     </tbody>
   </table>
   <p class="muted">The namespace needs an access level. Team restrictions still apply.</p>
+  {{else if and $managed (not $managed.Listed)}}
+  <p class="muted">The portal knows no pool yet. A pool that was just created can be missing here.</p>
+  {{else if .Managed}}
+  {{template "emptystate" (emptyState 3 "No GPU pool yet" "The card models of the cluster are at the end of this page." "/admin/guide" "Open the guide")}}
   {{else}}
   {{template "emptystate" (emptyState 3 "No GPU pool yet" "A cluster administrator adds the pools with their DeviceClasses; each shows here with its cards." "/admin/guide" "Open the guide")}}
   {{end}}
@@ -178,62 +193,11 @@
     <button type="submit" class="btn btn-primary">Save {{.Title}}</button>
   </form>
   {{$p := .}}
-  <h4 id="pricing-{{.Name}}">Price weights of {{.Title}}</h4>
-  <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. An entry keeps the currency it gets when it is added. {{if not .Pricing.NewUnit}}The currency of this installation cannot be read now: look at the currency of a new entry here once it is applied.{{else if eq .Pricing.NewUnit "cost units"}}New entries are in cost units, which are not money: this installation has no currency.{{else}}New entries are in {{.Pricing.NewUnit}}, the currency of this installation: they are amounts of money.{{end}}</p>
-  {{with .Pricing}}
-  <dl class="facts">
-    <dt>Applied pricing</dt><dd>{{if .HasInForce}}{{if .InForcePerGB}}{{.InForcePerGB}} {{.InForceUnit}} per GB-hour{{end}}{{if and .InForcePerGB .InForcePerCard}}; {{end}}{{if .InForcePerCard}}{{.InForcePerCard}} {{.InForceUnit}} per card-hour{{end}}{{if and $p.WholeCard .InForcePerCard .InForcePerGB}} <span class="muted">(the card weight is used on a whole-card pool)</span>{{end}}{{if and (not $p.WholeCard) .InForcePerCard}} <span class="label">card-hour weight: does not apply to sliced hours</span>{{end}}{{else}}<span class="muted">none{{if .Rows}}: hours reserved here are reported as unpriced{{end}}</span>{{end}}</dd>
-    {{if .HasInForce}}<dt>effectiveFrom</dt><dd>{{withLocalTimes .EffectiveFrom}}</dd>{{end}}
-    <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
-  </dl>
-  {{if .TwoLists}}<div class="alert alert-warning" role="status">A second list of prices counts too, because two clocks differed when the prices were changed: an hour can cost less than shown here, or be billed in another currency. The condition <code>PricingApplied</code> of the pool says how; the list is in <code>status.pricingByServerClock</code>.</div>{{end}}
-  {{if not .Rows}}<div class="alert alert-warning" role="status">No price set. Reserved hours appear as unpriced until a price takes effect. Unpriced hours are never reported as zero.</div>{{end}}
-  <details class="advanced"{{if .Rows}} open{{end}}>
-  <summary>Advanced settings: price entries of {{$p.Title}}</summary>
-  {{if .Rows}}
-  <table class="table table-compact">
-    <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th>{{if $p.WholeCard}}<th scope="col" class="num">Cost per card-hour</th>{{end}}<th scope="col">State</th><th scope="col">Action</th></tr></thead>
-    <tbody>
-    {{range .Rows}}<tr><th scope="row" id="price-{{$p.Name}}-{{.Value}}">{{withLocalTimes .Value}}</th><td class="num">{{if .PerGB}}{{.PerGB}}{{with .Unit}} {{.}}{{end}}{{else}}<span class="muted">not set</span>{{end}}{{if and (not $p.WholeCard) .PerCard}}<br><span class="label">{{.PerCard}}{{with .Unit}} {{.}}{{end}} per card-hour: does not apply to sliced hours</span>{{end}}</td>{{if $p.WholeCard}}<td class="num">{{if .PerCard}}{{.PerCard}}{{with .Unit}} {{.}}{{end}}{{else}}<span class="muted">not set</span>{{end}}</td>{{end}}
-      <td>{{if .Applied}}<span class="label label-green">{{.State}}</span>{{else}}<span class="label label-blue">{{.State}}</span>{{end}}{{if .Waits}}<br><span class="muted">currency not known yet: {{if $p.Pricing.HasInForce}}costs an hour only where it is lower than the price before{{else}}hours have no price until it is known{{end}}</span>{{else if not .Unit}}<br><span class="muted">it gets its currency when the controller applies it</span>{{end}}</td>
-      <td>{{if .Removable}}<form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
-        <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
-        <input type="hidden" name="action" value="remove-price">
-        <input type="hidden" name="removePriceFrom" value="{{.Value}}">
-        <button type="submit" class="btn btn-link" id="remove-{{$p.Name}}-{{.Value}}" aria-labelledby="remove-{{$p.Name}}-{{.Value}} price-{{$p.Name}}-{{.Value}} pricing-{{$p.Name}}">Remove</button>
-      </form>{{else if .Applied}}<span class="muted">kept: a change never rewrites the past</span>{{else}}<span class="muted">its day has begun: the controller applies it</span>{{end}}</td></tr>
-    {{end}}
-    </tbody>
-  </table>
-  {{end}}
-  <form method="post" action="/admin/pools/{{$p.Name}}" class="form">
-    <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-    <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
-    <input type="hidden" name="action" value="add-price">
-    <div class="field">
-      <label for="priceFrom-{{$p.Name}}">Starts at 00:00 UTC on</label>
-      <input type="date" id="priceFrom-{{$p.Name}}" name="priceFrom" value="{{.Tomorrow}}" min="{{.Tomorrow}}" required>
-      <p class="muted">A later day than today ({{.Today}} UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).</p>
-    </div>
-    <div class="field">
-      <label for="costPerGBHour-{{$p.Name}}">Cost per GB-hour ({{or .NewUnit "currency not known"}})</label>
-      <input type="text" inputmode="decimal" id="costPerGBHour-{{$p.Name}}" name="costPerGBHour" size="12" maxlength="16" placeholder="0.55">
-      <p class="muted">{{if $p.WholeCard}}Used on a whole-card pool only when no card weight is set.{{else}}Up to 9 digits and 6 decimals.{{end}}</p>
-    </div>
-    {{if $p.WholeCard}}<div class="field">
-      <label for="costPerCardHour-{{$p.Name}}">Cost per card-hour ({{or .NewUnit "currency not known"}})</label>
-      <input type="text" inputmode="decimal" id="costPerCardHour-{{$p.Name}}" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
-      <p class="muted">Whole-card pools use this weight when set. Enter at least one cost.</p>
-    </div>{{end}}
-    <button type="submit" class="btn btn-secondary">Add price entry</button>
-  </form>
-  </details>
-  {{end}}
+  {{template "poolpricing" (priceBlock . $csrf $field)}}
   <details class="advanced"{{if .Maintenance.Rows}} open{{end}}>
   <summary>Advanced settings: maintenance of {{.Title}}</summary>
   <h4 id="maintenance-{{$p.Name}}">Maintenance</h4>
-  <p class="muted">New reservations and renewals cannot run past the maintenance start. Running reservations continue. Their teams receive a notice. A reservation ending exactly then holds the card through its expiry grace period. Remove the entry after maintenance.</p>
+  <p class="muted">New reservations and renewals cannot run past the maintenance start. Running reservations continue. Their teams see the date on My reservations; warn them yourself with the text under Teams to warn. A reservation ending exactly then holds the card through its expiry grace period. Remove the entry after maintenance.</p>
   {{with .Maintenance}}
   {{if .Rows}}
   <table class="table table-compact">
@@ -244,7 +208,7 @@
       <td>{{range .Holders}}<p><code>{{.Name}}</code>, team {{if .Team}}{{.Team}}{{else}}<span class="muted">none</span>{{end}}, {{withLocalTimes .Ends}}{{if .AfterStart}} <span class="label label-orange">ends after maintenance starts</span>{{end}}</p>{{else}}<span class="muted">none</span>{{end}}</td>
       <td><form method="post" action="/admin/pools/{{$p.Name}}" class="inline-form">
         <input type="hidden" name="{{$field}}" value="{{$csrf}}">
-        <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
+        <input type="hidden" name="resourceVersion" value="{{$p.Version}}"><input type="hidden" name="generation" value="{{$p.Generation}}">
         <input type="hidden" name="action" value="clear-maintenance">
         <input type="hidden" name="maintenanceCard" value="{{.Card}}">
         <button type="submit" class="btn btn-link" aria-label="Clear the maintenance of {{.Card}} of {{$p.Title}}">Clear</button>
@@ -274,7 +238,7 @@
     </div>
     <div class="field">
       <label for="maintenanceFrom-{{$p.Name}}">In maintenance from (UTC; it is now {{.Now}} UTC)</label>
-      <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Min}}" step="60" required>
+      <input type="datetime-local" id="maintenanceFrom-{{$p.Name}}" name="maintenanceFrom" min="{{.Min}}" value="{{.Proposed}}" step="60" required>
       <p class="muted">A date and time in UTC, to the minute, in the future. A card already in maintenance moves to the new date. The browser shows the date in its own order (month/day/year in most).</p>
     </div>
     <button type="submit" class="btn btn-secondary">Put in maintenance</button>
@@ -298,6 +262,10 @@
 </section>
 {{end}}
 <h2>Card models without a pool</h2>
+{{with .Managed}}
+{{with .ModelsWhy}}<p class="muted">{{.}}</p>{{end}}
+{{with .Models}}<ul id="free-models">{{range .}}<li><strong>{{.Model}}</strong>, {{.Where}}{{if .Fits}} <a href="/admin/new-pool?model={{.Model}}">Create a pool for {{.Model}}</a>{{end}}</li>{{end}}</ul>{{end}}
+{{else}}
 <p class="muted">Card models of the pools' drivers that the ResourceSlices list and that no configured pool selects. A pool is a DeviceClass that selects one product name.</p>
 <details class="tech"><summary>Technical details</summary><p>Configured pools: {{range $i, $p := .Pools}}{{if $i}}, {{end}}<code>{{$p}}</code>{{else}}none{{end}}.</p></details>
 <p class="muted">A catch-all pool for every card is out of scope here: each pool selects one model.</p>
@@ -329,6 +297,7 @@
 </section>
 {{else}}
 <p class="muted">Every card model has a pool.</p>
+{{end}}
 {{end}}
 {{end}}
 {{end}}

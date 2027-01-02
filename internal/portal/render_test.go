@@ -2,6 +2,7 @@ package portal
 
 import (
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -212,8 +213,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 	n := quotaFixture(t)
 	setLevel(n, "team-b", "")
 	pages["alice no access refusal /assign"] = n.postForm(t, routeAssign, "alice", assignForm("team-b", "pool-a", "20Gi", "1h", ""), true).Body.String()
-	// The usage charts (decision 38): a slice gone idle with its release
-	// scheduled, whole cards at work with their power and a gap in the
+	// The usage charts (decision 38): a slice gone idle,
+	// whole cards at work with their power and a gap in the
 	// readings, and a reservation without a reading yet; 24 hours and 14
 	// days.
 	u := newTestServer(t)
@@ -326,6 +327,8 @@ func renderPagesToDir(t *testing.T, dir string) {
 	pages["root node off confirm"] = nd.do(http.MethodGet, "/admin/nodes/node-a/managed?managed=false", "root").Body.String()
 	pages["root node back refused"] = nd.do(http.MethodGet, "/admin/nodes/node-b/managed?managed=true", "root").Body.String()
 
+	maps.Copy(pages, managedPoolPages(t))
+
 	// The rest of the pages, for the accessibility check (decision 43): the
 	// approvals queue with a request to approve and one held, the Lifetime
 	// rows of a user, a pool with cards in maintenance, the administrator's
@@ -346,7 +349,7 @@ func renderPagesToDir(t *testing.T, dir string) {
 	m := newWriteServer(t)
 	m.clk.Advance(maintNow.Sub(m.clk.Now()))
 	maintenance := poolSave(m.kube.pool("pool-a").ResourceVersion, "action", "set-maintenance", "maintenanceTarget", "node:node-a", "maintenanceFrom", "2026-12-13T08:15")
-	if rec := m.adminPost(t, "/admin/pools/pool-a", "root", maintenance, true); rec.Code != http.StatusSeeOther {
+	if rec := m.adminTwice(t, "/admin/pools/pool-a", maintenance); rec.Code != http.StatusSeeOther {
 		t.Fatalf("set the maintenance: %d %s", rec.Code, rec.Body.String())
 	}
 	pages["root maintenance /admin/pools"] = m.do(http.MethodGet, routeAdminPools, "root").Body.String()

@@ -58,6 +58,13 @@ export async function pickRow(w, pool, re, what) {
   await w.page.locator('select#size').selectOption(await rows.nth(i).getAttribute('value'));
 }
 
+// sliceRow matches the row of a slice by its size as the page says it, with
+// tail after the word "slice". The size is the fixtures' (a real card has other
+// sizes than the simulated ones), 20 GB without one. Nothing that only ends in
+// the size matches: "9.5 GB" is not found in "39.5 GB".
+export const sliceRow = (w, tail = '', text = w.fx.sliceText || '20 GB') =>
+  new RegExp(`(?<![\\d.])${text.replaceAll('.', '\\.').replaceAll(' ', '\\s*')} slice${tail}`);
+
 // chooseNamespace picks the namespace when alice may deploy to several: the
 // list of sizes follows the namespace, so the page loads again.
 export async function chooseNamespace(w, namespace) {
@@ -104,3 +111,6 @@ export async function zones(w, scope = w.page.locator('main')) {
 export const toastBox = (w) => w.page.locator('#toasts .pf-v6-c-alert, [data-toast]');
 // It reads the page's log of messages too: the alert is gone 8 s after it shows.
 export const toast = (w, text) => w.seeToast(toastBox(w), text, `the message "${text}"`);
+
+// FORM_ACTION_BLOCKED is Chromium's console error for a form submission that form-action 'self' blocks (two wordings across versions).
+export const FORM_ACTION_BLOCKED = /^(Sending form data to '[^']*' violates the following Content Security Policy directive: "form-action 'self'"\. The request has been blocked\.|Refused to send form data to '[^']*' because it violates the following Content Security Policy directive: "form-action 'self'"\.)\s*$/;

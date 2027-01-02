@@ -130,8 +130,8 @@ GAP-1: neither guide nor portal has a team admin. A team has no role of its own:
 | A11 | `/admin/pools` | Open **Pools and cards**. | Table of pools with a link per pool (`#pool-...`); per pool the cards with slices and the holder's team; "Demand" line with link **How this works**; section "Card models without a pool". | no | pools A-C |
 | A12 | `/admin/pools` | In a pool form change **Display name** and **Quota per team (GB of GPU memory)** upward, click **Save <pool>**. | Toast "Pool saved."; the new name shows. | no | pools |
 | A13 | `/admin/pools` | Untick **Pool enabled**, or lower **Quota per team**, click **Save <pool>**. | Page "Change pool P?", button **Save**, link **Cancel**. | yes | pools |
-| A14 | `/admin/pools` | Open **Advanced settings: price entries of P**; set **Starts at 00:00 UTC on**, **Cost per GB-hour**, with the currency of the installation (or cost units) in brackets, click **Add price entry**; later **Remove**. | Toasts "Price entry added." and "Entry removed." | no (Remove is one entry; no page) | pools |
-| A15 | `/admin/pools` | Open **Advanced settings: maintenance of P**; choose **Card or node**, set **In maintenance from (UTC; ...)** in the future, click **Put in maintenance**. | Toast "Card put in maintenance."; the card shows the label **Maintenance from ...** on Free GPUs; a user's reservation on the card shows "Maintenance DATE". | no | pool, future date |
+| A14 | `/admin/pools` | Open **Advanced settings: price entries of P**; set **Starts at 00:00 UTC on**, **Cost per GB-hour**, with the currency of the installation (or cost units) in brackets, click **Add price entry**; later **Remove**, then **Remove the price** on the page that asks. | Toasts "Price entry added." and "Entry removed. ..."; the first click on **Remove** writes nothing. | yes, for **Remove**: "Remove the price from DATE of pool P?", with the price from then on; for **Add price entry** only when the price before it gives service levels their own | pools |
+| A15 | `/admin/pools` | Open **Advanced settings: maintenance of P**; choose **Card or node**, set **In maintenance from (UTC; ...)** in the future, click **Put in maintenance**, then the same button on the page that asks. | The first click writes nothing; then toast "Card put in maintenance."; the card shows the label **Maintenance from ...** on Free GPUs; a user's reservation on the card shows "Maintenance DATE". | yes: "Put CARD in maintenance?", with the cards and the date, and a line for each card that had another date | pool, future date |
 | A16 | `/admin/pools` | Click **Clear** on the card's maintenance row. | Page "Clear the maintenance of CARD?", button **Clear**; toast "Maintenance cleared." | yes | A15 done |
 | A17 | `/admin/usage` | Open **Usage and billing**; pick **Month**, **Group by**, click **Show report**. | The same report as `/billing`, for all teams (heading "Consumption and cost, all teams"); the cards "GB-hours this month" and "Reservations started and ended" with SVG charts and, under each, a table. Charts say UTC. Exports **Export CSV** and **Export JSON**. | no | usage records |
 | A18 | `/admin/billing` | Open the old address. | 303 to `/admin/usage`. | no | none |
@@ -181,6 +181,22 @@ For every row the suite also applies the shared checks of section 3, except that
 | B22 | gpu-admin | `/admin/teams/TEAM` | Type `abc`, `-5`, `99999999999` in **Quota override (GB of GPU memory)**, **Save**. | Inline error naming the rule ("Whole GB, at most 1048576"); status 4xx expected; nothing is written. | team |
 | B23 | gpu-admin | `/admin/assignments/NS/NAME/reclaim?uid=...` | Submit with an empty **Reason**. | The browser blocks (`required`). With the check removed: 422, text "Give the reason ...". Nothing is stopped. | R-consumer |
 
+### 2.5 Managed pools (gpu-admin, CI only)
+
+No journey of this section runs on a cluster: a created pool uses up its technical name, and a deletion cannot be undone. `internal/portal/journeys_pools_test.go` gives the reason of each one and checks the stored objects afterwards. The operator does not run in CI, so the pages show a change as asked, not as done.
+
+| ID | Start page | Steps | Expect | Confirm | Fixture |
+|---|---|---|---|---|---|
+| P1 | `/admin/pools` | **Create a pool**, choose the **Card model**, **Check**; **Cancel**; the same again, **Create pool**. | Page "Create pool MODEL?" with the file for Git; toast "Pool created. It is being prepared."; the page of the pool says "Being checked". | yes | a card model without a pool |
+| P2 | `/admin/new-pool` | Double click on **Create pool**. | One pool, and its page. No error page. | yes | as P1 |
+| P3 | `/admin/new-pool` | Delete the session cookie on the confirmation page, then **Create pool**. | The page says "Your session has ended". No pool. | yes | as P1 |
+| P4 | `/admin/pools/POOL` | **Change the nodes**, **Only these**, tick another choice, **Check**, **Change the nodes**. | Page "Change the nodes of pool P?"; toast; the page shows the nodes wanted and those in force. | yes | a pool on two nodes, a reservation on one |
+| P5 | two tabs | Tab 2 opens the page that asks for the deletion; tab 1 changes the nodes; tab 2 confirms. | Tab 2 is asked again: "This changed since you looked. Nothing was written. Read it again." | yes | a pool that nothing holds |
+| P6 | `/admin/pools/POOL` | **Delete the pool** while a reservation holds it. | 409, "cannot be deleted yet"; the reservation with a link to the reservations of its namespace. Nothing is asked. | nothing to confirm | a pool with a reservation |
+| P7 | `/admin/pools/POOL` | **Delete the pool**, **Cancel**; again, **Delete the pool**. | Page "Delete pool P?" says that it cannot be undone; toast; the state is "Deletion asked". | yes | a pool that nothing holds |
+| P8 | `/admin/pools` | Open **Advanced settings: price entries of P**, choose **From now**, set **Cost per GB-hour**, **Add price entry**. | No start is chosen beforehand; toast "Price entry added."; no second start at once is offered, and no **Remove**. | no | a pool that never had a price |
+| P9 | `/admin/pools` | Tick **Pool enabled**, **Save**; **Cancel**; the same again, **Open the pool**. | Page "Open pool P?" says what users will see, the teams with access, the price and "It opens at once."; after Cancel the pool is still closed; toast; the list says Open. | yes | a pool that lacks only the switch |
+
 ## 3. Shared checks
 
 The suite applies these on every page it opens and after every action. They are implemented once in the suite's base helpers.
@@ -209,7 +225,7 @@ JOURNEYS_BROWSER=/usr/bin/google-chrome make journeys
 
 The target prints the report directory. A missing report, a skipped journey or a failed check fails the run. On failure, GitHub keeps reports and screenshots for seven days in the `journey-failures` artifact. Use the journey ID and failing step to reproduce the problem locally.
 
-**Journeys written** (69; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
+**Journeys written** (78; one module per group in `test/workflows/journeys`; a journey is `{ id, persona, needs, run }`, `needs` names the fixtures it reads; `skip` (unused now) would end a journey as skipped with its reason; `isolated` gives it a browser context of its own). The IDs of section 2 they cover:
 
 | Module | Journeys (catalogue IDs) |
 |---|---|
@@ -221,6 +237,7 @@ The target prints the report directory. A missing report, a skipped journey or a
 | `team.mjs` | `T-approve-lifetime` (T1, A23), `T-approve-needs-limit` (T2), `T-refuse-lifetime` (T3), `T-team-quota` (T5, T6, T9), `T-team-switches` (T7, T8), `T-namespace-labels` (T10-T12), `B-own-request` (B20), `B-approve-stale` (B21), `B-team-quota-invalid` (B22) |
 | `bad.mjs` | `B-other-team-namespace` (B4, B7), `B-invalid-values` (B3), `B-double-click` (B9), `B-back-reload` (B13, B14) |
 | `bad2.mjs` | `B-over-quota` (B1), `B-no-access` (B2), `B-no-team-no-level` (B5, B6), `B-stale-forms` (B8), `B-release-twice` (B10), `B-two-tabs` (B11, B12), `B-session-expiry` (B15), `B-csrf` (B16), `B-not-found` (B17), `B-rate-limit` (B18), `B-admin-routes` (T4, B19), `B-reclaim-no-reason` (B23) |
+| `pools.mjs` (CI only) | `P-create` (P1), `P-double-click` (P2), `P-session-ended` (P3), `P-nodes` (P4), `P-two-tabs` (P5), `P-delete-blocked` (P6), `P-delete` (P7), `P-first-price` (P8), `P-open` (P9) |
 
 **Not automated.** The break-glass path (GAP-6) has no page. Parts of journeys that wait on a decision of the cluster are covered where the page shows it (the status `Ready to use`); the stale-session write of B15 (403 or 401 with a stale session) and the reservation that shows "Maintenance DATE" on a user's page (A15) are not walked.
 

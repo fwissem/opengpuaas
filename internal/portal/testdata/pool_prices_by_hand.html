@@ -1,0 +1,174 @@
+<h4 id="pricing-pool-a">Price weights of SIM-A 80 GB</h4>
+  <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. An entry keeps the currency it gets when it is added. New entries are in cost units, which are not money: this installation has no currency.</p>
+  <dl class="facts">
+    <dt>Applied pricing</dt><dd><span class="muted">none</span></dd>
+    <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
+  </dl>
+  <div class="alert alert-warning" role="status">No price set. Reserved hours appear as unpriced until a price takes effect. Unpriced hours are never reported as zero.</div>
+  <details class="advanced">
+  <summary>Advanced settings: price entries of SIM-A 80 GB</summary>
+  <form method="post" action="/admin/pools/pool-a" class="form">
+    <input type="hidden" name="csrf_token" value="TOKEN">
+    <input type="hidden" name="resourceVersion" value="7"><input type="hidden" name="generation" value="1">
+    <input type="hidden" name="action" value="add-price">
+    <div class="field">
+      <label for="priceFrom-pool-a">Starts at 00:00 UTC on</label>
+      <input type="date" id="priceFrom-pool-a" name="priceFrom" value="2026-01-02" min="2026-01-02" required>
+      <p class="muted">A later day than today (2026-01-01 UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).</p>
+    </div>
+    <div class="field">
+      <label for="costPerGBHour-pool-a">Cost per GB-hour (cost units)</label>
+      <input type="text" inputmode="decimal" id="costPerGBHour-pool-a" name="costPerGBHour" size="12" maxlength="16" placeholder="0.55">
+      <p class="muted">Up to 9 digits and 6 decimals.</p>
+    </div>
+    <button type="submit" class="btn btn-secondary">Add price entry</button>
+  </form>
+  </details>
+  <details class="advanced">
+<!-- next pool -->
+<h4 id="pricing-pool-b">Price weights of &lt;script&gt;alert(1)&lt;/script&gt; 80 GB</h4>
+  <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. An entry keeps the currency it gets when it is added. New entries are in cost units, which are not money: this installation has no currency.</p>
+  <dl class="facts">
+    <dt>Applied pricing</dt><dd><span class="muted">none</span></dd>
+    <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
+  </dl>
+  <div class="alert alert-warning" role="status">No price set. Reserved hours appear as unpriced until a price takes effect. Unpriced hours are never reported as zero.</div>
+  <details class="advanced">
+  <summary>Advanced settings: price entries of &lt;script&gt;alert(1)&lt;/script&gt; 80 GB</summary>
+  <form method="post" action="/admin/pools/pool-b" class="form">
+    <input type="hidden" name="csrf_token" value="TOKEN">
+    <input type="hidden" name="resourceVersion" value="7"><input type="hidden" name="generation" value="1">
+    <input type="hidden" name="action" value="add-price">
+    <div class="field">
+      <label for="priceFrom-pool-b">Starts at 00:00 UTC on</label>
+      <input type="date" id="priceFrom-pool-b" name="priceFrom" value="2026-01-02" min="2026-01-02" required>
+      <p class="muted">A later day than today (2026-01-01 UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).</p>
+    </div>
+    <div class="field">
+      <label for="costPerGBHour-pool-b">Cost per GB-hour (cost units)</label>
+      <input type="text" inputmode="decimal" id="costPerGBHour-pool-b" name="costPerGBHour" size="12" maxlength="16" placeholder="0.55">
+      <p class="muted">Used on a whole-card pool only when no card weight is set.</p>
+    </div>
+    <div class="field">
+      <label for="costPerCardHour-pool-b">Cost per card-hour (cost units)</label>
+      <input type="text" inputmode="decimal" id="costPerCardHour-pool-b" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
+      <p class="muted">Whole-card pools use this weight when set. Enter at least one cost.</p>
+    </div>
+    <button type="submit" class="btn btn-secondary">Add price entry</button>
+  </form>
+  </details>
+  <details class="advanced">
+<!-- with prices -->
+<h4 id="pricing-pool-a">Price weights of SIM-A 80 GB</h4>
+  <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. An entry keeps the currency it gets when it is added. New entries are in cost units, which are not money: this installation has no currency.</p>
+  <dl class="facts">
+    <dt>Applied pricing</dt><dd>0.5 EUR per GB-hour; 6.50 EUR per card-hour <span class="label">card-hour weight: does not apply to sliced hours</span></dd>
+    <dt>effectiveFrom</dt><dd><time datetime="2025-12-02T00:00:00Z" title="2025-12-02 00:00 UTC">2 Dec 00:00 UTC</time></dd>
+    <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
+  </dl>
+  <details class="advanced" open>
+  <summary>Advanced settings: price entries of SIM-A 80 GB</summary>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
+    <tbody>
+    <tr><th scope="row" id="price-pool-a-2025-10-03T00:00:00Z"><time datetime="2025-10-03T00:00:00Z" title="2025-10-03 00:00 UTC">3 Oct 00:00 UTC</time></th><td class="num">0.4 cost units</td>
+      <td><span class="label label-green">Applied</span></td>
+      <td><span class="muted">kept: a change never rewrites the past</span></td></tr>
+    <tr><th scope="row" id="price-pool-a-2025-12-02T00:00:00Z"><time datetime="2025-12-02T00:00:00Z" title="2025-12-02 00:00 UTC">2 Dec 00:00 UTC</time></th><td class="num">0.5 EUR<br><span class="label">6.50 EUR per card-hour: does not apply to sliced hours</span></td>
+      <td><span class="label label-green">Applied, in force</span></td>
+      <td><span class="muted">kept: a change never rewrites the past</span></td></tr>
+    <tr><th scope="row" id="price-pool-a-2025-12-22T00:00:00Z"><time datetime="2025-12-22T00:00:00Z" title="2025-12-22 00:00 UTC">22 Dec 00:00 UTC</time></th><td class="num">0.45</td>
+      <td><span class="label label-green">Applied</span><br><span class="muted">currency not known yet: costs an hour only where it is lower than the price before</span></td>
+      <td><span class="muted">kept: a change never rewrites the past</span></td></tr>
+    <tr><th scope="row" id="price-pool-a-2026-01-01T00:00:00Z"><time datetime="2026-01-01T00:00:00Z" title="2026-01-01 00:00 UTC">1 Jan 00:00 UTC</time></th><td class="num">0.6</td>
+      <td><span class="label label-blue">Not yet effective</span><br><span class="muted">it gets its currency when the controller applies it</span></td>
+      <td><span class="muted">its day has begun: the controller applies it</span></td></tr>
+    <tr><th scope="row" id="price-pool-a-2026-01-06T00:00:00Z"><time datetime="2026-01-06T00:00:00Z" title="2026-01-06 00:00 UTC">6 Jan 00:00 UTC</time></th><td class="num">0.7<br><span class="label">7 per card-hour: does not apply to sliced hours</span></td>
+      <td><span class="label label-blue">Not yet effective</span><br><span class="muted">it gets its currency when the controller applies it</span></td>
+      <td><form method="post" action="/admin/pools/pool-a" class="inline-form">
+        <input type="hidden" name="csrf_token" value="TOKEN">
+        <input type="hidden" name="resourceVersion" value="7"><input type="hidden" name="generation" value="1">
+        <input type="hidden" name="action" value="remove-price">
+        <input type="hidden" name="removePriceFrom" value="2026-01-06T00:00:00Z">
+        <button type="submit" class="btn btn-link" id="remove-pool-a-2026-01-06T00:00:00Z" aria-labelledby="remove-pool-a-2026-01-06T00:00:00Z price-pool-a-2026-01-06T00:00:00Z pricing-pool-a">Remove</button>
+      </form></td></tr>
+    </tbody>
+  </table>
+  <form method="post" action="/admin/pools/pool-a" class="form">
+    <input type="hidden" name="csrf_token" value="TOKEN">
+    <input type="hidden" name="resourceVersion" value="7"><input type="hidden" name="generation" value="1">
+    <input type="hidden" name="action" value="add-price">
+    <div class="field">
+      <label for="priceFrom-pool-a">Starts at 00:00 UTC on</label>
+      <input type="date" id="priceFrom-pool-a" name="priceFrom" value="2026-01-02" min="2026-01-02" required>
+      <p class="muted">A later day than today (2026-01-01 UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).</p>
+    </div>
+    <div class="field">
+      <label for="costPerGBHour-pool-a">Cost per GB-hour (cost units)</label>
+      <input type="text" inputmode="decimal" id="costPerGBHour-pool-a" name="costPerGBHour" size="12" maxlength="16" placeholder="0.55">
+      <p class="muted">Up to 9 digits and 6 decimals.</p>
+    </div>
+    <button type="submit" class="btn btn-secondary">Add price entry</button>
+  </form>
+  </details>
+  <details class="advanced">
+<!-- next pool -->
+<h4 id="pricing-pool-b">Price weights of &lt;script&gt;alert(1)&lt;/script&gt; 80 GB</h4>
+  <p class="muted">Every hour is priced at the weight in force at that hour. A new entry applies from 00:00 UTC of its day; hours already counted keep the weight they had, so a change never rewrites the past. An entry keeps the currency it gets when it is added. New entries are in cost units, which are not money: this installation has no currency.</p>
+  <dl class="facts">
+    <dt>Applied pricing</dt><dd>0.5 EUR per GB-hour; 6.50 EUR per card-hour <span class="muted">(the card weight is used on a whole-card pool)</span></dd>
+    <dt>effectiveFrom</dt><dd><time datetime="2025-12-02T00:00:00Z" title="2025-12-02 00:00 UTC">2 Dec 00:00 UTC</time></dd>
+    <dt>Written by</dt><dd>the controller (status.appliedPricing), read-only here</dd>
+  </dl>
+  <div class="alert alert-warning" role="status">A second list of prices counts too, because two clocks differed when the prices were changed: an hour can cost less than shown here, or be billed in another currency. The condition <code>PricingApplied</code> of the pool says how; the list is in <code>status.pricingByServerClock</code>.</div>
+  <details class="advanced" open>
+  <summary>Advanced settings: price entries of &lt;script&gt;alert(1)&lt;/script&gt; 80 GB</summary>
+  <table class="table table-compact">
+    <thead><tr><th scope="col">From</th><th scope="col" class="num">Cost per GB-hour</th><th scope="col" class="num">Cost per card-hour</th><th scope="col">State</th><th scope="col">Action</th></tr></thead>
+    <tbody>
+    <tr><th scope="row" id="price-pool-b-2025-10-03T00:00:00Z"><time datetime="2025-10-03T00:00:00Z" title="2025-10-03 00:00 UTC">3 Oct 00:00 UTC</time></th><td class="num">0.4 cost units</td><td class="num"><span class="muted">not set</span></td>
+      <td><span class="label label-green">Applied</span></td>
+      <td><span class="muted">kept: a change never rewrites the past</span></td></tr>
+    <tr><th scope="row" id="price-pool-b-2025-12-02T00:00:00Z"><time datetime="2025-12-02T00:00:00Z" title="2025-12-02 00:00 UTC">2 Dec 00:00 UTC</time></th><td class="num">0.5 EUR</td><td class="num">6.50 EUR</td>
+      <td><span class="label label-green">Applied, in force</span></td>
+      <td><span class="muted">kept: a change never rewrites the past</span></td></tr>
+    <tr><th scope="row" id="price-pool-b-2025-12-22T00:00:00Z"><time datetime="2025-12-22T00:00:00Z" title="2025-12-22 00:00 UTC">22 Dec 00:00 UTC</time></th><td class="num">0.45</td><td class="num"><span class="muted">not set</span></td>
+      <td><span class="label label-green">Applied</span><br><span class="muted">currency not known yet: costs an hour only where it is lower than the price before</span></td>
+      <td><span class="muted">kept: a change never rewrites the past</span></td></tr>
+    <tr><th scope="row" id="price-pool-b-2026-01-01T00:00:00Z"><time datetime="2026-01-01T00:00:00Z" title="2026-01-01 00:00 UTC">1 Jan 00:00 UTC</time></th><td class="num">0.6</td><td class="num"><span class="muted">not set</span></td>
+      <td><span class="label label-blue">Not yet effective</span><br><span class="muted">it gets its currency when the controller applies it</span></td>
+      <td><span class="muted">its day has begun: the controller applies it</span></td></tr>
+    <tr><th scope="row" id="price-pool-b-2026-01-06T00:00:00Z"><time datetime="2026-01-06T00:00:00Z" title="2026-01-06 00:00 UTC">6 Jan 00:00 UTC</time></th><td class="num">0.7</td><td class="num">7</td>
+      <td><span class="label label-blue">Not yet effective</span><br><span class="muted">it gets its currency when the controller applies it</span></td>
+      <td><form method="post" action="/admin/pools/pool-b" class="inline-form">
+        <input type="hidden" name="csrf_token" value="TOKEN">
+        <input type="hidden" name="resourceVersion" value="7"><input type="hidden" name="generation" value="1">
+        <input type="hidden" name="action" value="remove-price">
+        <input type="hidden" name="removePriceFrom" value="2026-01-06T00:00:00Z">
+        <button type="submit" class="btn btn-link" id="remove-pool-b-2026-01-06T00:00:00Z" aria-labelledby="remove-pool-b-2026-01-06T00:00:00Z price-pool-b-2026-01-06T00:00:00Z pricing-pool-b">Remove</button>
+      </form></td></tr>
+    </tbody>
+  </table>
+  <form method="post" action="/admin/pools/pool-b" class="form">
+    <input type="hidden" name="csrf_token" value="TOKEN">
+    <input type="hidden" name="resourceVersion" value="7"><input type="hidden" name="generation" value="1">
+    <input type="hidden" name="action" value="add-price">
+    <div class="field">
+      <label for="priceFrom-pool-b">Starts at 00:00 UTC on</label>
+      <input type="date" id="priceFrom-pool-b" name="priceFrom" value="2026-01-02" min="2026-01-02" required>
+      <p class="muted">A later day than today (2026-01-01 UTC) only. The entry takes effect exactly at midnight UTC. The browser shows the date in its own order (month/day/year in most).</p>
+    </div>
+    <div class="field">
+      <label for="costPerGBHour-pool-b">Cost per GB-hour (cost units)</label>
+      <input type="text" inputmode="decimal" id="costPerGBHour-pool-b" name="costPerGBHour" size="12" maxlength="16" placeholder="0.55">
+      <p class="muted">Used on a whole-card pool only when no card weight is set.</p>
+    </div>
+    <div class="field">
+      <label for="costPerCardHour-pool-b">Cost per card-hour (cost units)</label>
+      <input type="text" inputmode="decimal" id="costPerCardHour-pool-b" name="costPerCardHour" size="12" maxlength="16" placeholder="for example 6.50">
+      <p class="muted">Whole-card pools use this weight when set. Enter at least one cost.</p>
+    </div>
+    <button type="submit" class="btn btn-secondary">Add price entry</button>
+  </form>
+  </details>
+  <details class="advanced">

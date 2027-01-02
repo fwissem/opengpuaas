@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -47,18 +48,11 @@ func clusterAdminName(t *testing.T) string {
 	return review.Status.UserInfo.Username
 }
 
-// approveAs approves the request as c, the client of the user by: an approval
-// names its author (gpureservation-static-policy, rule f2).
-func approveAs(t *testing.T, c client.Client, by string, ga *v1alpha1.GPUReservation, opts ...client.UpdateOption) error {
+// approveAs approves the request ga, as it was read, as c, the client of the user by: an
+// approval names its author (gpureservation-static-policy, rule f2).
+func approveAs(t *testing.T, c client.Client, by string, ga *v1alpha1.GPUReservation, opts ...client.PatchOption) error {
 	t.Helper()
-	return retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
-			return err
-		}
-		cur.Spec.Approval = &v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: by}
-		return c.Update(opCtx(t), &cur, opts...)
-	})
+	return changeSame(c, ga.DeepCopy(), map[string]any{"spec": map[string]any{"approval": v1alpha1.Approval{Decision: v1alpha1.DecisionApproved, By: by}}}, opts...)
 }
 
 // approveAsClusterAdmin approves the request with oc as a second cluster
@@ -91,7 +85,7 @@ func TestLifetimeWaitsForApproval(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "lt-wait")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, lifetimePool("40Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.times(2)))
 	ga := lifetimeRequest(t, ns, "requested")
 	reserved(t, ga)
 	waitForAssignment(t, ga, time.Minute, "AwaitingApproval with an expiry", func(g *v1alpha1.GPUReservation) bool {
@@ -124,7 +118,7 @@ func TestLifetimeBeyondTeamLimit(t *testing.T) {
 	requireAssignmentAPI(t)
 	team := newTeam(t, "lt-limit")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, lifetimePool("20Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.slice))
 	first := lifetimeRequest(t, ns, "first")
 	reserved(t, first)
 	approveAsClusterAdmin(t, first)
@@ -144,7 +138,7 @@ func TestLifetimeBeyondTeamLimit(t *testing.T) {
 			got.Status.ExpiresAt, before.Status.ExpiresAt)
 	}
 
-	setTeamPools(t, team, lifetimePool("40Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.times(2)))
 	waitActive(t, second)
 }
 
@@ -160,40 +154,29 @@ func TestLifetimeNeverExpires(t *testing.T) {
 	}
 	team := newTeam(t, "lt-forever")
 	ns := teamNamespaces(t, team, 1)[0]
-	setTeamPools(t, team, lifetimePool("20Gi"))
+	setTeamPools(t, team, lifetimePool(card.first.slice))
 	ga := lifetimeRequest(t, ns, "forever")
 	reserved(t, ga)
 	approveAsClusterAdmin(t, ga)
-	waitActive(t, ga)
+	active := waitActive(t, ga)
 
 	shortened := time.Now()
-	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
-			return err
-		}
-		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
-		return k8sClient.Update(opCtx(t), &cur)
-	})
-	if err != nil {
+	if err := changeSame(k8sClient, active, map[string]any{"spec": map[string]any{"duration": &metav1.Duration{Duration: time.Second}}}); err != nil {
 		t.Fatalf("shorten the duration: %v", err)
 	}
 	// Treated as Timed, it would be Expired with its deletion date published
 	// within seconds and deleted one grace later: the window is the grace plus
-	// the slack of a few polls; each poll checks it is still there and not
-	// being deleted, instead of one sleep. Other read errors (a timeout, a
+	// the slack of a few polls; each poll checks the same one is still there and
+	// not being deleted, instead of one sleep. Other read errors (a timeout, a
 	// 5xx) do not fail the test: the next poll reads again.
 	var lastErr error
 	for end := shortened.Add(grace + releaseSlack); time.Now().Before(end); time.Sleep(pollInterval) {
-		var cur v1alpha1.GPUReservation
-		err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(ga), &cur)
+		err := same(k8sClient, active).stays(opCtx(t), &v1alpha1.GPUReservation{})
 		switch {
-		case apierrors.IsNotFound(err):
-			t.Fatalf("an active Lifetime with a one-second duration was deleted (last read error: %v)", lastErr)
+		case apierrors.IsNotFound(err) || errors.Is(err, errNotOurs):
+			t.Fatalf("an active Lifetime with a one-second duration did not stay: %v (last read error: %v)", err, lastErr)
 		case err != nil:
 			lastErr = err
-		case !cur.DeletionTimestamp.IsZero():
-			t.Fatalf("an active Lifetime with a one-second duration is being deleted since %s", cur.DeletionTimestamp)
 		}
 	}
 	got := waitActive(t, ga)

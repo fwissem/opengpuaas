@@ -56,7 +56,9 @@ func GrantedRules() []rbacv1.PolicyRule {
 		rule(opengpuaasGroup, strs("gpureservations/admin"), strs("administer")),
 		// The controller creates GPUPools and writes their status, never
 		// their spec; the portal writes their spec (update: the Pools
-		// page) and never creates or deletes one; opengpuaas-admin reads them.
+		// page) and never creates or deletes one: for a managed pool it
+		// writes the GPUPoolClass, with the administrator's token.
+		// opengpuaas-admin reads them.
 		// get also serves a policy that reads GPUPools (paramKind): whoever
 		// writes it must get every GPUPool, which the API server checks.
 		rule(opengpuaasGroup, strs("gpupools"), strs("get", "list", "watch", "create", "update")),

@@ -83,7 +83,7 @@ func TestReleaseStopDelay(t *testing.T) {
 	if err := k8sClient.Delete(opContext(t), ga.DeepCopy()); err != nil {
 		t.Fatalf("release the reservation: %v", err)
 	}
-	waiting := waitForAssignment(t, ga, time.Minute, "a published stop date", func(g *v1alpha1.GPUReservation) bool {
+	waiting := waitReleased(t, ga, time.Minute, "a published stop date", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.PodsStopAt != nil && condition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 	})
 	if waiting.DeletionTimestamp == nil {
@@ -134,7 +134,7 @@ func TestExpiryStopDelay(t *testing.T) {
 	})
 	poll(t, time.Minute, "duration shortened", func(ctx context.Context) (bool, string) {
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+		if err := same(k8sClient, ga).stays(ctx, &cur); err != nil {
 			return false, err.Error()
 		}
 		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
@@ -269,7 +269,7 @@ func TestExpiryDeletion(t *testing.T) {
 	// Expire it now.
 	poll(t, time.Minute, "duration shortened", func(ctx context.Context) (bool, string) {
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(ga), &cur); err != nil {
+		if err := same(k8sClient, ga).stays(ctx, &cur); err != nil {
 			return false, err.Error()
 		}
 		cur.Spec.Duration = &metav1.Duration{Duration: time.Second}
@@ -365,16 +365,15 @@ func TestForcedStopCapsGracePeriod(t *testing.T) {
 
 	// Reclaim now, as the portal does: the mark, then the delete.
 	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+	if err := stillThere(k8sClient, ga, &cur); err != nil {
 		t.Fatal(err)
 	}
-	before := cur.DeepCopy()
-	metav1.SetMetaDataAnnotation(&cur.ObjectMeta, v1alpha1.AnnotationReclaim,
-		fmt.Sprintf(`{"at":%q,"reason":"e2e forced stop"}`, clusterNow(t).Format(time.RFC3339)))
-	if err := k8sClient.Patch(opContext(t), &cur, client.MergeFrom(before)); err != nil {
+	if err := changeSame(k8sClient, &cur, map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+		v1alpha1.AnnotationReclaim: fmt.Sprintf(`{"at":%q,"reason":"e2e forced stop"}`, clusterNow(t).Format(time.RFC3339)),
+	}}}); err != nil {
 		t.Fatalf("mark the reservation for Reclaim now: %v", err)
 	}
-	if err := k8sClient.Delete(opContext(t), &cur); err != nil {
+	if err := k8sClient.Delete(opContext(t), &cur, client.Preconditions{UID: &cur.UID}); err != nil {
 		t.Fatalf("delete the reservation: %v", err)
 	}
 	var grace *int64

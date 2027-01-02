@@ -93,13 +93,23 @@ type endReservation func(t *testing.T, ga *v1alpha1.GPUReservation) (stop, freed
 func endedReuse(t *testing.T, prefix string, end endReservation) {
 	t.Helper()
 	requireAssignmentAPI(t)
+	requireTwoSlices(t)
+	meanwhileSize := card.first.slice
+	if card.real {
+		// The one pool is full in the asked size by then: another of its sizes.
+		i := slices.IndexFunc(card.first.sizeList(), func(s string) bool { return s != card.first.slice })
+		if i < 0 {
+			t.Fatalf("%s has only slices of %s, this scenario needs a second size: cut the card so and set %s", card.first.name, card.first.slice, cardLayoutEnv)
+		}
+		meanwhileSize = card.first.sizeList()[i]
+	}
 	waitPoolBFree(t)
 	nsA := newTestNamespace(t, prefix)
 	joinTeam(t, nsA)
 	nsB := newTestNamespace(t, prefix+"-other")
 	joinTeam(t, nsB)
 
-	old := poolBAssignment(nsA, "e2e-old", "40Gi")
+	old := poolBAssignment(nsA, "e2e-old", card.second.slice)
 	createAssignment(t, old)
 	old = waitReserved(t, old)
 	claim := old.Status.ClaimName
@@ -108,10 +118,10 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 	waitForAssignment(t, old, 3*time.Minute, "the Deployment's pod listed as a consumer", func(g *v1alpha1.GPUReservation) bool {
 		return slices.Contains(g.Status.Consumers, first.Name)
 	})
-	filler := poolBAssignment(nsB, "e2e-fill", "40Gi")
+	filler := poolBAssignment(nsB, "e2e-fill", card.second.slice)
 	createAssignment(t, filler)
 	filler = waitReserved(t, filler)
-	waiter := poolBAssignment(nsB, "e2e-wait", "40Gi")
+	waiter := poolBAssignment(nsB, "e2e-wait", card.second.slice)
 	createAssignment(t, waiter)
 	waitNoCapacity(t, waiter)
 
@@ -155,17 +165,19 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 	// reservation has ended: a reservation made then (on the first pool) is
 	// allocated, its allocation pod admitted. Before the stop date when
 	// there is time (a release), else before the deletion date (an expiry).
-	// It needs one free 20Gi slice of the first pool, and fails saying so.
+	// It needs one free slice of its size in the first pool (20Gi), and fails
+	// saying so.
 	meanwhileDone := false
 	meanwhile := func(timeout time.Duration) {
 		ga := newAssignment(nsA, "e2e-meanwhile")
+		ga.Spec.Memory = sliceOf(meanwhileSize)
 		createAssignment(t, ga)
 		got := waitForAssignment(t, ga, timeout, "a reservation made meanwhile Reserved or NoCapacity", func(g *v1alpha1.GPUReservation) bool {
 			reason, _ := reservedReason(g)
 			return (g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != "") || reason == reasonNoCapacity
 		})
 		if got.Status.Phase != v1alpha1.PhaseReserved {
-			t.Fatalf("the first pool %s has no free 20Gi slice for the reservation made meanwhile: free one before the run", firstPool())
+			t.Fatalf("the first pool %s has no free %s slice for the reservation made meanwhile: free one before the run", firstPool(), meanwhileSize)
 		}
 		deleteAssignment(t, ga)
 		meanwhileDone = true
@@ -235,7 +247,7 @@ func endedReuse(t *testing.T, prefix string, end endReservation) {
 		err := k8sClient.Get(ctx, client.ObjectKey{Namespace: nsB, Name: filler.Status.ClaimName}, &resourcev1.ResourceClaim{})
 		return apierrors.IsNotFound(err), fmt.Sprint(err)
 	})
-	fresh := poolBAssignment(nsA, "e2e-new", "40Gi")
+	fresh := poolBAssignment(nsA, "e2e-new", card.second.slice)
 	createAssignment(t, fresh)
 	fresh = waitForAssignment(t, fresh, time.Minute, "the new reservation Reserved at once", func(g *v1alpha1.GPUReservation) bool {
 		return g.Status.Phase == v1alpha1.PhaseReserved && g.Status.ClaimName != ""
@@ -263,7 +275,7 @@ func TestEndedReservationRelease(t *testing.T) {
 		if err := k8sClient.Delete(opContext(t), ga.DeepCopy()); err != nil {
 			t.Fatalf("release the reservation: %v", err)
 		}
-		got := waitForAssignment(t, ga, time.Minute, "Releasing with a published stop date", func(g *v1alpha1.GPUReservation) bool {
+		got := waitReleased(t, ga, time.Minute, "Releasing with a published stop date", func(g *v1alpha1.GPUReservation) bool {
 			return g.Status.Phase == v1alpha1.PhaseReleasing && g.Status.PodsStopAt != nil &&
 				condition(g, v1alpha1.ConditionReleased, metav1.ConditionFalse, v1alpha1.ReasonClaimInUse)
 		})

@@ -32,12 +32,6 @@ import (
 	"github.com/fwissem/opengpuaas/internal/operator"
 )
 
-// fixtureLabel marks every cluster-wide object the OpenShift AI scenario
-// makes: the stand-ins of the vendor's kinds and the option itself. What
-// carries it is the scenario's to delete, also when an earlier run was
-// interrupted; what does not is never touched.
-const fixtureLabel = "opengpuaas.io/test-fixture"
-
 var vendorCRDs = []string{"notebooks.kubeflow.org", "inferenceservices.serving.kserve.io", "llminferenceservices.serving.kserve.io", "hardwareprofiles.infrastructure.opendatahub.io"}
 
 // controllerRight names the ClusterRole, and its binding, of the controller
@@ -97,7 +91,8 @@ func openShiftAIOption(t *testing.T) []*unstructured.Unstructured {
 }
 
 // liveFixture reads the live object of u: whether it exists, and fails the
-// test when it exists without the fixture's label, before anything is made.
+// test when it exists without the fixture's label, before anything is made. On a
+// real card it fails the test also with the label: another run may be using it.
 func liveFixture(t *testing.T, u *unstructured.Unstructured) bool {
 	t.Helper()
 	live := &unstructured.Unstructured{}
@@ -108,29 +103,25 @@ func liveFixture(t *testing.T, u *unstructured.Unstructured) bool {
 		return false
 	case err != nil:
 		t.Fatalf("read %s %s: %v", u.GetKind(), u.GetName(), err)
-	case live.GetLabels()[fixtureLabel] != "true":
+	case card.real || live.GetLabels()[fixtureLabel] != "true":
 		t.Fatalf("this cluster has its own %s %s: the scenario brings stand-ins of OpenShift AI's kinds and its own copy of the option, and does not run where the real ones are (nothing was changed)",
 			u.GetKind(), u.GetName())
 	}
 	return true
 }
 
-// removeFixtures deletes objs that carry the fixture's label, in the order
-// given, and waits until they are gone. It never fails the run early: it is
-// the clean-up.
+// removeFixtures deletes objs that carry the fixture's label (on a real card the
+// run's mark), in the order given, and waits until they are gone. It never fails the
+// run early: it is the clean-up.
 func removeFixtures(t *testing.T, objs []*unstructured.Unstructured) {
 	t.Helper()
+	ours := made
+	if !card.real {
+		ours = func(live metav1.Object) bool { return live.GetLabels()[fixtureLabel] == "true" }
+	}
 	for _, u := range objs {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		live := &unstructured.Unstructured{}
-		live.SetGroupVersionKind(u.GroupVersionKind())
-		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(u), live)
-		if err == nil && live.GetLabels()[fixtureLabel] == "true" {
-			err = k8sClient.Delete(ctx, live, client.PropagationPolicy(metav1.DeletePropagationBackground))
-		}
-		cancel()
-		if err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
-			t.Errorf("COULD NOT DELETE %s %s: %v", u.GetKind(), u.GetName(), err)
+		if err := deleteIf(k8sClient, u, ours, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil {
+			t.Errorf("COULD NOT DELETE the fixture: %v", err)
 		}
 	}
 	if err := waitUntil(2*time.Minute, "the scenario's cluster-wide objects gone", func(ctx context.Context) (bool, string) {
@@ -224,12 +215,16 @@ func patchPool(pool, body string) error {
 // closePoolOfInterruptedRun turns off what an interrupted run left on: the
 // pool open to OpenShift AI and the switch of the profiles. The label on the
 // pool, set before both and taken off after both, says that it was the
-// scenario. A pool that somebody else opened is not touched.
+// scenario. A pool that somebody else opened is not touched, and on a real card
+// neither is one that an interrupted run opened.
 func closePoolOfInterruptedRun(t *testing.T, pool string) {
 	t.Helper()
 	var gp v1alpha1.GPUPool
 	if err := k8sClient.Get(opContext(t), client.ObjectKey{Name: pool}, &gp); err != nil {
 		t.Fatalf("read the pool %s: %v", pool, err)
+	}
+	if card.real && gp.Labels[fixtureLabel] != "" {
+		t.Fatalf("an interrupted run left the label %s on the pool %s: close it first (nothing was changed)", fixtureLabel, pool)
 	}
 	if gp.Labels[fixtureLabel] != "true" {
 		if gp.Spec.OpenShiftAI {
@@ -273,6 +268,7 @@ func closePoolOfInterruptedRun(t *testing.T, pool string) {
 // turns off first (closePoolOfInterruptedRun). The user namespaces are those of newTestNamespace. Five to eight minutes, the
 // first scrape of the metrics included.
 func TestOpenShiftAIOption(t *testing.T) {
+	requireChange(t, hwprofile.ParamProfiles)
 	requireAssignmentAPI(t)
 	option := removalOrder(openShiftAIOption(t))
 	var crds []*unstructured.Unstructured
@@ -305,6 +301,17 @@ func TestOpenShiftAIOption(t *testing.T) {
 	kube := operator.NewKube(k8sClient, k8sClient)
 	apply := func(u *unstructured.Unstructured) {
 		t.Helper()
+		if card.real {
+			// Made, never taken over; removeFixtures is registered already. u gets the
+			// uid: what is sent again is for this object only.
+			obj := u.DeepCopy()
+			if err := createOwned(opContext(t), k8sClient, func(func() error) {}, obj); err != nil {
+				t.Fatal(err)
+			}
+			u.SetUID(obj.GetUID())
+			u.SetLabels(obj.GetLabels())
+			return
+		}
 		if err := kube.Apply(opContext(t), u); err != nil {
 			t.Fatalf("apply %s %s: %v", u.GetKind(), u.GetName(), err)
 		}
@@ -363,6 +370,9 @@ func TestOpenShiftAIOption(t *testing.T) {
 				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(u), live); err != nil {
 					return false, err.Error()
 				}
+				if card.real && !made(live) {
+					t.Fatalf("the policy %s is not the one the scenario made", u.GetName())
+				}
 				if done, warnings := operator.TypeCheckResult(live); !done || len(warnings) > 0 {
 					return done, fmt.Sprintf("checked %v, warnings %v", done, warnings)
 				}
@@ -370,6 +380,10 @@ func TestOpenShiftAIOption(t *testing.T) {
 			n++
 			if err := unstructured.SetNestedSlice(probes[i].Object, []any{map[string]any{"expression": fmt.Sprintf(`object.noSuchField == "%d"`, n)}}, "spec", "validations"); err != nil {
 				return false, err.Error()
+			}
+			if card.real && n == 1 {
+				apply(probes[i])
+				return false, "no warning; made"
 			}
 			return false, fmt.Sprintf("no warning; sent again (%d): %v", n, kube.Apply(ctx, probes[i]))
 		})
@@ -441,14 +455,9 @@ func TestOpenShiftAIOption(t *testing.T) {
 		if !opened {
 			markable(ga, false)
 			pool := ga.Spec.Pool
-			if err := patchPool(pool, `{"metadata":{"labels":{"`+fixtureLabel+`":"true"}}}`); err != nil {
-				t.Fatalf("label the pool %s: %v", pool, err)
-			}
-			t.Cleanup(func() { // after those of setPoolSpec and setParam below
-				if err := patchPool(pool, `{"metadata":{"labels":{"`+fixtureLabel+`":null}}}`); err != nil {
-					t.Errorf("COULD NOT TAKE THE LABEL OFF the pool %s: %v", pool, err)
-				}
-			})
+			// Taken off after what setPoolSpec and setParam below change is back.
+			change(t, &v1alpha1.GPUPool{ObjectMeta: metav1.ObjectMeta{Name: pool}},
+				map[string]any{"metadata": map[string]any{"labels": map[string]any{fixtureLabel: "true"}}})
 			setPoolSpec(t, ga.Spec.Pool, map[string]any{"openshiftAI": true})
 			opened = true
 		}
@@ -582,10 +591,14 @@ func TestOpenShiftAIOption(t *testing.T) {
 		}
 		return pod.Status.Phase == corev1.PodRunning, podSeen(pod)
 	})
-	cs := clientset(t)
-	poll(t, time.Minute, "the workbench's log shows its GPU", func(ctx context.Context) (bool, string) {
-		out, err := cs.CoreV1().Pods(red).GetLogs(pod.Name, &corev1.PodLogOptions{}).DoRaw(ctx)
-		return err == nil && strings.Contains(string(out), "GPU_DEVICE_"), fmt.Sprintf("%v %s", err, out)
+	var ofRed v1alpha1.GPUReservation
+	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: red, Name: "gpu-of-red"}, &ofRed); err != nil {
+		t.Fatal(err)
+	}
+	cs, gpu := clientset(t), deviceMark(t, &ofRed)
+	poll(t, time.Minute, "the workbench's log shows the GPU of its reservation", func(ctx context.Context) (bool, string) {
+		out, err := podLog(ctx, cs, red, pod.Name, false)
+		return err == nil && showsDevice(out, gpu), fmt.Sprintf("want %s: %v %s", gpu, err, out)
 	})
 
 	// A subtest: it skips where the platform monitoring is out of reach.
@@ -640,7 +653,12 @@ func TestOpenShiftAIOption(t *testing.T) {
 	scale := func(n int) {
 		t.Helper()
 		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: helper.Namespace, Name: helper.Name}}
-		if err := k8sClient.Patch(opContext(t), d, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"replicas":%d}}`, n))); err != nil {
+		live, name, err := metaOf(opContext(t), k8sClient, d)
+		if err != nil || live == nil || card.real && !made(live) {
+			t.Fatalf("%s is not the one the scenario made: %v", name, err)
+		}
+		d.UID, d.Generation = live.UID, live.Generation
+		if err := changeSame(k8sClient, d, map[string]any{"spec": map[string]any{"replicas": n}}); err != nil {
 			t.Fatalf("scale the helper to %d: %v", n, err)
 		}
 	}

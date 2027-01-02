@@ -25,11 +25,10 @@ import (
 )
 
 // reclaimsCounter reads opengpuaas_reclaims_total of a pool from the
-// controller's /metrics as a ServiceAccount of ns bound to the reader role.
+// controller's /metrics with a token of metricsToken.
 func reclaimsCounter(t *testing.T, ns string) func(pool string) float64 {
 	t.Helper()
-	token := serviceAccountToken(t, ns, "reclaim-metrics-reader")
-	bindMetricsReader(t, ns, "reclaim-metrics-reader")
+	token := metricsToken(t, ns, "reclaim-metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)
@@ -90,11 +89,7 @@ func TestPortalAdminReclaimNow(t *testing.T) {
 	// Whatever happens below, the reservation and the consumer go at the end
 	// (registered after reservedFor's cleanup, so it runs before it).
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete reservation %s: %v", ga.Name, err)
-		}
+		deleteAssignment(t, ga)
 		deletePodAndWait(t, consumer)
 	})
 	poll(t, 3*time.Minute, "the consumer Running", func(ctx context.Context) (bool, string) {

@@ -17,10 +17,25 @@ type Priced struct {
 }
 
 // Priced tells whether the bill of h, held at level, has a price for the
-// instant at. It is the bill's own calculation (forHolding, At): what is not
+// instant at. It is the bill's own calculation (forLevels, At): what is not
 // settled, as a price by one of two clocks only, is no price here either.
 func (t *Tariff) Priced(h Holding, level string, at time.Time) Priced {
-	one := t.forHolding(h.record())
+	return t.PricedAt(h, level, at)[0]
+}
+
+// PricedAt is Priced at each of the instants at: the list for h is made once,
+// and for that level only, which is the work when there are many prices.
+func (t *Tariff) PricedAt(h Holding, level string, at ...time.Time) []Priced {
+	one := t.For(h, level)
+	out := make([]Priced, 0, len(at))
+	for _, instant := range at {
+		out = append(out, t.pricedBy(one, h, level, instant))
+	}
+	return out
+}
+
+// pricedBy is Priced with one, the list of t for h.
+func (t *Tariff) pricedBy(one *Tariff, h Holding, level string, at time.Time) Priced {
 	var p Priced
 	w, next := one.At(at, Attrs{Level: level})
 	p.Now = hourly(h, w) != nil

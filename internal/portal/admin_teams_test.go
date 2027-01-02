@@ -758,7 +758,7 @@ func TestAdminWritesReportEveryFailureOfTheWritePath(t *testing.T) {
 		if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "10.1.2.3") {
 			t.Errorf("a failed write: %d, want 502 without the error's text: %s", rec.Code, mainContent(rec.Body.String()))
 		}
-		if n := strings.Count(s.logs.String(), `"msg":"an admin write failed"`); n != 1 {
+		if n := strings.Count(s.logs.String(), `"msg":"admin write not confirmed: it may have been made"`); n != 1 {
 			t.Errorf("%d log lines for the failure, want 1", n)
 		}
 	})

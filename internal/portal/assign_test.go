@@ -23,6 +23,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
@@ -33,6 +34,7 @@ import (
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/auth"
 	"github.com/fwissem/opengpuaas/internal/controller"
+	"github.com/fwissem/opengpuaas/internal/poolguard"
 	"github.com/fwissem/opengpuaas/internal/pools"
 	"github.com/fwissem/opengpuaas/internal/quota"
 	"github.com/fwissem/opengpuaas/internal/reservation"
@@ -91,6 +93,12 @@ type fakeKube struct {
 	// poolGetErr fails the Get of a GPUPool.
 	poolGetErr error
 	updateErr  error
+	// poolClasses are the GPUPoolClasses by name, poolGuard the policy that
+	// guards them and its binding, by kind; poolClassErr and poolGuardErr fail
+	// their reads.
+	poolClasses                map[string]*v1alpha1.GPUPoolClass
+	poolGuard                  map[string]*unstructured.Unstructured
+	poolClassErr, poolGuardErr error
 	// writes are the spec writes made, "create GPUTeam/name" or "update GPUPool/name".
 	writes []string
 	// fence and fenceBinding are namespace-label-fence as deploy/base ships
@@ -263,10 +271,12 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 			return apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, key.Name)
 		}
 		*o = *k.params.DeepCopy()
-	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam:
+	case *v1alpha1.GPUPool, *v1alpha1.GPUTeam, *v1alpha1.GPUPoolClass, *unstructured.Unstructured:
 		return k.getCluster(key, obj)
 	case *admissionregistrationv1.ValidatingAdmissionPolicy:
 		switch {
+		case key.Name == poolguard.Policy:
+			return k.typedPoolGuard(key, "ValidatingAdmissionPolicy", o)
 		case key.Name == writeProtectionPolicy && !k.writeProtectionMissing:
 			*o = *k.writeProtection.DeepCopy()
 		case k.fenceMissing || k.fence == nil || key.Name != k.fence.Name:
@@ -276,6 +286,8 @@ func (k *fakeKube) Get(_ context.Context, key client.ObjectKey, obj client.Objec
 		}
 	case *admissionregistrationv1.ValidatingAdmissionPolicyBinding:
 		switch {
+		case key.Name == poolguard.Policy:
+			return k.typedPoolGuard(key, "ValidatingAdmissionPolicyBinding", o)
 		case key.Name == writeProtectionPolicy && !k.writeProtectionMissing:
 			*o = *k.writeProtectionBinding.DeepCopy()
 		case k.fenceMissing || k.fenceBinding == nil || key.Name != k.fenceBinding.Name:

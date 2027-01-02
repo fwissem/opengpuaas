@@ -39,6 +39,9 @@ const (
 	// maintenanceInput is the form of a date: a UTC date and time to the
 	// minute, as an input of type datetime-local sends it.
 	maintenanceInput = "2006-01-02T15:04"
+	// maintenanceLead is how far ahead the form proposes a date: it must still
+	// be ahead when the button of the confirmation is pressed.
+	maintenanceLead = 10 * time.Minute
 	// maintenanceText is a date as the page and the trail write it.
 	maintenanceText = "2006-01-02 15:04 UTC"
 	cardTarget      = "card:"
@@ -161,8 +164,10 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 		cards = inv.Pools[i].Cards
 	}
 	// The trail names the pool and the cards as the page does (decision 42),
-	// and each action has its own confirmation.
+	// and each action has its own confirmation: from its start a card in
+	// maintenance refuses, and clearing one frees the card (the rule of 5 Dec 2026).
 	var what, flash string
+	c := change{back: routeAdminPools + "#maintenance-" + gp.Name}
 	var err error
 	switch action {
 	case actionSetMaintenance:
@@ -172,24 +177,33 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 			if err = setMaintenance(&next.Spec, names, field, s.now().UTC()); err == nil {
 				from, _ := time.Parse(maintenanceInput, field) // parsed by setMaintenance; the ISO form: the page shows it in the reader's zone (round 5)
 				what, flash = "maintenance on "+cardWords(names, cards)+" from "+from.UTC().Format(time.RFC3339), "maintenance-set"
+				// The cards of a node are read again at the button, so they are facts.
+				c.facts, c.seen = true, ConfirmedPool{Name: gp.Name, UID: gp.UID, Generation: gp.Generation}
+				c.title, c.verb = "Put "+cardWords(names, cards)+" in maintenance?", "Put in maintenance"
+				c.effects = []string{
+					"In maintenance from " + dateInWords(from) + ": " + cardWords(names, cards) + ".",
+					"New reservations and renewals cannot run past this date there. Running reservations continue, and their teams see the date on My reservations.",
+					"Warn the teams yourself: after this, copy the text under Teams to warn on Pools and cards.",
+				}
+				var moved []string
+				moved, c.undo = movedMaintenance(gp.Spec.Maintenance, names, cards, from, s.now())
+				c.effects = append(c.effects, moved...)
 			}
 		}
 	case actionClearMaintenance:
 		card := r.PostForm.Get(formMaintenanceCard)
 		if err = clearMaintenance(&next.Spec, card); err == nil {
 			what, flash = "maintenance cleared on "+cardWords([]string{card}, cards), "maintenance-cleared"
+			c.title, c.verb = "Clear the maintenance of "+cardWords([]string{card}, cards)+"?", "Clear"
+			c.effects = []string{"The card takes reservations again: waiting requests are placed on it, and renewals are no longer bounded by the maintenance date."}
+			c.undo = "It can be undone: put the card in maintenance again."
 		}
 	}
 	if err != nil {
 		s.adminRefuse(w, r, id, routeAdminPools, "Back to the pools", http.StatusUnprocessableEntity, invalidTitle, err.Error()+".")
 		return
 	}
-	// Clearing frees the card (the rule of 5 Dec 2026): confirmed first.
-	if action == actionClearMaintenance && !s.confirmChange(w, r, id, change{
-		title: "Clear the maintenance of " + cardWords([]string{r.PostForm.Get(formMaintenanceCard)}, cards) + "?", verb: "Clear",
-		effects: []string{"The card takes reservations again: waiting requests are placed on it, and renewals are no longer bounded by the maintenance date."},
-		undo:    "It can be undone: put the card in maintenance again.", back: routeAdminPools + "#maintenance-" + gp.Name,
-	}) {
+	if !s.confirmChange(w, r, id, c) {
 		return
 	}
 	what = "Pool " + plainPoolTitle(inv.catalog, gp.Name) + ": " + what
@@ -200,6 +214,49 @@ func (s *Server) saveMaintenance(w http.ResponseWriter, r *http.Request, id auth
 	s.adminAudit(r.Context(), id, verbUpdate, resourceGPUPools, "", gp.Name, clusterRef(kindGPUPool, next),
 		reasonAdminPoolSaved, what+" (by "+id.User+")", "what", what)
 	redirectDone(w, r, routeAdminPools+"#maintenance-"+gp.Name, flash)
+}
+
+// movedMaintenance has a line for each of names that has a date in entries, which
+// moves to from: one that is out of service takes reservations again until then.
+// undo is how the dates before come back; one that has passed cannot be set again.
+func movedMaintenance(entries []v1alpha1.CardMaintenance, names []string, cards []CardView, from, now time.Time) (lines []string, undo string) {
+	added, planned, begun := slices.Clone(names), []string(nil), []string(nil)
+	for _, e := range entries {
+		if !slices.Contains(names, e.Card) {
+			continue
+		}
+		added = slices.DeleteFunc(added, func(card string) bool { return card == e.Card })
+		if e.From.Time.Equal(from) {
+			continue
+		}
+		card, day := cardWords([]string{e.Card}, cards), dateInWords(e.From.Time)
+		if e.From.After(now) {
+			planned = append(planned, e.Card)
+			lines = append(lines, card+" was planned to be in maintenance from "+day+": it moves to the new date.")
+		} else {
+			begun = append(begun, e.Card)
+			lines = append(lines, card+" is in maintenance since "+day+": it takes reservations again until the new date.")
+		}
+	}
+	switch {
+	case len(added) == len(names):
+		return nil, "It can be undone: clear the maintenance."
+	case len(lines) == 0 && len(added) == 0:
+		return nil, "Nothing changes: this date is set already."
+	case len(lines) == 0:
+		return nil, "It can be undone: clear the maintenance of " + cardWords(added, cards) + "."
+	}
+	var ways []string
+	if len(added) > 0 {
+		ways = append(ways, "clear the maintenance of "+cardWords(added, cards))
+	}
+	if len(planned) > 0 {
+		ways = append(ways, "for "+cardWords(planned, cards)+", choose the old date again before it begins")
+	}
+	if len(begun) > 0 {
+		ways = append(ways, "put "+cardWords(begun, cards)+" in maintenance again, from a few minutes ahead: its old date has passed")
+	}
+	return lines, "It can be undone: " + strings.Join(ways, "; ") + ". Reservations placed until then stay."
 }
 
 // maintenanceRow is a card of spec.maintenance on the Pools page.
@@ -302,9 +359,10 @@ type poolMaintenance struct {
 	Targets  []maintenanceTarget
 	Rows     []maintenanceRow
 	CopyText string
-	// Min is the earliest date the form proposes, the next minute in UTC;
+	// Min is the earliest date the form takes, the next minute in UTC, Proposed
+	// the one it holds (maintenanceLead);
 	// Now the time now in UTC (HH:MM), beside the input's zone.
-	Min, Now string
+	Min, Proposed, Now string
 }
 
 // poolMaintenanceOf is the Maintenance block of the pool with object gp.
@@ -312,6 +370,7 @@ func poolMaintenanceOf(gp *v1alpha1.GPUPool, title string, cards []CardView, gas
 	m := poolMaintenance{Targets: maintenanceTargets(cards), Rows: maintenanceRows(gp, cards, gas, now)}
 	m.CopyText = maintenanceCopy(title, m.Rows)
 	m.Min = now.UTC().Truncate(time.Minute).Add(time.Minute).Format(maintenanceInput)
+	m.Proposed = now.UTC().Truncate(time.Minute).Add(maintenanceLead).Format(maintenanceInput)
 	m.Now = now.UTC().Format("15:04")
 	return m
 }

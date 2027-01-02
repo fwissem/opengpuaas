@@ -66,8 +66,6 @@ func setDiscount(s testServer, team, percent string) {
 			{TeamDiscount: v1alpha1.TeamDiscount{Percent: percent}, EffectiveFrom: metav1.NewTime(s.clk.Now().Add(-24 * time.Hour))}}}})
 }
 
-var hiddenField = regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`)
-
 // confirmed is the form the confirmation page body posts.
 func confirmed(t *testing.T, body string) url.Values {
 	t.Helper()

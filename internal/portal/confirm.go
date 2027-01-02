@@ -2,8 +2,12 @@ package portal
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/url"
+	"slices"
+	"strconv"
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -33,30 +37,52 @@ type changePage struct {
 	Fields url.Values
 	Verb   string
 	Back   string
-	// Plain: nothing is reduced or lost (the page of a cost, estimate.go).
-	Plain bool
+	// Plain: the button takes nothing away, so it is not red. Changed: what
+	// was confirmed is not what stands here now. YAML is what to put in Git
+	// instead.
+	Plain, Changed bool
+	YAML           string
 }
 
 // change is what a reducing write asks to confirm: nothing, when effects is
-// empty.
+// empty. With facts it always asks.
 type change struct {
 	title, verb, undo string
 	effects           []string
 	back              string
+	// facts: the effects are what the administrator decides on, read again at
+	// the button. When one of them is not what the page showed, or the pool is
+	// not the one seen (zero: none is shown), the page asks again. So no line
+	// may hold what moves by itself, such as free cards or the time.
+	facts bool
+	seen  ConfirmedPool
+	// plain and yaml: Plain and YAML of the page.
+	plain bool
+	yaml  string
 	// Of the page of a cost only (confirmCost): active is its navigation
-	// entry, seen the estimate it shows.
-	active, seen string
+	// entry, cost the estimate it shows.
+	active, cost string
 }
+
+// The form fields that carry what a page with facts showed: a digest of each
+// line, and the UID and generation of the pool. On the page of a cost,
+// fieldSeen names the estimate (seenCost). They compare and protect
+// nothing; the form is protected as every other.
+const (
+	fieldSeen           = "seen"
+	fieldSeenUID        = "seenUID"
+	fieldSeenGeneration = "seenGeneration"
+)
 
 // undoBySettingBack is the undo of a settings write: nothing running stops.
 const undoBySettingBack = "It can be undone: set the values back. Nothing running is stopped by this change."
 
 // confirmChange returns true when the write may go on: c has no effect to
-// confirm, or the form carries confirm=yes. Otherwise it shows the
-// confirmation of the Admin view, with the form's fields in it, and returns
-// false.
+// confirm and no facts, or the form carries confirm=yes, of facts with what the page showed
+// (sameFacts). Otherwise it shows the confirmation of the Admin view, with the
+// form's fields in it, and returns false.
 func (s *Server) confirmChange(w http.ResponseWriter, r *http.Request, id auth.Identity, c change) bool {
-	if len(c.effects) == 0 || r.PostForm.Get(fieldConfirm) == confirmYes {
+	if !c.facts && len(c.effects) == 0 || r.PostForm.Get(fieldConfirm) == confirmYes && (!c.facts || sameFacts(r.PostForm, c)) {
 		return true
 	}
 	s.showChange(w, r, id, c)
@@ -73,21 +99,62 @@ func (s *Server) showChange(w http.ResponseWriter, r *http.Request, id auth.Iden
 	}
 	fields := url.Values{}
 	for k, vs := range r.PostForm {
-		if k != auth.CSRFFieldName && k != fieldConfirm && k != fieldSeen {
+		switch k {
+		case auth.CSRFFieldName, fieldConfirm, fieldSeen, fieldSeenUID, fieldSeenGeneration:
+		default:
 			fields[k] = vs
 		}
 	}
-	if c.seen != "" {
-		fields.Set(fieldSeen, c.seen)
+	effects, changed := c.effects, c.facts && r.PostForm.Get(fieldConfirm) == confirmYes && r.PostForm.Has(fieldSeenUID)
+	if c.facts {
+		fields[fieldSeen] = factDigests(c.effects)
+		fields.Set(fieldSeenUID, string(c.seen.UID))
+		fields.Set(fieldSeenGeneration, strconv.FormatInt(c.seen.Generation, 10))
+	}
+	if changed {
+		effects = markNew(c.effects, r.PostForm[fieldSeen])
+	}
+	if c.cost != "" {
+		fields.Set(fieldSeen, c.cost)
 	}
 	admin, active := isAdminPath(r.URL.Path), cmp.Or(c.active, "namespaces") // the user's kept renew route is not an Admin page
 	if admin {
 		active = "admin"
 	}
 	data := pageData{User: id.User, Admin: admin, Active: active, AdminSection: adminSection(c.back), CSRF: tok, Change: &changePage{
-		Title: c.title, Effects: c.effects, Undo: c.undo, Action: r.URL.Path, Fields: fields, Verb: c.verb, Back: c.back, Plain: c.seen != "",
+		Title: c.title, Effects: effects, Undo: c.undo, Action: r.URL.Path, Fields: fields, Verb: c.verb, Back: c.back,
+		Plain: c.plain || c.cost != "", Changed: changed, YAML: c.yaml,
 	}}
 	s.render(w, r, "confirm_change", data)
+}
+
+// sameFacts tells whether form carries what c shows now: the pool, its
+// version, and each line, in any order.
+func sameFacts(form url.Values, c change) bool {
+	return form.Get(fieldSeenUID) == string(c.seen.UID) &&
+		form.Get(fieldSeenGeneration) == strconv.FormatInt(c.seen.Generation, 10) &&
+		slices.Equal(slices.Sorted(slices.Values(form[fieldSeen])), slices.Sorted(slices.Values(factDigests(c.effects))))
+}
+
+// factDigests is the digest of each line.
+func factDigests(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		sum := sha256.Sum256([]byte(line))
+		out[i] = hex.EncodeToString(sum[:8])
+	}
+	return out
+}
+
+// markNew is lines, each one without a digest in seen marked, in words.
+func markNew(lines, seen []string) []string {
+	out := slices.Clone(lines)
+	for i, digest := range factDigests(lines) {
+		if !slices.Contains(seen, digest) {
+			out[i] = "Changed: " + out[i]
+		}
+	}
+	return out
 }
 
 // lowered tells that a limit goes from from to to (nil: no limit): any

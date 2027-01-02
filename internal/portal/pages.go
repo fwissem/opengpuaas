@@ -59,6 +59,8 @@ type pageData struct {
 	AdminSection string
 	AdminA       *adminAssignmentsPage
 	AdminP       *adminPoolsPage
+	AdminPool    *poolPage
+	NewPool      *newPoolPage
 	AdminTN      *adminTeamsNamespacesPage
 	AdminD       *adminTeamPage
 	AdminS       *adminSettingsPage
@@ -98,7 +100,7 @@ type pageData struct {
 }
 
 // pageFuncs are the functions the page templates call.
-var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "eventWords": eventWords, "gb": inGB, "days": inDays}
+var pageFuncs = template.FuncMap{"localTime": localTime, "withLocalTimes": withLocalTimes, "emptyState": newEmptyState, "eventWords": eventWords, "gb": inGB, "days": inDays, "priceBlock": newPriceBlock}
 
 // tile is one tile of the base layout's "tiles" partial (decision 34): its
 // label, its figure, one line under it and, for a share, a meter of Percent.
@@ -201,11 +203,13 @@ func parsePages(files fs.FS) (map[string]*template.Template, error) {
 		"admin_teams_namespaces", "admin_team", "admin_settings", "admin_approvals", "relogin", "signout",
 		"help", "billing", "admin_usage", "admin_guide", "admin_past", "admin_settings_mig", "admin_home", "admin_node",
 		"observe", "observe_cards", "observe_card", "observe_problems", "observe_time",
+		"admin_pool", "admin_new_pool",
 	}
 	// The partials a page uses besides base.html: the table of the Lifetime
 	// requests is Approvals' and the strip's on Reservations (F9 Q5).
 	partials := map[string][]string{"help": {"guide_nav.html"}, "admin_guide": {"guide_nav.html"}, "admin": {"approvals_table.html"}, "admin_approvals": {"approvals_table.html"},
-		"observe": {"observe_parts.html"}, "observe_cards": {"observe_parts.html"}, "observe_card": {"observe_parts.html", "time_parts.html"},
+		"admin_pools": {"pool_pricing.html"},
+		"observe":     {"observe_parts.html"}, "observe_cards": {"observe_parts.html"}, "observe_card": {"observe_parts.html", "time_parts.html"},
 		// The charts over time, of Usage and billing and of Observe.
 		"observe_problems": {"observe_parts.html"}, "admin_usage": {"time_parts.html"}, "observe_time": {"observe_parts.html", "time_parts.html"}}
 	for _, name := range names {
@@ -481,8 +485,14 @@ var flashTexts = map[string]string{
 	"reclaimed":       "Reservation reclaimed: its pods are being stopped.",
 	"namespace-saved": "Namespace updated.",
 	"pool-saved":      "Pool saved.",
-	"price-added":     "Price entry added.",
-	"price-removed":   "Entry removed.",
+	// The writes of a managed pool.
+	"pool-created":        "Pool created. It is being prepared.",
+	"pool-nodes-changed":  "Nodes changed. The operator looks at them now.",
+	"pool-deletion-asked": "Deletion asked. This page shows how far it is.",
+	"pool-deleted":        "Pool deleted.",
+	"pool-as-wanted":      "Nothing was changed: the pool is already like this.",
+	"price-added":         "Price entry added.",
+	"price-removed":       "Entry removed. A price that had started by the controller's clock stays: look at the prices of the pool.",
 	// The maintenance editor (decision 42: each action its own words).
 	"maintenance-set":     "Card put in maintenance.",
 	"maintenance-cleared": "Maintenance cleared.",
@@ -526,7 +536,7 @@ func redirectDone(w http.ResponseWriter, r *http.Request, to, key string) {
 
 // flashNeutral are the results that are no success to celebrate (decision
 // 42): the toast is a plain information, not a green check.
-var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true, "time-stored": true}
+var flashNeutral = map[string]bool{"lifetime-refused": true, "no-change": true, "pool-as-wanted": true, "time-stored": true}
 
 // takeFlash returns the result announced by the previous write, whether it
 // is a neutral one, its link if any, and clears it.

@@ -3,8 +3,10 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -116,17 +119,124 @@ func TestControllerRestartTouchesOnlyTheController(t *testing.T) {
 	}
 }
 
-// TestControllerRestartDeletesByUID: a pod that another one has replaced since
-// the list is not deleted. restartController needs a cluster, so its one
-// delete is read here: the API server refuses it when the UID is another.
-func TestControllerRestartDeletesByUID(t *testing.T) {
+// podCluster is a fakeCluster that lists its pods.
+type podCluster struct{ *fakeCluster }
+
+func (c podCluster) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	pods := list.(*corev1.PodList)
+	for key := range c.objs {
+		if strings.HasPrefix(key, "Pod/") {
+			var p corev1.Pod
+			if err := c.load(key, &p); err != nil {
+				return err
+			}
+			pods.Items = append(pods.Items, p)
+		}
+	}
+	return nil
+}
+
+// TestDeleteControllerPods: on a real card only the pods of the Deployment of the start
+// of the run are deleted, and only while it stays. A healthy one that took its name, with
+// a ReplicaSet and ready pods of its own, loses none.
+func TestDeleteControllerPods(t *testing.T) {
+	dep := func(uid string) *appsv1.Deployment {
+		return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "controller", UID: types.UID(uid)}}
+	}
+	ending := dep("dep-uid")
+	ending.DeletionTimestamp = ptr.To(metav1.Now())
+	known := func(deps ...*appsv1.Deployment) *cardState {
+		s := &cardState{}
+		for _, d := range deps {
+			s.keep(d)
+		}
+		return s
+	}
+	for _, tt := range []struct {
+		name     string
+		start    *cardState
+		live     *appsv1.Deployment
+		podOwner string // the uid of the Deployment of the ReplicaSet; "" is live's
+		ready    bool
+		replaced bool // the pod, just before the delete
+		deletes  int
+		ours     bool // the refusal is errNotOurs
+	}{
+		{name: "the one of the start", start: known(dep("dep-uid")), live: dep("dep-uid"), ready: true, deletes: 1},
+		{name: "a healthy one took its name", start: known(dep("dep-uid")), live: dep("dep-2-uid"), ready: true, ours: true},
+		{name: "it is being deleted, its pods ready", start: known(dep("dep-uid")), live: ending, ready: true, ours: true},
+		{name: "none at the start", start: known(), live: dep("dep-uid"), ready: true, ours: true},
+		{name: "it was being deleted at the start", start: known(ending), live: dep("dep-uid"), ready: true, ours: true},
+		{name: "a pod not ready", start: known(dep("dep-uid")), live: dep("dep-uid")},
+		{name: "another workload's pod", start: known(dep("dep-uid")), live: dep("dep-uid"), podOwner: "other-uid", ready: true},
+		{name: "the pod replaced just before the delete", start: known(dep("dep-uid")), live: dep("dep-uid"), ready: true, replaced: true},
+		{name: "simulated, whatever Deployment is there", live: dep("dep-2-uid"), ready: true, deletes: 1},
+		{name: "simulated, being deleted", live: ending, ready: true, deletes: 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := podCluster{&fakeCluster{}}
+			pod := controllerPod("pod", "set", "set-uid", tt.ready)
+			pod.Namespace = "ns"
+			set := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "set", UID: "set-uid",
+				OwnerReferences: ownedBy("Deployment", "controller", cmp.Or(tt.podOwner, string(tt.live.UID)))}}
+			for _, obj := range []client.Object{tt.live.DeepCopy(), set, pod.DeepCopy()} {
+				if err := c.Create(t.Context(), obj); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c.writes = nil
+			if tt.replaced {
+				c.before = func() { c.objs["Pod/ns/pod"]["metadata"].(map[string]any)["uid"] = "pod-2" }
+			}
+			live, old, err := deleteControllerPods(t.Context(), c, tt.start, dep(""))
+			if (err == nil) != (tt.deletes > 0) || errors.Is(err, errNotOurs) != tt.ours {
+				t.Errorf("error %v, want none: %v, not ours: %v", err, tt.deletes > 0, tt.ours)
+			}
+			if len(c.writes) != tt.deletes || tt.deletes == 0 && c.objs["Pod/ns/pod"] == nil {
+				t.Errorf("wrote %v, want %d deletes", c.writes, tt.deletes)
+			}
+			if err == nil && (live.UID != tt.live.UID || !maps.Equal(old, map[string]bool{"pod": true})) {
+				t.Errorf("the Deployment %s with the old pods %v", live.UID, old)
+			}
+		})
+	}
+}
+
+// TestControllerRestartAsksForTheStart: restartController needs a cluster, so that it
+// deletes nothing itself and names the start of the run is read here.
+func TestControllerRestartAsksForTheStart(t *testing.T) {
 	src, err := os.ReadFile("history_test.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, body, found := strings.Cut(string(src), "func restartController(")
 	body, _, _ = strings.Cut(body, "\n}\n")
-	if !found || strings.Count(body, ".Delete(") != 1 || !strings.Contains(body, "&pods.Items[i], client.Preconditions{UID: &pods.Items[i].UID})") {
-		t.Errorf("restartController must delete once, and by UID:\n%s", body)
+	if !found || strings.Contains(body, ".Delete(") || !strings.Contains(body, "deleteControllerPods(opContext(t), k8sClient, startOfRun(),") {
+		t.Errorf("restartController must delete through deleteControllerPods, with the start of the run:\n%s", body)
+	}
+}
+
+// TestSharedChangesAskForTheStart: so does each other change of something shared, which
+// needs a cluster too: it takes the object of the start of the run (identified), or one
+// that this run made.
+func TestSharedChangesAskForTheStart(t *testing.T) {
+	for _, tt := range []struct{ file, function, want string }{
+		{"main_test.go", "change(", "changeShared(k8sClient, atEnd(t), identified(t, obj),"},
+		{"portal_admin_teams_test.go", "restorePool(", "keepShared(k8sClient, atEnd(t), identified(t, &v1alpha1.GPUPool{"},
+		{"settings_test.go", "setTeamLiteral(", "changeShared(k8sClient, atEnd(t), identified(t, obj),"},
+		{"unmanaged_test.go", "TestUnmanagedNodeLeavesPoolB(", "marked := identified(t, &corev1.Node{"},
+		{"static_test.go", "recutRealCard(", "node := identified(t, &corev1.Node{"},
+		{"portal_test.go", "grantPortalAdmin(", "crb := readAdminBinding(t)\n\tif card.real {\n\t\tif err := cardBefore.grantable(crb, adminBindingMade, user); err != nil {\n\t\t\tt.Fatal(err)"},
+		{"quota_test.go", "setTeamSpec(", "changeMade(k8sClient, atEnd(t), gt, card.real,"},
+	} {
+		src, err := os.ReadFile(tt.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, body, found := strings.Cut(strings.ReplaceAll(string(src), "\r\n", "\n"), "\nfunc "+tt.function)
+		body, _, _ = strings.Cut(body, "\n}\n")
+		if !found || !strings.Contains(body, tt.want) {
+			t.Errorf("%s in %s has no %q", tt.function, tt.file, tt.want)
+		}
 	}
 }

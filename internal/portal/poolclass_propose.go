@@ -131,10 +131,10 @@ func (p *PoolProposer) cluster(ctx context.Context, token string) (s pools.Clust
 	if s.Options.UnmanagedNodes, _, err = inventory.ReadUnmanagedNodes(ctx, p.own); err != nil {
 		return s, unread("The nodes outside OpenGPUaaS", err)
 	}
-	if s.Policy, err = p.guard(ctx, "ValidatingAdmissionPolicy", "validatingadmissionpolicies"); err != nil {
+	if s.Policy, err = poolGuard(ctx, p.own, "ValidatingAdmissionPolicy", "validatingadmissionpolicies"); err != nil {
 		return s, unread("The protection of the pools", err)
 	}
-	if s.Binding, err = p.guard(ctx, "ValidatingAdmissionPolicyBinding", "validatingadmissionpolicybindings"); err != nil {
+	if s.Binding, err = poolGuard(ctx, p.own, "ValidatingAdmissionPolicyBinding", "validatingadmissionpolicybindings"); err != nil {
 		return s, unread("The protection of the pools", err)
 	}
 	return s, nil
@@ -158,12 +158,12 @@ func (p *PoolProposer) installObject(ctx context.Context, token string) (*v1alph
 	return &cr, nil
 }
 
-// guard is the policy that protects the pools, or its binding; nil: missing.
-func (p *PoolProposer) guard(ctx context.Context, kind, resource string) (*unstructured.Unstructured, error) {
+// poolGuard is the policy that protects the pools, or its binding; nil: missing.
+func poolGuard(ctx context.Context, own client.Reader, kind, resource string) (*unstructured.Unstructured, error) {
 	gvk := admissionregistrationv1.SchemeGroupVersion.WithKind(kind)
 	u := &unstructured.Unstructured{}
 	u.SetGroupVersionKind(gvk)
-	err := p.own.Get(ctx, client.ObjectKey{Name: poolguard.Policy}, u)
+	err := own.Get(ctx, client.ObjectKey{Name: poolguard.Policy}, u)
 	switch {
 	case notThere(err, schema.GroupResource{Group: gvk.Group, Resource: resource}, poolguard.Policy):
 		return nil, nil

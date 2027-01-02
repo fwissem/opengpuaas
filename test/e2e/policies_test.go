@@ -408,11 +408,10 @@ func TestUserCannotCreateAllocationPod(t *testing.T) {
 	wantPolicyDenial(t, "allocation pod lookalike created by "+testUser, alice.Create(ctx, pod, client.DryRunAll), claimDenial)
 }
 
+// deleteAssignment deletes the reservation that ga was read as, and no other of its name.
 func deleteAssignment(t *testing.T, ga *v1alpha1.GPUReservation) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
+	if err := deleteSame(k8sClient, ga); err != nil {
 		t.Errorf("delete assignment %s: %v", ga.Name, err)
 	}
 }

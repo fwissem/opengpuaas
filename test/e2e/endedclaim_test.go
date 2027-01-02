@@ -220,17 +220,16 @@ func TestEndedReservationReclaim(t *testing.T) {
 	})
 
 	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+	if err := stillThere(k8sClient, ga, &cur); err != nil {
 		t.Fatal(err)
 	}
-	before := cur.DeepCopy()
-	metav1.SetMetaDataAnnotation(&cur.ObjectMeta, v1alpha1.AnnotationReclaim,
-		fmt.Sprintf(`{"at":%q,"reason":"e2e ended claim"}`, clusterNow(t).Format(time.RFC3339)))
-	if err := k8sClient.Patch(opContext(t), &cur, client.MergeFrom(before)); err != nil {
+	if err := changeSame(k8sClient, &cur, map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+		v1alpha1.AnnotationReclaim: fmt.Sprintf(`{"at":%q,"reason":"e2e ended claim"}`, clusterNow(t).Format(time.RFC3339)),
+	}}}); err != nil {
 		t.Fatalf("mark the reservation for Reclaim now: %v", err)
 	}
 	reclaimed := time.Now()
-	if err := k8sClient.Delete(opContext(t), &cur); err != nil {
+	if err := k8sClient.Delete(opContext(t), &cur, client.Preconditions{UID: &cur.UID}); err != nil {
 		t.Fatalf("delete the reservation: %v", err)
 	}
 	waitForEndedDenial(t, ns, claim, ga.Name)

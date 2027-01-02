@@ -42,10 +42,12 @@ func waitPlace(t *testing.T, ga *v1alpha1.GPUReservation, position, length int32
 // first waiter, not the second, which moves to position 1.
 func TestPortalWaitingList(t *testing.T) {
 	s := newLevelsSession(t, "e2e-portal-waitlist")
+	requireTwoSlices(t)
 	waitPoolBFree(t)
+	size := card.second.slice
 	var fillers []*v1alpha1.GPUReservation
 	for _, name := range []string{"e2e-wl-fill-a", "e2e-wl-fill-b"} {
-		ga := poolBAssignment(s.mine, name, "40Gi")
+		ga := poolBAssignment(s.mine, name, size)
 		createAssignment(t, ga)
 		waitReserved(t, ga)
 		fillers = append(fillers, ga)
@@ -59,22 +61,22 @@ func TestPortalWaitingList(t *testing.T) {
 		// nobody, then one, on the row of the size (F9 wording R9); the wait
 		// is said once under the list. Whether the time runs meanwhile
 		// follows the cluster's setting (Q3): not checked here.
-		tail := " - 40 GB slice - full - nobody waiting"
+		tail := " - " + gbLabel(size) + " slice - full - nobody waiting"
 		if i > 0 {
-			tail = fmt.Sprintf(" - 40 GB slice - full - %d waiting", i)
+			tail = fmt.Sprintf(" - %s slice - full - %d waiting", gbLabel(size), i)
 		}
-		body := s.page(t, path, "Assign offers to join the 40Gi waiting list", func(b string) bool {
+		body := s.page(t, path, "Assign offers to join the "+size+" waiting list", func(b string) bool {
 			text := textOfHTML(b)
 			return strings.Contains(text, tail) && strings.Contains(text, "Your reservation will wait for a free slice.")
 		})
 		form := pageForm(t, body, "/assign")
-		form.fields.Set("pick", secondPool+"/40Gi")
+		form.fields.Set("pick", secondPool+"/"+size)
 		form.fields.Set("days", "1")
 		form.fields.Set("name", name)
 		if code, _, resp, err := portalPost(s.c, s.host, "/assign", form.fields); err != nil || code != http.StatusSeeOther {
-			t.Fatalf("POST /assign on the full 40Gi: %d (%v); body %.500s", code, err, textOfHTML(resp))
+			t.Fatalf("POST /assign on the full %s: %d (%v); body %.500s", size, code, err, textOfHTML(resp))
 		}
-		ga := poolBAssignment(s.mine, name, "40Gi")
+		ga := poolBAssignment(s.mine, name, size)
 		waitPlace(t, ga, int32(i+1), int32(i+1)) //nolint:gosec // G115: i is 0 or 1
 		waiters = append(waiters, ga)
 	}
@@ -87,7 +89,7 @@ func TestPortalWaitingList(t *testing.T) {
 		text := textOfHTML(s.card(b))
 		// The status sentence of decision 42, once per reservation; the place
 		// is in the status word (F15 a, F9 wording M28).
-		return strings.Count(text, "No 40 GB slice is free for your dates. Your reservation is waiting.") == 2 &&
+		return strings.Count(text, "No "+gbLabel(size)+" slice is free for your dates. Your reservation is waiting.") == 2 &&
 			strings.Contains(text, "Waiting, place 1") && strings.Contains(text, "Waiting, place 2")
 	})
 	code, _, raw, err := portalDo(s.c, http.MethodGet, s.host, "/api/v1/namespaces/"+s.mine+"/assignments", nil)
@@ -132,7 +134,7 @@ func TestPortalWaitingList(t *testing.T) {
 	})
 
 	scrape := controllerScraper(t, s.mine)
-	series := map[string]string{"pool": secondPool, "size": "40Gi"}
+	series := map[string]string{"pool": secondPool, "size": size}
 	waitMetric(t, scrape, "opengpuaas_waiting_list_length", series, 2)
 
 	deleteAssignment(t, fillers[0])

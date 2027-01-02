@@ -122,7 +122,7 @@ With an operator install, a cluster administrator who may patch the trusted inst
 - `expiry_soon`: the reservation ends within the expiry warning time. A reservation shorter than that time gets it at once. A renewed or shortened reservation gets one for its new end, but at most one warning an hour, counted from its first try, also when it could not be delivered. A restart of the controller, or a change of its leader, can allow one more within the hour. An end that comes within that hour, or that already had its notice, gets no new one; the portal always shows the right end.
 - `stop_time`: the pods still using the GPU of an ended reservation were stopped. Nothing is sent when no pod uses the GPU then, nor when the stop delay is as long as the grace period: the pods then stop when the reservation is deleted.
 - `request_served`: a request that waited received its GPU.
-- `idle_warning`: a reservation was found idle. Sent once, until the GPU is used again; not after the reservation's end.
+- `idle_warning`: a reservation was found idle. Sent once, until the GPU is used again; not after the reservation's end. Switching it on later sends nothing for an idle time whose users were already warned.
 
 Only that cluster administrator can review and make changes. Review changes opens a confirmation page for turning notices on or off. Webhook delivery requires a signing key. The portal shows only whether the webhook is set and never displays its URL.
 

@@ -188,36 +188,26 @@ func startReceiver(t *testing.T, ns string, cert, key []byte) *corev1.Pod {
 }
 
 // setWebhookSecret creates the webhook's Secret for the test. One left by a
-// broken run of this scenario is replaced; an administrator's is not.
+// broken run of this scenario is replaced, on a real card refused; an
+// administrator's is not touched.
 func setWebhookSecret(t *testing.T, name string, data map[string][]byte) {
 	t.Helper()
-	key := client.ObjectKey{Namespace: policyNamespace, Name: name}
-	var old corev1.Secret
-	switch err := k8sClient.Get(opContext(t), key, &old); {
-	case apierrors.IsNotFound(err):
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: name, Labels: map[string]string{"opengpuaas/test": "true"}},
+		Data:       data,
+	}
+	old, _, err := metaOf(opContext(t), k8sClient, secret)
+	switch {
 	case err != nil:
 		t.Fatalf("read Secret %s: %v", name, err)
-	case old.Labels["opengpuaas/test"] != "true":
+	case old != nil && old.Labels["opengpuaas/test"] != "true":
 		t.Fatalf("Secret %s exists and is not this test's: the webhook is in use here", name)
-	default:
-		if err := k8sClient.Delete(opContext(t), &old); err != nil {
+	case old != nil && !card.real:
+		if err := k8sClient.Delete(opContext(t), old); err != nil {
 			t.Fatalf("delete the Secret of an earlier run: %v", err)
 		}
 	}
-	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, Labels: map[string]string{"opengpuaas/test": "true"}},
-		Data:       data,
-	}
-	if err := k8sClient.Create(opContext(t), secret); err != nil {
-		t.Fatalf("create Secret %s: %v", name, err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete Secret %s: %v", name, err)
-		}
-	})
+	own(t, secret)
 }
 
 // waitNotice waits for a message with the event about team ("" for the test

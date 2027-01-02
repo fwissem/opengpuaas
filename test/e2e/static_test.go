@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -84,16 +85,19 @@ func TestStaticSizesAreCutSlices(t *testing.T) {
 	t.Parallel()
 	requireAssignmentAPI(t)
 	published := waitPublishedSizes(t)
-	for _, want := range []struct{ pool, sizes string }{{firstPool(), "20Gi"}, {secondPool, "40Gi,80Gi"}} {
-		migs, counters := driverSlices(t, want.pool)
+	if got := firstPool(); got != card.first.name {
+		t.Errorf("the first pool of the policies is %s, want %s", got, card.first.name)
+	}
+	for _, want := range []testPool{card.first, card.second} {
+		migs, counters := driverSlices(t, want.driver)
 		if counters {
-			t.Errorf("driver %s publishes counters: not static MIG", want.pool)
+			t.Errorf("driver %s publishes counters: not static MIG", want.driver)
 		}
 		if got := distinct(migs); got != want.sizes {
-			t.Errorf("driver %s cuts slices of %s, want %s (the static overlay)", want.pool, got, want.sizes)
+			t.Errorf("driver %s cuts slices of %s, want %s (the static overlay, or %s)", want.driver, got, want.sizes, cardLayoutEnv)
 		}
-		if got := published[want.pool]; got != distinct(migs) {
-			t.Errorf("GPUPool %s publishes sizes %s, want the cut slices %s", want.pool, got, distinct(migs))
+		if got := published[want.name]; got != distinct(migs) {
+			t.Errorf("GPUPool %s publishes sizes %s, want the cut slices %s", want.name, got, distinct(migs))
 		}
 	}
 }
@@ -124,8 +128,7 @@ func TestStaticNoPacking(t *testing.T) {
 	pool := waitFirstPoolFree(t)
 	ns := newTestNamespace(t, "static-nopack")
 	joinTeam(t, ns)
-	reader := serviceAccountToken(t, ns, "metrics-reader")
-	bindMetricsReader(t, ns, "metrics-reader")
+	reader := metricsToken(t, ns, "metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)
@@ -167,9 +170,11 @@ func TestStaticNoPacking(t *testing.T) {
 func TestStaticMIGCardOffersNoWholeCard(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
-	migs, _ := driverSlices(t, secondPool)
-	if n := slices.IndexFunc(migs, func(q resource.Quantity) bool { return q.Cmp(resource.MustParse("80Gi")) == 0 }); n < 0 {
-		t.Fatalf("driver %s publishes slices %v, want one of 80Gi (card 2 of the static overlay)", secondPool, migs)
+	migs, _ := driverSlices(t, secondPoolDriver)
+	sizes := card.second.sizeList()
+	largest := resource.MustParse(sizes[len(sizes)-1])
+	if n := slices.IndexFunc(migs, func(q resource.Quantity) bool { return q.Cmp(largest) == 0 }); n < 0 {
+		t.Fatalf("driver %s publishes slices %v, want one of %s (80Gi, card 2 of the static overlay)", secondPoolDriver, migs, largest.String())
 	}
 	setPoolSpec(t, secondPool, map[string]any{"mode": string(v1alpha1.PoolModeWholeCard)})
 	poll(t, 2*time.Minute, "pool B in whole cards, no card per node", func(ctx context.Context) (bool, string) {
@@ -240,6 +245,27 @@ func waitPoolBSizes(t *testing.T, want string) {
 	})
 }
 
+// recutRealCard runs the command of the run (E2E_RECUT_COMMAND) with "away" or
+// "back", while the node of the card is the one of the start of the run. One that fails,
+// or takes more than 20 minutes, fails the test.
+func recutRealCard(t *testing.T, to string) {
+	t.Helper()
+	node := identified(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: cardBefore.node}})
+	if err := stillThere(k8sClient, node, &corev1.Node{}); err != nil {
+		t.Fatalf("the card is not cut again (%s): %v", to, err)
+	}
+	bash := toolPath(t, bashEnv, "bash", "the re-cut of the real card")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, card.recutCommand, to) //nolint:gosec // G204: the operator's own command
+	cmd.WaitDelay = 10 * time.Second                             // a child left behind must not hold the run
+	out, err := cmd.CombinedOutput()
+	t.Logf("%s %s: %v\n%s", card.recutCommand, to, err, out)
+	if err != nil {
+		t.Fatalf("the re-cut of the card (%s %s) failed: %v", card.recutCommand, to, err)
+	}
+}
+
 // TestStaticLayoutChangeFlagsReservation: pool b's card 0 is re-cut from
 // 40Gi,40Gi to 20Gi,20Gi,40Gi and the driver restarted. The 40Gi reservation
 // held on card 0 (its device now 20Gi) is flagged DevicePublished False and
@@ -250,27 +276,39 @@ func waitPoolBSizes(t *testing.T, want string) {
 func TestStaticLayoutChangeFlagsReservation(t *testing.T) {
 	requireAssignmentAPI(t)
 	waitPoolBFree(t)
-	waitPoolBSizes(t, "40Gi,80Gi")
+	waitPoolBSizes(t, card.second.sizes)
+	if card.real && card.recutCommand == "" {
+		t.Fatalf("set %s and %s: this scenario cuts the real card again", recutCommandEnv, recutLayoutEnv)
+	}
 	ns := newTestNamespace(t, "static-recut")
 	joinTeam(t, ns)
 	ga := newAssignment(ns, "recut")
-	ga.Spec.Pool, ga.Spec.Memory = secondPool, sliceOf("40Gi")
+	ga.Spec.Pool, ga.Spec.Memory = secondPool, sliceOf(card.second.slice)
 	createAssignment(t, ga)
 	held := waitReserved(t, ga)
-	t.Logf("40Gi held on %s", held.Status.Device)
+	t.Logf("%s held on %s", card.second.slice, held.Status.Device)
 	claim := getClaim(t, ga.Namespace, held.Status.ClaimName)
 
-	var cm corev1.ConfigMap
-	if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: simNamespace, Name: "sim-driver-b-config"}, &cm); err != nil {
-		t.Fatalf("read the layout of pool b: %v", err)
+	if card.real {
+		t.Cleanup(func() {
+			recutRealCard(t, "back")
+			waitPoolBSizes(t, card.second.sizes)
+		})
+		recutRealCard(t, "away")
+		waitPoolBSizes(t, card.recutSizes)
+	} else {
+		var cm corev1.ConfigMap
+		if err := k8sClient.Get(opContext(t), client.ObjectKey{Namespace: simNamespace, Name: "sim-driver-b-config"}, &cm); err != nil {
+			t.Fatalf("read the layout of pool b: %v", err)
+		}
+		layout := cm.Data["MIG_LAYOUT"]
+		t.Cleanup(func() {
+			setSimLayout(t, layout)
+			waitPoolBSizes(t, "40Gi,80Gi")
+		})
+		setSimLayout(t, "20Gi,20Gi,40Gi;80Gi")
+		waitPoolBSizes(t, "20Gi,40Gi,80Gi")
 	}
-	layout := cm.Data["MIG_LAYOUT"]
-	t.Cleanup(func() {
-		setSimLayout(t, layout)
-		waitPoolBSizes(t, "40Gi,80Gi")
-	})
-	setSimLayout(t, "20Gi,20Gi,40Gi;80Gi")
-	waitPoolBSizes(t, "20Gi,40Gi,80Gi")
 
 	got := waitForAssignment(t, ga, 3*time.Minute, "DevicePublished False", func(g *v1alpha1.GPUReservation) bool {
 		c := meta.FindStatusCondition(g.Status.Conditions, v1alpha1.ConditionDevicePublished)

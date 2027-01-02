@@ -175,6 +175,9 @@ func TestPortalAdminPages(t *testing.T) {
 		for _, m := range regexp.MustCompile(`<h2>([^<]*)</h2>`).FindAllStringSubmatch(p, -1) {
 			t.Logf("/admin/pools lists model %q without a pool", html.UnescapeString(m[1]))
 		}
+	// An installation by the operator, which can have managed pools.
+	case strings.Contains(p, `id="free-models"`), strings.Contains(p, "Every card that names its model is in a pool, or on a node outside OpenGPUaaS."):
+		t.Log("/admin/pools: the card models without a pool are listed, or there is none")
 	default:
 		t.Errorf("/admin/pools lists neither models without a pool nor says that every model has one")
 	}
@@ -287,13 +290,8 @@ func createAs(t *testing.T, c client.Client, ga *v1alpha1.GPUReservation) {
 	if err := c.Create(ctx, ga); err != nil {
 		t.Fatalf("create assignment %s/%s as %s: %v", ga.Namespace, ga.Name, testUser, err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, ga); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete assignment %s: %v", ga.Name, err)
-		}
-	})
+	created := ga.DeepCopy()
+	t.Cleanup(func() { deleteAssignment(t, created) })
 }
 
 // testTeamOf is the team value of the namespace ns, which labelTeam set.

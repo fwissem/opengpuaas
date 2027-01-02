@@ -32,8 +32,6 @@ import (
 // percent, a factor or the list price.
 
 const (
-	// fieldSeen names the estimate the user confirms (seenCost).
-	fieldSeen = "seen"
 	// fieldAdd names the reservation of My reservations whose Add days
 	// proposes the days of the query (addedCost).
 	fieldAdd = "add"
@@ -116,7 +114,7 @@ func (s *Server) confirmCost(w http.ResponseWriter, r *http.Request, id auth.Ide
 	if seen != "" {
 		lines = append([]string{costChanged}, lines...)
 	}
-	s.showChange(w, r, id, change{title: q.title, verb: q.verb, effects: lines, back: q.back, active: q.active, seen: is})
+	s.showChange(w, r, id, change{title: q.title, verb: q.verb, effects: lines, back: q.back, active: q.active, cost: is})
 	return false
 }
 

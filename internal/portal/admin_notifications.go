@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -197,7 +198,7 @@ func (s *Server) handleNotificationSettings(w http.ResponseWriter, r *http.Reque
 		s.refuseUnavailable(w, r)
 		return
 	}
-	if err := s.policyGuards(ctx, writeProtectionPolicy, v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, resourceOpenGPUaaS); err != nil {
+	if err := s.policyGuards(ctx, writeProtectionPolicy, v1alpha1.GroupVersion.Group, v1alpha1.GroupVersion.Version, resourceOpenGPUaaS, admissionregistrationv1.Update); err != nil {
 		s.refuseUnavailable(w, r)
 		return
 	}

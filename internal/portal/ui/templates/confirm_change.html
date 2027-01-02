@@ -5,7 +5,8 @@
 <div class="page-header">
   <h1>{{.Title}}</h1>
 </div>
-{{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before a change that reduces something. */}}
+{{if .Changed}}<div class="alert alert-info" role="status">This changed since you looked. Nothing was written. Read it again.</div>
+{{end}}{{/* The rule of 5 Dec 2026: what will happen, and whether it can be undone, before a change that reduces something. */}}
 <div class="alert {{if .Plain}}alert-info" role="status"{{else}}alert-warning" role="alert"{{end}}>
   {{range .Effects}}<p>{{withLocalTimes .}}</p>{{end}}
   {{with .Undo}}<p>{{withLocalTimes .}}</p>{{end}}
@@ -19,6 +20,15 @@
     <a href="{{.Back}}">Cancel</a>
   </form>
 </section>
+{{- if .YAML}}
+<section class="card">
+  <p>Or put this file in Git instead, not both:</p>
+  <div class="code-block">
+  <pre class="snippet" id="yaml" tabindex="0">{{.YAML}}</pre>
+  <button type="button" class="btn btn-link" data-copy="yaml" hidden>Copy</button>
+  </div>
+</section>
+{{- end}}
 </div>
 {{end}}
 {{end}}

@@ -2,6 +2,7 @@ package portal
 
 import (
 	"cmp"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -365,6 +366,24 @@ func hintFor(reason string) problemHint {
 		h.What = eventWords(reason)
 	}
 	return h
+}
+
+// managedPoolAdvice changes the advice that is for pools made by hand: the
+// operator makes the device class of a managed pool, and its place in the
+// list. It returns the page of the pool when that says what the pool waits for.
+func (s *Server) managedPoolAdvice(p *problem) (page string) {
+	switch p.Reason {
+	case v1alpha1.PoolReasonDeviceClassNotFound, v1alpha1.PoolReasonDeviceClassPreparing, v1alpha1.PoolReasonNotInPoolList:
+		if s.managed(p.poolName) {
+			p.Fix = "The page of the pool says what it waits for."
+			return routeAdminPools + "/" + url.PathEscape(p.poolName)
+		}
+	case v1alpha1.ReasonUnknownPool:
+		if s.cfg.ManagedPoolsSet {
+			p.Fix = "Ask the team to choose a pool of the list. If the pool should exist, create it on Pools and cards."
+		}
+	}
+	return ""
 }
 
 // The fixes that several Xid codes share.

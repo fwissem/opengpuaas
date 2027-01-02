@@ -295,17 +295,22 @@ func NewInventory(reader client.Reader, cfg Config, log *slog.Logger, now func()
 		reader:  reader,
 		pools:   slices.Clone(cfg.Pools),
 		managed: slices.Clone(cfg.ManagedPools),
-		opts: inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
-			TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
-			DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute},
-		params: cfg.PolicyParams,
-		log:    log,
-		now:    now,
+		opts:    InventoryOptions(cfg),
+		params:  cfg.PolicyParams,
+		log:     log,
+		now:     now,
 		// A zero RequestTimeout (a Config not made by DefaultConfig) must
 		// not mean no limit.
 		timeout: cmpOr(cfg.RequestTimeout, DefaultRequestTimeout),
 		warned:  map[string]bool{},
 	}
+}
+
+// InventoryOptions are the attributes of the cards that cfg names.
+func InventoryOptions(cfg Config) inventory.Options {
+	return inventory.Options{ProductAttribute: cfg.ProductAttribute, CardAttribute: cfg.CardAttribute,
+		TypeAttribute: cfg.TypeAttribute, ParentAttribute: cfg.ParentAttribute,
+		DriverVersionAttribute: cfg.DriverVersionAttribute, CUDAVersionAttribute: cfg.CUDAVersionAttribute}
 }
 
 func cmpOr(d, def time.Duration) time.Duration {

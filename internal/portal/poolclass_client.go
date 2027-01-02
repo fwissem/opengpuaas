@@ -306,10 +306,11 @@ func (w *PoolClassWriter) readBack(ctx context.Context, name string) (*v1alpha1.
 	return pc, err
 }
 
-// entry is the trail entry of note as addTrail stores it.
+// entry is the trail entry of note as addTrail stores it. Its time is exact:
+// it tells a write of ours from the same one of somebody in the same second.
 func (w *PoolClassWriter) entry(note PoolNote, generation int64) trailEntry {
 	return trailEntry{
-		At: w.now().UTC().Format(time.RFC3339), By: shorten(note.By, trailByMax), What: shorten(note.What, trailWhatMax), Generation: generation,
+		At: w.now().UTC().Format(time.RFC3339Nano), By: shorten(note.By, trailByMax), What: shorten(note.What, trailWhatMax), Generation: generation,
 	}
 }
 

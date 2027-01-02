@@ -5,7 +5,7 @@
 // billing), U25 (limit table), U26 (no team yet), U27 (theme), U28 (sign out)
 // and check 8 (no reload while typing), U20 (idle warning) and U21 (usage window).
 import { localNotices } from '../lib/notice-checks.mjs';
-import { chooseNamespace, datesOf, openAssign, openHistory, openReserveForm, pickRow, reservedAlert, row, rowsOf, setName, toast } from '../lib/portal.mjs';
+import { chooseNamespace, datesOf, openAssign, openHistory, openReserveForm, pickRow, reservedAlert, row, rowsOf, setName, sliceRow, toast } from '../lib/portal.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const READY = /^Ready$/;
@@ -27,7 +27,7 @@ export const journeys = [
       w.check(!(await page.locator('main').innerText()).includes(fx.otherNamespace), "the inventory names another team's namespace");
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
       // F9 wording R9: a full size's row says who waits.
-      await pickRow(w, fx.poolSlice, /20\s*GB slice - full - /, 'Size of a full pool');
+      await pickRow(w, fx.poolSlice, sliceRow(w, ' - full - '), 'Size of a full pool');
       await setName(w, fx.reservation);
       await w.click(page.getByRole('button', { name: 'Reserve', exact: true }), 'Reserve on a full pool');
       const alert = await reservedAlert(w, fx.reservation);
@@ -205,7 +205,7 @@ export const journeys = [
       await w.see(mine, /Lifetime approval pending/, 'the note about the Lifetime request');
 
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
+      await pickRow(w, fx.poolSlice, sliceRow(w), 'Size');
       await setName(w, fx.newReservation);
       const note = await page.locator('#lifetime-note').innerText();
       w.check(note.length < 160 || note.includes('\n'), 'the Lifetime hint is one run-on string for several pools', 'F14');
@@ -429,8 +429,13 @@ export const journeys = [
       w.check((await page.getByRole('button', { name: /^Show / }).count()) === 0, 'a Show sizes button is left', 'F3');
       w.check((await rowsOf(w, fx.poolWhole, true).count()) > 0, 'the whole-card GPU type offers no row');
       w.check((await rowsOf(w, fx.poolSlice, true).count()) > 0, 'the sliced GPU type offers no row');
+      if (fx.onePool) {
+        // One real card, cut: no whole card to offer, and a row for every size it is cut in.
+        for (const size of fx.sizeTexts.split(',')) await pickRow(w, fx.poolSlice, sliceRow(w, '', size), `a ${size} slice`);
+        return;
+      }
       await pickRow(w, fx.poolWhole, /- 1 whole card -/, 'a whole card');
-      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'a 20 GB slice');
+      await pickRow(w, fx.poolSlice, sliceRow(w), 'a slice');
     },
   },
 
@@ -460,7 +465,7 @@ export const journeys = [
   },
 
   {
-    // U20: the fixture made the reservation idle (simulated source at 0 %, threshold 1 minute) and waited for the flag;
+    // U20: the fixture made the reservation idle (simulated source at 0 %, threshold 1 minute; on a real card a pod without a load) and waited for the flag;
     // the warning on the page asks to release a GPU that is not needed and names no release.
     id: 'U-idle-warning',
     persona: 'team',
@@ -478,7 +483,8 @@ export const journeys = [
   },
 
   {
-    // U21: the usage window links. The fixture gave the reservation real 24-hour slots and seeded hourly figures for 14 days.
+    // U21: the usage window links. The fixture gave the reservation real 24-hour slots and seeded hourly figures for 14 days;
+    // on a real card nothing is seeded (noHourly), and the 14 days say that they have no measurement.
     id: 'U-usage-range',
     persona: 'team',
     needs: ['namespace', 'reservation'],
@@ -500,6 +506,14 @@ export const journeys = [
       await show('24h', 'Last 24 hours', /last 24 hours \(UTC\)/);
       await w.click(link('Last 14 days'), 'Last 14 days');
       w.check(await mine.locator('details.history').evaluate((d) => d.open), 'the window link loaded the page with History closed');
+      if (fx.noHourly) {
+        w.must(new URL(page.url()).searchParams.get('range') === '14d', `the address does not carry range=14d: ${page.url()}`);
+        await w.see(mine.locator('.usage-charts'), 'No measurement in the last 14 days.', 'the 14 days without an hourly figure');
+        await w.goto('/namespaces?range=24h', { label: 'open the last 24 hours again' });
+        await openHistory(w, mine);
+        await show('24h', 'Last 24 hours', /last 24 hours \(UTC\)/);
+        return;
+      }
       await show('14d', 'Last 14 days', /last 14 days \(UTC\)/);
       w.check((await link('Last 24 hours').getAttribute('aria-current')) === null, 'Last 24 hours is still marked as current on the 14-day window');
       await w.click(link('Last 24 hours'), 'Last 24 hours');

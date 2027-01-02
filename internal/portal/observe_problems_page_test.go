@@ -260,3 +260,53 @@ func TestObserveMenuAndOldAddress(t *testing.T) {
 		t.Errorf("the old address: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 }
+
+// TestProblemsOfAManagedPool: the advice for a pool made by hand is wrong for
+// a managed one: the operator makes its device class and its place in the list.
+// The page of the pool says what it waits for, and is one step away.
+func TestProblemsOfAManagedPool(t *testing.T) {
+	t.Parallel()
+	for reason, typ := range map[string]string{
+		v1alpha1.PoolReasonDeviceClassPreparing: v1alpha1.PoolConditionDeviceClassFound,
+		v1alpha1.PoolReasonDeviceClassNotFound:  v1alpha1.PoolConditionDeviceClassFound,
+		v1alpha1.PoolReasonNotInPoolList:        v1alpha1.PoolConditionListed,
+	} {
+		for _, managed := range []bool{true, false} {
+			s := observeServer(t)
+			s.kube.gpuPools = []v1alpha1.GPUPool{poolObject("pool-a")}
+			s.kube.gpuPools[0].Status.Conditions = []metav1.Condition{probCond(typ, metav1.ConditionFalse, reason)}
+			if managed {
+				s.srv.cfg.ManagedPools = []string{"pool-a"}
+			}
+			body := observe(t, s, problemsPath)
+			link := strings.Contains(body, `<a href="/admin/pools/pool-a">Pool page</a>`)
+			says := strings.Contains(textOf(body), "The page of the pool says what it waits for.")
+			if link != managed || says != managed || strings.Contains(textOf(body), problemHints[reason].Fix) == managed {
+				t.Errorf("%s, managed %v: link %v, sentence %v\n%s", reason, managed, link, says, problemRows(body))
+			}
+			if file := fmt.Sprint(observeFile(t, s, "/admin/observe/problems.csv")); strings.Contains(file, "The page of the pool says") != managed {
+				t.Errorf("%s, managed %v: the file says another thing than the page:\n%s", reason, managed, file)
+			}
+		}
+	}
+}
+
+// TestUnknownPoolAdvice: where OpenGPUaaS manages the pools nobody edits a list.
+func TestUnknownPoolAdvice(t *testing.T) {
+	t.Parallel()
+	for _, managed := range []bool{true, false} {
+		s := observeServer(t)
+		s.srv.cfg.ManagedPoolsSet = managed
+		ga := assignment("lost", "pool-a", "", "", v1alpha1.PhaseFailed)
+		ga.Namespace, ga.UID, ga.Status.Team = "team-d", "uid-lost", "team-d"
+		ga.Status.Conditions = []metav1.Condition{probCond(v1alpha1.ConditionReserved, metav1.ConditionFalse, v1alpha1.ReasonUnknownPool)}
+		s.invr.mu.Lock()
+		s.invr.assignments = append(s.invr.assignments, ga)
+		s.invr.mu.Unlock()
+		s.srv.inventory.Expire()
+		body := textOf(observe(t, s, problemsPath))
+		if strings.Contains(body, "create it on Pools and cards") != managed || strings.Contains(body, "add it to the installation's pool list") == managed {
+			t.Errorf("managed %v:\n%s", managed, body)
+		}
+	}
+}

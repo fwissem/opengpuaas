@@ -93,7 +93,7 @@ func poolBSlices(ctx context.Context) ([]resourcev1.ResourceSlice, error) {
 	}
 	var out []resourcev1.ResourceSlice
 	for _, s := range list.Items {
-		if s.Spec.Driver == secondPool {
+		if s.Spec.Driver == secondPoolDriver {
 			out = append(out, s)
 		}
 	}
@@ -196,11 +196,10 @@ func waitUnhealthyCards(t *testing.T, n int32) *v1alpha1.GPUPool {
 }
 
 // controllerScraper returns a scrape of the controller's /metrics as a
-// reader in the namespace.
+// reader in the namespace, on a real card as the session's (metricsToken).
 func controllerScraper(t *testing.T, ns string) func() (int, string) {
 	t.Helper()
-	reader := serviceAccountToken(t, ns, "metrics-reader")
-	bindMetricsReader(t, ns, "metrics-reader")
+	reader := metricsToken(t, ns, "metrics-reader")
 	ca := serviceCA(t)
 	ep := metricsEndpoints[0]
 	addr := portForward(t, ep.service, ep.port)
@@ -245,7 +244,7 @@ func renewRefused(t *testing.T, ga *v1alpha1.GPUReservation) {
 	before := waitForAssignment(t, ga, time.Minute, "current state", func(*v1alpha1.GPUReservation) bool { return true })
 	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
 		var cur v1alpha1.GPUReservation
-		if err := k8sClient.Get(opContext(t), client.ObjectKeyFromObject(ga), &cur); err != nil {
+		if err := same(k8sClient, ga).stays(opContext(t), &cur); err != nil {
 			return err
 		}
 		cur.Spec.Duration = &metav1.Duration{Duration: cur.Spec.Duration.Duration + time.Hour}

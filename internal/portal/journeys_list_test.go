@@ -20,6 +20,8 @@ import (
 )
 
 type journeyCase struct {
+	// server makes the portal of the journey; nil: journeyServer.
+	server func(t *testing.T, publicURL string) testServer
 	seed   func(*testing.T, testServer, map[string]string)
 	verify func(*testing.T, testServer, map[string]string)
 }
@@ -100,6 +102,9 @@ func firstJourneyCases() map[string]journeyCase {
 			t.Errorf("double submit left %d reservations, want one", count)
 		}
 	}}
+	for id, w := range poolWorkflows() {
+		cases[id] = w.journeyCase()
+	}
 	return cases
 }
 
@@ -107,6 +112,9 @@ func firstJourneyCases() map[string]journeyCase {
 // its reason. A journey is in one of the two, never in none.
 func ciOnlyJourneys() map[string]string {
 	reasons := map[string]string{}
+	for id, w := range poolWorkflows() {
+		reasons[id] = w.why
+	}
 	reasons["A-nodes"] = nodesOffLab
 	reasons["U-reserve-cost"] = "it needs a price in a currency and the OpenShift AI option, which the lab's pools do not have"
 	return reasons

@@ -207,7 +207,7 @@ func TestAdminWritesNeedCSRFAndOrigin(t *testing.T) {
 
 func TestEveryAdminWriteIsAdminGated(t *testing.T) {
 	t.Parallel()
-	s := newTestServer(t)
+	s := newPoolSite(t) // with the routes of the managed pools too
 	for key, h := range s.srv.writes {
 		_, p, _ := strings.Cut(key, " ")
 		m, ok := h.(*mutatingHandler)
@@ -1034,8 +1034,8 @@ func TestAdminDetailPanel(t *testing.T) {
 }
 
 // TestAdminProblem (decision 33): the warning chip names the worst problem,
-// no team label > no level > mode mismatch > team over quota > release
-// scheduled > idle; none for a reservation without one.
+// no team label > no level > mode mismatch > team over quota > idle; none
+// for a reservation without one.
 func TestAdminProblem(t *testing.T) {
 	t.Parallel()
 	cond := func(typ, status, reason string) metav1.Condition {

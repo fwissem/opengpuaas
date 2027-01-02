@@ -102,7 +102,7 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	host := portalHost(t)
 	oauth := discoverOAuth(t)
 	tr := ingressTransport(t, host, oauth)
-	ns := lifetimeTeam(t, "e2e-pal", "40Gi")
+	ns := lifetimeTeam(t, "e2e-pal", card.first.times(2))
 	wanted := lifetimeRequestAs(t, ns, "wanted")
 	refused := lifetimeRequestAs(t, ns, "refused")
 
@@ -168,7 +168,7 @@ func TestPortalApprovesLifetime(t *testing.T) {
 	// Reserved would answer 409 Changed since you looked (seen on a gate).
 	waitUnchanged(t, direct)
 	var cur v1alpha1.GPUReservation
-	if err := k8sClient.Get(opCtx(t), client.ObjectKeyFromObject(direct), &cur); err != nil {
+	if err := stillThere(k8sClient, direct, &cur); err != nil {
 		t.Fatal(err)
 	}
 	switchPath := "/admin/assignments/" + ns + "/" + direct.Name + "/lifetime"

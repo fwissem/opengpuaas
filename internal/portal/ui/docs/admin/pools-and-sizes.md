@@ -20,24 +20,103 @@
 <!-- part 241 tight -->
 ## Pools and sizes
 
-A pool groups every card of one model in the cluster, whatever node it is on. A pool is a `DeviceClass` that selects one product name. Cards with the same model but different memory are different pools.
+A pool groups cards of one model, on every node or on the nodes you choose. For Kubernetes it is a `DeviceClass` that selects one product name. Cards with the same model but different memory are different pools.
 
-- The pools are listed in `--pools` of the controller and of the portal (the same comma-separated DeviceClass names) and in the allowlists of the write-protection policies. A `GPUReservation` naming another pool is refused with "pool X is not offered" and the list of pools.
-- The controller creates the `GPUPool` object of each pool. The portal changes its settings on the Pools page and never creates or deletes one.
-- **Adding a pool.** The Pools page lists, under "Card models without a pool", the card models the driver publishes that no pool selects. The portal creates no DeviceClass: a cluster administrator applies the DeviceClass, the `--pools` of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second (see the install guide).
-- **Removing a pool.** First disable the pool on the **Pools** page: it then takes no new reservation and no renewal. Release its reservations, or let them end. Check that no reservation of the pool and no `ResourceClaim` of its DeviceClass is left in any namespace. Then delete its DeviceClass or, if the GPU driver's installation makes it, switch it off there. Check that `oc get deviceclass <name>` no longer finds it. A class that must stay becomes a protected class in the same change (see "Protected classes"). Only then take the pool out of the lists above. Last, run the preflight. The claims that the controller made for a removed pool stay protected, but the pool is no longer on the pages.
+There are two kinds. A **managed pool** has a `GPUPoolClass`: a cluster administrator creates it in the portal or from Git, and the operator makes its `DeviceClass` and its protection. It needs an installation with the operator. A **pool made by hand** has a `DeviceClass` that a cluster administrator applied; both kinds of installation can have one.
+
+- The pools are listed in `--pools` of the controller and of the portal (the same comma-separated DeviceClass names) and in the allowlists of the write-protection policies. The operator writes these lists itself. A `GPUReservation` naming another pool is refused with "pool X is not offered" and the list of pools.
+- The controller creates the `GPUPool` object, the settings, of each pool. The portal changes them on the Pools page.
+- **Adding a pool, with the operator.** See "Create, change and delete a pool in the portal" below.
+- **Adding a pool, with Kustomize.** The Pools page lists, under "Card models without a pool", the card models the driver publishes that no pool selects, with the manifests to apply. A cluster administrator applies the DeviceClass, the `--pools` of the controller and the portal and the allowlists of the write-protection policies together, so that the new pool is protected from its first second (see the install guide).
+- **Removing a pool made by hand.** First disable the pool on the **Pools** page: it then takes no new reservation and no renewal. Release its reservations, or let them end. Check that no reservation of the pool and no `ResourceClaim` of its DeviceClass is left in any namespace. Then delete its DeviceClass or, if the GPU driver's installation makes it, switch it off there. Check that `oc get deviceclass <name>` no longer finds it. A class that must stay becomes a protected class in the same change (see "Protected classes"). Only then take the pool out of the lists above. Last, run the preflight. The claims that the controller made for a removed pool stay protected, but the pool is no longer on the pages.
 - Every DeviceClass of the GPU driver must be a pool, a protected class (see "Protected classes"), or be disabled in the driver's installation: the write protection covers only the pools and the protected classes. The controller logs a warning at start for a class that selects a pool driver's devices without being either.
 - Device attributes: `--product-attribute` (default `productName`, recorded in `status.model`), `--card-attribute` (default `parentUUID`, recorded in `status.card`), and for static MIG `--type-attribute` (default `type`: `gpu` for a whole card, `mig` for a slice) and `--parent-attribute` (default `parentUUID`, the card of a slice). The controller and the portal take the same values.
 - **Driver and CUDA versions come from the driver.** Each device's `--driver-version-attribute` (default `driverVersion`) and `--cuda-version-attribute` (default `cudaDriverVersion`), the NVIDIA DRA driver's names, give one value per pool, or "mixed" with the list, in `status.driverVersion` and `status.cudaVersion` of its `GPUPool` and on Free GPUs and Pools; never typed by hand, never used for placement. The controller and the portal take the same values; on an operator install set them in `OpenGPUaaS.spec.attributes.driverVersion` and `.cudaVersion`.
 - **Sizes are never configured.** The controller reads each pool's devices from the driver's `ResourceSlice` objects and writes the sizes the pool offers, smallest first, into the status of its `GPUPool`. It refreshes them when the slices change (at most every 2 seconds) and at least every 10 minutes. Admission refuses a size the pool does not offer, naming the sizes and the nearest larger one.
 
+## Create, change and delete a pool in the portal
+
+This needs an installation with the operator. Creating a pool, changing its nodes and deleting it need a cluster administrator: the portal writes with that person's own rights. Every portal administrator can set prices, open and close: the portal writes these settings with its own account. If the page says "Sign out and sign in again to create a pool, change its nodes or delete it", do that once: your session does not carry the right for pools.
+
+### Create a pool
+
+1. On **Pools and cards**, choose **Create a pool** and pick the card model. **Advanced** holds the nodes (every node with the card, or only those you tick) and the technical name. The technical name is fixed. Once the operator has accepted the pool, no other pool can ever have this name, also after the pool is deleted.
+2. Press **Check**. The next page says what will happen. It also shows the pool as a file for Git: use the file or the button, not both.
+3. Press **Create pool**. The preparation takes about five minutes. New requests and changes in every pool wait a moment meanwhile; what runs is not touched.
+4. The pool starts closed: nobody can reserve. The exception is a pool whose name has settings already, from Git or from an earlier try: it can open by itself as soon as it is ready. The page before **Create pool** says so. The page of the pool lists what is missing: a price (0 for free use), a team with access, and the switch. You can stop here and go on another day.
+
+### Set the first price
+
+A pool that never had a price can take its first one **From now**: it starts when you save it, never before, and it stays. Or choose a later day: it then starts at 00:00 UTC of that day, as each later price does. A pool with slices needs a cost per GB-hour; a cost per card-hour alone prices nothing there, and is refused. If the pool is switched on and nothing else is missing, the first price opens it, and the portal does not ask first.
+
+A pool of whole cards takes a cost per card-hour alone, unless slices reserved before still run in it: they would have no price, and an hour without a price is never billed later. Enter a cost per GB-hour too. Whole cards still pay by the card.
+
+### Add a price where service levels pay their own
+
+A price of the pool can give a service level its own price, for example half (`levelFactors`, set with `oc`). A price that you add on the page is the same for every level. If the price before it gives a level its own, the portal asks first: from the new day on that level can pay more. The page names the levels and the price before and after. To keep their prices, add the entry with `oc` and its `levelFactors`.
+
+### Remove a planned price
+
+**Remove** beside a price that has not started asks first. The page says the day, the amount, what an hour costs from that day on without it, and whether the pool closes or stays closed by it. The page also says whether the price can be planned again. A price that has started stays: add a later one instead.
+
+While slices run in the pool, the portal looks at their hours too:
+
+- If a planned price without a cost per GB-hour would go on after the removal, it is refused. Remove that price first, then this one.
+- If such a price is in force already, or no price is left, the portal asks, and says from which day the hours of slices have no price. This way a typing error in the price that corrects it can be removed. Plan the right price the same day: hours without a price are never billed later.
+
+### Open a pool
+
+Tick **Pool enabled** on Pools and cards and press **Save**. When the pool was off, the portal asks first. It asks too when the pool is switched on but closed, and access for every team, the level or the mode in the same form takes away a reason why it is closed. The page says what users will see, the teams with access and their limits, the price now and each planned one, whether the pool opens at once, and each day on which a planned price closes it again. If something is missing, it says "The pool stays closed for now" and names it; the pool then opens by itself as soon as nothing is missing any more. The price is the one the bill charges, before a team's discount. While two clocks differ, or the currency of a price is not known yet, the page says so and shows the prices it can be. Press **Open the pool**, or **Cancel**. When a team gets access on its own page, a pool that lacks only that opens too; that page does not say so.
+
+The field for the display name of a pool without one is filled in with the card model in short. Only a save stores it.
+
+### Change the nodes
+
+Use **Change the nodes** on the page of the pool. The page shows the nodes wanted and those in force: until the operator accepts the change, the old nodes stay in force. A reservation on a node that you take out keeps its GPU until it ends. It gets no more time while the node is out of the pool.
+
+### Close or delete a pool
+
+- **Close the pool** stops new reservations and renewals. What runs goes on, and the pool can be opened again.
+- **Delete the pool** cannot be undone. While a reservation holds the pool, nothing is deleted: the page names each reservation and what to do. After the deletion was asked, the pool stays until nothing holds it any more. "Remove a pool that has a GPUPoolClass" below says what happens meanwhile.
+
+### What closes a pool without a switch
+
+A managed pool is open only while it has a price in force, is accepted by the operator, and at least one team has access. So another change can close it: a team that loses its access or is switched off, another service level, or another mode (slices or whole cards) without a price for it. The page that asks before such a change says "Pool X closes" with the reason, or "Pool X stays closed" when something else keeps it closed already. What runs goes on.
+
+The page looks at the planned prices too. A pool of whole cards with a cost per card-hour planned for tomorrow, changed to slices today, "closes on" that day: from then on there is no new reservation and no renewal, slices that run go on, and their hours are not billed. To avoid it, remove that price first and plan it again with a cost per GB-hour too (0 for free use).
+
+### Change the mode of a pool
+
+The mode (**Sliced** or **Whole cards**) decides what a new request must ask for. Press **Save**: the portal always asks before it changes the mode, for every pool. What runs keeps its devices. A request that waits for the other kind fails; it is tried again only if you change the mode back.
+
+- A managed pool: the page also says whether the pool opens or closes by it, now and on the day of each planned price (above).
+- A pool made by hand does not close. The page says from which day slices have no price: their hours are not billed.
+- While slices run and a price, in force or planned, has no cost per GB-hour, the change is refused and the page names that price. Correct it first, so that these slices keep a price.
+
+### Change not confirmed
+
+"Change not confirmed" means that the answer of the cluster was lost, and that the portal could not find the change. It may have been made. Open the page of the pool after a minute and look before you try again.
+
+### The portal and Git on one pool
+
+Change a pool in one place. When both changed it:
+
+| What happened | What you see | What to do |
+|---|---|---|
+| The file says the same as the portal | Nothing changes | Nothing |
+| The file says every node and the portal has a list, or the other way round | The file does not apply: "either allNodes: true, or nodes". The portal's choice stays | Correct the file; force does not help |
+| Two different lists, plain apply | The list of the file is back | Correct the file |
+| Two different lists, server-side apply | A conflict. The portal's list stays | Correct the file, or use force: the whole list of the file then counts |
+| The same nodes in another order, server-side apply | A conflict | Copy **YAML of the pool** from its page: it has the stored order |
+| Git deletes what is no longer in its files, and the pool's file is gone | The pool is being deleted, as with **Delete the pool** | Before you take a file out, tell Git to keep the object |
+
 ## Remove a pool that has a GPUPoolClass
 
-This section is for a pool that the operator manages, one with a `GPUPoolClass`. For a pool whose `DeviceClass` was made by hand, see "Removing a pool" above.
+This section is for a pool that the operator manages, one with a `GPUPoolClass`. For a pool whose `DeviceClass` was made by hand, see "Removing a pool made by hand" above.
 
-1. If Git keeps the pool, take its file out of Git first. Otherwise Git makes the `GPUPoolClass` again, and it is refused because its name was used.
-2. Delete it: `oc delete gpupoolclass <name>`. **This cannot be cancelled, and the name can never be used again**, not even for the same cards. The name shown to users can be the same.
-3. Wait. `oc get gpupoolclass <name> -o yaml` says in the condition `Accepted` what the pool still has: running reservations, those being released, waiting requests and claims outside a reservation. The object goes by itself once nothing is left, usually within 5 minutes.
+1. If Git keeps the pool, take its file out of Git first. Otherwise Git makes the `GPUPoolClass` again, and a pool that was accepted before is then refused, because its name is used up.
+2. Delete it: **Delete the pool** on its page in the portal, or `oc delete gpupoolclass <name>`. **This cannot be cancelled.** The technical name of a pool that was accepted can never be used again, not even for the same cards. The name shown to users can be the same. The portal refuses the deletion while a reservation holds the pool. `oc` does not: the deletion is asked at once and waits for the reservations.
+3. Wait. The page of the pool, or `oc get gpupoolclass <name> -o yaml` in the condition `Accepted`, says what the pool still has: running reservations, those being released, waiting requests and claims outside a reservation. The object goes by itself once nothing is left, usually within 5 minutes.
 
 What happens meanwhile:
 
@@ -136,7 +215,7 @@ spec:
   wholeCardOnlyCards: [GPU-B-1, GPU-B-2]   # values of the card attribute, at most 64
 ```
 
-A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Values that match no card are ignored (the page shows them as "not found in the pool" so that they can be unticked).
+A marked card offers only its full-card size. It is excluded from the inventory's free counts for smaller sizes, is never a candidate for them, and the `any` alternative of a claim excludes it explicitly so that the scheduler cannot fall back onto it. A request of the full-card size prefers marked cards. Values that match no card are ignored (the page shows them as "not found in the pool" so that they can be unticked). The page asks before it marks a card, since smaller requests then have the other cards only; it does not ask when a mark is taken off.
 
 - Portal administrators and cluster administrators write the field; the change is in the pool's trail. The controller and the portal read it. The controller reads it at once (the `GPUPool` change requeues the pool's reservations); no rollout is needed. A pool in whole-card mode holds none. The old `fullCardOnly.<pool>` keys of the policy parameters are no longer read: a controller that finds one logs an error and records the event `OldWholeCardKey` on the pool's `GPUPool`.
 - A claim that is already allocated is never recreated because the marking changed. A claim still waiting for the scheduler that could now land on a newly marked card is deleted and made again with the current exclusion (event `ClaimRecreated`).

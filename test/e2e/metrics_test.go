@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -148,9 +149,11 @@ func serviceCA(t *testing.T) *x509.CertPool {
 }
 
 // serviceAccountToken creates a ServiceAccount in ns and returns a
-// short-lived token for it.
+// short-lived token for it. Never on a real card: there the session's reader reads
+// the metrics (metricsToken).
 func serviceAccountToken(t *testing.T, ns, name string) string {
 	t.Helper()
+	noGrantOnRealCard(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cs := clientset(t)
@@ -165,6 +168,28 @@ func serviceAccountToken(t *testing.T, ns, name string) string {
 		t.Fatalf("token for %s/%s: %v", ns, name, err)
 	}
 	return tr.Status.Token
+}
+
+// noGrantOnRealCard fails a test that is about to make a reader of metrics of its
+// own on a real card.
+func noGrantOnRealCard(t *testing.T) {
+	t.Helper()
+	if card.real {
+		t.Fatalf("on a real card the metrics are read as %s only: the suite gives no account a right there", exporterReaderEnv)
+	}
+}
+
+// metricsToken returns a token that may read the controller's /metrics: of the
+// account name, made in ns and bound to the reader role, and on a real card of the
+// session's reader, where the suite grants nothing.
+func metricsToken(t *testing.T, ns, name string) string {
+	t.Helper()
+	if card.real {
+		return readerToken(t)
+	}
+	token := serviceAccountToken(t, ns, name)
+	bindMetricsReader(t, ns, name)
+	return token
 }
 
 // bindMetricsReader binds the reader role to the ServiceAccount and waits
@@ -182,23 +207,13 @@ func bindMetricsReader(t *testing.T, ns, sa string) {
 // ServiceAccount what access asks for.
 func bindClusterRole(t *testing.T, ns, sa, role string, access authorizationv1.SubjectAccessReviewSpec) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	noGrantOnRealCard(t)
 	crb := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "e2e-" + strings.TrimPrefix(role, "opengpuaas-") + "-" + ns},
 		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
 		Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa, Namespace: ns}},
 	}
-	if err := k8sClient.Create(ctx, crb); err != nil {
-		t.Fatalf("bind %s: %v", role, err)
-	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := k8sClient.Delete(ctx, crb); err != nil && !apierrors.IsNotFound(err) {
-			t.Errorf("delete ClusterRoleBinding %s: %v", crb.Name, err)
-		}
-	})
+	own(t, crb)
 	user := "system:serviceaccount:" + ns + ":" + sa
 	what := user + " may get /metrics"
 	if access.ResourceAttributes != nil {
@@ -284,19 +299,25 @@ func TestMetricsEndpointsRequireAuthorization(t *testing.T) {
 	}
 }
 
-// thanosResult is the part of a Prometheus query answer the test reads.
-type thanosResult struct {
-	Status string `json:"status"`
-	Data   struct {
-		Result []struct {
-			Metric map[string]string `json:"metric"`
-			Value  []any             `json:"value"`
-		} `json:"result"`
-	} `json:"data"`
+// thanosHost is the host of the platform Thanos querier's route.
+func thanosHost() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"})
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "openshift-monitoring", Name: "thanos-querier"}, route); err != nil {
+		return "", fmt.Errorf("the Route openshift-monitoring/thanos-querier: %w", err)
+	}
+	host, _, err := unstructured.NestedString(route.Object, "spec", "host")
+	if err != nil || host == "" {
+		return "", fmt.Errorf("the Route openshift-monitoring/thanos-querier has no host: %w", cmp.Or(err, errors.New("it is empty")))
+	}
+	return host, nil
 }
 
 // thanosQuery returns what asks the platform Thanos querier query. It skips
-// the test where the platform monitoring is absent or out of reach.
+// the test where the platform monitoring is absent or out of reach; on a real card
+// it asks as the session's reader and never skips.
 func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	t.Helper()
 	rules := clientcmd.NewDefaultClientConfigLoadingRules()
@@ -304,32 +325,33 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	if err != nil {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	route := &unstructured.Unstructured{}
-	route.SetGroupVersionKind(schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"})
-	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "openshift-monitoring", Name: "thanos-querier"}, route); err != nil {
+	host, err := thanosHost()
+	if err != nil {
+		if card.real {
+			t.Fatalf("the platform monitoring of a real card's cluster: %v", err)
+		}
 		// Skips here stay: platform monitoring is a platform capability, not the gate's environment (0.3 targets plain Kubernetes).
-		t.Skipf("no Route openshift-monitoring/thanos-querier (platform monitoring absent or not readable): %v", err)
-	}
-	host, _, _ := unstructured.NestedString(route.Object, "spec", "host")
-	if host == "" {
-		// Platform capability, see the skip above.
-		t.Skip("the Route openshift-monitoring/thanos-querier has no host")
+		t.Skipf("platform monitoring absent or not readable: %v", err)
 	}
 	// A kubeconfig that authenticates by certificate has no token for the
 	// querier: a test ServiceAccount allowed to read the platform metrics
 	// gets a short-lived one.
 	token := cfg.BearerToken
-	if token == "" {
+	if card.real {
+		token = readerToken(t)
+	}
+	if !card.real && token == "" {
 		ns := newTestNamespace(t, "e2e-thanos")
 		token = serviceAccountToken(t, ns, "monitoring-viewer")
 		bindClusterRole(t, ns, "monitoring-viewer", monitoringViewRole, authorizationv1.SubjectAccessReviewSpec{
 			ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces"},
 		})
 	}
-	hc := &http.Client{Timeout: 30 * time.Second, Transport: ingressTransport(t, host, discoverOAuth(t))}
+	hc := noRedirect(ingressTransport(t, host, discoverOAuth(t)), nil) // the token goes nowhere else
 	u := "https://" + host + "/api/v1/query?query=" + url.QueryEscape(query)
+	if card.real {
+		u += "&partial_response=false" // what one stack did not say must not look like nothing
+	}
 	ask := func() (thanosResult, error) {
 		var r thanosResult
 		req, err := http.NewRequest(http.MethodGet, u, nil)
@@ -349,7 +371,7 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	}
 	if _, err := ask(); err != nil {
 		var netErr net.Error
-		if errors.As(err, &netErr) {
+		if errors.As(err, &netErr) && !card.real {
 			// Platform capability, see the skip above.
 			t.Skipf("the Thanos querier at %s is not reachable from here: %v", host, err)
 		}
@@ -415,8 +437,7 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 	requireAssignmentAPI(t)
 	ns := newTestNamespace(t, "e2e-metrics-state")
 	joinTeam(t, ns)
-	reader := serviceAccountToken(t, ns, "metrics-reader")
-	bindMetricsReader(t, ns, "metrics-reader")
+	reader := metricsToken(t, ns, "metrics-reader")
 	pool := serviceCA(t)
 
 	ga := newAssignment(ns, "e2e-metrics")
@@ -438,8 +459,8 @@ func TestControllerMetricsShowAssignments(t *testing.T) {
 		// joinTeam's team is the namespace's name; no limit is set, so the
 		// usage series is there and the limit series is not.
 		{"opengpuaas_team_quota_used_bytes", map[string]string{"team": ns, "pool": gpuPool}},
-		// The readable name of gpu-a, for joins.
-		{"opengpuaas_pool_info", map[string]string{"pool": "gpu-a.example.com", "name": "SIM-A-80GB 80 GB", "model": "SIM-A-80GB"}},
+		// The readable name of the first pool, for joins.
+		{"opengpuaas_pool_info", map[string]string{"pool": card.first.name, "name": card.first.title(), "model": card.first.model}},
 	}
 	// One series per listed pool.
 	for _, p := range deployedPools(t) {

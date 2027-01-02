@@ -45,7 +45,7 @@ func poolAllocations(ctx context.Context, driver string) ([]string, error) {
 }
 
 // waitFirstPoolFree waits until no claim of the portal holds a device of the
-// first pool, whose DeviceClass selects the driver of the same name.
+// first pool's driver, which selects that pool alone.
 func waitFirstPoolFree(t *testing.T) string {
 	t.Helper()
 	pool := firstPool()
@@ -53,7 +53,7 @@ func waitFirstPoolFree(t *testing.T) string {
 		t.Fatal("the first pool is unknown: the policy parameters cannot be read")
 	}
 	poll(t, 3*time.Minute, "no device of "+pool+" allocated", func(ctx context.Context) (bool, string) {
-		held, err := poolAllocations(ctx, pool)
+		held, err := poolAllocations(ctx, card.first.driver)
 		if err != nil {
 			return false, err.Error()
 		}

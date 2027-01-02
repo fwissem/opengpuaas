@@ -33,8 +33,8 @@ const (
 // the OpenGPUaaS that installed into it. The operator writes it once the
 // namespace is accepted and before it applies anything else, and counts the
 // namespace as installed only when it holds the UID of the OpenGPUaaS it
-// reconciles: until then any Pod or workload controller in the namespace
-// stops the install. Namespace administrators cannot write the Namespace
+// reconciles: until then any Pod or workload controller in the namespace,
+// and any ServiceAccount with a name of the application, stops the install. Namespace administrators cannot write the Namespace
 // object on OpenShift; only cluster administrators and the operator can.
 const InstallMarkerAnnotation = "opengpuaas.io/installed-by"
 

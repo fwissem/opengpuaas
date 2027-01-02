@@ -2,14 +2,12 @@
 // B6, B8, B10-B12, B15-B19 and B23 (B20-B22 are in team.mjs). Each names the
 // statuses it expects; the test that starts the journey reads the cluster
 // afterwards. B-rate-limit records what it sees: the limit may not be reached.
-import { chooseNamespace, openAssign, openReserveForm, pickRow, plainText, row, rowsOf } from '../lib/portal.mjs';
-import { assign, tamper } from './bad.mjs';
+import { FORM_ACTION_BLOCKED, chooseNamespace, openAssign, openReserveForm, pickRow, plainText, row, rowsOf, sliceRow } from '../lib/portal.mjs';
+import { assign, sendAssign, tamper } from './bad.mjs';
 
 const h1 = (w) => w.page.getByRole('heading', { level: 1 });
 const formUrl = (fx, ns = fx.namespace) => `/assign?namespace=${encodeURIComponent(ns)}&pool=${encodeURIComponent(fx.poolSlice)}`;
 const addDays = (w) => row(w, w.fx.namespace, w.fx.reservation).locator('form.add-days');
-// Chromium's console error for a form submission that form-action 'self' blocks (two wordings across versions).
-const FORM_ACTION_BLOCKED = /^(Sending form data to '[^']*' violates the following Content Security Policy directive: "form-action 'self'"\. The request has been blocked\.|Refused to send form data to '[^']*' because it violates the following Content Security Policy directive: "form-action 'self'"\.)\s*$/;
 
 export const journeys = [
   {
@@ -20,16 +18,35 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       // At its limit every row of the GPU type is greyed, and a line under the list says why (F9 PR 3).
-      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice, refusal: true });
-      w.check((await rowsOf(w, fx.poolSlice, true).count()) === 0, 'a row of the GPU type at its limit can be chosen');
+      if (fx.onePool) {
+        // No other pool: nothing can be chosen, so the page has the greyed rows and no form.
+        const greyed = page.locator('ul.size-rows li');
+        await w.until('Reserve a GPU lists the greyed sizes', async () => {
+          await w.goto(formUrl(fx), { label: 'open Reserve a GPU at the limit', scan: false });
+          return (await greyed.count()) > 0;
+        });
+        await w.scan('Reserve a GPU at the limit');
+        const rows = await greyed.allInnerTexts();
+        w.check(rows.every((t) => / slice - .*limit/i.test(t)), `a greyed row does not say the limit: ${JSON.stringify(rows)}`);
+        w.check((await page.locator('select#size').count()) === 0, 'the page offers a list although nothing can be chosen');
+      } else {
+        await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice, refusal: true });
+        w.check((await rowsOf(w, fx.poolSlice, true).count()) === 0, 'a row of the GPU type at its limit can be chosen');
+      }
       const said = await page.locator('main').innerText();
       // F9 wording R32: "Your team: <used> of <limit> used in <pool>. ..."
       w.check(/Your team: .* used in /.test(said), 'at the limit no line under the list says what the team uses of its limit');
       w.check((await page.locator('.alert-success').count()) === 0, 'a refusal in the success style', 'F1');
       // A request the form never offers, sent anyway: another GPU type's row, this one's pool.
-      await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSecond });
-      await tamper(w, { pick: `${fx.poolSlice}/20Gi` });
-      await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
+      const pick = `${fx.poolSlice}/${fx.sliceSize || '20Gi'}`;
+      if (fx.onePool) {
+        await w.goto('/namespaces', { label: 'open My reservations for a form' });
+        await sendAssign(w, 'Assign GPU over the quota', { pick, days: '1', duration: '24h' }, [403, 409, 422]);
+      } else {
+        await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSecond });
+        await tamper(w, { pick });
+        await assign(w, 'Assign GPU over the quota', [403, 409, 422]);
+      }
       w.check([403, 409, 422].includes(w.lastStatus), `a request over the quota answered ${w.lastStatus}: not refused`);
       w.check(/(Your team|This namespace): .* used in .*(would go over|No size fits)/.test(await page.locator('.alert-danger').first().innerText().catch(() => '')), 'the refusal is not an error alert that says the team uses its limit');
       w.check((await page.locator('.alert-success').filter({ hasText: /Failed|Refused|refused/ }).count()) === 0, 'a failed request is shown in the success style', 'F1');
@@ -196,7 +213,7 @@ export const journeys = [
     async run(w) {
       const { page, fx } = w;
       await openReserveForm(w, { namespace: fx.namespace, pool: fx.poolSlice });
-      await pickRow(w, fx.poolSlice, /20\s*GB slice/, 'Size');
+      await pickRow(w, fx.poolSlice, sliceRow(w), 'Size');
       await page.locator('form[method="post"][action="/assign"] input[name="csrf_token"]').evaluate((e) => e.remove());
       await assign(w, 'Assign GPU without the token', [403]);
       w.check(w.lastStatus === 403, `a request without the token answered ${w.lastStatus}, not 403`);
