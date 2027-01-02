@@ -4,8 +4,8 @@ package e2e
 // cluster (ownership_unit_test.go).
 //
 // What the suite makes or changes of a cluster that others use too. Which object is
-// meant is settled once, by its uid from the creation or the first read (shared): each
-// later read, change and deletion wants that one. An object is
+// meant is settled once, by its uid from the creation, on a real card from the start of
+// the run (cardState.identify), or from the first read (shared): each later read, change and deletion wants that one. An object is
 // the run's own when it carries the run's mark, and is deleted only while it does,
 // by its uid. A change of a shared object is put back only while the object is
 // the same one and still says what the suite wrote. What puts it back is
@@ -184,6 +184,12 @@ func (s *shared) stays(ctx context.Context, live client.Object) error {
 		err = fmt.Errorf("%s is being deleted: %w", s.name, errNotOurs)
 	}
 	return err
+}
+
+// stillThere reads obj into live, and is an error unless it is the one that obj says, by
+// its uid, and is to stay.
+func stillThere(c ownClient, obj, live client.Object) error {
+	return again(func(ctx context.Context) error { return same(c, obj).stays(ctx, live) })
 }
 
 // write sends the merge patch, which the API server refuses when anybody wrote
@@ -376,7 +382,7 @@ func undo(live, before map[string]any) map[string]any {
 // the one of the start.
 func keepShared(c ownClient, atEnd func(func() error), obj client.Object, parts func(live *unstructured.Unstructured) map[string]any, ours func(live, before *unstructured.Unstructured) error) error {
 	s, before := same(c, obj), &unstructured.Unstructured{}
-	if err := again(func(ctx context.Context) error { return s.into(ctx, before) }); err != nil {
+	if err := again(func(ctx context.Context) error { return s.stays(ctx, before) }); err != nil {
 		return err
 	}
 	atEnd(func() error {

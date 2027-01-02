@@ -28,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 	"github.com/fwissem/opengpuaas/internal/hwprofile"
@@ -401,11 +402,41 @@ type cardState struct {
 	nodes        map[string]types.UID // the nodes that are not being deleted
 	controller   types.UID            // the Deployment of the controller; "" when it is being deleted
 	claims       []resourcev1.ResourceClaim
-	reservations []string          // every GPUReservation, as namespace/name
-	pools        map[string]string // the uid and the spec of each GPUPool, by its name
-	teams        map[string]string // the uid of each GPUTeam, by its name
-	admins       []string          // the subjects of the portal's administrators, sorted
-	leftovers    []string          // what an interrupted run left
+	reservations []string             // every GPUReservation, as namespace/name
+	pools        map[string]string    // the uid and the spec of each GPUPool, by its name
+	teams        map[string]string    // the uid of each GPUTeam, by its name
+	admins       []string             // the subjects of the portal's administrators, sorted
+	leftovers    []string             // what an interrupted run left
+	uids         map[string]types.UID // what the suite changes and did not make, by sharedKey
+}
+
+func sharedKey(obj client.Object) string {
+	return fmt.Sprintf("%T %s", obj, client.ObjectKeyFromObject(obj))
+}
+
+// keep notes which object it is, unless it is being deleted.
+func (s *cardState) keep(obj client.Object) {
+	if s.uids == nil {
+		s.uids = map[string]types.UID{}
+	}
+	if obj.GetDeletionTimestamp() == nil {
+		s.uids[sharedKey(obj)] = obj.GetUID()
+	}
+}
+
+// identify gives obj, which the suite did not make, the uid that it had at the start of
+// the run, so that no other one of its name is changed (shared). One without is an error.
+// s is nil with the simulated driver: obj then stays as it is.
+func (s *cardState) identify(obj client.Object) error {
+	if s == nil {
+		return nil
+	}
+	uid := s.uids[sharedKey(obj)]
+	if uid == "" {
+		return fmt.Errorf("%s was not there when the run began: %w", sharedKey(obj), errNotOurs)
+	}
+	obj.SetUID(uid)
+	return nil
 }
 
 // ready is an error unless the cluster is the one named, set as the session has

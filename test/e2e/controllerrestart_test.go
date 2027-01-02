@@ -9,6 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -26,24 +27,31 @@ func controllerPods(ctx context.Context, c client.Reader, ns, name string) (*app
 	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &dep); err != nil {
 		return nil, nil, fmt.Errorf("read the controller Deployment: %w", err)
 	}
+	pods, err := podsOf(ctx, c, &dep)
+	return &dep, pods, err
+}
+
+// podsOf are the pods of controllerPods for the Deployment as it was read.
+func podsOf(ctx context.Context, c client.Reader, dep *appsv1.Deployment) (*corev1.PodList, error) {
+	ns := dep.Namespace
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods, client.InNamespace(ns), controllerComponent); err != nil {
-		return nil, nil, fmt.Errorf("list the controller pods: %w", err)
+		return nil, fmt.Errorf("list the controller pods: %w", err)
 	}
 	for _, p := range pods.Items {
 		set := metav1.GetControllerOf(&p)
 		if set == nil || set.Kind != "ReplicaSet" {
-			return nil, nil, fmt.Errorf("pod %s has the controller's label and no ReplicaSet", p.Name)
+			return nil, fmt.Errorf("pod %s has the controller's label and no ReplicaSet", p.Name)
 		}
 		var rs appsv1.ReplicaSet
 		if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: set.Name}, &rs); err != nil {
-			return nil, nil, fmt.Errorf("read the ReplicaSet of pod %s: %w", p.Name, err)
+			return nil, fmt.Errorf("read the ReplicaSet of pod %s: %w", p.Name, err)
 		}
-		if rs.UID != set.UID || !metav1.IsControlledBy(&rs, &dep) {
-			return nil, nil, fmt.Errorf("pod %s has the controller's label and belongs to another workload", p.Name)
+		if rs.UID != set.UID || !metav1.IsControlledBy(&rs, dep) {
+			return nil, fmt.Errorf("pod %s has the controller's label and belongs to another workload", p.Name)
 		}
 	}
-	return &dep, &pods, nil
+	return &pods, nil
 }
 
 // controllerReady returns an error unless pods are exactly the ones dep asks
@@ -65,6 +73,48 @@ func controllerReady(dep *appsv1.Deployment, pods *corev1.PodList) error {
 		}
 	}
 	return nil
+}
+
+// podClient is what deleteControllerPods needs of a cluster.
+type podClient interface {
+	ownClient
+	client.Reader
+}
+
+// deleteControllerPods deletes the pods of the controller's Deployment dep, each by its
+// uid, and returns dep as it was read and the uids. On a real card that must be the one
+// of start, and stay; start is nil with the simulated driver. Nothing is deleted when
+// that is not so, when its pods are not ready or when another workload's pod has the
+// controller's label.
+func deleteControllerPods(ctx context.Context, c podClient, start *cardState, dep *appsv1.Deployment) (*appsv1.Deployment, map[string]bool, error) {
+	if err := start.identify(dep); err != nil {
+		return nil, nil, err
+	}
+	s := same(c, dep)
+	read := s.into
+	if start != nil {
+		read = s.stays
+	}
+	live := &appsv1.Deployment{}
+	if err := read(ctx, live); err != nil {
+		return nil, nil, err
+	}
+	pods, err := podsOf(ctx, c, live)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := controllerReady(live, pods); err != nil {
+		return nil, nil, fmt.Errorf("before the restart: %w", err)
+	}
+	old := map[string]bool{}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		old[string(p.UID)] = true
+		if err := c.Delete(ctx, p, client.Preconditions{UID: &p.UID}); err != nil && !apierrors.IsNotFound(err) {
+			return nil, nil, fmt.Errorf("delete controller pod %s: %w", p.Name, err)
+		}
+	}
+	return live, old, nil
 }
 
 // controllerReplaced returns an error until the same Deployment has all its

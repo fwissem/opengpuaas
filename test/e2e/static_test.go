@@ -246,9 +246,14 @@ func waitPoolBSizes(t *testing.T, want string) {
 }
 
 // recutRealCard runs the command of the run (E2E_RECUT_COMMAND) with "away" or
-// "back". One that fails, or takes more than 20 minutes, fails the test.
+// "back", while the node of the card is the one of the start of the run. One that fails,
+// or takes more than 20 minutes, fails the test.
 func recutRealCard(t *testing.T, to string) {
 	t.Helper()
+	node := identified(t, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: cardBefore.node}})
+	if err := stillThere(k8sClient, node, &corev1.Node{}); err != nil {
+		t.Fatalf("the card is not cut again (%s): %v", to, err)
+	}
 	bash := toolPath(t, bashEnv, "bash", "the re-cut of the real card")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()

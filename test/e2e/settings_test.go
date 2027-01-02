@@ -98,7 +98,7 @@ func writeTeamLabel(t *testing.T, st teamLabelState) error {
 func setTeamLiteral(t *testing.T, policy, expression string) {
 	t.Helper()
 	obj := &admissionregistrationv1.ValidatingAdmissionPolicy{ObjectMeta: metav1.ObjectMeta{Name: policy}}
-	if err := changeShared(k8sClient, atEnd(t), obj, !card.real, func(live *unstructured.Unstructured) map[string]any {
+	if err := changeShared(k8sClient, atEnd(t), identified(t, obj), !card.real, func(live *unstructured.Unstructured) map[string]any {
 		vars, _, _ := unstructured.NestedSlice(live.Object, "spec", "variables") // a copy
 		for _, v := range vars {
 			if m, ok := v.(map[string]any); ok && m["name"] == "teamLabel" {

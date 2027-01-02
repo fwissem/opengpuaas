@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -128,6 +129,7 @@ func waitForHistory(t *testing.T, ga *v1alpha1.GPUReservation, timeout time.Dura
 // memory of the load, and of a card that is not cut its power and temperature in
 // the same slot.
 func TestUsageHistoryWritten(t *testing.T) {
+	cardToolFirst(t)
 	requireHistoryStep(t)
 	ga, instance, u := wholeCardReservation(t, "history")
 	if instance != "" {
@@ -340,6 +342,7 @@ func TestUsageHistoryFenced(t *testing.T) {
 // its billing record ended, the garbage collector deletes its history
 // (envtest runs no garbage collector: only this proves it).
 func TestUsageHistoryGoesWithReservation(t *testing.T) {
+	cardToolFirst(t)
 	requireHistoryStep(t)
 	ga, _, u := wholeCardReservation(t, "history-gc")
 	h := waitForHistory(t, ga, slotWait(t), "a written slot", func(h *v1alpha1.GPUUsageHistory) bool {
@@ -403,25 +406,15 @@ func TestUsageHistoryControllerRestart(t *testing.T) {
 	}
 }
 
-// restartController deletes the controller's pods, and only those, and waits
-// until their Deployment has all its pods ready again, none of the old ones
-// left. It stops, with nothing deleted, when another workload's pod has the
-// controller's label or the Deployment does not have its pods ready.
+// restartController deletes the controller's pods, and only those
+// (deleteControllerPods), and waits until their Deployment has all its pods ready
+// again, none of the old ones left.
 func restartController(t *testing.T) {
 	t.Helper()
-	dep, pods, err := controllerPods(opContext(t), k8sClient, policyNamespace, controllerDeployment)
+	dep, old, err := deleteControllerPods(opContext(t), k8sClient, startOfRun(),
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: policyNamespace, Name: controllerDeployment}})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if err := controllerReady(dep, pods); err != nil {
-		t.Fatalf("before the restart: %v", err)
-	}
-	old := map[string]bool{}
-	for i := range pods.Items {
-		old[string(pods.Items[i].UID)] = true
-		if err := k8sClient.Delete(opContext(t), &pods.Items[i], client.Preconditions{UID: &pods.Items[i].UID}); err != nil && !apierrors.IsNotFound(err) {
-			t.Fatalf("delete controller pod %s: %v", pods.Items[i].Name, err)
-		}
 	}
 	poll(t, 3*time.Minute, "the controller's pods replaced and ready", func(ctx context.Context) (bool, string) {
 		now, pods, err := controllerPods(ctx, k8sClient, policyNamespace, controllerDeployment)
