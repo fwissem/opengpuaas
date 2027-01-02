@@ -3,9 +3,13 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"slices"
@@ -15,6 +19,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -108,11 +113,12 @@ func requireWrittenFigures(t *testing.T) {
 // slice.
 type deviceUse struct {
 	ga             *v1alpha1.GPUReservation
-	uuid, instance string      // simulated
-	pod            *corev1.Pod // real: runs loadScript
-	labels         string      // real: the device in the exporter's series
-	started        time.Time   // real: the cluster's time when the load was asked for
-	stopped        time.Time   // real: the cluster's time when the load was told to stop
+	uuid, instance string         // simulated
+	pod            *corev1.Pod    // real: runs loadScript
+	target         exporterTarget // real: the device in the exporter's series
+	ask            exporterAsk    // real: asks for them
+	started        time.Time      // real: the cluster's time when the load was asked for
+	stopped        time.Time      // real: the cluster's time when the load was told to stop
 }
 
 // useOf is the use of ga's device. In the simulated source the device reads
@@ -127,9 +133,9 @@ func useOf(t *testing.T, ga *v1alpha1.GPUReservation) *deviceUse {
 		return u
 	}
 	requireMeasuredSlice(t)
-	u.labels = exporterLabels(t, ga)
+	u.target, u.ask = exporterTargetOf(t, ga), askExporter(t, ga.Namespace)
 	u.pod = startLoadPod(t, ga)
-	u.waitExporter(t, requireActivitySource(t).lookback, "the device without use", func(r exporterRead) bool {
+	u.waitExporter(t, requireActivitySource(t).lookback, time.Time{}, "the device without use", func(r exporterRead) bool {
 		return r.samples >= 2 && r.percent < usage.ActivePercent
 	})
 	return u
@@ -143,20 +149,27 @@ func (u *deviceUse) busy(t *testing.T) {
 		setSimDevice(t, u.uuid, u.instance, simSeries(u.uuid, u.instance, 0.5, 1024))
 		return
 	}
-	u.started = clusterNow(t)
-	podShell(t, u.pod, "rm -f /tmp/load-failed; : > /tmp/load; i=0; until [ -e /tmp/load-on ]; do [ $i -lt 20 ] || exit 1; i=$((i+1)); sleep 1; done")
+	u.startLoad(t)
 	u.seenBusy(t)
 }
 
-// seenBusy fails unless the exporter shows the load now and no loop failed.
+// startLoad asks for the load and returns once its loops run.
+func (u *deviceUse) startLoad(t *testing.T) {
+	t.Helper()
+	u.started = clusterNow(t)
+	podShell(t, u.pod, loadStart)
+}
+
+// seenBusy fails unless the exporter shows the load now, in samples taken since
+// it was asked for, and no loop of it ever failed.
 func (u *deviceUse) seenBusy(t *testing.T) {
 	t.Helper()
-	u.waitExporter(t, time.Minute, "the load", func(r exporterRead) bool { return r.percent >= usage.ActivePercent })
-	podShell(t, u.pod, "[ ! -e /tmp/load-failed ] || { cat /tmp/load-failed; exit 1; }")
+	u.waitExporter(t, time.Minute, u.started, "the load", func(r exporterRead) bool { return r.percent >= usage.ActivePercent })
+	podShell(t, u.pod, loadFine)
 }
 
 // idle has the device unused. On a real card it returns once the last loop of
-// the load has ended and the exporter sees no use.
+// the load has ended, none of them failed, and the exporter sees no use.
 func (u *deviceUse) idle(t *testing.T) {
 	t.Helper()
 	if !card.real {
@@ -164,8 +177,8 @@ func (u *deviceUse) idle(t *testing.T) {
 		return
 	}
 	u.stopped = clusterNow(t)
-	podShell(t, u.pod, "rm -f /tmp/load; i=0; while [ -e /tmp/load-on ]; do [ $i -lt 20 ] || exit 1; i=$((i+1)); sleep 1; done")
-	u.waitExporter(t, 45*time.Second, "the end of the load", func(r exporterRead) bool { return r.percent < usage.ActivePercent })
+	podShell(t, u.pod, loadStop)
+	u.waitExporter(t, 45*time.Second, u.stopped, "the end of the load", func(r exporterRead) bool { return r.percent < usage.ActivePercent })
 }
 
 // holder is the running pod on the reservation: the pod of the load on a real
@@ -180,32 +193,96 @@ func (u *deviceUse) holder(t *testing.T) *corev1.Pod {
 	return pod
 }
 
-// exporter asks the exporter for the device's figures over the last time,
-// beside the product and with a token of its own. On a real card a querier
-// that cannot be asked fails the test: thanosQuery alone would skip it.
-func (u *deviceUse) exporter(t *testing.T, over time.Duration) func() (exporterRead, error) {
+// What a test asks of loadScript in the pod. loadFine fails once a loop failed,
+// however long ago, and prints what it said.
+const (
+	loadFine  = "[ ! -e /tmp/load-failed ] || { cat /tmp/load-failed; exit 1; }"
+	loadStart = ": > /tmp/load; i=0; until [ -e /tmp/load-on ]; do [ $i -lt 20 ] || exit 1; i=$((i+1)); sleep 1; done; " + loadFine
+	loadStop  = "rm -f /tmp/load; i=0; while [ -e /tmp/load-on ]; do [ $i -lt 20 ] || exit 1; i=$((i+1)); sleep 1; done; " + loadFine
+)
+
+// exporterAsk asks the exporter for the target's figures over the last time, but
+// of no sample before after; over 0: of every sample since after.
+type exporterAsk func(ctx context.Context, to exporterTarget, over time.Duration, after time.Time) (map[exporterDevice]exporterRead, error)
+
+// askExporter asks beside the product, through the platform's querier, with a
+// token of its own that lives 15 minutes: never the one of the kubeconfig, and
+// never sent on by a redirect. A querier that cannot be asked fails the test:
+// without it nothing is proven on a real card. Once per namespace.
+func askExporter(t *testing.T, ns string) exporterAsk {
 	t.Helper()
-	ask := realQuery(t, exporterQuery(u.labels, over))
-	return func() (exporterRead, error) {
-		res, err := ask()
+	host, err := thanosHost()
+	if err != nil {
+		t.Fatalf("the exporter's figures cannot be asked for: %v", err)
+	}
+	const reader = "exporter-reader"
+	token, made := serviceAccountToken(t, ns, reader), time.Now()
+	bindClusterRole(t, ns, reader, monitoringViewRole, authorizationv1.SubjectAccessReviewSpec{
+		ResourceAttributes: &authorizationv1.ResourceAttributes{Verb: "get", Resource: "namespaces"},
+	})
+	hc := noRedirect(ingressTransport(t, host, discoverOAuth(t)), nil)
+	return func(ctx context.Context, to exporterTarget, over time.Duration, after time.Time) (map[exporterDevice]exporterRead, error) {
+		if time.Since(made) > 10*time.Minute {
+			token, made = serviceAccountToken(t, ns, reader), time.Now() //nolint:contextcheck // it bounds its requests with its own timeout
+		}
+		now, err := serverDate(ctx, apiHTTP, apiServer+"/version")
 		if err != nil {
-			return exporterRead{}, err
+			return nil, err
 		}
-		names, values := make([]string, 0, 3), make([][]any, 0, 3)
-		for _, r := range res.Data.Result {
-			names, values = append(names, r.Metric["what"]), append(values, r.Value)
+		from := now.Add(-over)
+		if over == 0 || from.Before(after) {
+			from = after
 		}
-		return exporterFigures(names, values)
+		if !from.Before(now) {
+			return nil, fmt.Errorf("no time has passed since %s", from)
+		}
+		q := url.Values{"query": {to.query(now.Sub(from))}, "time": {strconv.FormatInt(now.Unix(), 10)}, "partial_response": {"false"}}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+"/api/v1/query?"+q.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		res, err := hc.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("the querier answered %s", res.Status)
+		}
+		const most = 16 << 20
+		body, err := io.ReadAll(io.LimitReader(res.Body, most+1))
+		if err != nil || len(body) > most {
+			return nil, fmt.Errorf("the answer, %d bytes, was not read whole: %w", len(body), cmp.Or(err, io.ErrShortBuffer))
+		}
+		return to.parseExporter(body, from, now)
 	}
 }
 
-func (u *deviceUse) waitExporter(t *testing.T, over time.Duration, what string, check func(exporterRead) bool) {
+// since are the figures of u's device from every sample after a time.
+func (u *deviceUse) since(t *testing.T, after time.Time) exporterRead {
 	t.Helper()
-	ask := u.exporter(t, over)
+	read, err := u.ask(opContext(t), u.target, 0, after)
+	if err == nil {
+		var r exporterRead
+		if r, err = oneDevice(read); err == nil {
+			return r
+		}
+	}
+	t.Fatalf("the exporter since %s: %v", after, err)
+	return exporterRead{}
+}
+
+func (u *deviceUse) waitExporter(t *testing.T, over time.Duration, after time.Time, what string, check func(exporterRead) bool) {
+	t.Helper()
 	// The exporter reads the card, and Prometheus the exporter, every half
 	// minute at most.
-	poll(t, over+2*time.Minute, "the exporter shows "+what, func(context.Context) (bool, string) {
-		r, err := ask()
+	poll(t, over+2*time.Minute, "the exporter shows "+what, func(ctx context.Context) (bool, string) {
+		read, err := u.ask(ctx, u.target, over, after)
+		if err != nil {
+			return false, err.Error()
+		}
+		r, err := oneDevice(read)
 		if err != nil {
 			return false, err.Error()
 		}
@@ -213,26 +290,16 @@ func (u *deviceUse) waitExporter(t *testing.T, over time.Duration, what string, 
 	})
 }
 
-// realQuery is thanosQuery for a real card: a skip there becomes a failure.
-func realQuery(t *testing.T, query string) func() (thanosResult, error) {
-	t.Helper()
-	asked := false
-	t.Cleanup(func() {
-		if !asked {
-			t.Error("the exporter's figures could not be asked for: without them nothing is proven on a real card")
-		}
-	})
-	ask := thanosQuery(t, query)
-	asked = true
-	return ask
-}
-
-// exporterLabels name ga's device in the exporter's series.
-func exporterLabels(t *testing.T, ga *v1alpha1.GPUReservation) string {
+// exporterTargetOf is ga's device as the exporter's series name it.
+func exporterTargetOf(t *testing.T, ga *v1alpha1.GPUReservation) exporterTarget {
 	t.Helper()
 	claim := getClaim(t, ga.Namespace, ga.Status.ClaimName)
 	if claim.Status.Allocation == nil || len(claim.Status.Allocation.Devices.Results) != 1 {
 		t.Fatalf("claim %s does not hold one device: %+v", claim.Name, claim.Status.Allocation)
+	}
+	namespace, set := controllerArg(t, "activity-namespace")
+	if !set {
+		namespace = usage.DefaultPrometheusNamespace
 	}
 	res := claim.Status.Allocation.Devices.Results[0]
 	var published resourcev1.ResourceSliceList
@@ -247,24 +314,39 @@ func exporterLabels(t *testing.T, ga *v1alpha1.GPUReservation) string {
 			if d.Name != res.Device {
 				continue
 			}
-			labels, err := deviceSeries(d, res.Driver)
+			to, err := deviceTarget(d, res.Driver, namespace, card.first.slice)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return labels
+			return to
 		}
 	}
 	t.Fatalf("no slice lists the device %s/%s", res.Pool, res.Device)
-	return ""
+	return exporterTarget{}
 }
 
 // startLoadPod starts the pod that holds ga's slice and runs the load when
-// asked.
+// asked. When the test ends, a loop of the load that ever failed fails it.
 func startLoadPod(t *testing.T, ga *v1alpha1.GPUReservation) *corev1.Pod {
 	t.Helper()
 	pod := consumerPod(ga.Namespace, "user", ga.Status.ClaimName)
 	makeLoadPod(pod, requireActivitySource(t).loadImage)
 	startPod(t, pod)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var cur corev1.Pod
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
+		if apierrors.IsNotFound(err) || err == nil && (cur.UID != pod.UID || cur.DeletionTimestamp != nil) {
+			return // the scenario had it stopped, and looked before
+		}
+		if err == nil {
+			err = podShellErr(ctx, t, pod, loadFine)
+		}
+		if err != nil {
+			t.Errorf("the load of pod %s at the end: %v", pod.Name, err)
+		}
+	})
 	return pod
 }
 
@@ -300,10 +382,18 @@ func stillRunning(t *testing.T, pod *corev1.Pod) {
 // podShell runs a shell command in the pod and fails the test when it fails.
 func podShell(t *testing.T, pod *corev1.Pod, script string) {
 	t.Helper()
-	out, err := exec.CommandContext(opContext(t), ocBinary(t), "-n", pod.Namespace, "exec", pod.Name, "--", "sh", "-c", script).CombinedOutput()
-	if err != nil {
-		t.Fatalf("in pod %s, %q: %v: %s", pod.Name, script, err, out)
+	if err := podShellErr(opContext(t), t, pod, script); err != nil {
+		t.Fatal(err)
 	}
+}
+
+func podShellErr(ctx context.Context, t *testing.T, pod *corev1.Pod, script string) error {
+	t.Helper()
+	out, err := exec.CommandContext(ctx, ocBinary(t), "-n", pod.Namespace, "exec", pod.Name, "--", "sh", "-c", script).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("in pod %s, %q: %w: %s", pod.Name, script, err, out)
+	}
+	return nil
 }
 
 // simDevice is the monitoring identity of the reservation's device: the
@@ -463,10 +553,9 @@ func TestUsageFigures(t *testing.T) {
 // peak use, peak memory and hint agree with what the exporter read, not with a
 // figure known beforehand.
 func realUsageFigures(t *testing.T, set usageSettings) {
-	began := time.Now()
+	began := clusterNow(t)
 	_, ga := reservedAssignment(t, "usage")
 	u := useOf(t, ga)
-	loaded := time.Now()
 	u.busy(t)
 	waitForAssignment(t, ga, set.wait, "Idle False (Active) during the load", func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionFalse, v1alpha1.ReasonActive) && g.Status.Usage != nil && g.Status.Usage.LastActivity != nil
@@ -475,14 +564,7 @@ func realUsageFigures(t *testing.T, set usageSettings) {
 	time.Sleep(set.wait)
 	stillRunning(t, u.pod)
 	u.idle(t)
-	during, err := u.exporter(t, time.Since(loaded))()
-	if err != nil {
-		t.Fatalf("the exporter during the load: %v", err)
-	}
-	all, err := u.exporter(t, time.Since(began)+2*time.Minute)()
-	if err != nil {
-		t.Fatalf("the exporter since the reservation: %v", err)
-	}
+	during, all := u.since(t, u.started), u.since(t, began.Add(-2*time.Minute))
 	t.Logf("the exporter during the load: %+v, in all: %+v", during, all)
 	poll(t, set.wait, "the product's figures agree with the exporter's", func(ctx context.Context) (bool, string) {
 		var g v1alpha1.GPUReservation
@@ -556,36 +638,17 @@ func realUsageUnknown(t *testing.T, set usageSettings) {
 	}
 	_, first := reservedAssignment(t, "usage-unknown")
 	_, second := reservedAssignment(t, "usage-unknown")
-	u := &deviceUse{ga: first, pod: startLoadPod(t, first), labels: exporterLabels(t, first)}
+	u := &deviceUse{ga: first, pod: startLoadPod(t, first), target: exporterTargetOf(t, first), ask: askExporter(t, first.Namespace)}
 	idlePod := startLoadPod(t, second)
-	podShell(t, u.pod, ": > /tmp/load")
+	u.startLoad(t)
 	setIdleRelease(t, "On")
-	var ask func() (thanosResult, error)
-	bothSeen := func(context.Context) (bool, string) {
-		res, err := ask()
-		if err != nil {
-			return false, err.Error()
+	bothSeen := func(ctx context.Context) (bool, string) {
+		read, err := u.ask(ctx, u.target, time.Minute, u.started)
+		if err == nil {
+			err = busyAndQuiet(read)
 		}
-		busy, quiet, seen := 0, 0, []any{}
-		for _, r := range res.Data.Result {
-			if len(r.Value) != 2 {
-				return false, fmt.Sprintf("the value %v", r.Value)
-			}
-			v, err := strconv.ParseFloat(fmt.Sprint(r.Value[1]), 64)
-			switch {
-			case err != nil:
-				return false, err.Error()
-			case 100*v >= usage.ActivePercent:
-				busy++
-			default:
-				quiet++
-			}
-			seen = append(seen, r.Value[1])
-		}
-		return busy == 1 && quiet >= 1, fmt.Sprintf("use of the slices of this profile: %v", seen)
+		return err == nil, fmt.Sprint(err)
 	}
-	query := deviceMax("max_over_time", seriesUse, u.labels, time.Minute)
-	ask = realQuery(t, query)
 	poll(t, 3*time.Minute, "the exporter shows one busy slice and an idle one", bothSeen)
 	unknown := func(g *v1alpha1.GPUReservation) bool {
 		return idleIs(g, metav1.ConditionUnknown, v1alpha1.ReasonSourceUnavailable) && g.Status.Usage != nil && g.Status.Usage.UnknownSince != nil
@@ -618,9 +681,10 @@ func realUsageUnknown(t *testing.T, set usageSettings) {
 		}
 		time.Sleep(5 * time.Second)
 	}
-	ask = realQuery(t, query) // the first one's token may have ended
 	poll(t, time.Minute, "one busy slice and an idle one at the end as well", bothSeen)
 	sourceSeen("at the end")
-	stillRunning(t, u.pod)
-	stillRunning(t, idlePod)
+	for _, pod := range []*corev1.Pod{u.pod, idlePod} {
+		podShell(t, pod, loadFine)
+		stillRunning(t, pod)
+	}
 }

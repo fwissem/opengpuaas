@@ -6,6 +6,7 @@ package e2e
 // the settings of the card (realcard_test.go) without a cluster.
 
 import (
+	"cmp"
 	"maps"
 	"strings"
 	"testing"
@@ -14,12 +15,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
+const thisCluster = "6a1f0c52-8a3e-4c1b-9d27-0b5e3f4a7c11"
+
 // realEnv is the environment of a run on one real A100 cut in seven slices.
 func realEnv(change map[string]string) func(string) string {
 	env := map[string]string{
 		realCardEnv: "1", sliceSizeEnv: "9728Mi", cardLayoutEnv: strings.TrimSuffix(strings.Repeat("9728Mi,", 7), ","),
 		gpuPoolEnv: "nvidia-a100-sxm4-80gb.gpu.nvidia.com", gpuDriverEnv: "gpu.nvidia.com", gpuModelEnv: "NVIDIA A100-SXM4-80GB",
-		driverVersionEnv: "595.91.7", cudaVersionEnv: "13.2.0",
+		driverVersionEnv: "595.91.7", cudaVersionEnv: "13.2.0", clusterUIDEnv: thisCluster,
 	}
 	maps.Copy(env, change)
 	return func(name string) string { return env[name] }
@@ -90,7 +93,7 @@ func TestCardSettingsRealCard(t *testing.T) {
 				driverVersion: "595.91.7", cudaVersion: "13.2.0",
 				cards: 1, slice: tt.slice, slices: tt.slices, sizes: tt.sizes, layout: tt.sorted, cardMemory: quantityText(tt.cardSize),
 			}
-			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID"}
+			want := cardSettings{real: true, first: pool, second: pool, third: pool, productAttribute: "productName", cardAttribute: "parentUUID", cluster: thisCluster}
 			if got != want {
 				t.Errorf("settings:\n got %+v\nwant %+v", got, want)
 			}
@@ -121,8 +124,10 @@ func TestCardSettingsRefused(t *testing.T) {
 		{name: "layout with an empty slice", env: realEnv(map[string]string{cardLayoutEnv: "9728Mi,"}), want: []string{cardLayoutEnv}},
 		{name: "layout with a negative slice", env: realEnv(map[string]string{cardLayoutEnv: "9728Mi,-1Gi"}), want: []string{cardLayoutEnv, "-1Gi"}},
 		{name: "no slice of the size", env: realEnv(map[string]string{sliceSizeEnv: "20Gi"}), want: []string{sliceSizeEnv, "20Gi", cardLayoutEnv}},
-		{name: "real card on the defaults of the simulated one", env: fake(map[string]string{realCardEnv: "1"}), want: []string{sliceSizeEnv, cardLayoutEnv, gpuPoolEnv, gpuDriverEnv, gpuModelEnv, driverVersionEnv, cudaVersionEnv}},
+		{name: "real card on the defaults of the simulated one", env: fake(map[string]string{realCardEnv: "1"}), want: []string{sliceSizeEnv, cardLayoutEnv, gpuPoolEnv, gpuDriverEnv, gpuModelEnv, driverVersionEnv, cudaVersionEnv, clusterUIDEnv}},
 		{name: "real card, one setting missing", env: realEnv(map[string]string{cudaVersionEnv: ""}), want: []string{cudaVersionEnv}},
+		{name: "real card on a cluster that is not named", env: realEnv(map[string]string{clusterUIDEnv: ""}), want: []string{clusterUIDEnv}},
+		{name: "real card on a cluster named in another way", env: realEnv(map[string]string{clusterUIDEnv: "lab"}), want: []string{clusterUIDEnv, "lab"}},
 		{name: "real card with a simulated pool", env: realEnv(map[string]string{gpuPoolEnv: "gpu-a.example.com"}), want: []string{gpuPoolEnv, "simulated"}},
 		{name: "real card with the simulated driver", env: realEnv(map[string]string{gpuDriverEnv: "gpu-a.example.com"}), want: []string{gpuDriverEnv, "simulated"}},
 		{name: "real card with a simulated model", env: realEnv(map[string]string{gpuModelEnv: "SIM-A-80GB"}), want: []string{gpuModelEnv, "simulated"}},
@@ -178,45 +183,125 @@ func TestCardSettingsRecut(t *testing.T) {
 	}
 }
 
+// cardDevice is a slice of a card as the real driver publishes it; without a
+// profile it is a whole card.
+func cardDevice(model, card, profile, memory string) resourcev1.Device {
+	attrs := map[string]string{"productName": model, "uuid": card}
+	if profile != "" {
+		attrs = map[string]string{"productName": model, "uuid": "MIG-" + profile, "parentUUID": card, "profile": profile}
+	}
+	d := textDevice(attrs)
+	d.Name = "gpu-0-" + strings.ToLower(memory)
+	if memory != "" {
+		d.Capacity = map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: resource.MustParse(memory)}}
+	}
+	return d
+}
+
+func publishedBy(driver string, devices ...resourcev1.Device) resourcev1.ResourceSlice {
+	return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: driver, Devices: devices}}
+}
+
 // TestCheckPublished: the run starts only on the card that the settings
 // describe, as its driver publishes it.
 func TestCheckPublished(t *testing.T) {
-	const driver, model = "gpu.nvidia.com", "NVIDIA A100-SXM4-80GB"
-	device := func(model, memory string) resourcev1.Device {
-		d := resourcev1.Device{Name: "gpu-0-" + strings.ToLower(memory), Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{"productName": {StringValue: &model}}}
-		if memory != "" {
-			d.Capacity = map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: resource.MustParse(memory)}}
-		}
-		return d
-	}
-	published := func(driver string, devices ...resourcev1.Device) resourcev1.ResourceSlice {
-		return resourcev1.ResourceSlice{Spec: resourcev1.ResourceSliceSpec{Driver: driver, Devices: devices}}
-	}
-	other := published("gpu-a.example.com", device("SIM-A-80GB", "20Gi"))
-	settings, err := readCardSettings(realEnv(map[string]string{cardLayoutEnv: "40192Mi,9728Mi"}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	const driver, model, card = "gpu.nvidia.com", "NVIDIA A100-SXM4-80GB", "GPU-1"
+	small, large := cardDevice(model, card, "1g.10gb", "9728Mi"), cardDevice(model, card, "3g.40gb", "40192Mi")
+	other := publishedBy("gpu-a.example.com", cardDevice("SIM-A-80GB", "GPU-9", "", "20Gi"))
+	settings := realCard(t, "9728Mi", "40192Mi,9728Mi")
+	whole := realCard(t, "81920Mi", "81920Mi")
+	nameless := cardDevice(model, "", "1g.10gb", "9728Mi")
 	for _, tt := range []struct {
 		name   string
+		c      cardSettings
 		pools  string
 		slices []resourcev1.ResourceSlice
 		want   string // in the error; "" for none
 	}{
-		{"as set, in two slices beside another driver", settings.first.name, []resourcev1.ResourceSlice{other, published(driver, device(model, "40192Mi")), published(driver, device(model, "9728Mi"))}, ""},
-		{"another cut", settings.first.name, []resourcev1.ResourceSlice{published(driver, device(model, "9728Mi"), device(model, "9728Mi"))}, cardLayoutEnv},
-		{"another model", settings.first.name, []resourcev1.ResourceSlice{published(driver, device("NVIDIA H100", "9728Mi"), device(model, "40192Mi"))}, "NVIDIA H100"},
-		{"a device without memory", settings.first.name, []resourcev1.ResourceSlice{published(driver, device(model, ""))}, "memory"},
-		{"nothing of the driver", settings.first.name, []resourcev1.ResourceSlice{other}, "publishes no device"},
-		{"another pool", "gpu-a.example.com", []resourcev1.ResourceSlice{published(driver, device(model, "40192Mi"), device(model, "9728Mi"))}, "gpu-a.example.com"},
-		{"a second pool", settings.first.name + ",gpu-a.example.com", []resourcev1.ResourceSlice{published(driver, device(model, "40192Mi"), device(model, "9728Mi"))}, "gpu-a.example.com"},
+		{"as set, in two slices beside another driver", settings, "", []resourcev1.ResourceSlice{other, publishedBy(driver, large), publishedBy(driver, small)}, ""},
+		{"a card that is not cut", whole, "", []resourcev1.ResourceSlice{publishedBy(driver, cardDevice(model, card, "", "81920Mi"))}, ""},
+		{"another cut", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, small, small)}, cardLayoutEnv},
+		{"parts of two cards that add up to it", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, large), publishedBy(driver, cardDevice(model, "GPU-2", "1g.10gb", "9728Mi"))}, "the cards GPU-1 and GPU-2"},
+		{"a slice that names no card", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, large, nameless)}, "which card"},
+		{"another model", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, cardDevice("NVIDIA H100", card, "1g.10gb", "9728Mi"), large)}, "NVIDIA H100"},
+		{"a device without memory", settings, "", []resourcev1.ResourceSlice{publishedBy(driver, cardDevice(model, card, "1g.10gb", ""))}, "memory"},
+		{"nothing of the driver", settings, "", []resourcev1.ResourceSlice{other}, "publishes no device"},
+		{"another pool", settings, "gpu-a.example.com", []resourcev1.ResourceSlice{publishedBy(driver, large, small)}, "gpu-a.example.com"},
+		{"a second pool", settings, settings.first.name + ",gpu-a.example.com", []resourcev1.ResourceSlice{publishedBy(driver, large, small)}, "gpu-a.example.com"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			err := settings.checkPublished(tt.pools, tt.slices)
+			err := tt.c.checkPublished(cmp.Or(tt.pools, tt.c.first.name), tt.slices)
 			if (err == nil) != (tt.want == "") || (err != nil && !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("checkPublished = %v, want an error with %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestReady: a run on a real card starts only on the cluster it is for, with the
+// card free and the settings as an install has them; and it must leave it so.
+func TestReady(t *testing.T) {
+	c := realCard(t, "9728Mi", "40192Mi,9728Mi")
+	const model = "NVIDIA A100-SXM4-80GB"
+	claim := func(driver string) resourcev1.ResourceClaim {
+		return resourcev1.ResourceClaim{Status: resourcev1.ResourceClaimStatus{Allocation: &resourcev1.AllocationResult{
+			Devices: resourcev1.DeviceAllocationResult{Results: []resourcev1.DeviceRequestAllocationResult{{Driver: driver, Device: "gpu-0"}}}}}}
+	}
+	param := func(key, value string) func(*cardState) { return func(s *cardState) { s.params[key] = value } }
+	for _, tt := range []struct {
+		name   string
+		change func(*cardState)
+		want   string
+	}{
+		{"as an install leaves it", func(*cardState) {}, ""},
+		{"nothing set", func(s *cardState) { s.params = map[string]string{"pools": c.first.name} }, ""},
+		{"the same times, written another way", param("idleReleaseDelay", "48h0m0s"), ""},
+		{"a claim of another driver", func(s *cardState) { s.claims = []resourcev1.ResourceClaim{claim("net.example.com"), {}} }, ""},
+		{"another cluster", func(s *cardState) { s.cluster = "6a1f0c52-8a3e-4c1b-9d27-0b5e3f4a7c12" }, clusterUIDEnv},
+		{"no cluster", func(s *cardState) { s.cluster = "" }, clusterUIDEnv},
+		{"a reservation", func(s *cardState) { s.reservations = []string{"team/one"} }, "team/one"},
+		{"a claim on the card", func(s *cardState) { s.claims = []resourcev1.ResourceClaim{claim(c.first.driver)} }, "card free"},
+		{"the stack switch on", param("switchGPUStack", "true"), "stack switch"},
+		{"what its scenario left", func(s *cardState) { s.leftovers = []string{"a label"} }, "a label"},
+		{"a short delay left On", param("idleReleaseDelay", "5m0s"), "idle settings"},
+		{"an hour left On", param("idleReleaseDelay", "1h"), "idle settings"},
+		{"a short delay left Off", func(s *cardState) { s.params["idleRelease"], s.params["idleReleaseDelay"] = "Off", "5m0s" }, "idle settings"},
+		{"Off alone", param("idleRelease", "Off"), "idle settings"},
+		{"a threshold left", param("idleThreshold", "2m0s"), "idle settings"},
+		{"a setting that cannot be read", param("idleRelease", "maybe"), "maybe"},
+		{"the suite's minimum duration left", param("minimumDuration", "1s"), "minimumDuration"},
+		{"another cut", func(s *cardState) { s.published = s.published[:1] }, cardLayoutEnv},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := cardState{
+				cluster: thisCluster,
+				params:  map[string]string{"pools": c.first.name, "idleThreshold": "4h", "idleRelease": "On", "idleReleaseDelay": "48h", "switchGPUStack": "false"},
+				published: []resourcev1.ResourceSlice{publishedBy(c.first.driver, cardDevice(model, "GPU-1", "3g.40gb", "40192Mi")),
+					publishedBy(c.first.driver, cardDevice(model, "GPU-1", "1g.10gb", "9728Mi"))},
+			}
+			tt.change(&s)
+			if err := c.ready(s); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("ready = %v, want an error with %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestRestored(t *testing.T) {
+	before := map[string]string{"a": "1", "empty": ""}
+	for _, tt := range []struct {
+		name  string
+		after map[string]string
+		want  string
+	}{
+		{"the same", map[string]string{"a": "1", "empty": ""}, ""},
+		{"another value", map[string]string{"a": "2", "empty": ""}, `a was "1" and is "2"`},
+		{"a key gone", map[string]string{"a": "1"}, `empty was ""`},
+		{"a key more", map[string]string{"a": "1", "empty": "", "b": "1s"}, `b was not set and is "1s"`},
+	} {
+		if err := restored(before, tt.after); (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: %v, want an error with %q", tt.name, err, tt.want)
+		}
 	}
 }
 

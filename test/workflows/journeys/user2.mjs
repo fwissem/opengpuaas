@@ -474,11 +474,11 @@ export const journeys = [
       const { fx } = w;
       await w.goto('/namespaces', { label: 'open My reservations' });
       const mine = row(w, fx.namespace, fx.reservation);
-      const banner = mine.locator('.alert-warning', { hasText: 'unless a pod uses the GPU' });
+      const banner = mine.locator('.alert-warning', { hasText: 'if its GPU stays unused' });
       // F9 wording M5: the time left in a chip "In <d>" after the sentence.
       await w.see(
         banner,
-        /No GPU use since [\s\S]+ Your reservation will be released at [\s\S]+ unless a pod uses the GPU\.\s*In \S/,
+        /No GPU use since [\s\S]+ Your reservation will be released after [\s\S]+ if its GPU stays unused\. Work that starts close to that time, or later, may be stopped\.\s*In \S/,
         'the idle warning',
         30_000,
       );

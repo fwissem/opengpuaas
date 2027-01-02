@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -42,18 +43,29 @@ func setParam(t *testing.T, key, value string) {
 		body, _ := json.Marshal(map[string]any{"data": map[string]any{key: v}})
 		return k8sClient.Patch(ctx, cm, client.RawPatch("application/merge-patch+json", body))
 	}
-	if err := patch(value); err != nil {
-		t.Fatalf("set %s: %v", key, err)
-	}
+	// Before the change: one whose answer is lost may have been made.
 	t.Cleanup(func() {
 		var v any = old
 		if !had {
 			v = nil
 		}
-		if err := patch(v); err != nil {
+		if err := waitUntil(time.Minute, "the parameter "+key+" back", func(ctx context.Context) (bool, string) {
+			if err := patch(v); err != nil {
+				return false, err.Error()
+			}
+			var cm corev1.ConfigMap
+			if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &cm); err != nil {
+				return false, err.Error()
+			}
+			now, has := cm.Data[key]
+			return has == had && now == old, fmt.Sprintf("%q, set %v; want %q, %v", now, has, old, had)
+		}); err != nil {
 			t.Errorf("restore %s: %v", key, err)
 		}
 	})
+	if err := patch(value); err != nil {
+		t.Fatalf("set %s: %v", key, err)
+	}
 }
 
 // labelNS sets labels on a namespace as the cluster administrator.

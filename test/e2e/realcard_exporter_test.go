@@ -1,0 +1,226 @@
+package e2e
+
+// No build tag, as realcard_test.go (realcard_exporter_unit_test.go).
+//
+// What the NVIDIA exporter says of a real card, read beside the product from the
+// raw samples in Prometheus. An answer counts only when all of it is right: one
+// sample that cannot be, a warning or a device too many makes it an error, never
+// a figure.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"time"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/fwissem/opengpuaas/internal/usage"
+)
+
+// The exporter's series of use (a ratio) and of memory (bytes), versions 4.9
+// on. A test that finds neither fails, it takes no other series instead.
+const (
+	seriesUse    = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
+	seriesMemory = "DCGM_FI_DEV_FB_USED_BYTES"
+
+	// sampleOld is how old the newest sample of a device may be, and the age
+	// from which the product calls its silence a hole (the idle release).
+	sampleOld = 150 * time.Second
+	// clockApart is how far the clocks of the cluster may be from each other.
+	clockApart = time.Minute
+)
+
+// exporterTarget is the devices that are asked for: a slice by its card and
+// profile (the driver gives no instance), or a whole card.
+type exporterTarget struct {
+	namespace     string // the exporter's, as the controller has it
+	uuid, profile string // profile "": the whole card
+	memory        int64  // what the device has, in bytes
+}
+
+// deviceTarget is the target of a published device. The profile, not the
+// instance, names a slice.
+func deviceTarget(d resourcev1.Device, driver, namespace, size string) (exporterTarget, error) {
+	memory, err := resource.ParseQuantity(size)
+	if err != nil {
+		return exporterTarget{}, fmt.Errorf("the size of device %s: %w", d.Name, err)
+	}
+	to := exporterTarget{namespace: namespace, memory: memory.Value(), profile: deviceText(d, driver, "profile")}
+	if to.profile == "" {
+		to.uuid = deviceText(d, driver, "uuid")
+	} else {
+		to.uuid = deviceText(d, driver, "parentUUID")
+	}
+	if to.uuid == "" || namespace == "" {
+		return exporterTarget{}, fmt.Errorf("device %s of %s has neither parentUUID and profile nor uuid, or the exporter no namespace (%q)", d.Name, driver, namespace)
+	}
+	return to, nil
+}
+
+func (e exporterTarget) profiles() string { return "(MIG )?" + regexp.QuoteMeta(e.profile) }
+
+// query asks for every sample of both series over the last time.
+func (e exporterTarget) query(over time.Duration) string {
+	device := `GPU_I_ID=""`
+	if e.profile != "" {
+		device = fmt.Sprintf("GPU_I_PROFILE=~%q", e.profiles())
+	}
+	return fmt.Sprintf(`{__name__=~"%s|%s",namespace=%q,UUID=%q,%s}[%ds]`, seriesUse, seriesMemory, e.namespace, e.uuid, device,
+		int(math.Ceil(over.Seconds())))
+}
+
+// exporterDevice is one device as the exporter names it.
+type exporterDevice struct{ uuid, instance, profile string }
+
+// exporterRead is what the exporter said of one device over a time.
+type exporterRead struct {
+	samples int       // of the use
+	percent float64   // the highest use
+	bytes   int64     // the highest memory
+	newest  time.Time // of the series whose last sample is the older one
+}
+
+// parseExporter reads the answer to query, asked at now over the time from on:
+// the figures of each device. It is an error unless every device has samples of
+// both series, none after now, and the newest of each young enough.
+func (e exporterTarget) parseExporter(body []byte, from, now time.Time) (map[exporterDevice]exporterRead, error) {
+	var answer struct {
+		Status   string   `json:"status"`
+		Error    string   `json:"error"`
+		Warnings []string `json:"warnings"`
+		Infos    []string `json:"infos"`
+		Data     struct {
+			ResultType string `json:"resultType"`
+			Result     []struct {
+				Metric map[string]string    `json:"metric"`
+				Values [][2]json.RawMessage `json:"values"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return nil, fmt.Errorf("the answer: %w", err)
+	}
+	switch {
+	case answer.Status != "success":
+		return nil, fmt.Errorf("the answer has the status %q: %s", answer.Status, answer.Error)
+	case len(answer.Warnings)+len(answer.Infos) > 0:
+		return nil, fmt.Errorf("the answer may be partial: %q %q", answer.Warnings, answer.Infos)
+	case answer.Data.ResultType != "matrix":
+		return nil, fmt.Errorf("the answer is a %q, want the samples", answer.Data.ResultType)
+	case len(answer.Data.Result) == 0:
+		return nil, errors.New("the exporter has no series of the device")
+	}
+	profile := regexp.MustCompile("^" + e.profiles() + "$")
+	// By device and series. Two series of one device are one: a new exporter
+	// pod, or a label of the pod that uses the device, gives another one.
+	samples := map[exporterDevice]map[string]map[time.Time]float64{}
+	for _, r := range answer.Data.Result {
+		m := r.Metric
+		d, name := exporterDevice{m["UUID"], m["GPU_I_ID"], m["GPU_I_PROFILE"]}, m["__name__"]
+		if m["namespace"] != e.namespace || d.uuid != e.uuid || (e.profile == "") != (d.instance == "") ||
+			e.profile != "" && !profile.MatchString(d.profile) || e.profile == "" && d.profile != "" {
+			return nil, fmt.Errorf("the answer names %+v of the namespace %q, not what was asked for", d, m["namespace"])
+		}
+		limit := 1.0
+		switch name {
+		case seriesUse:
+		case seriesMemory:
+			limit = float64(e.memory)
+		default:
+			return nil, fmt.Errorf("the answer has the series %q", name)
+		}
+		if samples[d] == nil {
+			samples[d] = map[string]map[time.Time]float64{seriesUse: {}, seriesMemory: {}}
+		}
+		for _, v := range r.Values {
+			at, value, err := exporterSample(v)
+			if err != nil {
+				return nil, fmt.Errorf("%s of %+v: %w", name, d, err)
+			}
+			if !(value >= 0 && value <= limit) { // so also NaN
+				return nil, fmt.Errorf("%s of %+v is %v at %s, want from 0 to %v", name, d, value, at, limit)
+			}
+			if at.After(now.Add(clockApart)) {
+				return nil, fmt.Errorf("%s of %+v has a sample of %s, and it is %s", name, d, at, now)
+			}
+			if at.Before(from) {
+				continue // the query looks back a little further
+			}
+			if old, twice := samples[d][name][at]; twice && old != value {
+				return nil, fmt.Errorf("%s of %+v is %v and %v at %s", name, d, old, value, at)
+			}
+			samples[d][name][at] = value
+		}
+	}
+	out := map[exporterDevice]exporterRead{}
+	for d, of := range samples {
+		if len(of[seriesUse]) == 0 || len(of[seriesMemory]) == 0 {
+			return nil, fmt.Errorf("%+v has %d samples of use and %d of memory since %s, want both", d, len(of[seriesUse]), len(of[seriesMemory]), from)
+		}
+		r := exporterRead{samples: len(of[seriesUse])}
+		r.percent = 100 * slices.Max(slices.Collect(maps.Values(of[seriesUse])))
+		r.bytes = int64(slices.Max(slices.Collect(maps.Values(of[seriesMemory]))))
+		for _, name := range []string{seriesUse, seriesMemory} {
+			last := slices.MaxFunc(slices.Collect(maps.Keys(of[name])), time.Time.Compare)
+			if last.Before(now.Add(-sampleOld)) {
+				return nil, fmt.Errorf("the last %s of %+v is of %s, and it is %s: the exporter does not read the device any more", name, d, last, now)
+			}
+			if r.newest.IsZero() || last.Before(r.newest) {
+				r.newest = last
+			}
+		}
+		out[d] = r
+	}
+	return out, nil
+}
+
+// exporterSample is one sample: [time, "value"].
+func exporterSample(v [2]json.RawMessage) (time.Time, float64, error) {
+	var at float64
+	var text string
+	if err := errors.Join(json.Unmarshal(v[0], &at), json.Unmarshal(v[1], &text)); err != nil {
+		return time.Time{}, 0, fmt.Errorf("the sample %s: %w", v, err)
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return time.Time{}, 0, fmt.Errorf("the sample %s: %w", v, err)
+	}
+	if !(at > 0 && at < 1e11) {
+		return time.Time{}, 0, fmt.Errorf("the sample %s has no time", v)
+	}
+	return time.UnixMilli(int64(math.Round(at * 1000))).UTC(), value, nil
+}
+
+// oneDevice are the figures when there is one device: two are never added up, and
+// neither may stand for the other.
+func oneDevice(read map[exporterDevice]exporterRead) (exporterRead, error) {
+	if len(read) != 1 {
+		return exporterRead{}, fmt.Errorf("%d devices match, want the one of the reservation: %v", len(read), read)
+	}
+	for _, r := range read {
+		return r, nil
+	}
+	return exporterRead{}, nil
+}
+
+// busyAndQuiet is an error unless exactly one of the devices is in use and one at
+// least is not.
+func busyAndQuiet(read map[exporterDevice]exporterRead) error {
+	busy := 0
+	for _, r := range read {
+		if r.percent >= usage.ActivePercent {
+			busy++
+		}
+	}
+	if busy != 1 || len(read) < 2 {
+		return fmt.Errorf("%d of %d slices in use, want one in use and another one not: %v", busy, len(read), read)
+	}
+	return nil
+}

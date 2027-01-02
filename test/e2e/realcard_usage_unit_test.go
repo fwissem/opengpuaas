@@ -4,10 +4,9 @@ package e2e
 
 import (
 	"maps"
+	"math"
 	"os"
-	"os/exec"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
 )
@@ -36,7 +36,7 @@ func TestUsageSettings(t *testing.T) {
 		{"simulated, as always", nil, false, usageSettings{threshold: time.Minute, delay: 2 * time.Minute, wait: 2 * time.Minute, judged: 2 * time.Minute, slack: 40 * time.Second, early: 2 * time.Second}, ""},
 		{"simulated with a real card's setting", with(idleThresholdEnv, "2m"), false, usageSettings{}, "is for a real card"},
 		{"real", env, true, usageSettings{loadImage: env[loadImageEnv], threshold: 2 * time.Minute, delay: 5 * time.Minute, wait: 210 * time.Second,
-			judged: 510 * time.Second, slack: 510 * time.Second, lookback: 2 * time.Minute, early: 90 * time.Second}, ""},
+			judged: 510 * time.Second, slack: 510 * time.Second, lookback: 2 * time.Minute, early: 90 * time.Second, proof: 150 * time.Second}, ""},
 		{"real without an image", with(loadImageEnv, ""), true, usageSettings{}, loadImageEnv + " is not set"},
 		{"real without a threshold", with(idleThresholdEnv, ""), true, usageSettings{}, idleThresholdEnv + " is not set"},
 		{"real without a delay", with(idleReleaseDelayEnv, ""), true, usageSettings{}, idleReleaseDelayEnv + " is not set"},
@@ -123,20 +123,40 @@ func TestIdleAfterLoad(t *testing.T) {
 	}
 }
 
-func TestReleaseLeftOn(t *testing.T) {
+// TestReleaseTimes: on a real card a release at its date was not proved, and a
+// warning must leave the whole lead; the simulated source releases at the date.
+func TestReleaseTimes(t *testing.T) {
+	simulated, onCard := usageRuns(t)
+	date := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
 	for _, tt := range []struct {
-		name, release, delay string
-		ok                   bool
+		name string
+		set  usageSettings
+		late time.Duration
+		ok   bool
 	}{
-		{"the product's default", "On", "48h", true},
-		{"nothing set", "", "", true},
-		{"an hour", "On", "1h", true},
-		{"left by a run", "On", "5m0s", false},
-		{"left by a run, Off", "Off", "5m0s", true},
-		{"not readable", "maybe", "48h", false},
+		{"simulated, at the date", simulated, 0, true},
+		{"simulated, before the date", simulated, -time.Second, false},
+		{"real, at the date", onCard, 0, false},
+		{"real, before the first question", onCard, 149 * time.Second, false},
+		{"real, at the first question", onCard, 150 * time.Second, true},
+		{"real, after a pause", onCard, 8 * time.Minute, true},
 	} {
-		if err := releaseLeftOn(map[string]string{"idleRelease": tt.release, "idleReleaseDelay": tt.delay}); (err == nil) != tt.ok {
-			t.Errorf("%s: %v, want accepted %v", tt.name, err, tt.ok)
+		if err := tt.set.releasedInTime(date, date.Add(tt.late)); (err == nil) != tt.ok {
+			t.Errorf("released, %s: %v, want accepted %v", tt.name, err, tt.ok)
+		}
+	}
+	for _, tt := range []struct {
+		name      string
+		published time.Time
+		ok        bool
+	}{
+		{"half the delay", date.Add(-150 * time.Second), true},
+		{"more", date.Add(-170 * time.Second), true},
+		{"a second less", date.Add(-149 * time.Second), false},
+		{"never published", time.Time{}, false},
+	} {
+		if err := onCard.fullNotice(tt.published, date); (err == nil) != tt.ok {
+			t.Errorf("notice, %s: %v, want accepted %v", tt.name, err, tt.ok)
 		}
 	}
 }
@@ -157,6 +177,8 @@ func TestSourceReads(t *testing.T) {
 		{"every read refused", text("0", "2"), false},
 		{"no source", text("", "2"), false},
 		{"read, and one of them has a figure", text("1", "1"), false},
+		{"a number of devices that is none", text("1", "NaN"), false},
+		{"devices without end", text("1", "+Inf"), false},
 		{"no metrics", "", false},
 		{"no text of metrics", "<html>", false},
 	} {
@@ -255,96 +277,12 @@ func TestAllSlices(t *testing.T) {
 	}
 }
 
-// TestLoadScript runs the pod's program with a stand-in for the load: it
-// starts when asked, is seen to stop, starts again, and a load that fails
-// leaves its words.
-func TestLoadScript(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh on this machine")
-	}
-	dir := strings.ReplaceAll(t.TempDir(), `\`, "/")
-	run := func(load, steps string) string {
-		t.Helper()
-		script := strings.NewReplacer("/tmp/", dir+"/", "nvidia-smi -L", ":", loadProgram, load).Replace(loadScript())
-		out, err := exec.CommandContext(t.Context(), sh, "-c", "cd '"+dir+"'; rm -f load* out-*\n( "+script+" ) &\npid=$!\n"+
-			"until_() { i=0; while [ $i -lt 100 ]; do eval \"$1\" && return 0; i=$((i+1)); sleep 0.1; done; echo \"timeout: $1\"; return 1; }\n"+
-			steps+"\nkill $pid; wait $pid 2>/dev/null; true").CombinedOutput()
-		if err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	round := ": > load; until_ '[ -e load-on ]' && until_ 'ls out-23 >/dev/null 2>&1' && echo on; rm load; until_ '[ ! -e load-on ]' && echo off; ls run-* 2>/dev/null; rm -f out-*\n"
-	if got := run("{ : > run-$i; sleep 0.5; rm run-$i; }", round+round+"[ -e load-failed ] && echo failed"); got != "on\noff\non\noff" {
-		t.Errorf("a load started and stopped twice said %q", got)
-	}
-	if got := run("{ echo no device; false; }", ": > load; until_ '[ -s load-failed ]'; until_ '[ ! -e load-on ]'; cat load-failed; rm -f load"); got != "no device" {
-		t.Errorf("a load that fails said %q", got)
-	}
-}
-
 func textDevice(attrs map[string]string) resourcev1.Device {
 	d := resourcev1.Device{Name: "gpu-0", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{}}
 	for k, v := range attrs {
 		d.Attributes[resourcev1.QualifiedName(k)] = resourcev1.DeviceAttribute{StringValue: &v}
 	}
 	return d
-}
-
-func TestDeviceSeries(t *testing.T) {
-	for _, tt := range []struct {
-		name  string
-		attrs map[string]string
-		want  string
-	}{
-		{"slice", map[string]string{"parentUUID": "GPU-1", "profile": "2g.20gb", "uuid": "MIG-1"}, `UUID="GPU-1",GPU_I_PROFILE=~"(MIG )?2g\\.20gb"`},
-		{"whole card", map[string]string{"gpu.nvidia.com/uuid": "GPU-1"}, `UUID="GPU-1",GPU_I_ID=""`},
-		{"slice without its card", map[string]string{"profile": "2g.20gb", "uuid": "MIG-1"}, ""},
-		{"nothing", nil, ""},
-	} {
-		got, err := deviceSeries(textDevice(tt.attrs), "gpu.nvidia.com")
-		if got != tt.want || (err == nil) != (tt.want != "") {
-			t.Errorf("%s: %q, %v; want %q", tt.name, got, err, tt.want)
-		}
-	}
-}
-
-func TestExporterFigures(t *testing.T) {
-	value := func(v string) []any { return []any{1.0, v} }
-	all := []string{"samples", "use", "memory"}
-	got, err := exporterFigures(all, [][]any{value("3"), value("0.03"), value("3009413120")})
-	if want := (exporterRead{samples: 3, percent: 3, bytes: 3009413120}); err != nil || got != want {
-		t.Errorf("got %+v, %v; want %+v", got, err, want)
-	}
-	for name, err := range map[string]error{
-		"two devices": func() error {
-			_, err := exporterFigures(append(slices.Clone(all), "use"), [][]any{value("3"), value("0"), value("1"), value("0")})
-			return err
-		}(),
-		"no memory": func() error {
-			_, err := exporterFigures(all[:2], [][]any{value("3"), value("0")})
-			return err
-		}(),
-		"nothing": func() error { _, err := exporterFigures(nil, nil); return err }(),
-		"no number": func() error {
-			_, err := exporterFigures(all, [][]any{value("3"), value("x"), value("1")})
-			return err
-		}(),
-		"no value": func() error {
-			_, err := exporterFigures(all, [][]any{value("3"), {1.0}, value("1")})
-			return err
-		}(),
-	} {
-		if err == nil {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-	// Grouped as the product does: two series of one slice are one device.
-	if q := exporterQuery(`UUID="GPU-1"`, time.Minute); strings.Count(q, `{UUID="GPU-1"}[60s]`) != 3 || strings.Count(q, " or ") != 2 ||
-		strings.Count(q, "label_replace(max by (UUID, GPU_I_ID, GPU_I_PROFILE) (") != 3 {
-		t.Errorf("query %s", q)
-	}
 }
 
 func TestJudgeFigures(t *testing.T) {
@@ -374,6 +312,8 @@ func TestJudgeFigures(t *testing.T) {
 		{"peak from nowhere", figures(35, 2, 3*gib, "9728Mi"), load, load, "19968Mi", "peak 35"},
 		{"no average", figures(3, 0, 3*gib, "9728Mi"), load, load, "19968Mi", "average 0"},
 		{"another memory", figures(3, 2, 9*gib, "9728Mi"), load, load, "19968Mi", "peak memory"},
+		{"a use that is no number", figures(3, 2, 3*gib, "9728Mi"), exporterRead{samples: 4, percent: math.NaN(), bytes: 3 * gib}, load, "19968Mi", "cannot be"},
+		{"a use without end", figures(3, 2, 3*gib, "9728Mi"), load, exporterRead{samples: 4, percent: math.Inf(1), bytes: 3 * gib}, "19968Mi", "cannot be"},
 		{"no suggestion", figures(3, 2, 3*gib, ""), load, load, "19968Mi", "suggested size"},
 		{"a wrong suggestion", figures(3, 2, 3*gib, "19968Mi"), load, load, "40192Mi", "suggested size"},
 	} {
@@ -385,11 +325,41 @@ func TestJudgeFigures(t *testing.T) {
 }
 
 func TestLoadSlots(t *testing.T) {
-	f := &v1alpha1.UsageSeries{MemoryMiB: []int32{-1, 13, 9216, 2870, 2870}, UtilizationPercent: []int32{-1, 0, 35, 3, 0}}
+	// Five slots of 30 s: they began at 11:58:00, 11:58:30 and so on to 12:00:00.
+	end := time.Date(2027, 1, 2, 12, 0, 0, 0, time.UTC)
+	f := &v1alpha1.UsageSeries{StepSeconds: 30, End: metav1.NewTime(end), MemoryMiB: []int32{-1, 13, 9216, 2870, 2870}, UtilizationPercent: []int32{-1, 0, 35, 3, 0},
+		PowerWatts: []int32{60, 60, -1, 90, 90}, TemperatureCelsius: []int32{40, 40, 41, 42, 42}}
 	if got := loadSlots(f, false, 9216); got != 1 {
 		t.Errorf("simulated: %d slots, want the one of 9216 MiB", got)
 	}
 	if got := loadSlots(f, true, 9216); got != 2 {
 		t.Errorf("real: %d slots, want the two with memory and use", got)
+	}
+	// A controller that reads nothing after its restart writes empty slots: the
+	// series goes on and shows nothing.
+	empty := f.DeepCopy()
+	for range 4 {
+		empty.MemoryMiB, empty.UtilizationPercent = append(empty.MemoryMiB, -1), append(empty.UtilizationPercent, -1)
+		empty.End = metav1.NewTime(empty.End.Add(30 * time.Second))
+	}
+	apart := f.DeepCopy() // power in one slot, the load in another
+	apart.PowerWatts[3] = -1
+	for _, tt := range []struct {
+		name  string
+		f     *v1alpha1.UsageSeries
+		from  time.Time
+		whole bool
+		want  int
+	}{
+		{"since the slot of 11:59:30", f, end.Add(-30 * time.Second), false, 1},
+		{"since a second later", f, end.Add(-29 * time.Second), false, 0},
+		{"a series that goes on empty", empty, end.Add(time.Second), false, 0},
+		{"a whole card, all four in one slot", f, time.Time{}, true, 1},
+		{"a whole card, power in another slot", apart, time.Time{}, true, 0},
+		{"no slot", &v1alpha1.UsageSeries{StepSeconds: 30}, time.Time{}, false, 0},
+	} {
+		if got := realSlots(tt.f, tt.from, tt.whole); got != tt.want {
+			t.Errorf("%s: %d slots, want %d", tt.name, got, tt.want)
+		}
 	}
 }

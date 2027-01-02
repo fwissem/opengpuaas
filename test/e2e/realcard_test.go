@@ -16,6 +16,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -23,6 +24,8 @@ import (
 
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+
+	"github.com/fwissem/opengpuaas/internal/usage"
 )
 
 const (
@@ -34,6 +37,9 @@ const (
 	gpuModelEnv      = "E2E_GPU_MODEL"      // the product name the driver publishes
 	driverVersionEnv = "E2E_DRIVER_VERSION" // as the GPUPool's status has it
 	cudaVersionEnv   = "E2E_CUDA_VERSION"   // as the GPUPool's status has it
+	// clusterUIDEnv is the uid of the cluster's Namespace kube-system: the run
+	// changes what the whole cluster shares, so it names the one it may change.
+	clusterUIDEnv = "E2E_CLUSTER_UID"
 
 	// Only TestStaticLayoutChangeFlagsReservation needs these two. The suite
 	// cannot cut a real card: the command does, as bash <command> away, then
@@ -61,7 +67,10 @@ type cardSettings struct {
 	first, second, third            testPool
 	productAttribute, cardAttribute string // --product-attribute and --card-attribute of the install
 	recutCommand, recutSizes        string // what re-cuts a real card, and the sizes it then has
+	cluster                         string // real: the uid of the cluster the run is for
 }
+
+var uidText = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
 // readCardSettings reads the settings; a wrong one, or one that another
 // contradicts, is an error and never a default.
@@ -79,7 +88,7 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 		into *string
 	}{
 		{gpuPoolEnv, &set.first.name}, {gpuDriverEnv, &set.first.driver}, {gpuModelEnv, &set.first.model},
-		{driverVersionEnv, &set.first.driverVersion}, {cudaVersionEnv, &set.first.cudaVersion},
+		{driverVersionEnv, &set.first.driverVersion}, {cudaVersionEnv, &set.first.cudaVersion}, {clusterUIDEnv, &set.cluster},
 	}
 
 	switch v := getenv(realCardEnv); v {
@@ -105,6 +114,9 @@ func readCardSettings(getenv func(string) string) (cardSettings, error) {
 			case strings.HasSuffix(*n.into, ".example.com"), strings.HasPrefix(*n.into, "SIM-"):
 				errs = append(errs, fmt.Errorf("%s=%s is of the simulated driver, and %s=1 says the card is real", n.env, *n.into, realCardEnv))
 			}
+		}
+		if set.cluster != "" && !uidText.MatchString(set.cluster) {
+			errs = append(errs, fmt.Errorf("%s=%q is no uid of a Namespace", clusterUIDEnv, set.cluster))
 		}
 		if len(errs) > 0 {
 			return zero, errors.Join(errs...)
@@ -157,13 +169,14 @@ func (c *cardSettings) recut(command, layout string) error {
 
 // checkPublished compares a real card's settings with the cluster: the pools
 // of the policies, and what the driver publishes. Everything of the driver
-// must be the one card.
+// must be of the one physical card: parts of two cards can add up to its cut.
 func (c cardSettings) checkPublished(pools string, published []resourcev1.ResourceSlice) error {
 	p := c.first
 	if strings.TrimSpace(pools) != p.name {
 		return fmt.Errorf("the policies offer the pools %q, want only %s=%s", pools, gpuPoolEnv, p.name)
 	}
 	var memories []resource.Quantity
+	parent := ""
 	for _, s := range published {
 		if s.Spec.Driver != p.driver {
 			continue
@@ -172,6 +185,17 @@ func (c cardSettings) checkPublished(pools string, published []resourcev1.Resour
 			if model := deviceText(d, p.driver, c.productAttribute); model != p.model {
 				return fmt.Errorf("device %s of %s has the %s %q, want %s=%s", d.Name, p.driver, c.productAttribute, model, gpuModelEnv, p.model)
 			}
+			of := deviceText(d, p.driver, "parentUUID")
+			if of == "" && deviceText(d, p.driver, "profile") == "" {
+				of = deviceText(d, p.driver, "uuid") // a card that is not cut
+			}
+			if of == "" {
+				return fmt.Errorf("device %s of %s does not say which card it is of", d.Name, p.driver)
+			}
+			if parent != "" && of != parent {
+				return fmt.Errorf("the driver %s publishes devices of the cards %s and %s, want one card", p.driver, parent, of)
+			}
+			parent = of
 			memory, ok := d.Capacity["memory"]
 			if !ok {
 				memory, ok = d.Capacity[resourcev1.QualifiedName(p.driver+"/memory")]
@@ -187,6 +211,94 @@ func (c cardSettings) checkPublished(pools string, published []resourcev1.Resour
 	}
 	if got := layoutText(memories); got != p.layout {
 		return fmt.Errorf("the driver %s publishes the slices %s, want %s=%s", p.driver, got, cardLayoutEnv, p.layout)
+	}
+	return nil
+}
+
+// cardState is what a run on a real card reads of the cluster before it changes
+// anything, and again at its end.
+type cardState struct {
+	cluster      string            // the uid of the Namespace kube-system
+	params       map[string]string // the policy parameters
+	published    []resourcev1.ResourceSlice
+	claims       []resourcev1.ResourceClaim
+	reservations []string // every GPUReservation, as namespace/name
+	leftovers    []string // what an interrupted GPU stack switch scenario left
+}
+
+// ready is an error unless the cluster is the one named, its card the one of the
+// settings with nothing on it, and every setting that a scenario changes at the
+// product's own value: a run that could not put one back leaves another, and the
+// next run would keep it for good. Nothing is repaired here.
+func (c cardSettings) ready(s cardState) error {
+	if c.cluster == "" || s.cluster != c.cluster {
+		return fmt.Errorf("the cluster is %q, want %s=%s", s.cluster, clusterUIDEnv, c.cluster)
+	}
+	if err := defaultTimes(s.params); err != nil {
+		return err
+	}
+	if err := c.checkPublished(s.params["pools"], s.published); err != nil {
+		return err
+	}
+	if len(s.reservations) > 0 {
+		return fmt.Errorf("the cluster has the reservations %v, want none", s.reservations)
+	}
+	for _, claim := range s.claims {
+		if claim.Status.Allocation == nil {
+			continue
+		}
+		for _, r := range claim.Status.Allocation.Devices.Results {
+			if r.Driver == c.first.driver {
+				return fmt.Errorf("the claim %s/%s holds the device %s, want the card free", claim.Namespace, claim.Name, r.Device)
+			}
+		}
+	}
+	if s.params["switchGPUStack"] == "true" || len(s.leftovers) > 0 {
+		return fmt.Errorf("the GPU stack switch is %q and its scenario left %v: take it away first", s.params["switchGPUStack"], s.leftovers)
+	}
+	return nil
+}
+
+// defaultTimes is an error unless the three idle settings are the product's own
+// (a value of its own counts, so does none), and the minimum duration is not the
+// one the suite sets for its run.
+func defaultTimes(params map[string]string) error {
+	var got usage.Settings
+	var errs [3]error
+	got.Threshold, errs[0] = usage.ParseThreshold(params[usage.ParamIdleThreshold])
+	got.Release, errs[1] = usage.ParseRelease(params[usage.ParamIdleRelease])
+	got.ReleaseDelay, errs[2] = usage.ParseReleaseDelay(params[usage.ParamIdleReleaseDelay])
+	if err := errors.Join(errs[:]...); err != nil {
+		return err
+	}
+	if want := usage.DefaultSettings(); got != want {
+		return fmt.Errorf("the idle settings are %+v, want the product's %+v: an interrupted run left them, or the site has others: put %s, %s and %s of the policy parameters back first",
+			got, want, usage.ParamIdleThreshold, usage.ParamIdleRelease, usage.ParamIdleReleaseDelay)
+	}
+	if params["minimumDuration"] == suiteMinimum {
+		return fmt.Errorf("minimumDuration is %s, left by an interrupted run: put it back first", suiteMinimum)
+	}
+	return nil
+}
+
+// suiteMinimum is the minimum duration of a reservation during a run.
+const suiteMinimum = "1s"
+
+// restored is an error when the policy parameters are not those of the start.
+func restored(before, after map[string]string) error {
+	var changed []string
+	for _, key := range slices.Sorted(maps.Keys(before)) {
+		if v, ok := after[key]; !ok || v != before[key] {
+			changed = append(changed, fmt.Sprintf("%s was %q and is %q (set %v)", key, before[key], v, ok))
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(after)) {
+		if _, ok := before[key]; !ok {
+			changed = append(changed, fmt.Sprintf("%s was not set and is %q", key, after[key]))
+		}
+	}
+	if len(changed) > 0 {
+		return fmt.Errorf("the policy parameters are not as they were: %s", strings.Join(changed, "; "))
 	}
 	return nil
 }

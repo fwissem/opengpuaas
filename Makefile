@@ -277,10 +277,13 @@ e2e: ## Run the whole end-to-end suite against the cluster in KUBECONFIG, on sta
 # The scenarios of the suite that run on one real A100, by the state the card
 # must be in, each group with its number. What the card is comes from the
 # environment (test/e2e/realcard_test.go): E2E_SLICE_SIZE, E2E_CARD_LAYOUT,
-# E2E_GPU_POOL, E2E_GPU_DRIVER, E2E_GPU_MODEL, E2E_DRIVER_VERSION and
-# E2E_CUDA_VERSION. A name without a test, or a wrong number, fails make
-# test-unit (test/e2e/realcard_list_test.go), which also says what is left out
-# and why. TestReservationNoticesReachTheReceiver needs E2E_NOTIFICATIONS.
+# E2E_GPU_POOL, E2E_GPU_DRIVER, E2E_GPU_MODEL, E2E_DRIVER_VERSION,
+# E2E_CUDA_VERSION and E2E_CLUSTER_UID, the uid of the Namespace kube-system of
+# the one cluster the run may change. It starts only on a free card and with the
+# idle settings of an install, and is red when it could not put the settings
+# back. A name without a test, or a wrong number, fails make test-unit
+# (test/e2e/realcard_list_test.go), which also says what is left out and why.
+# TestReservationNoticesReachTheReceiver needs E2E_NOTIFICATIONS.
 #
 # The scenarios of use and idle (TestUsage*, TestIdle*, TestPoolHistoryWritten,
 # U-idle-warning, U-usage-range) put a real load on the card and read it back:
@@ -358,6 +361,10 @@ E2E_REAL_CARD_USE := \
 	TestUsageHistoryWritten TestUsageHistoryGoesWithReservation TestUsageHistoryControllerRestart \
 	TestWorkflows/U-idle-warning TestWorkflows/U-usage-range
 E2E_REAL_CARD_USE_LEFT_OUT := TestIdleRelease/scenarios/SourceDown
+# Each part of TestIdleRelease must be seen to pass: one that is gone is silent.
+E2E_REAL_CARD_USE_PARTS := \
+	TestIdleRelease/scenarios/Released TestIdleRelease/scenarios/CancelledOnActivity \
+	TestIdleRelease/scenarios/Lifetime TestIdleRelease/scenarios/Busy
 # recut: as small; E2E_RECUT_COMMAND and E2E_RECUT_LAYOUT cut the card again.
 E2E_REAL_CARD_RECUT_COUNT := 1
 E2E_REAL_CARD_RECUT := TestStaticLayoutChangeFlagsReservation
@@ -369,33 +376,26 @@ E2E_REAL_CARD_WHOLE := \
 	TestPoolModeRefusesWrongShape TestWholeCardQuotaCountsCards TestProtectedClassRefused \
 	TestUsageHistoryWritten TestWorkflows/U-reserve-whole-card
 
-# Green only when go test is green and every scenario of the group ran and
-# passed: go test alone is green when one was skipped or none was found. go test
-# matches -run and -skip level by level: the name A/B is the pattern ^A$/^B$.
+# The go that the target runs; only its own test names another one.
+E2E_REAL_CARD_GO := go
+# GROUP when it is one of these words, else nothing: it goes into a shell command.
+E2E_REAL_CARD_GROUP = $(if $(filter 1,$(words $(GROUP))),$(filter small journeys mixed use recut whole,$(GROUP)))
+
+# skip and must are how many parts a group leaves out and has: a list that is
+# lost must not look like one that is empty. hack/e2e-real-card.sh has the rules.
 .PHONY: e2e-real-card
 e2e-real-card: ## Run GROUP=small|journeys|mixed|use|recut|whole of the scenarios for one real A100 on the cluster in KUBECONFIG.
-	@left=""; case "$(GROUP)" in \
+	@left=""; parts=""; skip=0; must=0; case "$(E2E_REAL_CARD_GROUP)" in \
 		small) names="$(E2E_REAL_CARD_SMALL)"; want=$(E2E_REAL_CARD_SMALL_COUNT) ;; \
-		journeys) names="$(E2E_REAL_CARD_JOURNEYS)"; want=$(E2E_REAL_CARD_JOURNEYS_COUNT); left="$(E2E_REAL_CARD_JOURNEYS_LEFT_OUT)" ;; \
+		journeys) names="$(E2E_REAL_CARD_JOURNEYS)"; want=$(E2E_REAL_CARD_JOURNEYS_COUNT); left="$(E2E_REAL_CARD_JOURNEYS_LEFT_OUT)"; skip=6 ;; \
 		mixed) names="$(E2E_REAL_CARD_MIXED)"; want=$(E2E_REAL_CARD_MIXED_COUNT) ;; \
-		use) names="$(E2E_REAL_CARD_USE)"; want=$(E2E_REAL_CARD_USE_COUNT); left="$(E2E_REAL_CARD_USE_LEFT_OUT)" ;; \
+		use) names="$(E2E_REAL_CARD_USE)"; want=$(E2E_REAL_CARD_USE_COUNT); left="$(E2E_REAL_CARD_USE_LEFT_OUT)"; skip=1; \
+			parts="$(E2E_REAL_CARD_USE_PARTS)"; must=4 ;; \
 		recut) names="$(E2E_REAL_CARD_RECUT)"; want=$(E2E_REAL_CARD_RECUT_COUNT) ;; \
 		whole) names="$(E2E_REAL_CARD_WHOLE)"; want=$(E2E_REAL_CARD_WHOLE_COUNT) ;; \
 		*) echo "usage: make e2e-real-card GROUP=small|journeys|mixed|use|recut|whole"; exit 2 ;; esac; \
-	pattern() { echo $$1 | sed 's,/,$$/^,g; s, ,$$|^,g; s,^..*$$,^&$$,'; }; \
-	[ -z "$$left" ] || echo "e2e-real-card $(GROUP): left out by name: $$left"; \
-	out="$$(mktemp)" || exit 1; trap 'rm -f "$$out"' EXIT; \
-	{ E2E_REAL_CARD=1 go test -tags e2e -count=1 -v ./test/e2e/ -timeout $(E2E_TIMEOUT) -parallel $(E2E_PARALLEL) \
-		-run "$$(pattern "$$names")" -skip "$$(pattern "$$left")" 2>&1; echo "e2e-real-card: go test ended with $$?"; } | tee "$$out"; \
-	passed=0; bad=""; \
-	for n in $$names; do \
-		if grep -q "^ *--- PASS: $$n (" "$$out"; then passed=$$((passed + 1)); else bad="$$bad $$n"; fi; \
-	done; \
-	echo "e2e-real-card $(GROUP): $$passed of $$want scenarios passed"; \
-	[ -z "$$bad" ] || { echo "FAIL: did not pass, was skipped or did not run:$$bad"; exit 1; }; \
-	[ "$$passed" -eq "$$want" ] || { echo "FAIL: the list has not $$want names"; exit 1; }; \
-	! grep -E '^ *--- (FAIL|SKIP): ' "$$out" || { echo "FAIL: a part failed or was skipped"; exit 1; }; \
-	grep -q '^e2e-real-card: go test ended with 0' "$$out" || { echo "FAIL: go test was not green"; exit 1; }
+	E2E_TIMEOUT="$(E2E_TIMEOUT)" E2E_PARALLEL="$(E2E_PARALLEL)" bash hack/e2e-real-card.sh \
+		"$(E2E_REAL_CARD_GO)" "$(E2E_REAL_CARD_GROUP)" "$$want" "$$names" "$$skip" "$$left" "$$must" "$$parts"
 
 # The managed pools need an application installed by the operator, so they are
 # not in the suite above. Green only when every expected test ran and passed.

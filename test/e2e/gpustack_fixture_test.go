@@ -73,16 +73,14 @@ func clearStackNode(ctx context.Context, node string) error {
 	return patchStackNode(ctx, node, labels, map[string]any{v1alpha1.AnnotationSavedMIGConfig: nil})
 }
 
-// deleteStackFixtures deletes the objects the scenario made in the simulated
-// driver's namespace, the RoleBindings first, and tells how many. An object
-// without that label is not touched.
-func deleteStackFixtures(ctx context.Context) (int, error) {
-	n := 0
+// stackFixtures are the objects the scenario made in the simulated driver's
+// namespace, the RoleBindings first.
+func stackFixtures(ctx context.Context, r client.Reader) ([]client.Object, error) {
+	var objs []client.Object
 	for _, list := range []client.ObjectList{&rbacv1.RoleBindingList{}, &rbacv1.RoleList{}, &appsv1.DaemonSetList{}} {
-		if err := k8sClient.List(ctx, list, client.InNamespace(simNamespace), client.MatchingLabels{stackFixtureLabel: "true"}); err != nil {
-			return n, err
+		if err := r.List(ctx, list, client.InNamespace(simNamespace), client.MatchingLabels{stackFixtureLabel: "true"}); err != nil {
+			return nil, err
 		}
-		var objs []client.Object
 		switch l := list.(type) {
 		case *rbacv1.RoleBindingList:
 			for i := range l.Items {
@@ -97,15 +95,24 @@ func deleteStackFixtures(ctx context.Context) (int, error) {
 				objs = append(objs, &l.Items[i])
 			}
 		}
-		for _, o := range objs {
-			uid := o.GetUID()
-			if err := k8sClient.Delete(ctx, o, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
-				return n, fmt.Errorf("delete %T %s: %w", o, o.GetName(), err)
-			}
-			n++
+	}
+	return objs, nil
+}
+
+// deleteStackFixtures deletes them and tells how many. An object without the
+// scenario's label is not touched.
+func deleteStackFixtures(ctx context.Context) (int, error) {
+	objs, err := stackFixtures(ctx, k8sClient)
+	if err != nil {
+		return 0, err
+	}
+	for n, o := range objs {
+		uid := o.GetUID()
+		if err := k8sClient.Delete(ctx, o, client.Preconditions{UID: &uid}); client.IgnoreNotFound(err) != nil {
+			return n, fmt.Errorf("delete %T %s: %w", o, o.GetName(), err)
 		}
 	}
-	return n, nil
+	return len(objs), nil
 }
 
 // simOnNode is what one simulated driver has on a node.

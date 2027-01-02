@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -295,6 +296,22 @@ type thanosResult struct {
 	} `json:"data"`
 }
 
+// thanosHost is the host of the platform Thanos querier's route.
+func thanosHost() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	route := &unstructured.Unstructured{}
+	route.SetGroupVersionKind(schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"})
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "openshift-monitoring", Name: "thanos-querier"}, route); err != nil {
+		return "", fmt.Errorf("the Route openshift-monitoring/thanos-querier: %w", err)
+	}
+	host, _, err := unstructured.NestedString(route.Object, "spec", "host")
+	if err != nil || host == "" {
+		return "", fmt.Errorf("the Route openshift-monitoring/thanos-querier has no host: %w", cmp.Or(err, errors.New("it is empty")))
+	}
+	return host, nil
+}
+
 // thanosQuery returns what asks the platform Thanos querier query. It skips
 // the test where the platform monitoring is absent or out of reach.
 func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
@@ -304,18 +321,10 @@ func thanosQuery(t *testing.T, query string) func() (thanosResult, error) {
 	if err != nil {
 		t.Fatalf("load kubeconfig: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	route := &unstructured.Unstructured{}
-	route.SetGroupVersionKind(schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"})
-	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: "openshift-monitoring", Name: "thanos-querier"}, route); err != nil {
+	host, err := thanosHost()
+	if err != nil {
 		// Skips here stay: platform monitoring is a platform capability, not the gate's environment (0.3 targets plain Kubernetes).
-		t.Skipf("no Route openshift-monitoring/thanos-querier (platform monitoring absent or not readable): %v", err)
-	}
-	host, _, _ := unstructured.NestedString(route.Object, "spec", "host")
-	if host == "" {
-		// Platform capability, see the skip above.
-		t.Skip("the Route openshift-monitoring/thanos-querier has no host")
+		t.Skipf("platform monitoring absent or not readable: %v", err)
 	}
 	// A kubeconfig that authenticates by certificate has no token for the
 	// querier: a test ServiceAccount allowed to read the platform metrics

@@ -12,17 +12,13 @@ package e2e
 import (
 	"errors"
 	"fmt"
-	"maps"
-	"regexp"
-	"slices"
-	"strconv"
+	"math"
 	"strings"
 	"time"
 
 	"github.com/prometheus/common/expfmt"
 	"github.com/prometheus/common/model"
 	corev1 "k8s.io/api/core/v1"
-	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/fwissem/opengpuaas/api/v1alpha1"
@@ -51,7 +47,7 @@ const (
 
 	// On a real card the product may release only after it asked Prometheus for
 	// the raw samples: proofAfter a release date at the earliest, and proofPause
-	// later again when it got no answer. A product that asks nothing is earlier.
+	// later again when it got no answer.
 	proofAfter = 150 * time.Second
 	proofPause = 5 * time.Minute
 	// sampleAge is how long before its end a load can have its last sample of
@@ -68,6 +64,7 @@ type usageSettings struct {
 	slack            time.Duration // after a date, until what happens at it has happened
 	lookback         time.Duration // longer than the time one read of the product covers
 	early            time.Duration // how long before the end of a load the idle time may begin
+	proof            time.Duration // after a release date, until the product can have proved it; 0 with the simulated source
 }
 
 // writtenLately reports whether a last activity in the status, read at now,
@@ -85,22 +82,21 @@ func (s usageSettings) idleAfterLoad(since, started, stopped time.Time) error {
 	return nil
 }
 
-// releaseLeftOn is an error when the policy parameters release idle
-// reservations after less than an hour: no site asks for that, a run that could
-// not put its settings back leaves it, and the next one would keep it for good.
-// The release itself is On by default, after 48h.
-func releaseLeftOn(params map[string]string) error {
-	on, err := usage.ParseRelease(params[usage.ParamIdleRelease])
-	if err != nil {
-		return err
+// fullNotice is an error unless a release date leaves the whole lead after the
+// time the warning was published.
+func (s usageSettings) fullNotice(published, releaseAt time.Time) error {
+	lead := usage.Settings{Threshold: s.threshold, Release: true, ReleaseDelay: s.delay}.Lead()
+	if published.IsZero() || releaseAt.Sub(published) < lead {
+		return fmt.Errorf("the warning of %s names the date %s, want at least %s between them", published, releaseAt, lead)
 	}
-	delay, err := usage.ParseReleaseDelay(params[usage.ParamIdleReleaseDelay])
-	if err != nil {
-		return err
-	}
-	if on && delay < time.Hour {
-		return fmt.Errorf("the idle release is On after %s, left by an interrupted run: put %s, %s and %s of the policy parameters back first",
-			delay, usage.ParamIdleRelease, usage.ParamIdleReleaseDelay, usage.ParamIdleThreshold)
+	return nil
+}
+
+// releasedInTime is an error when the release came before its date or, on a real
+// card, before the product can have proved that the GPU stayed unused.
+func (s usageSettings) releasedInTime(releaseAt, released time.Time) error {
+	if released.Before(releaseAt.Add(s.proof)) {
+		return fmt.Errorf("released at %s, want at least %s after its date %s", released, s.proof, releaseAt)
 	}
 	return nil
 }
@@ -122,7 +118,8 @@ func sourceReads(metrics string, unmatched int) error {
 		return -1 // not there
 	}
 	up, devices := gauge("opengpuaas_activity_source_up"), gauge("opengpuaas_activity_devices_unmatched")
-	if up != 1 || devices < float64(unmatched) {
+	// Written so that a value that is no number is refused.
+	if up != 1 || !(devices >= float64(unmatched) && devices <= math.MaxInt32) {
 		return fmt.Errorf("the controller's activity source: up %v, %v devices without a figure; want 1 and at least %d", up, devices, unmatched)
 	}
 	return nil
@@ -166,6 +163,7 @@ func readUsageSettings(getenv func(string) string, onCard bool, interval time.Du
 	// Two reads, and the exporter's and Prometheus' own half minutes.
 	set.wait, set.lookback = 2*interval+90*time.Second, interval+time.Minute
 	set.judged, set.slack, set.early = set.wait+proofPause, proofAfter+proofPause+interval, sampleAge
+	set.proof = proofAfter
 	if set.threshold < time.Minute || set.threshold > set.delay {
 		return usageSettings{}, fmt.Errorf("%s=%s: want from 1m to %s=%s", idleThresholdEnv, set.threshold, idleReleaseDelayEnv, set.delay)
 	}
@@ -188,25 +186,34 @@ func (p testPool) measured() error {
 	return nil
 }
 
-// loadScript is the pod's main program: it runs the load while /tmp/load
-// exists. /tmp/load-on is there from the first loop to the end of the last, so
-// a stop is seen, not assumed; /tmp/load-failed holds what a loop failed with.
-func loadScript() string {
+// loadScript is the program of the load: it runs the load while the file load is
+// in its folder. load-on is there from the first loop to the end of the last, so
+// a stop is seen, not assumed. load-failed holds what a loop failed with and
+// stays: it ends every loop and lets none start again. load-end ends the script.
+// Every name is a fixed one of the folder the script runs in.
+func loadScript(load string) string {
 	return fmt.Sprintf(`trap 'exit 0' TERM
-nvidia-smi -L
-while :; do
-  if [ -e /tmp/load ]; then
-    : > /tmp/load-on
+while [ ! -e load-end ]; do
+  if [ -e load ] && [ ! -e load-failed ]; then
+    : > load-on
     i=0
     while [ $i -lt %d ]; do
-      while [ -e /tmp/load ]; do %s > /tmp/out-$i 2>&1 || { cp /tmp/out-$i /tmp/load-failed; break; }; done &
+      while [ -e load ] && [ ! -e load-failed ]; do
+        %s > "out-$i" 2>&1 || { echo "loop $i failed:"; cat "out-$i"; } > load-failed
+      done &
       i=$((i+1))
     done
     wait
-    rm -f /tmp/load-on
+    rm -f load-on
   fi
   sleep 1
-done`, loadLoops, loadProgram)
+done`, loadLoops, load)
+}
+
+// loadPodScript is the pod's main program: loadScript in the folder, or nothing
+// when the folder is not there.
+func loadPodScript(dir, load string) string {
+	return "cd " + dir + " || exit 1\nnvidia-smi -L\n" + loadScript(load)
 }
 
 // makeLoadPod has a consumer pod run the load when asked. It has no limits,
@@ -215,74 +222,12 @@ func makeLoadPod(pod *corev1.Pod, image string) {
 	deadline := int64(loadPodDeadline.Seconds())
 	pod.Spec.ActiveDeadlineSeconds = &deadline
 	c := &pod.Spec.Containers[0]
-	c.Image, c.Command, c.Resources.Limits = image, []string{"sh", "-c", loadScript()}, nil
+	c.Image, c.Command, c.Resources.Limits = image, []string{"sh", "-c", loadPodScript("/tmp", loadProgram)}, nil
 }
 
-// deviceSeries are the labels that name one device in the exporter's series.
-// The profile, not the instance, names a slice: the driver gives no instance.
-func deviceSeries(d resourcev1.Device, driver string) (string, error) {
-	if card, profile := deviceText(d, driver, "parentUUID"), deviceText(d, driver, "profile"); card != "" && profile != "" {
-		return fmt.Sprintf("UUID=%q,GPU_I_PROFILE=~%q", card, "(MIG )?"+regexp.QuoteMeta(profile)), nil
-	}
-	if card := deviceText(d, driver, "uuid"); card != "" && deviceText(d, driver, "profile") == "" {
-		return fmt.Sprintf(`UUID=%q,GPU_I_ID=""`, card), nil
-	}
-	return "", fmt.Errorf("device %s of %s has neither parentUUID and profile nor uuid", d.Name, driver)
-}
-
-// The exporter's series of use (a ratio) and of memory (bytes), versions 4.9
-// on. A test that finds neither fails, it takes no other series instead.
-const (
-	seriesUse    = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
-	seriesMemory = "DCGM_FI_DEV_FB_USED_BYTES"
-)
-
-// exporterRead is what the exporter said of one device over a time, read
-// beside the product.
-type exporterRead struct {
-	samples int     // of the use
-	percent float64 // the highest use
-	bytes   int64   // the highest memory
-}
-
-// deviceMax is a figure per device over a time, grouped as the product does:
-// a new exporter pod, or a label of the pod that uses the device, gives more
-// series of one device, not more devices.
-func deviceMax(fn, series, labels string, over time.Duration) string {
-	return fmt.Sprintf(`max by (UUID, GPU_I_ID, GPU_I_PROFILE) (%s(%s{%s}[%ds]))`, fn, series, labels, int(over.Seconds()))
-}
-
-// exporterQuery asks for the three figures of exporterRead at once.
-func exporterQuery(labels string, over time.Duration) string {
-	part := func(what, fn, series string) string {
-		return fmt.Sprintf(`label_replace(%s, "what", %q, "", "")`, deviceMax(fn, series, labels, over), what)
-	}
-	return strings.Join([]string{part("samples", "count_over_time", seriesUse), part("use", "max_over_time", seriesUse), part("memory", "max_over_time", seriesMemory)}, " or ")
-}
-
-// exporterFigures reads the answer: figure by name, one of each. Two of one
-// name are two devices, which no figure here may stand for.
-func exporterFigures(names []string, values [][]any) (exporterRead, error) {
-	got := map[string]float64{}
-	for i, name := range names {
-		if _, twice := got[name]; twice {
-			return exporterRead{}, fmt.Errorf("the exporter has two series for %q: more than one device matches", name)
-		}
-		if len(values[i]) != 2 {
-			return exporterRead{}, fmt.Errorf("the answer for %q is %v, want a time and a value", name, values[i])
-		}
-		v, err := strconv.ParseFloat(fmt.Sprint(values[i][1]), 64)
-		if err != nil {
-			return exporterRead{}, fmt.Errorf("the answer for %q: %w", name, err)
-		}
-		got[name] = v
-	}
-	for _, name := range []string{"samples", "use", "memory"} {
-		if _, ok := got[name]; !ok {
-			return exporterRead{}, fmt.Errorf("the exporter gives no %s for the device (it has %v)", name, slices.Sorted(maps.Keys(got)))
-		}
-	}
-	return exporterRead{samples: int(got["samples"]), percent: 100 * got["use"], bytes: int64(got["memory"])}, nil
+// possible reports whether the figures are finite and in range (false for NaN).
+func (r exporterRead) possible() bool {
+	return r.samples > 0 && r.percent >= 0 && r.percent <= 100 && r.bytes >= 0
 }
 
 // judgeFigures compares a reservation's figures with the exporter's: during,
@@ -296,6 +241,8 @@ func judgeFigures(u *v1alpha1.GPUReservationUsage, during, all exporterRead, res
 	}
 	peak, avg, memory := float64(*u.PeakGPUPercent), float64(*u.AverageGPUPercent), u.PeakMemory.Value()
 	switch {
+	case !during.possible() || !all.possible():
+		return fmt.Errorf("the exporter's figures cannot be: %+v, %+v", during, all)
 	case during.percent < usage.ActivePercent:
 		return fmt.Errorf("the exporter saw %.2f %% during the load: there was no load to measure", during.percent)
 	case peak < during.percent-half || peak > all.percent+half:
@@ -326,14 +273,30 @@ func judgeFigures(u *v1alpha1.GPUReservationUsage, during, all exporterRead, res
 }
 
 // loadSlots counts the slots of a history that show the scenario's load. The
-// simulated source reports simMiB exactly; on a real card the load is use of
-// at least the product's 1 % with memory in the same slot.
+// simulated source reports simMiB exactly; on a real card see realSlots.
 func loadSlots(f *v1alpha1.UsageSeries, onCard bool, simMiB int32) int {
+	if onCard {
+		return realSlots(f, time.Time{}, false)
+	}
 	n := 0
-	for i, m := range f.MemoryMiB {
-		switch {
-		case !onCard && m == simMiB,
-			onCard && m > 0 && i < len(f.UtilizationPercent) && f.UtilizationPercent[i] >= usage.ActivePercent:
+	for _, m := range f.MemoryMiB {
+		if m == simMiB {
+			n++
+		}
+	}
+	return n
+}
+
+// realSlots counts the slots that began at or after from and show a real load:
+// use of at least the product's 1 % and memory in the same slot, and of a whole
+// card its power and temperature in that slot too.
+func realSlots(f *v1alpha1.UsageSeries, from time.Time, whole bool) int {
+	n, last := 0, len(f.MemoryMiB)-1
+	for i := range f.MemoryMiB {
+		began := f.End.Add(-time.Duration(last-i) * time.Duration(f.StepSeconds) * time.Second)
+		least := func(column []int32, v int32) bool { return i < len(column) && column[i] >= v }
+		if !began.Before(from) && least(f.MemoryMiB, 1) && least(f.UtilizationPercent, usage.ActivePercent) &&
+			(!whole || least(f.PowerWatts, 1) && least(f.TemperatureCelsius, 1)) {
 			n++
 		}
 	}

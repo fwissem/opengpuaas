@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -129,7 +130,16 @@ func run(m *testing.M) int {
 		return 1
 	}
 
-	if err := sweepStackSwitch(); err != nil {
+	// On a real card nothing is written before the cluster is known to be the one
+	// of the run, free and as an install leaves it; what an interrupted run left
+	// is refused there, not swept.
+	var before cardState
+	if card.real {
+		if before, err = checkRealCard(k8sClient); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: the real card is not ready for the run: %v\n", err)
+			return 1
+		}
+	} else if err := sweepStackSwitch(); err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
 	}
@@ -137,19 +147,23 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
 	}
-	if card.real {
-		if err := checkRealCard(); err != nil {
-			fmt.Fprintf(os.Stderr, "e2e: the real card is not ready for the run: %v\n", err)
-			return 1
-		}
-	}
-	restore, err := setSuiteMinimumDuration("1s")
+	restore, err := setSuiteMinimumDuration(suiteMinimum)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "e2e: %v\n", err)
 		return 1
 	}
-	defer restore()
-	return m.Run()
+	code := m.Run()
+	if err := restore(); err != nil {
+		fmt.Fprintf(os.Stderr, "e2e: FAILED, the cluster keeps the suite's minimum duration: %v\n", err)
+		code = max(code, 1)
+	}
+	if card.real {
+		if err := checkRealCardAfter(before); err != nil {
+			fmt.Fprintf(os.Stderr, "e2e: FAILED, the cluster is not as it was before the run: %v\n", err)
+			code = max(code, 1)
+		}
+	}
+	return code
 }
 
 // setSuiteMinimumDuration sets the minimum duration of a reservation
@@ -157,8 +171,9 @@ func run(m *testing.M) int {
 // whose scenarios ask for seconds, and returns what restores the value it
 // had. The policy reads its parameters through an informer: both ways it
 // polls a dry-run request of a second in a scratch namespace with a team
-// and a level until the value is in force.
-func setSuiteMinimumDuration(value string) (func(), error) {
+// and a level until the value is in force. What restores it returns an error when
+// it could not: the run is then red, whatever its scenarios said.
+func setSuiteMinimumDuration(value string) (func() error, error) {
 	const key = "minimumDuration"
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -193,8 +208,13 @@ func setSuiteMinimumDuration(value string) (func(), error) {
 		oldValue = nil
 	}
 	if err := patch(value); err != nil {
+		// The answer may be lost and the change made.
+		err = fmt.Errorf("set %s for the suite: %w", key, err)
+		if rerr := patch(oldValue); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("restore it: %w", rerr))
+		}
 		done()
-		return nil, fmt.Errorf("set %s for the suite: %w", key, err)
+		return nil, err
 	}
 	if err := waitUntil(time.Minute, "a request of a second admitted", func(ctx context.Context) (bool, string) {
 		err := probe(ctx)
@@ -208,19 +228,16 @@ func setSuiteMinimumDuration(value string) (func(), error) {
 		done()
 		return nil, err
 	}
-	return func() {
+	return func() error {
 		defer done()
-		if err := patch(oldValue); err != nil {
-			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, err)
-			return
-		}
 		// Refused for the minimum again: the restored value is in force.
-		if err := waitUntil(time.Minute, "the restored minimum in force", func(ctx context.Context) (bool, string) {
+		return waitUntil(time.Minute, "the minimum duration restored and in force", func(ctx context.Context) (bool, string) {
+			if err := patch(oldValue); err != nil {
+				return false, err.Error()
+			}
 			err := probe(ctx)
 			return err != nil && strings.Contains(err.Error(), "minimum"), fmt.Sprint(err)
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "e2e: restore %s: %v\n", key, err)
-		}
+		})
 	}, nil
 }
 
@@ -320,23 +337,70 @@ func checkPoolsAtDefaults() error {
 	return nil
 }
 
-// checkRealCard stops the run when the cluster's card is not the one of the
-// settings (checkPublished), or a killed run left its short idle release on.
-func checkRealCard() error {
+// checkRealCard reads the cluster and is an error unless it is ready for a run
+// (cardSettings.ready). It takes a reader: it cannot change anything.
+func checkRealCard(r client.Reader) (cardState, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var params corev1.ConfigMap
-	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &params); err != nil {
-		return fmt.Errorf("read the policy parameters: %w", err)
+	s, err := readCardState(ctx, r)
+	if err != nil {
+		return s, err
 	}
-	if err := releaseLeftOn(params.Data); err != nil {
-		return err
+	return s, card.ready(s)
+}
+
+func readCardState(ctx context.Context, r client.Reader) (cardState, error) {
+	var (
+		s            cardState
+		system       corev1.Namespace
+		params       corev1.ConfigMap
+		published    resourcev1.ResourceSliceList
+		claims       resourcev1.ResourceClaimList
+		reservations v1alpha1.GPUReservationList
+		nodes        corev1.NodeList
+	)
+	if err := r.Get(ctx, client.ObjectKey{Name: metav1.NamespaceSystem}, &system); err != nil {
+		return s, fmt.Errorf("read which cluster it is: %w", err)
 	}
-	var published resourcev1.ResourceSliceList
-	if err := k8sClient.List(ctx, &published); err != nil {
-		return fmt.Errorf("list the resource slices: %w", err)
+	if err := r.Get(ctx, client.ObjectKey{Namespace: policyNamespace, Name: policyParams}, &params); err != nil {
+		return s, fmt.Errorf("read the policy parameters: %w", err)
 	}
-	return card.checkPublished(params.Data["pools"], published.Items)
+	for _, list := range []client.ObjectList{&published, &claims, &reservations} {
+		if err := r.List(ctx, list); err != nil {
+			return s, fmt.Errorf("list %T: %w", list, err)
+		}
+	}
+	if err := r.List(ctx, &nodes, client.HasLabels{onlyBLabel}); err != nil {
+		return s, fmt.Errorf("list the nodes: %w", err)
+	}
+	objs, err := stackFixtures(ctx, r)
+	if err != nil {
+		return s, fmt.Errorf("look for the objects of the GPU stack switch scenario: %w", err)
+	}
+	s.cluster, s.params, s.published, s.claims = string(system.UID), params.Data, published.Items, claims.Items
+	for _, g := range reservations.Items {
+		s.reservations = append(s.reservations, g.Namespace+"/"+g.Name)
+	}
+	for _, n := range nodes.Items {
+		s.leftovers = append(s.leftovers, "a label on the node "+n.Name)
+	}
+	for _, o := range objs {
+		s.leftovers = append(s.leftovers, fmt.Sprintf("%T %s", o, o.GetName()))
+	}
+	return s, nil
+}
+
+// checkRealCardAfter waits until the cluster is again as before the run: ready
+// for another one, with the same policy parameters and pools. The last
+// namespaces of the scenarios go in the background.
+func checkRealCardAfter(before cardState) error {
+	return waitUntil(5*time.Minute, "the cluster as it was before the run", func(context.Context) (bool, string) {
+		after, err := checkRealCard(k8sClient) //nolint:contextcheck // it bounds its reads with its own timeout
+		if err == nil {
+			err = errors.Join(restored(before.params, after.params), checkPoolsAtDefaults()) //nolint:contextcheck // as above
+		}
+		return err == nil, fmt.Sprint(err)
+	})
 }
 
 // clusterNow is the API server's clock, to the second (serverDate): the

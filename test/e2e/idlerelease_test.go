@@ -189,8 +189,16 @@ func waitScheduled(t *testing.T, ga *v1alpha1.GPUReservation, set usageSettings)
 	if want := u.IdleSince.Add(set.delay); u.ReleaseAt.Before(&metav1.Time{Time: want}) || u.ReleaseAt.Time.After(want.Add(set.slack)) {
 		t.Errorf("releaseAt %s, want about idleSince %s + %s", u.ReleaseAt, u.IdleSince, set.delay)
 	}
-	if msg := conditionMessage(got, v1alpha1.ConditionIdleReleaseScheduled); !strings.Contains(msg, "unless its GPU is used") {
-		t.Errorf("warning message %q", msg)
+	want := "it will be released after " + u.ReleaseAt.UTC().Format(time.RFC3339) + " if its GPU stays unused"
+	if msg := conditionMessage(got, v1alpha1.ConditionIdleReleaseScheduled); !strings.Contains(msg, want) {
+		t.Errorf("warning message %q, want %q in it", msg, want)
+	}
+	if card.real {
+		// The condition turns True once, when the date is first published.
+		c := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionIdleReleaseScheduled)
+		if err := set.fullNotice(c.LastTransitionTime.Time, u.ReleaseAt.Time); err != nil {
+			t.Error(err)
+		}
 	}
 	waitForReservationEvent(t, ga, corev1.EventTypeWarning, "IdleReleaseScheduled", time.Minute)
 	return got
@@ -268,16 +276,22 @@ func controllerMetrics(t *testing.T, ns string) func() func() (string, error) {
 	}
 }
 
-// idleReleasedCounter returns a reader of a pool's
-// opengpuaas_reservations_idle_released_total (controllerMetrics).
-func idleReleasedCounter(t *testing.T, ns string) func(pool string) float64 {
+// The counters of the idle release (internal/controller/metrics.go).
+const (
+	idleReleasedTotal = "opengpuaas_reservations_idle_released_total"
+	idleProofsTotal   = "opengpuaas_idle_proofs_total"
+)
+
+// controllerCounter returns a reader of a counter of the controller's metrics
+// with the labels given (controllerMetrics).
+func controllerCounter(t *testing.T, ns string) func(name string, labels map[string]string) float64 {
 	t.Helper()
 	metrics := controllerMetrics(t, ns)
-	return func(pool string) float64 {
+	return func(name string, labels map[string]string) float64 {
 		t.Helper()
 		read := metrics()
 		var v float64
-		poll(t, 2*time.Minute, "the idle release counter of "+pool, func(context.Context) (bool, string) {
+		poll(t, 2*time.Minute, fmt.Sprintf("the counter %s of %v", name, labels), func(context.Context) (bool, string) {
 			body, err := read()
 			if err != nil {
 				return false, err.Error()
@@ -287,9 +301,9 @@ func idleReleasedCounter(t *testing.T, ns string) func(pool string) float64 {
 			if err != nil {
 				return false, "parse: " + err.Error()
 			}
-			m := findSeries(families["opengpuaas_reservations_idle_released_total"], map[string]string{"pool": pool})
+			m := findSeries(families[name], labels)
 			if m == nil {
-				return false, "no series for pool " + pool
+				return false, "no series"
 			}
 			v = m.GetCounter().GetValue()
 			return true, ""
@@ -335,7 +349,7 @@ func (p portalPages) showRelease(t *testing.T, ga *v1alpha1.GPUReservation, rele
 		path, want string
 	}{
 		// The warning's sentence carries the time to the minute.
-		{p.user, "/namespaces", "Your reservation will be released at " + stamp(releaseAt.Truncate(time.Minute))},
+		{p.user, "/namespaces", "Your reservation will be released after " + stamp(releaseAt.Truncate(time.Minute))},
 		{p.admin, "/admin?namespace=" + ga.Namespace, `<span class="label label-red">Release at ` + stamp(releaseAt)},
 	} {
 		// After releaseAt the row shows the expiry instead: a check then
@@ -390,8 +404,9 @@ func TestIdleRelease(t *testing.T) {
 // time from its end, not from the reservation.
 func idleReleased(t *testing.T, set usageSettings) {
 	_, ga := reservedAssignment(t, "idle-release")
-	counter := idleReleasedCounter(t, ga.Namespace)
-	before := counter(ga.Spec.Pool)
+	counter := controllerCounter(t, ga.Namespace)
+	pool := map[string]string{"pool": ga.Spec.Pool}
+	before := counter(idleReleasedTotal, pool)
 	u := useOf(t, ga)
 	pod := u.holder(t)
 	if card.real {
@@ -408,6 +423,13 @@ func idleReleased(t *testing.T, set usageSettings) {
 		t.Error(err)
 	}
 	releaseAt := scheduled.Status.Usage.ReleaseAt.Time
+	// No other reservation is on the card (checkRealCard), so a proof from now on
+	// is the one of this release. The warning rests on one already.
+	proved := map[string]string{"pool": ga.Spec.Pool, "result": "proved"}
+	var proofs float64
+	if card.real {
+		proofs = counter(idleProofsTotal, proved)
+	}
 	pages.showRelease(t, ga, releaseAt)
 
 	poll(t, untilCluster(t, releaseAt)+set.slack+podStop, "the reservation and its claim gone", func(ctx context.Context) (bool, string) {
@@ -417,16 +439,29 @@ func idleReleased(t *testing.T, set usageSettings) {
 	})
 	// Both the release event and releaseAt are the controller's clock.
 	released := waitForReservationEvent(t, ga, corev1.EventTypeNormal, "IdleReleased", time.Minute)
-	if at := eventAt(released); at.Before(releaseAt) {
-		t.Errorf("released at %s, before its release date %s", at, releaseAt)
+	t.Logf("released %s after its date", eventAt(released).Sub(releaseAt))
+	if err := set.releasedInTime(releaseAt, eventAt(released)); err != nil {
+		t.Error(err)
+	}
+	if card.real {
+		if after := counter(idleProofsTotal, proved); after <= proofs {
+			t.Errorf("%s%v is %v after the release and was %v at the warning: nothing was proved for it", idleProofsTotal, proved, after, proofs)
+		}
 	}
 	waitForReservationEvent(t, ga, corev1.EventTypeNormal, "DeletedAfterIdleRelease", time.Minute)
-	poll(t, time.Minute, "the consumer pod stopped", func(ctx context.Context) (bool, string) {
+	// On a real card a pod that is only marked may still use the GPU: it must be
+	// gone or ended, and the slice, the one of its size, is reserved again below.
+	stop := time.Minute
+	if card.real {
+		stop = podStop
+	}
+	poll(t, stop, "the consumer pod stopped", func(ctx context.Context) (bool, string) {
 		var cur corev1.Pod
 		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(pod), &cur)
-		return apierrors.IsNotFound(err) || !cur.DeletionTimestamp.IsZero(), fmt.Sprint(err)
+		ended := cur.Status.Phase == corev1.PodSucceeded || cur.Status.Phase == corev1.PodFailed
+		return apierrors.IsNotFound(err) || err == nil && (ended || !card.real && !cur.DeletionTimestamp.IsZero()), fmt.Sprintf("%v %s", err, cur.Status.Phase)
 	})
-	if after := counter(ga.Spec.Pool); after-before != 1 {
+	if after := counter(idleReleasedTotal, pool); after-before != 1 {
 		t.Errorf("opengpuaas_reservations_idle_released_total{pool=%s} rose by %v, want 1", ga.Spec.Pool, after-before)
 	}
 
