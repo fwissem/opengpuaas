@@ -496,6 +496,11 @@ func TestIdentify(t *testing.T) {
 			t.Errorf("%s: %v, uid %q, want %v, %q", tt.name, err, tt.obj.GetUID(), tt.err, tt.want)
 		}
 	}
+	// What may be made when there was none, as the administrators' binding, is not when
+	// there was one that was being deleted.
+	if !start.had(node("one", "")) || !start.had(node("going", "")) || start.had(node("two", "")) {
+		t.Errorf("there at the start: %v, want one and going", start.uids)
+	}
 }
 
 // TestAsBefore: a pool that was made again, or is gone, and another card of the

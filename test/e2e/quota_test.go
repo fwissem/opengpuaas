@@ -15,7 +15,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -78,21 +77,12 @@ func setTeamPools(t *testing.T, team string, pools ...v1alpha1.TeamPool) {
 func setTeamSpec(t *testing.T, spec v1alpha1.GPUTeamSpec, patch map[string]any) {
 	t.Helper()
 	gt := &v1alpha1.GPUTeam{ObjectMeta: metav1.ObjectMeta{Name: spec.Team}, Spec: spec}
-	live, name, err := metaOf(opCtx(t), k8sClient, gt)
-	switch {
-	case err != nil:
-		t.Fatalf("read %s: %v", name, err)
-	case live == nil:
-		own(t, gt)
-		return
-	case card.real && !made(live):
-		t.Fatalf("%s exists and is not of this run: nothing was changed", name)
-	}
-	// Whoever changed the run's own object since, the portal for instance.
-	if err := changeShared(k8sClient, atEnd(t), gt, true, func(*unstructured.Unstructured) map[string]any {
-		return map[string]any{"spec": patch}
-	}); err != nil {
+	there, err := changeMade(k8sClient, atEnd(t), gt, card.real, map[string]any{"spec": patch})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if !there {
+		own(t, gt)
 	}
 }
 

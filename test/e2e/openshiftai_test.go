@@ -653,12 +653,12 @@ func TestOpenShiftAIOption(t *testing.T) {
 	scale := func(n int) {
 		t.Helper()
 		d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: helper.Namespace, Name: helper.Name}}
-		if card.real {
-			if live, name, err := metaOf(opContext(t), k8sClient, d); err != nil || live == nil || !made(live) {
-				t.Fatalf("%s is not the one the scenario made: %v", name, err)
-			}
+		live, name, err := metaOf(opContext(t), k8sClient, d)
+		if err != nil || live == nil || card.real && !made(live) {
+			t.Fatalf("%s is not the one the scenario made: %v", name, err)
 		}
-		if err := k8sClient.Patch(opContext(t), d, client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"spec":{"replicas":%d}}`, n))); err != nil {
+		d.UID, d.Generation = live.UID, live.Generation
+		if err := changeSame(k8sClient, d, map[string]any{"spec": map[string]any{"replicas": n}}); err != nil {
 			t.Fatalf("scale the helper to %d: %v", n, err)
 		}
 	}

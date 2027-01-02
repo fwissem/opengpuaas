@@ -21,6 +21,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -354,6 +355,28 @@ func changeShared(c ownClient, atEnd func(func() error), obj client.Object, alwa
 	})
 }
 
+// changeMade changes obj until the end when it is there, and reports whether it is: with
+// oursOnly, as on a real card, only one that this run made. It changes the one that it saw.
+func changeMade(c ownClient, atEnd func(func() error), obj client.Object, oursOnly bool, patch map[string]any) (there bool, err error) {
+	var live *metav1.PartialObjectMetadata
+	name := ""
+	if err := again(func(ctx context.Context) (err error) {
+		live, name, err = metaOf(ctx, c, obj)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if live == nil {
+		return false, nil
+	}
+	if oursOnly && !made(live) {
+		return true, fmt.Errorf("%s exists: %w", name, errNotOurs)
+	}
+	obj.SetUID(live.UID)
+	// Whoever changed the run's own object since, the portal for instance.
+	return true, changeShared(c, atEnd, obj, true, func(*unstructured.Unstructured) map[string]any { return patch })
+}
+
 // undo is the merge patch that makes live what before was, at every depth.
 func undo(live, before map[string]any) map[string]any {
 	out := map[string]any{}
@@ -466,12 +489,48 @@ func trailOnlyOf(raw, before string, ours func(user string) bool) error {
 	return nil
 }
 
-// grantOurs reports whether the binding is the one the suite added user to: the
-// one with the uid that was read, or, when the grant made it and its answer was
-// lost, one that names nobody else.
-func grantOurs(live *rbacv1.ClusterRoleBinding, uid types.UID, user string) bool {
-	if uid != "" {
-		return live.UID == uid
+// The binding that scripts/grant-admin.sh manages, and its role.
+const (
+	adminBinding = "opengpuaas-admins"
+	adminRole    = "opengpuaas-admin"
+)
+
+func namesUser(crb *rbacv1.ClusterRoleBinding, user string) bool {
+	return crb != nil && slices.ContainsFunc(crb.Subjects, func(s rbacv1.Subject) bool { return s.Kind == rbacv1.UserKind && s.Name == user })
+}
+
+// grantable is an error unless the script may add user to the administrators' binding,
+// which is live now (nil: none). Only the one of the start of the run may be changed or,
+// when there was none, the one that an earlier grant of this run made. The script also
+// writes the label, which nothing would put back, so it must be there.
+func (s *cardState) grantable(live *rbacv1.ClusterRoleBinding, made types.UID, user string) error {
+	was := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: adminBinding}}
+	why := ""
+	switch {
+	case live == nil && !s.had(was):
+		return nil
+	case live == nil:
+		why = "was there when the run began and is gone"
+	case live.DeletionTimestamp != nil:
+		why = "is being deleted"
+	case live.UID == "" || live.UID != cmp.Or(s.uids[sharedKey(was)], made):
+		why = "is not the one of the start of the run, nor made by it"
+	case live.RoleRef != rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: adminRole}:
+		why = "is of another role"
+	case live.Labels["app.kubernetes.io/part-of"] != "opengpuaas":
+		why = "has not the label app.kubernetes.io/part-of=opengpuaas"
+	case len(live.Subjects) == 0 || namesUser(live, user):
+		why = "names " + user + " already, or nobody"
+	default:
+		return nil
 	}
-	return len(live.Subjects) == 1 && live.Subjects[0].Kind == rbacv1.UserKind && live.Subjects[0].Name == user
+	return fmt.Errorf("ClusterRoleBinding %s %s, nothing was changed: %w", adminBinding, why, errNotOurs)
+}
+
+// madeByGrant reports whether the script, whose output is out, made the binding for user
+// where there was none: it says that it added user, and live names nobody else. Without
+// its word nobody can tell.
+func madeByGrant(out string, live *rbacv1.ClusterRoleBinding, user string) bool {
+	return namesUser(live, user) && len(live.Subjects) == 1 && live.DeletionTimestamp == nil &&
+		strings.Contains(out, "added User "+user+" to "+adminBinding)
 }
