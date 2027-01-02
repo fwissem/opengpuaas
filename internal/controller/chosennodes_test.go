@@ -98,6 +98,12 @@ type nodesClient struct {
 func (c nodesClient) Scheme() *runtime.Scheme { return c.scheme }
 
 func (c nodesClient) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+	c.world.mu.Lock()
+	_, there := c.world.objs[memKey(obj)]
+	c.world.mu.Unlock()
+	if there {
+		return apierrors.NewAlreadyExists(schema.GroupResource{}, obj.GetName())
+	}
 	c.world.put(obj)
 	return nil
 }

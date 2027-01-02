@@ -101,6 +101,29 @@ func TestReleaseWithoutAPool(t *testing.T) {
 		t.Error("the reservation's entry stays in the claim: the GPU is never given back")
 	})
 
+	t.Run("a tenant's claim has its name", func(t *testing.T) {
+		n := world(t)
+		n.claim.Status = resourcev1.ResourceClaimStatus{} // only the controller writes the reservation's entry
+		n.tenants(t, false)
+		n.cached(t)
+		n.copy.drop(n.stored(t)) // as the cache: only labelled ones
+		n.ga.Finalizers = []string{Finalizer}
+		freed := false
+		n.client = finalizerPatch{Client: n.client, freed: &freed}
+		for range 3 {
+			if _, done, err := n.release(t.Context(), n.ga); err != nil {
+				t.Fatalf("done %t, %v", done, err)
+			}
+			if freed {
+				break
+			}
+		}
+		if !freed || n.stored(t) == nil || n.ga.Status.PodsStopAt != nil {
+			t.Errorf("released %t, claim there %t, pods stop at %v; want the release over and the tenant's claim left alone",
+				freed, n.stored(t) != nil, n.ga.Status.PodsStopAt)
+		}
+	})
+
 	t.Run("no answer", func(t *testing.T) {
 		n := world(t)
 		n.live.fail = func(o client.Object) error {
@@ -583,21 +606,28 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 		}
 	})
 
-	t.Run("no claim, its first status was lost", func(t *testing.T) {
-		n := running(t, time.Minute, false)
-		n.cfg.Pools, n.slots = []string{"other"}, nil
-		ga := n.asStored(t)
-		ga.Status = v1alpha1.GPUReservationStatus{}
-		pod := buildAllocationPod(ga, n.claim.Name, "img", nil)
-		if err := controllerutil.SetControllerReference(ga, pod, n.client.Scheme()); err != nil {
-			t.Fatal(err)
-		}
-		n.drop(n.claim)
-		n.put(ga, pod)
-		if got := n.reconciled(t); got.Status.Phase != v1alpha1.PhaseFailed || n.pod(t) != nil {
-			t.Errorf("phase %s, pod there %t; want it refused and no pod", got.Status.Phase, n.pod(t) != nil)
-		}
-	})
+	for name, refuse := range map[string]func(*nodesWorld, *v1alpha1.GPUReservation){
+		"": func(n *nodesWorld, _ *v1alpha1.GPUReservation) { n.cfg.Pools, n.slots = []string{"other"}, nil },
+		", a listed pool": func(_ *nodesWorld, ga *v1alpha1.GPUReservation) {
+			ga.Spec.Duration = &metav1.Duration{Duration: 100 * time.Hour} // over the maximum
+		},
+	} {
+		t.Run("no claim, its first status was lost"+name, func(t *testing.T) {
+			n := running(t, time.Minute, false)
+			ga := n.asStored(t)
+			refuse(n, ga)
+			ga.Status = v1alpha1.GPUReservationStatus{}
+			pod := buildAllocationPod(ga, n.claim.Name, "img", nil)
+			if err := controllerutil.SetControllerReference(ga, pod, n.client.Scheme()); err != nil {
+				t.Fatal(err)
+			}
+			n.drop(n.claim)
+			n.put(ga, pod)
+			if got := n.reconciled(t); got.Status.Phase != v1alpha1.PhaseFailed || n.pod(t) != nil {
+				t.Errorf("phase %s, pod there %t; want it refused and no pod", got.Status.Phase, n.pod(t) != nil)
+			}
+		})
+	}
 
 	for name, tm := range map[string]teamAccessState{"": on, ", its namespace cannot be read": {status: metav1.ConditionUnknown, err: errors.New("x")}} {
 		t.Run("a hold whose claim only the copy does not show"+name, func(t *testing.T) {
@@ -791,6 +821,75 @@ func TestWaitingClaimWithoutAPool(t *testing.T) {
 		}
 	})
 
+	// In a listed pool too, when the look makes no claim.
+	for name, tt := range map[string]struct {
+		state func(*nodesWorld)
+		team  teamAccessState
+		phase v1alpha1.GPUReservationPhase
+		stays bool // the pod, beside a claim the copy does not show
+	}{
+		"no claim, the end has passed": {ended, on, v1alpha1.PhaseExpired, false},
+		"no claim, the team is off":    {func(*nodesWorld) {}, off, v1alpha1.PhasePending, false},
+		"no claim, it was refused":     {refused, on, v1alpha1.PhaseFailed, false},
+		"a tenant's claim":             {func(n *nodesWorld) { n.tenants(t, false); n.copy.drop(n.claim) }, off, v1alpha1.PhasePending, false},
+		"our claim":                    {func(n *nodesWorld) { n.put(n.claim); n.trimmed(t) }, off, v1alpha1.PhasePending, true},
+		"a claim with our entry only": {func(n *nodesWorld) {
+			c := n.claim.DeepCopy()
+			c.Labels, c.Status.ReservedFor = nil, []resourcev1.ResourceClaimConsumerReference{reservationEntry(n.ga)}
+			n.put(c)
+			n.copy.drop(c)
+		}, off, v1alpha1.PhasePending, true},
+	} {
+		t.Run("a listed pool, "+name, func(t *testing.T) {
+			n := unlistedWorld(t, false, func(*resourcev1.ResourceClaim) {})
+			n.cfg.Pools = []string{n.ga.Spec.Pool}
+			n.drop(n.claim)
+			n.trimmed(t)
+			tt.state(n)
+			if err := n.decide(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if tt.stays { // past the check of a start
+				n.copy.drop(n.claim)
+			}
+			for i := range 2 {
+				res, err := n.reconcileActive(t.Context(), n.ga, tt.team, true, v1alpha1.PoolModeSliced, nil, &poolRulesState{access: pools.Access{Open: true}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !tt.stays {
+					n.copy.drop(buildAllocationPod(n.ga, n.claim.Name, "img", nil)) // as its event tells
+				}
+				if !tt.stays && i == 1 && res.RequeueAfter != 0 && res.RequeueAfter <= shortRequeue {
+					t.Errorf("look again in %s, want no short timer once the pod is gone", res.RequeueAfter)
+				}
+			}
+			if (n.pod(t) != nil) != tt.stays || n.ga.Status.Phase != tt.phase {
+				t.Errorf("pod there %t, phase %s; want %t, %s", n.pod(t) != nil, n.ga.Status.Phase, tt.stays, tt.phase)
+			}
+		})
+	}
+
+	// Never taken over: the copy would not show it, so nothing would end it.
+	for how, live := range map[string]bool{"": false, ", read from the API server": true} {
+		t.Run("a listed pool, a tenant's claim has the name and names us as its owner"+how, func(t *testing.T) {
+			n := placingWorld(t)
+			n.slots, n.cfg.ManagedPools = nil, nil // made by hand
+			n.tenants(t, false)
+			if live { // as whileBehind
+				n.readLive()
+			}
+			claim, _, _, err := n.ensureClaim(t.Context(), n.ga, false, teamAccessState{status: metav1.ConditionTrue, current: "t"}, true, v1alpha1.PoolModeSliced, nil,
+				&poolRulesState{settings: n.teamPublisher.Settings(), access: pools.Access{Open: true}, team: "t"})
+			if claim != nil || err != nil || n.ga.Status.Phase != v1alpha1.PhaseFailed || reservedReason(n.ga) != v1alpha1.ReasonNameConflict {
+				t.Errorf("claim taken %t, error %v, phase %s, reason %s; want a name conflict", claim != nil, err, n.ga.Status.Phase, reservedReason(n.ga))
+			}
+			if made := n.queues.pool(slotModelPool).created; len(made) != 0 {
+				t.Errorf("the pool's queue counts %v as made by the controller", made)
+			}
+		})
+	}
+
 	t.Run("a listed pool costs no read", func(t *testing.T) {
 		n := newNodesWorld(t, acceptedClass(slotModelPool, 1, "a"), "a")
 		n.cfg.Pools = []string{slotModelPool}
@@ -834,6 +933,19 @@ func TestHoldsClaimWithoutAPool(t *testing.T) {
 			}
 		})
 	}
+}
+
+// finalizerPatch notes that the reservation lost our finalizer.
+type finalizerPatch struct {
+	client.Client
+	freed *bool
+}
+
+func (c finalizerPatch) Patch(_ context.Context, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
+	if ga, ok := obj.(*v1alpha1.GPUReservation); ok && !controllerutil.ContainsFinalizer(ga, Finalizer) {
+		*c.freed = true
+	}
+	return nil
 }
 
 // countedPatches notes the claims whose status is patched.
